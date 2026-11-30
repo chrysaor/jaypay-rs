@@ -1,0 +1,267 @@
+#!/usr/bin/env python3
+import base64
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+from sign_in import sign_in
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+DATA = os.path.join(ROOT, "scripts", "seed.json")
+ENV_FILE = os.path.join(ROOT, "infra", "docker", ".env")
+PASSWORD_KEY = "SEED_CUSTOMER_PASSWORD"
+REALM = "customer"
+CLIENT = "jaypay-customer-site"
+EMAIL = re.compile(r"[a-z0-9.+-]+@example\.com")
+ACCOUNT_NUMBER = re.compile(r"SEED-\d{4}-\d{4}")
+ENTRY_ID = re.compile(r"[a-z0-9-]{1,32}")
+MAX_AMOUNT = 10_000_000
+TOKEN_LIFETIME_SECONDS = 60
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return json.load(handle)
+
+
+def password_from(path):
+    values = {}
+    if os.path.exists(path):
+        with open(path, encoding="utf-8") as handle:
+            for line in handle.read().splitlines():
+                if "=" in line and not line.lstrip().startswith("#"):
+                    key, value = line.split("=", 1)
+                    values[key.strip()] = value
+    value = values.get(PASSWORD_KEY, "")
+    if value == "" or value.startswith("<"):
+        sys.exit(f"seed: FAILED: {PASSWORD_KEY} is not set in {os.path.relpath(path, ROOT)}, run python3 scripts/init-env.py")
+    return value
+
+
+def money_moves(data):
+    for top_up in data["topUps"]:
+        yield top_up["id"], None, top_up["member"], top_up["amount"]
+    for remittance in data["remittances"]:
+        yield remittance["id"], remittance["from"], remittance.get("to"), remittance["amount"]
+    for payment in data["payments"]:
+        yield payment["id"], payment["payer"], None, payment["price"]
+
+
+def problems(data):
+    found = []
+    customers = {}
+    for customer in data["customers"]:
+        if customer["key"] in customers:
+            found.append(f"customer {customer['key']} is listed twice")
+        customers[customer["key"]] = customer
+        if not EMAIL.fullmatch(customer["email"]):
+            found.append(f"{customer['email']} is not an address at example.com")
+        if not ACCOUNT_NUMBER.fullmatch(customer["bankAccountNumber"]):
+            found.append(f"{customer['bankAccountNumber']} of {customer['key']} is not shaped like SEED-0000-0000, so it could be a real account")
+    emails = [customer["email"] for customer in data["customers"]]
+    found += [f"{email} is listed twice" for email in sorted(set(emails)) if emails.count(email) > 1]
+
+    for remittance in data["remittances"]:
+        if ("to" in remittance) == ("toBankAccountNumber" in remittance):
+            found.append(f"{remittance['id']} names neither or both of to and toBankAccountNumber")
+        if remittance.get("to") == remittance["from"]:
+            found.append(f"{remittance['id']} sends from {remittance['from']} to the same member")
+        if "toBankAccountNumber" in remittance and not ACCOUNT_NUMBER.fullmatch(remittance["toBankAccountNumber"]):
+            found.append(f"{remittance['toBankAccountNumber']} of {remittance['id']} is not shaped like SEED-0000-0000, so it could be a real account")
+    for payment in data["payments"]:
+        merchant = customers.get(payment["merchant"])
+        if merchant is None:
+            found.append(f"{payment['id']} names the unknown member {payment['merchant']}")
+        elif not merchant["corp"]:
+            found.append(f"{payment['id']} pays {payment['merchant']}, which is not corporate")
+
+    balances = dict.fromkeys(customers, 0)
+    seen = set()
+    for entry_id, source, target, amount in money_moves(data):
+        if not ENTRY_ID.fullmatch(entry_id):
+            found.append(f"{entry_id} is not 1 to 32 lowercase letters, digits or '-'")
+        if entry_id in seen:
+            found.append(f"{entry_id} is used twice")
+        seen.add(entry_id)
+        unknown = [member for member in (source, target) if member is not None and member not in customers]
+        if unknown:
+            found += [f"{entry_id} names the unknown member {member}" for member in unknown]
+            continue
+        if not isinstance(amount, int) or not 0 < amount <= MAX_AMOUNT:
+            found.append(f"{entry_id} moves {amount}, not a whole amount from 1 to {MAX_AMOUNT}")
+            continue
+        if source is not None:
+            if balances[source] < amount:
+                found.append(f"{entry_id} takes {amount} from {source}, whose wallet holds {balances[source]} at that point")
+                continue
+            balances[source] -= amount
+        if target is not None:
+            balances[target] += amount
+    return found
+
+
+def claims(token):
+    payload = token.split(".")[1]
+    return json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+
+
+def field(text, name):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return None
+    return value.get(name) if isinstance(value, dict) else value
+
+
+class Seed:
+    def __init__(self, site, password):
+        self.site = site.rstrip("/")
+        self.password = password
+
+    def fail(self, message):
+        sys.exit(f"seed: FAILED: {message}".replace(self.password, "<SEED_CUSTOMER_PASSWORD>"))
+
+    def call(self, method, path, body, token=None):
+        request = urllib.request.Request(f"{self.site}{path}", method=method, data=None if body is None else json.dumps(body).encode())
+        if body is not None:
+            request.add_header("Content-Type", "application/json")
+        if token:
+            request.add_header("Authorization", f"Bearer {token}")
+        try:
+            with urllib.request.urlopen(request, timeout=90) as reply:
+                return reply.status, reply.read().decode()
+        except urllib.error.HTTPError as error:
+            return error.code, error.read().decode(errors="replace")
+        except urllib.error.URLError as error:
+            self.fail(f"no answer from {self.site}: {error.reason}. Is the stack up?")
+
+    def expect(self, what, reply, name, *values):
+        status, text = reply
+        if status != 200 or field(text, name) not in values:
+            self.fail(f"{what} answered HTTP {status}: {text[:300]}")
+
+
+class Member:
+    def __init__(self, seed, customer):
+        self.seed = seed
+        self.email = customer["email"]
+        self.token = None
+        self.signed_at = None
+        self.membership_id = None
+
+    def bearer(self):
+        if self.signed_at is None or time.monotonic() - self.signed_at >= TOKEN_LIFETIME_SECONDS:
+            tokens, refusal = sign_in(self.seed.site, REALM, CLIENT, self.email, self.seed.password)
+            if tokens is None:
+                self.seed.fail(f"{self.email} exists and refused {PASSWORD_KEY} ({refusal}). "
+                               f"Delete the account in the Keycloak realm {REALM} or give it that password, then run the seed again")
+            self.token = tokens["access_token"]
+            self.signed_at = time.monotonic()
+            self.membership_id = str(claims(self.token)["membership_id"])
+        return self.token
+
+    def call(self, path, body):
+        return self.seed.call("POST", path, body, self.bearer())
+
+    def request_id(self, entry_id):
+        self.bearer()
+        return f"seed-{self.membership_id}-{entry_id}"
+
+
+def join(seed, customer):
+    member = Member(seed, customer)
+    status, text = seed.call("POST", "/api/membership/memberships", {
+        "name": customer["name"],
+        "email": customer["email"],
+        "password": seed.password,
+        "address": customer["address"],
+        "corp": customer["corp"],
+    })
+    if status == 200:
+        outcome = "signed up"
+    elif status == 409 and field(text, "error") == "EMAIL_TAKEN":
+        outcome = "is a member already"
+    else:
+        seed.fail(f"the sign-up of {customer['email']} answered HTTP {status}: {text[:300]}")
+    member.bearer()
+    print(f"seed: {customer['email']} {outcome}, member {member.membership_id}")
+    return member
+
+
+def link_bank_account(seed, member, bank_name, number):
+    token = member.bearer()
+    status, text = seed.call("GET", f"/api/banking/banking/account/{member.membership_id}", None, token)
+    if status == 200:
+        print(f"seed: {member.email} has the bank account {field(text, 'bankAccountNumber')} already")
+        return
+    if status != 404:
+        seed.fail(f"the bank account of {member.email} answered HTTP {status}: {text[:300]}")
+    reply = member.call("/api/banking/banking/account/register", {
+        "membershipId": member.membership_id, "bankName": bank_name, "bankAccountNumber": number, "valid": True,
+    })
+    if reply[0] != 200 or not field(reply[1], "aggregateIdentifier"):
+        seed.fail(f"the registration of {number} for {member.email} answered HTTP {reply[0]}: {reply[1][:300]}")
+    print(f"seed: {member.email} linked the bank account {number}")
+
+
+def run(site, data, password):
+    seed = Seed(site, password)
+    found = problems(data)
+    if found:
+        seed.fail("the seed data has problems: " + "; ".join(found))
+
+    members = {customer["key"]: join(seed, customer) for customer in data["customers"]}
+    for customer in data["customers"]:
+        link_bank_account(seed, members[customer["key"]], data["bankName"], customer["bankAccountNumber"])
+
+    for top_up in data["topUps"]:
+        member = members[top_up["member"]]
+        seed.expect(top_up["id"], member.call("/api/money/money/increase", {
+            "requestId": member.request_id(top_up["id"]), "targetMembershipId": member.membership_id, "amount": top_up["amount"],
+        }), "moneyChangingResultStatus", 1)
+        print(f"seed: {top_up['id']} added {top_up['amount']} to the wallet of {member.email}")
+
+    for remittance in data["remittances"]:
+        sender = members[remittance["from"]]
+        body = {"requestId": sender.request_id(remittance["id"]), "fromMembershipId": sender.membership_id, "amount": remittance["amount"]}
+        if "to" in remittance:
+            receiver = members[remittance["to"]]
+            receiver.bearer()
+            body.update(toMembershipId=receiver.membership_id, remittanceType=0)
+            to = receiver.email
+        else:
+            body.update(toBankName=data["bankName"], toBankAccountNumber=remittance["toBankAccountNumber"], remittanceType=1)
+            to = f"the bank account {remittance['toBankAccountNumber']}"
+        seed.expect(remittance["id"], sender.call("/api/remittance/remittance/request", body), "remittanceStatus", "COMPLETED")
+        print(f"seed: {remittance['id']} sent {remittance['amount']} from {sender.email} to {to}")
+
+    for payment in data["payments"]:
+        payer, merchant = members[payment["payer"]], members[payment["merchant"]]
+        merchant.bearer()
+        seed.expect(payment["id"], payer.call("/api/payment/payment/request", {
+            "requestId": payer.request_id(payment["id"]), "requestMembershipId": payer.membership_id,
+            "franchiseId": merchant.membership_id, "requestPrice": payment["price"],
+        }), "paymentStatus", "PAID", "SETTLED")
+        print(f"seed: {payment['id']} paid {payment['price']} from {payer.email} to {merchant.email}")
+
+    for customer in data["customers"]:
+        member = members[customer["key"]]
+        status, text = member.call("/api/money/money/member-money", {"targetMembershipIds": [member.membership_id]})
+        if status != 200:
+            seed.fail(f"the balance of {member.email} answered HTTP {status}: {text[:300]}")
+        wallets = json.loads(text)
+        balance = wallets[0]["balance"] if wallets else 0
+        print(f"seed: {member.email}, member {member.membership_id}, balance {balance}")
+    print(f"seed: sign in at {seed.site} with an address above and {PASSWORD_KEY} from infra/docker/.env")
+
+
+def main():
+    run(os.environ.get("SEED_WEB_URL", "http://localhost:8090"), load(DATA), password_from(ENV_FILE))
+
+
+if __name__ == "__main__":
+    main()

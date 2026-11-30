@@ -1,0 +1,57 @@
+import { findMembership } from '@jaypay/api/membership'
+import { useQuery } from '@tanstack/react-query'
+import { Link, NavLink, Outlet, useLocation } from 'react-router'
+import { SignInCard, SignInRedirect } from './screens/SignIn'
+import { isReturning, useKeepFresh, useSession, useSignOut, type Session } from './session'
+
+const menu = [
+  { to: '/', label: 'Wallet' },
+  { to: '/history', label: 'History' },
+  { to: '/account', label: 'Bank account' },
+  { to: '/send', label: 'Send' },
+  { to: '/pay', label: 'Pay' },
+]
+
+function MemberName({ membershipId }: { membershipId: string }) {
+  const membership = useQuery({ queryKey: ['membership', membershipId], queryFn: () => findMembership(membershipId) })
+  return <span className="member-name">{membership.data?.name ?? `Member ${membershipId}`}</span>
+}
+
+function Shell({ session }: { session: Session }) {
+  const signOut = useSignOut(session.tokens)
+  useKeepFresh(session.tokens)
+  return (
+    <div className="shell">
+      <header className="topbar">
+        <Link to="/" className="brand">
+          JayPay
+        </Link>
+        <nav aria-label="Main menu">
+          {menu.map((item) => (
+            <NavLink key={item.to} to={item.to} end>
+              {item.label}
+            </NavLink>
+          ))}
+        </nav>
+        <div className="member">
+          <MemberName membershipId={session.membershipId} />
+          <button type="button" className="link-button" onClick={signOut}>
+            Sign out
+          </button>
+        </div>
+      </header>
+      <main className="content">
+        <Outlet context={session} />
+      </main>
+    </div>
+  )
+}
+
+export function MemberLayout() {
+  const state = useSession()
+  const location = useLocation()
+  const returnTo = location.pathname + location.search
+  if (state.status === 'signed-in') return <Shell session={state.session} />
+  if (!state.notice && isReturning()) return <SignInRedirect returnTo={returnTo} />
+  return <SignInCard notice={state.notice} returnTo={returnTo} />
+}

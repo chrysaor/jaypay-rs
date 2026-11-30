@@ -1,0 +1,611 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import subprocess
+import sys
+from xml.sax.saxutils import escape
+
+import service_images
+
+DIAGRAM_DIR = os.path.join("docs", "diagrams")
+SERVICES_DOC = os.path.join("docs", "services.md")
+CALLS_FILE = os.path.join("deploy", "envs", "development", "network-policy", "calls.yaml")
+
+CALL_PURPOSES = {
+    ("banking-service", "membership-service"): "member check",
+    ("money-service", "membership-service"): "member check",
+    ("money-service", "banking-service"): "registered account",
+    ("remittance-service", "membership-service"): "sender and receiver check",
+    ("remittance-service", "banking-service"): "account check, firm banking",
+    ("remittance-service", "money-service"): "wallet debit, credit, refund",
+    ("payment-service", "membership-service"): "payer and merchant check",
+    ("payment-service", "money-service"): "wallet debit",
+    ("payment-service", "banking-service"): "merchant account, firm banking",
+    ("money-aggregation-service", "membership-service"): "members by address",
+    ("money-aggregation-service", "money-service"): "balances",
+    ("money-query-service", "membership-service"): "member address",
+}
+TOPIC_PURPOSES = {
+    "jaypay.flow.events": "one record for each flow step",
+}
+SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site"}
+GATEWAY = "gateway"
+GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
+GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite"}
+REQUEST_PATH = "request-path.svg"
+STORE_PURPOSES = {"vault": "email encryption key"}
+JAVA_0_9_0 = {
+    "banking-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "2 aggregates", "batch": None},
+    "event-flow-service": {"produces": set(), "consumes": {"jaypay.flow.events"}, "axon": "", "batch": None},
+    "membership-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "command handler", "batch": None},
+    "money-aggregation-service": {"produces": set(), "consumes": set(), "axon": "", "batch": None},
+    "money-query-service": {"produces": set(), "consumes": set(), "axon": "event handler", "batch": None},
+    "money-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "aggregate, saga", "batch": None},
+    "payment-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "", "batch": None},
+    "remittance-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "", "batch": None},
+}
+NO_FACTS = {"produces": set(), "consumes": set(), "axon": "", "batch": None}
+
+STYLE = """
+.bg{fill:#ffffff}
+.box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
+.t{fill:#1f2328;font-size:12.5px;font-weight:600;text-anchor:middle}
+.s{fill:#59636e;font-size:11px;text-anchor:middle}
+.l{font-size:11px}
+.grid{stroke:#d1d9e0;stroke-width:1}
+.cell{fill:#ddf4ff}
+.blue{stroke:#0969da;fill:none;stroke-width:1.6}.bluef{fill:#0969da}.bluebox{fill:#ddf4ff;stroke:#0969da;stroke-width:1.4}
+.orange{stroke:#bc4c00;fill:none;stroke-width:1.6}.orangef{fill:#bc4c00}.orangebox{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.4}
+.purple{stroke:#8250df;fill:none;stroke-width:1.6}.purplef{fill:#8250df}.purplebox{fill:#fbefff;stroke:#8250df;stroke-width:1.4}
+.green{stroke:#1a7f37;fill:none;stroke-width:1.6}.greenf{fill:#1a7f37}.greenbox{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.4}
+.gray{stroke:#6e7781;fill:none;stroke-width:1.4}.grayf{fill:#59636e}
+.dashed{stroke-dasharray:5 4}
+@media (prefers-color-scheme: dark){
+.bg{fill:#0d1117}
+.box{fill:#161b22;stroke:#6e7681}.t{fill:#e6edf3}.s{fill:#9198a1}
+.grid{stroke:#3d444d}.cell{fill:#0c2d6b}
+.blue{stroke:#58a6ff}.bluef{fill:#58a6ff}.bluebox{fill:#0c2d6b;stroke:#58a6ff}
+.orange{stroke:#f0883e}.orangef{fill:#f0883e}.orangebox{fill:#5a1e02;stroke:#f0883e}
+.purple{stroke:#bc8cff}.purplef{fill:#bc8cff}.purplebox{fill:#2e1461;stroke:#bc8cff}
+.green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
+.gray{stroke:#8b949e}.grayf{fill:#9198a1}}
+"""
+FONT = "-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif"
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def text_width(text, size, bold):
+    return len(text) * size * (0.58 if bold else 0.55)
+
+
+class Svg:
+    def __init__(self, width, height, title, description):
+        self.width, self.height = width, height
+        self.title, self.description = title, description
+        self.items, self.segments, self.labels, self.boxes, self.problems = [], [], [], [], []
+
+    def box(self, x, y, w, h, title, subtitle=None, cls="box", rx=8):
+        self.items.append(f'<rect class="{cls}" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" rx="{rx}"/>')
+        middle = y + h / 2
+        title_y = middle + 4 if subtitle is None else middle - 3
+        self.items.append(f'<text class="t" x="{x + w / 2:g}" y="{title_y:g}">{escape(title)}</text>')
+        if subtitle is not None:
+            self.items.append(f'<text class="s" x="{x + w / 2:g}" y="{middle + 13:g}">{escape(subtitle)}</text>')
+        for text, size, bold in ((title, 12.5, True), (subtitle or "", 11, False)):
+            if text_width(text, size, bold) > w - 8:
+                self.problems.append(f"{self.title}: '{text}' does not fit its box of width {w:g}")
+        self.boxes.append((x, y, x + w, y + h, title))
+
+    def path(self, points, cls):
+        d = f"M{points[0][0]:g} {points[0][1]:g}"
+        for (x0, y0), (x1, y1) in zip(points, points[1:]):
+            if x0 != x1 and y0 != y1:
+                raise ValueError(f"{self.title}: segment {x0},{y0} to {x1},{y1} is not orthogonal")
+            d += f" H{x1:g}" if y0 == y1 else f" V{y1:g}"
+            self.segments.append((min(x0, x1), min(y0, y1), max(x0, x1), max(y0, y1)))
+        self.items.append(f'<path class="{cls}" d="{d}"/>')
+
+    def head(self, x, y, direction, cls):
+        dx, dy = {"down": (0, -1), "up": (0, 1), "right": (-1, 0), "left": (1, 0)}[direction]
+        bx, by = x + dx * 8, y + dy * 8
+        px, py = -dy * 5, dx * 5
+        self.items.append(f'<path class="{cls}" d="M{bx + px:g} {by + py:g} L{bx - px:g} {by - py:g} L{x:g} {y:g} Z"/>')
+
+    def arrow(self, points, cls, head_cls, both=False):
+        def direction(a, b):
+            if a[0] == b[0]:
+                return "down" if b[1] > a[1] else "up"
+            return "right" if b[0] > a[0] else "left"
+
+        self.path(points, cls)
+        self.head(*points[-1], direction(points[-2], points[-1]), head_cls)
+        if both:
+            self.head(*points[0], direction(points[1], points[0]), head_cls)
+
+    def label(self, x, y, text, cls, anchor="start", size=11, bold=False):
+        width = text_width(text, size, bold)
+        left = {"start": x, "middle": x - width / 2, "end": x - width}[anchor]
+        weight = ' font-weight="600"' if bold else ""
+        self.items.append(f'<text class="l {cls}" text-anchor="{anchor}" x="{x:g}" y="{y:g}"{weight}>{escape(text)}</text>')
+        self.labels.append((left, y - size * 0.8, left + width, y + size * 0.25, text))
+
+    def check_overlaps(self):
+        def overlap(a, b):
+            return a[0] < b[2] and b[0] < a[2] and a[1] < b[3] and b[1] < a[3]
+
+        for label in self.labels:
+            for segment in self.segments:
+                if overlap(label, (segment[0] - 1, segment[1] - 1, segment[2] + 1, segment[3] + 1)):
+                    self.problems.append(f"{self.title}: the label '{label[4]}' lies on a line")
+            for box in self.boxes:
+                if overlap(label, box):
+                    self.problems.append(f"{self.title}: the label '{label[4]}' overlaps the box {box[4]}")
+        for i, a in enumerate(self.labels):
+            for b in self.labels[i + 1:]:
+                if overlap(a, b):
+                    self.problems.append(f"{self.title}: the labels '{a[4]}' and '{b[4]}' overlap")
+        for i, a in enumerate(self.boxes):
+            for b in self.boxes[i + 1:]:
+                if overlap(a, b):
+                    self.problems.append(f"{self.title}: the boxes {a[4]} and {b[4]} overlap")
+
+    def render(self):
+        self.check_overlaps()
+        head = (
+            f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {self.width:g} {self.height:g}" '
+            f'width="{self.width:g}" height="{self.height:g}" role="img" aria-labelledby="title desc" font-family="{FONT}">\n'
+            f'<title id="title">{escape(self.title)}</title>\n<desc id="desc">{escape(self.description)}</desc>\n'
+            f"<style>{STYLE}</style>\n"
+            f'<rect class="bg" x="0" y="0" width="{self.width:g}" height="{self.height:g}" rx="12"/>'
+        )
+        return "\n".join([head, *self.items, "</svg>"]) + "\n"
+
+
+def compose_services(root):
+    result = subprocess.run(
+        ["docker", "compose", "config", "--no-interpolate", "--format", "json"],
+        cwd=os.path.join(root, "infra", "docker"), capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        sys.exit(f"docker compose config failed:\n{result.stderr}")
+    return json.loads(result.stdout)["services"]
+
+
+def read_calls(path):
+    calls, section, callee = set(), None, None
+    for line in read(path).splitlines():
+        if re.match(r"^[a-z]+:$", line):
+            section = line[:-1]
+        elif match := re.match(r"^  ([a-z0-9-]+):$", line):
+            callee = match.group(1)
+        elif (match := re.match(r"^    ([a-z0-9-]+): \[(.*)\]$", line)) and section == "calls":
+            for caller in match.group(2).split(", "):
+                calls.add((caller, callee, match.group(1)))
+        elif (match := re.match(r"^  ([a-z0-9-]+): \[(.*)\]$", line)) and section == GATEWAY:
+            for port in match.group(2).split(", "):
+                calls.add((GATEWAY, match.group(1), port))
+    return calls
+
+
+def gateway_sites(root):
+    text = read(os.path.join(root, GATEWAY_VALUES))
+    listeners = dict(re.findall(r"^  ([a-z]+): (\d+)$", re.search(r"^listeners:\n((?:  .*\n)+)", text, re.MULTILINE).group(1), re.MULTILINE))
+    sites = {}
+    for listener, key in GATEWAY_SITES.items():
+        section = re.search(rf"^{key}:\n((?:  .*\n)+)", text, re.MULTILINE).group(1)
+        services = re.search(r"^  services:\n((?:    .*\n)+)", section, re.MULTILINE)
+        sites[listener] = {
+            "port": listeners[listener],
+            "site": re.search(r"^  site: (\S+)$", section, re.MULTILINE).group(1),
+            "realm": re.search(r"^    paths: \[/realms/([a-z]+)/", section, re.MULTILINE).group(1),
+            "services": sorted(re.findall(r"^    [a-z-]+: (\S+)$", services.group(1), re.MULTILINE)) if services else [],
+        }
+    return sites
+
+
+def model(root):
+    compose = compose_services(root)
+    services = sorted(service_images.load(root))
+    pulled = service_images.pulled(root)
+    sites = [f"frontend-{app}" for app in sorted(os.listdir(os.path.join(root, "frontend", "apps")))]
+    workloads = services + sites + [GATEWAY]
+    calls = read_calls(os.path.join(root, CALLS_FILE))
+    http = {(a, b) for a, b, port in calls if port == "http" and a in workloads and b in workloads}
+    problems = [f"scripts/check-docs.py: {name} is built in this repository, so read its Kafka topics, Axon roles and batch period from its code"
+                for name in services if name not in pulled]
+    problems += [f"scripts/check-docs.py: JAVA_0_9_0 has no Kafka topics, Axon roles and batch period of {name}" for name in pulled if name not in JAVA_0_9_0]
+    problems += [f"scripts/check-docs.py: JAVA_0_9_0 describes {name}, which infra/docker/service-images.yaml does not pull" for name in JAVA_0_9_0 if name not in pulled]
+    info = {}
+    for name in workloads:
+        entry = compose.get(name, {})
+        ports = entry.get("ports") or []
+        env = entry.get("environment") or {}
+        url = env.get("SPRING_DATASOURCE_URL", "")
+        info[name] = {
+            "port": ", ".join(port["published"] for port in ports) or None,
+            "memory": entry.get("mem_limit"),
+            "database": url.rsplit("/", 1)[1] if url.startswith("jdbc:postgresql:") else None,
+            "calls": sorted(b for a, b in http if a == name),
+            "called_by": sorted(a for a, b in http if b == name),
+            "stores": sorted(b for a, b, _ in calls if a == name and b in ("vault", "dynamodb")),
+        }
+        if name in services:
+            info[name].update(JAVA_0_9_0.get(name, NO_FACTS))
+        if name not in compose:
+            problems.append(f"{name}: compose.yaml has no service {name}")
+    table = compose.get("money-query-service", {}).get("environment", {}).get("DYNAMODB_TABLE_NAME")
+    missing = sorted(http - set(CALL_PURPOSES) - {(a, b) for a, b in http if a in sites + [GATEWAY]})
+    stale = sorted(set(CALL_PURPOSES) - http)
+    problems += [f"scripts/check-docs.py: {a} calls {b} in {CALLS_FILE}, add its purpose to CALL_PURPOSES" for a, b in missing]
+    problems += [f"scripts/check-docs.py: CALL_PURPOSES lists {a} calling {b}, which {CALLS_FILE} does not" for a, b in stale]
+    keycloak = compose.get("keycloak", {}).get("ports") or []
+    if not keycloak:
+        problems.append("compose.yaml: keycloak publishes no port")
+    return {"services": services, "sites": sites, "edge": [GATEWAY], "gateway": gateway_sites(root), "info": info, "http": http, "dynamodb_table": table,
+            "keycloak_port": keycloak[0]["published"] if keycloak else None}, problems
+
+
+def short(name):
+    return name.removesuffix("-service")
+
+
+def request_path(m):
+    info = m["info"]
+    web, admin, partner = m["gateway"]["web"], m["gateway"]["admin"], m["gateway"]["partner"]
+    web_targets, admin_targets = set(web["services"]), set(admin["services"])
+    row = request_order(m)
+    batches = [s for s in m["services"] if info[s]["batch"] and not info[s]["called_by"]]
+    box_w, gap, x0, side_w, right_w = 140, 12, 16, 150, 210
+    row_width = x0 * 2 + len(row) * box_w + (len(row) - 1) * gap
+    width, height = row_width + right_w + 60, 424
+    cx = {name: x0 + i * (box_w + gap) + box_w / 2 for i, name in enumerate(row)}
+    lane, top, sy, sh, web_bus, admin_bus = 30, 48, 234, 48, 148, 180
+    middle, bottom, sign_in_y = top + 26, top + 52, top + 72
+    svg = Svg(width, height, "JayPay request path",
+              (f"The gateway serves the customer site from {web['site']} on port {web['port']}, passes the sign-in of the realm {web['realm']} to Keycloak, "
+              f"checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to "
+              f"{', '.join(sorted(web_targets))}. On port {admin['port']} it serves the admin console from {admin['site']}, "
+              f"passes the sign-in of the realm {admin['realm']} to Keycloak, checks the staff token and the role of every call against the realm keys, "
+              f"and then forwards to {', '.join(sorted(admin_targets))}. On port {partner['port']} it serves the partner test site from "
+              f"{partner['site']} and passes the sign-in of the realm {partner['realm']} to Keycloak. "
+              + " ".join(f"{b} runs a batch against {' and '.join(info[b]['calls'])}." for b in batches)).rstrip())
+
+    def site_center(targets):
+        return cx[row[round(sum(row.index(t) for t in targets) / len(targets) - 0.01)]]
+
+    web_c, admin_c = site_center(web_targets), site_center(admin_targets)
+    admin_c = min(x for x in [*cx.values(), admin_c] if x >= max(admin_c, web_c + 200 + gap))
+    site_x = row_width - 16 - side_w
+    keycloak_x = width - 16 - right_w
+    keycloak_c = keycloak_x + right_w / 2
+    svg.box(web_c - 100, top, 200, 52, GATEWAY, f"{SITE_ROLES[web['site']]}, port {web['port']}", "bluebox")
+    svg.box(admin_c - 100, top, 200, 52, GATEWAY, f"{SITE_ROLES[admin['site']]}, port {admin['port']}", "orangebox")
+    svg.box(x0, top, side_w, 52, web["site"], "static files")
+    svg.arrow([(web_c - 100, middle), (x0 + side_w, middle)], "blue", "bluef")
+    svg.label((web_c - 100 + x0 + side_w) / 2, middle - 8, "site", "bluef", "middle")
+    svg.box(site_x, top, side_w, 52, admin["site"], "static files")
+    svg.box(keycloak_x, top, right_w, 52, "keycloak", f"one realm per site, port {m['keycloak_port']}")
+    svg.arrow([(admin_c + 100, middle), (site_x, middle)], "orange", "orangef")
+    svg.label((admin_c + 100 + site_x) / 2, middle - 8, "site", "orangef", "middle")
+    svg.path([(web_c + 60, top), (web_c + 60, lane), (keycloak_c - 40, lane)], "blue")
+    svg.arrow([(keycloak_c - 40, lane), (keycloak_c - 40, top)], "blue", "bluef")
+    svg.label(keycloak_c - 48, lane - 6, f"sign-in and keys, /realms/{web['realm']}/", "bluef", "end")
+    svg.path([(admin_c + 80, bottom), (admin_c + 80, sign_in_y), (keycloak_c, sign_in_y)], "orange")
+    svg.arrow([(keycloak_c, sign_in_y), (keycloak_c, bottom)], "orange", "orangef")
+    svg.label(keycloak_c - 8, sign_in_y - 6, f"sign-in and keys, /realms/{admin['realm']}/", "orangef", "end")
+
+    def drop_x(name, site):
+        both = name in web_targets and name in admin_targets
+        return cx[name] + (0 if not both else (-14 if site == "web" else 14))
+
+    web_drops = sorted(drop_x(n, "web") for n in web_targets)
+    admin_drops = sorted(drop_x(n, "admin") for n in admin_targets)
+    svg.path([(web_c, bottom), (web_c, web_bus)], "blue")
+    svg.path([(web_drops[0], web_bus), (web_drops[-1], web_bus)], "blue")
+    for x in web_drops:
+        svg.arrow([(x, web_bus), (x, sy)], "blue", "bluef")
+    trunk = admin_c + 14 if admin_c + 14 in admin_drops else admin_c
+    svg.path([(trunk, bottom), (trunk, admin_bus)], "orange")
+    start = admin_drops[0]
+    for x in [x for x in web_drops if admin_drops[0] < x < admin_drops[-1]] + [admin_drops[-1]]:
+        end = x - 5 if x != admin_drops[-1] else x
+        svg.path([(start, admin_bus), (end, admin_bus)], "orange")
+        start = x + 5
+    for x in admin_drops:
+        svg.arrow([(x, admin_bus), (x, sy)], "orange", "orangef")
+    svg.label(web_drops[0] + 8, web_bus - 8, "/api/<service>/", "bluef")
+    svg.label(web_c + 8, web_bus - 8, "with a valid customer token, or to the sign-up", "bluef")
+    svg.label(admin_drops[-1] - 8, admin_bus - 8, "forwarded when the staff token carries the role", "orangef", "end")
+    for name in row:
+        svg.box(cx[name] - box_w / 2, sy, box_w, sh, short(name), f"port {info[name]['port']}")
+    bus_y = sy + sh + 40
+    svg.box(keycloak_c - 100, sy, 200, sh, GATEWAY, f"{SITE_ROLES[partner['site']]}, port {partner['port']}", "purplebox")
+    svg.arrow([(keycloak_c + 40, sy), (keycloak_c + 40, bottom)], "purple", "purplef")
+    svg.label(keycloak_c + 34, (bottom + sy) / 2 + 4, f"sign-in, /realms/{partner['realm']}/", "purplef", "end")
+    svg.box(keycloak_c - side_w / 2, bus_y + 30, side_w, sh, partner["site"], "static files")
+    svg.arrow([(keycloak_c, sy + sh), (keycloak_c, bus_y + 30)], "purple", "purplef")
+    svg.label(keycloak_c + 8, (sy + sh + bus_y + 30) / 2 + 4, "site", "purplef")
+    for batch in batches:
+        targets = [cx[t] for t in info[batch]["calls"]]
+        center = cx[row[round(sum(row.index(t) for t in info[batch]["calls"]) / len(targets))]]
+        svg.box(center - 100, bus_y + 30, 200, sh, batch, f"batch every {info[batch]['batch']} s, port {info[batch]['port']}")
+        svg.path([(center, bus_y + 30), (center, bus_y)], "gray dashed")
+        svg.path([(min(targets), bus_y), (max(targets), bus_y)], "gray dashed")
+        for x in targets:
+            svg.arrow([(x, bus_y), (x, sy + sh)], "gray dashed", "grayf")
+    return svg
+
+
+def service_calls(m):
+    info = m["info"]
+    edges = sorted((a, b) for a, b in m["http"] if a in m["services"])
+    callers = [s for s in m["services"] if info[s]["calls"]]
+    order = {name: i for i, name in enumerate(request_order(m))}
+    callers.sort(key=lambda s: order.get(s, len(order)))
+    callees = sorted({b for _, b in edges}, key=lambda s: (-len(info[s]["called_by"]), s))
+    head_w, cell_w, cell_h, x0, y0 = 196, 200, 44, 16, 16
+    width = x0 * 2 + head_w + cell_w * len(callees)
+    height = y0 * 2 + cell_h * (len(callers) + 1)
+    svg = Svg(width, height, "JayPay calls between services",
+              " ".join(f"{a} calls {b} for {CALL_PURPOSES.get((a, b), "an unknown purpose")}." for a, b in edges))
+    for j, callee in enumerate(callees):
+        x = x0 + head_w + j * cell_w
+        svg.items.append(f'<text class="t" x="{x + cell_w / 2:g}" y="{y0 + 26:g}">{escape(callee)}</text>')
+    svg.items.append(f'<text class="s" x="{x0 + head_w / 2:g}" y="{y0 + 26:g}">caller, then the service it calls</text>')
+    for i, caller in enumerate(callers):
+        y = y0 + cell_h * (i + 1)
+        svg.items.append(f'<text class="t" x="{x0 + 8:g}" y="{y + 26:g}" style="text-anchor:start">{escape(caller)}</text>')
+        for j, callee in enumerate(callees):
+            if (caller, callee) not in m["http"]:
+                continue
+            x = x0 + head_w + j * cell_w
+            svg.items.append(f'<rect class="cell" x="{x + 3:g}" y="{y + 3:g}" width="{cell_w - 6:g}" height="{cell_h - 6:g}" rx="4"/>')
+            lines = CALL_PURPOSES.get((caller, callee), "unknown").split(", ")
+            lines = [", ".join(lines)] if text_width(", ".join(lines), 11, False) < cell_w - 16 else [lines[0] + ",", ", ".join(lines[1:])]
+            for k, text in enumerate(lines):
+                ty = y + cell_h / 2 + 4 + (k - (len(lines) - 1) / 2) * 13
+                svg.label(x + cell_w / 2, ty, text, "bluef", "middle")
+    for i in range(len(callers) + 2):
+        y = y0 + cell_h * i
+        svg.items.append(f'<path class="grid" d="M{x0:g} {y:g} H{width - x0:g}"/>')
+    for j in range(len(callees) + 1):
+        x = x0 + head_w + j * cell_w
+        svg.items.append(f'<path class="grid" d="M{x:g} {y0:g} V{height - y0:g}"/>')
+    return svg
+
+
+def request_order(m):
+    info = m["info"]
+    web, admin = set(m["gateway"]["web"]["services"]), set(m["gateway"]["admin"]["services"])
+    return sorted(web - admin) + sorted(web & admin) + sorted(admin - web)
+
+
+def kafka(m):
+    info = m["info"]
+    topics = {}
+    for service in m["services"]:
+        for topic in info[service]["produces"]:
+            topics.setdefault(topic, (set(), set()))[0].add(service)
+        for topic in info[service]["consumes"]:
+            topics.setdefault(topic, (set(), set()))[1].add(service)
+    problems = [f"scripts/check-docs.py: {t} is a Kafka topic, add its purpose to TOPIC_PURPOSES" for t in sorted(set(topics) - set(TOPIC_PURPOSES))]
+    problems += [f"scripts/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes and reads" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
+    problems += [f"scripts/check-docs.py: the Kafka diagram expects one service to read {t}, found {sorted(readers) or 'none'}"
+                 for t, (writers, readers) in sorted(topics.items()) if len(readers) != 1 or not writers]
+    if problems:
+        return None, problems
+    pitch, box_h, top = 48, 36, 24
+    left_x, left_w, topic_x, topic_w, right_x, right_w = 16, 210, 300, 250, 640, 180
+    width = right_x + right_w + 16
+    sections = [(t, [s for s in m["services"] if s in topics[t][0]], next(iter(topics[t][1]))) for t in sorted(topics)]
+    rows = sum(len(producers) for _, producers, _ in sections) + len(sections) - 1
+    height = top * 2 + pitch * (rows - 1) + box_h
+
+    def y(row):
+        return top + row * pitch + box_h / 2
+
+    svg = Svg(width, height, "JayPay Kafka topics", " ".join(
+        f"{', '.join(producers)} write {TOPIC_PURPOSES[topic]} to {topic}, which {reader} reads." for topic, producers, reader in sections))
+    bus = (left_x + left_w + topic_x) / 2
+    first = 0
+    for topic, producers, reader in sections:
+        last = first + len(producers) - 1
+        middle = (first + last) // 2
+        for row, name in enumerate(producers, start=first):
+            svg.box(left_x, top + row * pitch, left_w, box_h, name)
+            if row != middle:
+                svg.path([(left_x + left_w, y(row)), (bus, y(row))], "purple")
+        if last > first:
+            svg.path([(bus, y(first)), (bus, y(last))], "purple")
+        svg.arrow([(left_x + left_w, y(middle)), (topic_x, y(middle))], "purple", "purplef")
+        svg.box(topic_x, top + middle * pitch, topic_w, box_h, topic, cls="purplebox", rx=18)
+        svg.arrow([(topic_x + topic_w, y(middle)), (right_x, y(middle))], "purple", "purplef")
+        svg.box(right_x, top + middle * pitch, right_w, box_h, reader)
+        svg.label(topic_x + topic_w / 2, top + middle * pitch - 6, TOPIC_PURPOSES[topic], "purplef", "middle")
+        first = last + 2
+    return svg, []
+
+
+def storage(m):
+    info = m["info"]
+    with_db = [s for s in m["services"] if info[s]["database"]]
+    vault_users = [s for s in with_db if "vault" in info[s]["stores"]]
+    axon_users = [s for s in with_db if info[s]["axon"]]
+    dynamo_users = [s for s in axon_users if "dynamodb" in info[s]["stores"]]
+    vault_axon_users = [s for s in vault_users if s in axon_users]
+    axon_users = vault_axon_users + [s for s in axon_users if s not in dynamo_users + vault_axon_users] + dynamo_users
+    rest = [s for s in with_db if s not in vault_users + axon_users]
+    problems = []
+    if any("dynamodb" in info[s]["stores"] for s in with_db if s not in axon_users) or set(vault_users) & set(dynamo_users):
+        problems.append("scripts/check-docs.py: the storage diagram expects DynamoDB users to use Axon and not Vault")
+    order, spans = [], {}
+    for name in [s for s in vault_users if s not in axon_users] + axon_users + rest:
+        spans[name] = (len(order), 2 if name in dynamo_users + vault_axon_users else 1)
+        order += [name] * spans[name][1]
+
+    def axon_row(name):
+        return spans[name][0] + (name in vault_axon_users)
+    pitch, box_h, top = 48, 36, 24
+    store_x, store_w, service_x, service_w, pg_x, pg_w = 16, 196, 416, 210, 786, 170
+    width, height = pg_x + pg_w + 16, top * 2 + pitch * (len(order) - 1) + box_h
+
+    def y(row):
+        return top + row * pitch + box_h / 2
+
+    svg = Svg(width, height, "JayPay Axon Server and data stores",
+              "; ".join(f"{s} uses Axon Server as {info[s]['axon']}" for s in axon_users) + ". "
+              + " ".join(f"{s} uses the PostgreSQL database {info[s]['database']}." for s in with_db)
+              + f" {', '.join(vault_users)} reads the {STORE_PURPOSES['vault']} from Vault."
+              + f" {', '.join(dynamo_users)} writes the DynamoDB table {m['dynamodb_table']}.")
+    for name, (row, size) in spans.items():
+        svg.box(service_x, top + row * pitch, service_w, pitch * (size - 1) + box_h, name)
+        center = top + row * pitch + (pitch * (size - 1) + box_h) / 2
+        svg.arrow([(service_x + service_w, center), (pg_x, center)], "gray", "grayf")
+        svg.label((service_x + service_w + pg_x) / 2, center - 6, info[name]["database"], "grayf", "middle")
+    svg.box(pg_x, top, pg_w, height - top * 2, "PostgreSQL", "one database per service")
+    first, last = axon_row(axon_users[0]), axon_row(axon_users[-1])
+    kinds = "commands, events, queries" if any("query" in info[s]["axon"] for s in axon_users) else "commands and events"
+    svg.box(store_x, top + first * pitch, store_w, pitch * (last - first) + box_h, "Axon Server", kinds, "greenbox")
+    for name in axon_users:
+        row = axon_row(name)
+        svg.arrow([(store_x + store_w, y(row)), (service_x, y(row))], "green", "greenf", both=True)
+        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, info[name]["axon"], "greenf", "middle")
+    for name in vault_users:
+        row = spans[name][0]
+        svg.box(store_x, top + row * pitch, store_w, box_h, "Vault")
+        svg.arrow([(service_x, y(row)), (store_x + store_w, y(row))], "gray", "grayf")
+        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, STORE_PURPOSES["vault"], "grayf", "middle")
+    for name in dynamo_users:
+        row = spans[name][0] + 1
+        svg.box(store_x, top + row * pitch, store_w, box_h, "DynamoDB")
+        svg.arrow([(service_x, y(row)), (store_x + store_w, y(row))], "gray", "grayf")
+        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, m["dynamodb_table"], "grayf", "middle")
+    return svg, problems
+
+
+def diagrams(m):
+    problems = []
+    kafka_svg, kafka_problems = kafka(m)
+    storage_svg, storage_problems = storage(m)
+    problems += kafka_problems + storage_problems
+    result = {REQUEST_PATH: request_path(m), "service-calls.svg": service_calls(m)}
+    if kafka_svg:
+        result["kafka.svg"] = kafka_svg
+    result["axon-and-storage.svg"] = storage_svg
+    rendered = {name: svg.render() for name, svg in result.items()}
+    for svg in result.values():
+        problems += svg.problems
+    return rendered, {name: svg.description for name, svg in result.items()}, problems
+
+
+def table_rows(text):
+    rows = {}
+    for line in text.splitlines():
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if line.startswith("|") and len(cells) >= 2:
+            rows[cells[0].strip("`")] = cells[1:]
+    return rows
+
+
+def names_in(cell, workloads):
+    return sorted(set(re.findall(r"`([a-z0-9-]+)`", cell)) & set(workloads))
+
+
+def expected_port(value):
+    return value if value else "none"
+
+
+def check_services_doc(root, m):
+    path = os.path.join(root, SERVICES_DOC)
+    if not os.path.exists(path):
+        return [f"{SERVICES_DOC} is missing"]
+    workloads = m["services"] + m["sites"] + m["edge"]
+    sections = dict(re.findall(r"^## ([a-z0-9-]+)\n(.*?)(?=^## |\Z)", read(path), re.MULTILINE | re.DOTALL))
+    problems = []
+    for name in workloads:
+        if name not in sections:
+            problems.append(f"{SERVICES_DOC}: no section ## {name}")
+            continue
+        rows = table_rows(sections[name])
+        info = m["info"][name]
+        checks = {
+            "Host port": (lambda cell: [", ".join(re.findall(r"`(\d+)`", cell)[:len((info["port"] or "x").split(", "))])] if not cell.startswith("none") else ["none"], [expected_port(info["port"])]),
+            "Memory limit": (lambda cell: re.findall(r"`([0-9]+[a-z]*)`", cell)[:1], [info["memory"]]),
+            "Calls": (lambda cell: names_in(cell, workloads), info["calls"]),
+            "Called by": (lambda cell: names_in(cell, workloads), info["called_by"]),
+        }
+        for key, (parse, want) in checks.items():
+            if key not in rows:
+                problems.append(f"{SERVICES_DOC}: {name} has no row {key}")
+            elif parse(rows[key][0]) != want:
+                problems.append(f"{SERVICES_DOC}: {name}: {key} says {rows[key][0]}, the sources say {', '.join(want) or 'none'}")
+    for name in sections:
+        if name not in workloads:
+            problems.append(f"{SERVICES_DOC}: section ## {name} names no service or site")
+    return problems
+
+
+def check_readme(root, m, descriptions):
+    text = read(os.path.join(root, "README.md"))
+    alt = re.search(rf"^!\[(.*)\]\({re.escape(DIAGRAM_DIR)}/{re.escape(REQUEST_PATH)}\)$", text, re.MULTILINE)
+    alt_problems = [] if alt and alt.group(1) == descriptions[REQUEST_PATH] else [
+        f"README.md: the text of {DIAGRAM_DIR}/{REQUEST_PATH} differs from its description, which scripts/check-docs.py draws:\n{descriptions[REQUEST_PATH]}"]
+    header = re.search(r"^\| Service \| (.*)\|$", text, re.MULTILINE)
+    if not header:
+        return alt_problems + ["README.md: no table that starts with | Service |"]
+    columns = [c.strip() for c in header.group(1).split("|")]
+    if "Host port" not in columns:
+        return alt_problems + ["README.md: the Service table has no Host port column"]
+    index = columns.index("Host port")
+    rows = table_rows(text[header.start():])
+    problems = alt_problems
+    for name in m["services"] + m["sites"] + m["edge"]:
+        row = rows.get(f"[{name}](docs/services.md#{name})") or rows.get(name)
+        if row is None:
+            problems.append(f"README.md: the Service table has no row {name}")
+        elif row[index] != expected_port(m["info"][name]["port"]):
+            problems.append(f"README.md: {name}: Host port says {row[index]}, compose.yaml says {expected_port(m['info'][name]['port'])}")
+    return problems
+
+
+def report(problems, message):
+    if problems:
+        print("\n".join(problems), file=sys.stderr)
+        sys.exit(1)
+    print(message)
+
+
+def main():
+    root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 and not sys.argv[1].startswith("-") else ".")
+    write = "--write-diagrams" in sys.argv
+    m, problems = model(root)
+    rendered, descriptions, diagram_problems = diagrams(m)
+    problems += diagram_problems
+    directory = os.path.join(root, DIAGRAM_DIR)
+    if write:
+        os.makedirs(directory, exist_ok=True)
+        for name, content in rendered.items():
+            with open(os.path.join(directory, name), "w", encoding="utf-8") as handle:
+                handle.write(content)
+        report(problems, f"check-docs: wrote {len(rendered)} diagrams to {DIAGRAM_DIR}")
+        return
+    for name, content in rendered.items():
+        path = os.path.join(directory, name)
+        if not os.path.exists(path) or read(path) != content:
+            problems.append(f"{DIAGRAM_DIR}/{name} differs from what scripts/check-docs.py draws, run make diagrams")
+    known = set(rendered)
+    for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
+        if name not in known:
+            problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/check-docs.py")
+    problems += check_services_doc(root, m)
+    problems += check_readme(root, m, descriptions)
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC} and the README Service table match the sources")
+
+
+if __name__ == "__main__":
+    main()

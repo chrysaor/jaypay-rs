@@ -1,0 +1,117 @@
+{{- if eq .Release.Name "keycloak" }}
+{{ include "dependency.files" (dict "root" . "files" (dict "staff.json" "files/keycloak/import/staff.json" "customer.json" "files/keycloak/import/customer.json" "partner.json" "files/keycloak/import/partner.json" "common-passwords.txt" "files/keycloak/password-blacklists/common-passwords.txt" "theme.properties" "files/keycloak/themes/jaypay/login/theme.properties" "messages_en.properties" "files/keycloak/themes/jaypay/login/messages/messages_en.properties" "jaypay.css" "files/keycloak/themes/jaypay/login/resources/css/jaypay.css")) }}
+---
+{{ include "dependency.service" . }}
+    - name: http
+      port: 8080
+      targetPort: http
+---
+{{ include "dependency.statefulSet" . }}
+      containers:
+        - {{- include "dependency.container" . | nindent 10 }}
+          args: [start, --import-realm]
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: management
+              containerPort: 9000
+          startupProbe:
+            httpGet:
+              path: /health/started
+              port: management
+            periodSeconds: 10
+            failureThreshold: 30
+          readinessProbe:
+            httpGet:
+              path: /health/ready
+              port: management
+            periodSeconds: 10
+            timeoutSeconds: 5
+          volumeMounts:
+            {{- include "dependency.scratchMounts" . | nindent 12 }}
+            - name: import
+              mountPath: /opt/keycloak/data/import
+              readOnly: true
+            - name: password-blacklists
+              mountPath: /opt/keycloak/data/password-blacklists
+              readOnly: true
+            - name: login-theme
+              mountPath: /opt/keycloak/themes/jaypay/login
+              readOnly: true
+      volumes:
+        {{- include "dependency.scratchVolumes" . | nindent 8 }}
+        - name: import
+          configMap:
+            name: keycloak-files
+            items:
+              - key: staff.json
+                path: staff.json
+              - key: customer.json
+                path: customer.json
+              - key: partner.json
+                path: partner.json
+        - name: password-blacklists
+          configMap:
+            name: keycloak-files
+            items:
+              - key: common-passwords.txt
+                path: common-passwords.txt
+        - name: login-theme
+          configMap:
+            name: keycloak-files
+            items:
+              - key: theme.properties
+                path: theme.properties
+              - key: messages_en.properties
+                path: messages/messages_en.properties
+              - key: jaypay.css
+                path: resources/css/jaypay.css
+{{- $realmConfig := required "keycloak needs realmConfig, the run of keycloak-config-cli that applies the realm files" .Values.realmConfig }}
+{{- $job := dict "Chart" .Chart "Release" (dict "Name" "keycloak-config") "Values" (merge (dict "secretName" .Values.secretName "readOnlyRootFilesystem" true) $realmConfig) }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: keycloak-config-{{ printf "%s\n%s" (include "dependency.filesChecksum" .) (toJson $realmConfig) | sha256sum | trunc 10 }}
+  labels:
+    {{- include "dependency.labels" $job | nindent 4 }}
+  annotations:
+    argocd.argoproj.io/sync-wave: "1"
+spec:
+  backoffLimit: 3
+  template:
+    metadata:
+      labels:
+        {{- include "dependency.labels" $job | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ $realmConfig.user }}
+        runAsGroup: {{ $realmConfig.group }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - {{- include "dependency.container" $job | nindent 10 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: import
+              mountPath: /config
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir: {}
+        - name: import
+          configMap:
+            name: keycloak-files
+            items:
+              - key: staff.json
+                path: staff.json
+              - key: customer.json
+                path: customer.json
+              - key: partner.json
+                path: partner.json
+{{- end }}

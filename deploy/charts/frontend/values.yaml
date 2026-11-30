@@ -1,0 +1,12 @@
+image:
+  registry: ghcr.io/chrysaor
+  tag: ""
+  digests: {}
+  pullPolicy: IfNotPresent
+replicas: 1
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 64Mi

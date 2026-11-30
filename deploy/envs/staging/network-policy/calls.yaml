@@ -1,0 +1,46 @@
+gateway:
+  banking-service: [http]
+  event-flow-service: [http]
+  frontend-admin: [http]
+  frontend-partner: [http]
+  frontend-web: [http]
+  keycloak: [http]
+  membership-service: [http]
+  money-aggregation-service: [http]
+  money-query-service: [http]
+  money-service: [http]
+  payment-service: [http]
+  remittance-service: [http]
+calls:
+  axon-server:
+    grpc: [axon-server, banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service]
+    http: [axon-server]
+  banking-service:
+    http: [money-service, payment-service, remittance-service]
+    management: [platform/prometheus]
+  dynamodb:
+    http: [money-query-service]
+  event-flow-service:
+    management: [platform/prometheus]
+  kafka:
+    kafka: [banking-service, event-flow-service, kafka, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service]
+  keycloak:
+    http: [keycloak-config, membership-service]
+  membership-service:
+    http: [banking-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service]
+    management: [platform/prometheus]
+  money-aggregation-service:
+    management: [platform/prometheus]
+  money-query-service:
+    management: [platform/prometheus]
+  money-service:
+    http: [money-aggregation-service, payment-service, remittance-service]
+    management: [platform/prometheus]
+  payment-service:
+    management: [platform/prometheus]
+  postgres:
+    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service]
+  remittance-service:
+    management: [platform/prometheus]
+  vault:
+    http: [membership-service]

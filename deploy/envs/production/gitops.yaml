@@ -1,0 +1,7 @@
+repoURL: file:///jaypay/git/jaypay.git
+revision: local
+environment: production
+namespace: production
+pollSeconds: 20
+chartRepoURL: https://github.com/chrysaor/jaypay-rs.git
+environmentRevision: main

@@ -1,0 +1,35 @@
+global:
+  scrape_interval: 10s
+  scrape_timeout: 5s
+  evaluation_interval: 30s
+
+rule_files:
+  - alerts.yml
+
+scrape_configs:
+  - job_name: jaypay
+    metrics_path: /actuator/prometheus
+    static_configs:
+      - targets:
+          - membership-service:9080
+          - banking-service:9080
+          - money-service:9080
+          - remittance-service:9080
+          - payment-service:9080
+          - money-aggregation-service:9080
+          - money-query-service:9080
+          - event-flow-service:9080
+    relabel_configs:
+      - source_labels: [__address__]
+        regex: "([^.:]+)[.:].*"
+        target_label: service
+  - job_name: gateway
+    metrics_path: /stats/prometheus
+    dns_sd_configs:
+      - names: [gateway-metrics.envoy-gateway-system.svc.cluster.local]
+        type: A
+        port: 19001
+    metric_relabel_configs:
+      - source_labels: [__name__]
+        regex: envoy_cluster_ratelimit_.*
+        action: keep

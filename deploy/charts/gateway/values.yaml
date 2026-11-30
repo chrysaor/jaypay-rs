@@ -1,0 +1,97 @@
+gatewayClassName: ""
+standalone: false
+replicas: 1
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 128Mi
+listeners:
+  web: 8090
+  admin: 8091
+  partner: 8094
+backendPort: 8080
+connectTimeout: 5s
+dns: {}
+staff:
+  issuer: ""
+  jwksUri: ""
+  audience: jaypay-admin-console
+  nameClaim: preferred_username
+  nameHeader: X-JayPay-Staff
+  roles:
+    viewer: [viewer, operator, admin]
+    operator: [operator, admin]
+    admin: [admin]
+adminConsole:
+  site: frontend-admin
+  identity:
+    backend: keycloak
+    paths: [/realms/staff/, /resources/]
+  services:
+    membership: membership-service
+    banking: banking-service
+    money: money-service
+    remittance: remittance-service
+    payment: payment-service
+    money-aggregation: money-aggregation-service
+    money-query: money-query-service
+    event-flow: event-flow-service
+  routes:
+    - { role: viewer, service: membership, method: GET, path: /memberships }
+    - { role: viewer, service: membership, method: GET, path: "/memberships/[^/]+" }
+    - { role: operator, service: membership, method: PUT, path: "/memberships/[^/]+" }
+    - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+" }
+    - { role: viewer, service: money, method: POST, path: /money/member-money }
+    - { role: viewer, service: money, method: GET, path: "/money/top-ups/[0-9]+" }
+    - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
+    - { role: viewer, service: payment, method: GET, path: "/payment/history/[0-9]+" }
+    - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
+    - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
+    - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
+    - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
+    - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
+    - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
+    - { role: viewer, service: event-flow, method: GET, path: /flows }
+    - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }
+customerSite:
+  site: frontend-web
+  issuer: ""
+  jwksUri: ""
+  audience: jaypay-customer-site
+  memberClaim: membership_id
+  memberHeader: X-JayPay-Member-Id
+  siteHeader: X-JayPay-Customer-Site
+  identity:
+    backend: keycloak
+    paths: [/realms/customer/, /resources/]
+  services:
+    membership: membership-service
+    banking: banking-service
+    money: money-service
+    remittance: remittance-service
+    payment: payment-service
+  routes:
+    - { service: membership, method: POST, path: /memberships, limit: signIn, open: true }
+    - { service: membership, method: GET, path: "/memberships/[0-9]+" }
+    - { service: membership, method: GET, path: "/memberships/[0-9]+/name" }
+    - { service: membership, method: GET, path: /memberships/merchants }
+    - { service: banking, method: GET, path: "/banking/account/[0-9]+" }
+    - { service: banking, method: POST, path: /banking/account/register }
+    - { service: money, method: POST, path: /money/member-money }
+    - { service: money, method: POST, path: /money/increase }
+    - { service: money, method: GET, path: "/money/top-ups/[0-9]+" }
+    - { service: remittance, method: POST, path: /remittance/request }
+    - { service: remittance, method: GET, path: "/remittance/[0-9]+" }
+    - { service: payment, method: POST, path: /payment/request }
+    - { service: payment, method: GET, path: "/payment/history/[0-9]+" }
+  limits:
+    all: { requests: 300, unit: Minute }
+    signIn: { requests: 30, unit: Minute }
+partnerSite:
+  site: frontend-partner
+  identity:
+    backend: keycloak
+    paths: [/realms/partner/, /resources/]

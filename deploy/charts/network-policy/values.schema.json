@@ -1,0 +1,36 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["gatewayProxy", "gateway", "calls"],
+  "definitions": {
+    "name": { "type": "string", "pattern": "^[a-z][a-z0-9-]*$" },
+    "caller": { "type": "string", "pattern": "^([a-z][a-z0-9-]*/)?[a-z][a-z0-9-]*$" },
+    "port": { "type": ["string", "integer"] }
+  },
+  "properties": {
+    "gatewayProxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["namespace", "podLabels"],
+      "properties": {
+        "namespace": { "$ref": "#/definitions/name" },
+        "podLabels": { "type": "object", "minProperties": 1, "additionalProperties": { "type": "string" } }
+      }
+    },
+    "gateway": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/port" } }
+    },
+    "calls": {
+      "type": "object",
+      "propertyNames": { "$ref": "#/definitions/name" },
+      "additionalProperties": {
+        "type": "object",
+        "minProperties": 1,
+        "additionalProperties": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/caller" } }
+      }
+    }
+  }
+}

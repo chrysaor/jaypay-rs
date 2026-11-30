@@ -1,0 +1,751 @@
+# API contract
+
+The endpoints of the Java version 0.9.0, which `make contract` generated from its controllers. Every service in this repository answers them the same way, whether it runs the Java image or the Rust code, and the smoke and end-to-end tests check that. Change this file by hand only together with the service that changes the endpoint. It lists every HTTP endpoint with its query parameters and the fields of its request and response bodies, as a caller sees them in JSON. The names in braces in a path are path variables.
+
+| Type | In JSON |
+| --- | --- |
+| `string` | a string |
+| `boolean` | `true` or `false` |
+| `int32` | an integer from -2147483648 to 2147483647 |
+| `int64` | an integer from -9223372036854775808 to 9223372036854775807 |
+| `decimal` | a number, read without rounding |
+| `instant` | a string with a UTC time in ISO 8601 and 0, 3, 6 or 9 digits of fraction, such as `2026-11-30T09:15:00.123456Z` |
+| `one of A, B` | a string that is one of the names |
+| `object` | an object, with its fields in the rows that follow as `name.field` |
+| `list of T` | an array of T, with the fields of its items as `name[].field` |
+
+The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
+
+| Service | Method | Path |
+| --- | --- | --- |
+| banking-service | GET | `/banking/account/{membershipId}` |
+| banking-service | POST | `/banking/account/register` |
+| banking-service | POST | `/banking/account/register-eda` |
+| banking-service | POST | `/banking/firmbanking/request` |
+| banking-service | POST | `/banking/info` |
+| event-flow-service | GET | `/flows` |
+| event-flow-service | GET | `/flows/{flowType}/{flowId}` |
+| membership-service | GET | `/memberships` |
+| membership-service | GET | `/memberships/address/{addressName}` |
+| membership-service | GET | `/memberships/merchants` |
+| membership-service | GET | `/memberships/{membershipId}` |
+| membership-service | GET | `/memberships/{membershipId}/name` |
+| membership-service | POST | `/memberships` |
+| membership-service | PUT | `/memberships/{membershipId}` |
+| money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
+| money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-service | GET | `/ledger/reconciliation` |
+| money-service | GET | `/money/top-ups/{membershipId}` |
+| money-service | POST | `/ledger/payouts` |
+| money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/transfers/confirm` |
+| money-service | POST | `/money/create-member-money` |
+| money-service | POST | `/money/decrease` |
+| money-service | POST | `/money/increase` |
+| money-service | POST | `/money/increase-eda` |
+| money-service | POST | `/money/member-money` |
+| money-service | POST | `/money/refund` |
+| payment-service | GET | `/merchants/{merchantId}` |
+| payment-service | GET | `/payment/history/{membershipId}` |
+| payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/settlement/payout-stop` |
+| payment-service | POST | `/payment/finish-settlement` |
+| payment-service | POST | `/payment/request` |
+| payment-service | POST | `/settlement/payout-stop/lift` |
+| payment-service | PUT | `/merchants/{merchantId}` |
+| remittance-service | GET | `/remittance/{membershipId}` |
+| remittance-service | POST | `/remittance/request` |
+
+37 endpoints.
+
+## banking-service
+
+### GET `/banking/account/{membershipId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `aggregateIdentifier` | `string` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `linkedStatusIsValid` | `boolean` |
+| `membershipId` | `string` |
+| `registeredBankAccountId` | `string` |
+
+### POST `/banking/account/register`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `membershipId` | `string` |
+| `valid` | `boolean` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `aggregateIdentifier` | `string` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `linkedStatusIsValid` | `boolean` |
+| `membershipId` | `string` |
+| `registeredBankAccountId` | `string` |
+
+### POST `/banking/account/register-eda`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `membershipId` | `string` |
+| `valid` | `boolean` |
+
+Response body: none
+
+### POST `/banking/firmbanking/request`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `moneyAmount` | `decimal` |
+| `requestId` | `string` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `fromBankAccountNumber` | `string` |
+| `fromBankName` | `string` |
+| `moneyAmount` | `int64` |
+| `requestId` | `string` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `transferStatus` | `one of PENDING, SUCCEEDED, FAILED, CANCELLED` |
+
+### POST `/banking/info`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `valid` | `boolean` |
+
+## event-flow-service
+
+### GET `/flows`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `flowType` | `string` | no |
+| `status` | `string` | no |
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].amount` | `int64` |
+| `[].failedStep` | `string` |
+| `[].flowId` | `string` |
+| `[].flowType` | `string` |
+| `[].lastStep` | `string` |
+| `[].membershipId` | `string` |
+| `[].startedAt` | `string` |
+| `[].status` | `string` |
+| `[].stepCount` | `int32` |
+| `[].updatedAt` | `string` |
+
+### GET `/flows/{flowType}/{flowId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `failedStep` | `string` |
+| `flowId` | `string` |
+| `flowType` | `string` |
+| `lastStep` | `string` |
+| `membershipId` | `string` |
+| `startedAt` | `string` |
+| `status` | `string` |
+| `stepCount` | `int32` |
+| `steps` | `list of object` |
+| `steps[].occurredAt` | `string` |
+| `steps[].outcome` | `string` |
+| `steps[].reason` | `string` |
+| `steps[].service` | `string` |
+| `steps[].step` | `string` |
+| `updatedAt` | `string` |
+
+## membership-service
+
+### GET `/memberships`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `page` | `int32` | no |
+| `search` | `string` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `members` | `list of object` |
+| `members[].corp` | `boolean` |
+| `members[].membershipId` | `string` |
+| `members[].name` | `string` |
+| `members[].valid` | `boolean` |
+| `page` | `int32` |
+| `size` | `int32` |
+| `total` | `int64` |
+
+### GET `/memberships/address/{addressName}`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].address` | `string` |
+| `[].corp` | `boolean` |
+| `[].email` | `string` |
+| `[].membershipId` | `string` |
+| `[].name` | `string` |
+| `[].valid` | `boolean` |
+
+### GET `/memberships/merchants`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].corp` | `boolean` |
+| `[].membershipId` | `string` |
+| `[].name` | `string` |
+
+### GET `/memberships/{membershipId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `address` | `string` |
+| `corp` | `boolean` |
+| `email` | `string` |
+| `membershipId` | `string` |
+| `name` | `string` |
+| `valid` | `boolean` |
+
+### GET `/memberships/{membershipId}/name`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `corp` | `boolean` |
+| `membershipId` | `string` |
+| `name` | `string` |
+
+### POST `/memberships`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `address` | `string` |
+| `corp` | `boolean` |
+| `email` | `string` |
+| `name` | `string` |
+| `password` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `address` | `string` |
+| `corp` | `boolean` |
+| `email` | `string` |
+| `membershipId` | `string` |
+| `name` | `string` |
+| `valid` | `boolean` |
+
+### PUT `/memberships/{membershipId}`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `address` | `string` |
+| `corp` | `boolean` |
+| `email` | `string` |
+| `membershipId` | `string` |
+| `name` | `string` |
+| `valid` | `boolean` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `address` | `string` |
+| `corp` | `boolean` |
+| `email` | `string` |
+| `membershipId` | `string` |
+| `name` | `string` |
+| `valid` | `boolean` |
+
+## money-aggregation-service
+
+### POST `/money/aggregation/get-money-sum-by-address`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `address` | `string` |
+
+Response body: `int64`
+
+## money-query-service
+
+### GET `/money/query/get-money-sum-by-address/{address}`
+
+Request body: none
+
+Response body: `int64`
+
+## money-service
+
+### GET `/ledger/reconciliation`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bank` | `int64` |
+| `bankTransferClearing` | `object` |
+| `bankTransferClearing.balance` | `int64` |
+| `bankTransferClearing.items` | `int64` |
+| `bankTransferClearing.oldestItemAgeSeconds` | `int64` |
+| `difference` | `int64` |
+| `directTopUpClearing` | `object` |
+| `directTopUpClearing.balance` | `int64` |
+| `directTopUpClearing.items` | `int64` |
+| `directTopUpClearing.oldestItemAgeSeconds` | `int64` |
+| `feeRevenue` | `int64` |
+| `merchantPayables` | `int64` |
+| `mismatchedWalletCount` | `int64` |
+| `mismatchedWallets` | `list of object` |
+| `mismatchedWallets[].ledgerBalance` | `int64` |
+| `mismatchedWallets[].membershipId` | `string` |
+| `mismatchedWallets[].walletBalance` | `int64` |
+| `unbalancedEntries` | `int64` |
+| `walletBalances` | `int64` |
+| `wallets` | `int64` |
+
+### GET `/money/top-ups/{membershipId}`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].amount` | `int64` |
+| `[].requestId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED` |
+
+### POST `/ledger/payouts`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `debitRequestId` | `string` |
+| `merchantId` | `string` |
+| `paymentId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `merchantId` | `string` |
+| `paymentId` | `string` |
+
+### POST `/ledger/payouts/confirm`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+
+### POST `/ledger/transfers/confirm`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+
+### POST `/money/create-member-money`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `membershipId` | `string` |
+
+Response body: none
+
+### POST `/money/decrease`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `bankTransfer` | `boolean` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `moneyChangingRequestId` | `string` |
+| `moneyChangingResultStatus` | `int32` |
+| `moneyChangingType` | `int32` |
+
+### POST `/money/increase`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `bankTransfer` | `boolean` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `moneyChangingRequestId` | `string` |
+| `moneyChangingResultStatus` | `int32` |
+| `moneyChangingType` | `int32` |
+
+### POST `/money/increase-eda`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `bankTransfer` | `boolean` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `moneyChangingRequestId` | `string` |
+| `moneyChangingResultStatus` | `int32` |
+| `moneyChangingType` | `int32` |
+
+### POST `/money/member-money`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `targetMembershipIds` | `list of string` |
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].balance` | `int64` |
+| `[].memberMoneyId` | `string` |
+| `[].membershipId` | `string` |
+
+### POST `/money/refund`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `refundedRequestId` | `string` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `moneyChangingRequestId` | `string` |
+| `moneyChangingResultStatus` | `int32` |
+| `moneyChangingType` | `int32` |
+
+## payment-service
+
+### GET `/merchants/{merchantId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `feeRateBasisPoints` | `int32` |
+| `merchantId` | `string` |
+| `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+
+### GET `/payment/history/{membershipId}`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].approvedAt` | `instant` |
+| `[].fee` | `int64` |
+| `[].feeRateBasisPoints` | `int32` |
+| `[].franchiseId` | `string` |
+| `[].paymentId` | `int64` |
+| `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `[].payout` | `int64` |
+| `[].requestId` | `string` |
+| `[].requestMembershipId` | `string` |
+| `[].requestPrice` | `int64` |
+| `[].requestedAt` | `instant` |
+
+### GET `/payment/normal-status`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].approvedAt` | `instant` |
+| `[].fee` | `int64` |
+| `[].feeRateBasisPoints` | `int32` |
+| `[].franchiseId` | `string` |
+| `[].paymentId` | `int64` |
+| `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `[].payout` | `int64` |
+| `[].requestId` | `string` |
+| `[].requestMembershipId` | `string` |
+| `[].requestPrice` | `int64` |
+| `[].requestedAt` | `instant` |
+
+### GET `/settlement/payout-stop`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `liftReason` | `string` |
+| `liftedAt` | `instant` |
+| `liftedBy` | `string` |
+| `reason` | `string` |
+| `stopped` | `boolean` |
+| `stoppedAt` | `instant` |
+
+### POST `/payment/finish-settlement`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `paymentId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `alreadySettled` | `boolean` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+
+### POST `/payment/request`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `franchiseId` | `string` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `decimal` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+
+### POST `/settlement/payout-stop/lift`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `liftReason` | `string` |
+| `liftedAt` | `instant` |
+| `liftedBy` | `string` |
+| `reason` | `string` |
+| `stopped` | `boolean` |
+| `stoppedAt` | `instant` |
+
+### PUT `/merchants/{merchantId}`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `feeRateBasisPoints` | `decimal` |
+| `merchantStatus` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `feeRateBasisPoints` | `int32` |
+| `merchantId` | `string` |
+| `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+
+## remittance-service
+
+### GET `/remittance/{membershipId}`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].amount` | `int64` |
+| `[].fromMembershipId` | `string` |
+| `[].remittanceId` | `string` |
+| `[].remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `[].remittanceType` | `int32` |
+| `[].requestId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].toBankAccountNumber` | `string` |
+| `[].toBankName` | `string` |
+| `[].toMembershipId` | `string` |
+
+### POST `/remittance/request`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `fromMembershipId` | `string` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |

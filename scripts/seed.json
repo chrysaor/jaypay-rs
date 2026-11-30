@@ -1,0 +1,26 @@
+{
+  "bankName": "Jay Bank",
+  "customers": [
+    {"key": "alice", "name": "Alice Kim", "email": "alice@example.com", "address": "Seoul", "corp": false, "bankAccountNumber": "SEED-0000-0001"},
+    {"key": "bob", "name": "Bob Lee", "email": "bob@example.com", "address": "Seoul", "corp": false, "bankAccountNumber": "SEED-0000-0002"},
+    {"key": "carol", "name": "Carol Park", "email": "carol@example.com", "address": "Busan", "corp": false, "bankAccountNumber": "SEED-0000-0003"},
+    {"key": "cafe", "name": "Example Cafe", "email": "cafe@example.com", "address": "Seoul", "corp": true, "bankAccountNumber": "SEED-0000-0004"}
+  ],
+  "topUps": [
+    {"id": "top-up-1", "member": "alice", "amount": 100000},
+    {"id": "top-up-2", "member": "bob", "amount": 50000},
+    {"id": "top-up-3", "member": "carol", "amount": 30000},
+    {"id": "top-up-4", "member": "alice", "amount": 20000}
+  ],
+  "remittances": [
+    {"id": "remit-1", "from": "alice", "to": "bob", "amount": 15000},
+    {"id": "remit-2", "from": "bob", "to": "carol", "amount": 7000},
+    {"id": "remit-3", "from": "carol", "toBankAccountNumber": "SEED-0000-0003", "amount": 5000}
+  ],
+  "payments": [
+    {"id": "pay-1", "payer": "alice", "merchant": "cafe", "price": 4500},
+    {"id": "pay-2", "payer": "bob", "merchant": "cafe", "price": 12000},
+    {"id": "pay-3", "payer": "carol", "merchant": "cafe", "price": 3200},
+    {"id": "pay-4", "payer": "alice", "merchant": "cafe", "price": 8900}
+  ]
+}

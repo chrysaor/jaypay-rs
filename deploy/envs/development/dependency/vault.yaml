@@ -1,0 +1,20 @@
+image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+user: 100
+group: 1000
+scratch:
+  - /vault/file
+  - /vault/logs
+  - /home/vault
+env:
+  VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+secretEnv:
+  ENCRYPTION_KEY: ENCRYPTION_KEY
+  VAULT_DEV_ROOT_TOKEN_ID: VAULT_TOKEN
+  VAULT_MEMBERSHIP_TOKEN: VAULT_MEMBERSHIP_TOKEN
+  VAULT_TOKEN: VAULT_TOKEN
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 128Mi

@@ -1,0 +1,131 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1506 424" width="1506" height="424" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<title id="title">JayPay request path</title>
+<desc id="desc">The gateway serves the customer site from frontend-web on port 8090, passes the sign-in of the realm customer to Keycloak, checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to banking-service, membership-service, money-service, payment-service, remittance-service. On port 8091 it serves the admin console from frontend-admin, passes the sign-in of the realm staff to Keycloak, checks the staff token and the role of every call against the realm keys, and then forwards to banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service. On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak.</desc>
+<style>
+.bg{fill:#ffffff}
+.box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
+.t{fill:#1f2328;font-size:12.5px;font-weight:600;text-anchor:middle}
+.s{fill:#59636e;font-size:11px;text-anchor:middle}
+.l{font-size:11px}
+.grid{stroke:#d1d9e0;stroke-width:1}
+.cell{fill:#ddf4ff}
+.blue{stroke:#0969da;fill:none;stroke-width:1.6}.bluef{fill:#0969da}.bluebox{fill:#ddf4ff;stroke:#0969da;stroke-width:1.4}
+.orange{stroke:#bc4c00;fill:none;stroke-width:1.6}.orangef{fill:#bc4c00}.orangebox{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.4}
+.purple{stroke:#8250df;fill:none;stroke-width:1.6}.purplef{fill:#8250df}.purplebox{fill:#fbefff;stroke:#8250df;stroke-width:1.4}
+.green{stroke:#1a7f37;fill:none;stroke-width:1.6}.greenf{fill:#1a7f37}.greenbox{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.4}
+.gray{stroke:#6e7781;fill:none;stroke-width:1.4}.grayf{fill:#59636e}
+.dashed{stroke-dasharray:5 4}
+@media (prefers-color-scheme: dark){
+.bg{fill:#0d1117}
+.box{fill:#161b22;stroke:#6e7681}.t{fill:#e6edf3}.s{fill:#9198a1}
+.grid{stroke:#3d444d}.cell{fill:#0c2d6b}
+.blue{stroke:#58a6ff}.bluef{fill:#58a6ff}.bluebox{fill:#0c2d6b;stroke:#58a6ff}
+.orange{stroke:#f0883e}.orangef{fill:#f0883e}.orangebox{fill:#5a1e02;stroke:#f0883e}
+.purple{stroke:#bc8cff}.purplef{fill:#bc8cff}.purplebox{fill:#2e1461;stroke:#bc8cff}
+.green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
+.gray{stroke:#8b949e}.grayf{fill:#9198a1}}
+</style>
+<rect class="bg" x="0" y="0" width="1506" height="424" rx="12"/>
+<rect class="bluebox" x="290" y="48" width="200" height="52" rx="8"/>
+<text class="t" x="390" y="71">gateway</text>
+<text class="s" x="390" y="87">customer site, port 8090</text>
+<rect class="orangebox" x="594" y="48" width="200" height="52" rx="8"/>
+<text class="t" x="694" y="71">gateway</text>
+<text class="s" x="694" y="87">admin console, port 8091</text>
+<rect class="box" x="16" y="48" width="150" height="52" rx="8"/>
+<text class="t" x="91" y="71">frontend-web</text>
+<text class="s" x="91" y="87">static files</text>
+<path class="blue" d="M290 74 H166"/>
+<path class="bluef" d="M174 79 L174 69 L166 74 Z"/>
+<text class="l bluef" text-anchor="middle" x="228" y="66">site</text>
+<rect class="box" x="1070" y="48" width="150" height="52" rx="8"/>
+<text class="t" x="1145" y="71">frontend-admin</text>
+<text class="s" x="1145" y="87">static files</text>
+<rect class="box" x="1280" y="48" width="210" height="52" rx="8"/>
+<text class="t" x="1385" y="71">keycloak</text>
+<text class="s" x="1385" y="87">one realm per site, port 8092</text>
+<path class="orange" d="M794 74 H1070"/>
+<path class="orangef" d="M1062 69 L1062 79 L1070 74 Z"/>
+<text class="l orangef" text-anchor="middle" x="932" y="66">site</text>
+<path class="blue" d="M450 48 V30 H1345"/>
+<path class="blue" d="M1345 30 V48"/>
+<path class="bluef" d="M1350 40 L1340 40 L1345 48 Z"/>
+<text class="l bluef" text-anchor="end" x="1337" y="24">sign-in and keys, /realms/customer/</text>
+<path class="orange" d="M774 100 V120 H1385"/>
+<path class="orange" d="M1385 120 V100"/>
+<path class="orangef" d="M1380 108 L1390 108 L1385 100 Z"/>
+<text class="l orangef" text-anchor="end" x="1377" y="114">sign-in and keys, /realms/staff/</text>
+<path class="blue" d="M390 100 V148"/>
+<path class="blue" d="M72 148 H680"/>
+<path class="blue" d="M72 148 V234"/>
+<path class="bluef" d="M77 226 L67 226 L72 234 Z"/>
+<path class="blue" d="M224 148 V234"/>
+<path class="bluef" d="M229 226 L219 226 L224 234 Z"/>
+<path class="blue" d="M376 148 V234"/>
+<path class="bluef" d="M381 226 L371 226 L376 234 Z"/>
+<path class="blue" d="M528 148 V234"/>
+<path class="bluef" d="M533 226 L523 226 L528 234 Z"/>
+<path class="blue" d="M680 148 V234"/>
+<path class="bluef" d="M685 226 L675 226 L680 234 Z"/>
+<path class="orange" d="M708 100 V180"/>
+<path class="orange" d="M100 180 H219"/>
+<path class="orange" d="M229 180 H371"/>
+<path class="orange" d="M381 180 H523"/>
+<path class="orange" d="M533 180 H675"/>
+<path class="orange" d="M685 180 H1150"/>
+<path class="orange" d="M100 180 V234"/>
+<path class="orangef" d="M105 226 L95 226 L100 234 Z"/>
+<path class="orange" d="M252 180 V234"/>
+<path class="orangef" d="M257 226 L247 226 L252 234 Z"/>
+<path class="orange" d="M404 180 V234"/>
+<path class="orangef" d="M409 226 L399 226 L404 234 Z"/>
+<path class="orange" d="M556 180 V234"/>
+<path class="orangef" d="M561 226 L551 226 L556 234 Z"/>
+<path class="orange" d="M708 180 V234"/>
+<path class="orangef" d="M713 226 L703 226 L708 234 Z"/>
+<path class="orange" d="M846 180 V234"/>
+<path class="orangef" d="M851 226 L841 226 L846 234 Z"/>
+<path class="orange" d="M998 180 V234"/>
+<path class="orangef" d="M1003 226 L993 226 L998 234 Z"/>
+<path class="orange" d="M1150 180 V234"/>
+<path class="orangef" d="M1155 226 L1145 226 L1150 234 Z"/>
+<text class="l bluef" text-anchor="start" x="80" y="140">/api/&lt;service&gt;/</text>
+<text class="l bluef" text-anchor="start" x="398" y="140">with a valid customer token, or to the sign-up</text>
+<text class="l orangef" text-anchor="end" x="1142" y="172">forwarded when the staff token carries the role</text>
+<rect class="box" x="16" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="86" y="255">banking</text>
+<text class="s" x="86" y="271">port None</text>
+<rect class="box" x="168" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="238" y="255">membership</text>
+<text class="s" x="238" y="271">port None</text>
+<rect class="box" x="320" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="390" y="255">money</text>
+<text class="s" x="390" y="271">port None</text>
+<rect class="box" x="472" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="542" y="255">payment</text>
+<text class="s" x="542" y="271">port None</text>
+<rect class="box" x="624" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="694" y="255">remittance</text>
+<text class="s" x="694" y="271">port None</text>
+<rect class="box" x="776" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="846" y="255">event-flow</text>
+<text class="s" x="846" y="271">port None</text>
+<rect class="box" x="928" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="998" y="255">money-aggregation</text>
+<text class="s" x="998" y="271">port None</text>
+<rect class="box" x="1080" y="234" width="140" height="48" rx="8"/>
+<text class="t" x="1150" y="255">money-query</text>
+<text class="s" x="1150" y="271">port None</text>
+<rect class="purplebox" x="1285" y="234" width="200" height="48" rx="8"/>
+<text class="t" x="1385" y="255">gateway</text>
+<text class="s" x="1385" y="271">partner test site, port 8094</text>
+<path class="purple" d="M1425 234 V100"/>
+<path class="purplef" d="M1420 108 L1430 108 L1425 100 Z"/>
+<text class="l purplef" text-anchor="end" x="1419" y="171">sign-in, /realms/partner/</text>
+<rect class="box" x="1310" y="352" width="150" height="48" rx="8"/>
+<text class="t" x="1385" y="373">frontend-partner</text>
+<text class="s" x="1385" y="389">static files</text>
+<path class="purple" d="M1385 282 V352"/>
+<path class="purplef" d="M1390 344 L1380 344 L1385 352 Z"/>
+<text class="l purplef" text-anchor="start" x="1393" y="321">site</text>
+</svg>

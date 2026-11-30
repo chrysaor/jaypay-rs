@@ -1,0 +1,75 @@
+version: 2
+
+updates:
+  - package-ecosystem: cargo
+    directory: /backend
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      cargo-minor-patch:
+        update-types: [minor, patch]
+      cargo-major:
+        update-types: [major]
+
+  - package-ecosystem: npm
+    directory: /frontend
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      npm-minor-patch:
+        update-types: [minor, patch]
+      npm-major:
+        update-types: [major]
+
+  - package-ecosystem: github-actions
+    directory: /
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      github-actions:
+        patterns: ["*"]
+
+  - package-ecosystem: docker
+    directories:
+      - /frontend
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      docker-images:
+        patterns: ["*"]
+
+  - package-ecosystem: docker-compose
+    directory: /infra/docker
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      compose-images:
+        patterns: ["*"]
+
+  - package-ecosystem: terraform
+    directories:
+      - /infra/terraform/envs/*
+      - /infra/terraform/modules/*
+    target-branch: develop
+    schedule:
+      interval: weekly
+    cooldown:
+      default-days: 5
+    groups:
+      terraform:
+        patterns: ["*"]

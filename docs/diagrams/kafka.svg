@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 836 276" width="836" height="276" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<title id="title">JayPay Kafka topics</title>
+<desc id="desc">banking-service, membership-service, money-service, payment-service, remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads.</desc>
+<style>
+.bg{fill:#ffffff}
+.box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
+.t{fill:#1f2328;font-size:12.5px;font-weight:600;text-anchor:middle}
+.s{fill:#59636e;font-size:11px;text-anchor:middle}
+.l{font-size:11px}
+.grid{stroke:#d1d9e0;stroke-width:1}
+.cell{fill:#ddf4ff}
+.blue{stroke:#0969da;fill:none;stroke-width:1.6}.bluef{fill:#0969da}.bluebox{fill:#ddf4ff;stroke:#0969da;stroke-width:1.4}
+.orange{stroke:#bc4c00;fill:none;stroke-width:1.6}.orangef{fill:#bc4c00}.orangebox{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.4}
+.purple{stroke:#8250df;fill:none;stroke-width:1.6}.purplef{fill:#8250df}.purplebox{fill:#fbefff;stroke:#8250df;stroke-width:1.4}
+.green{stroke:#1a7f37;fill:none;stroke-width:1.6}.greenf{fill:#1a7f37}.greenbox{fill:#dafbe1;stroke:#1a7f37;stroke-width:1.4}
+.gray{stroke:#6e7781;fill:none;stroke-width:1.4}.grayf{fill:#59636e}
+.dashed{stroke-dasharray:5 4}
+@media (prefers-color-scheme: dark){
+.bg{fill:#0d1117}
+.box{fill:#161b22;stroke:#6e7681}.t{fill:#e6edf3}.s{fill:#9198a1}
+.grid{stroke:#3d444d}.cell{fill:#0c2d6b}
+.blue{stroke:#58a6ff}.bluef{fill:#58a6ff}.bluebox{fill:#0c2d6b;stroke:#58a6ff}
+.orange{stroke:#f0883e}.orangef{fill:#f0883e}.orangebox{fill:#5a1e02;stroke:#f0883e}
+.purple{stroke:#bc8cff}.purplef{fill:#bc8cff}.purplebox{fill:#2e1461;stroke:#bc8cff}
+.green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
+.gray{stroke:#8b949e}.grayf{fill:#9198a1}}
+</style>
+<rect class="bg" x="0" y="0" width="836" height="276" rx="12"/>
+<rect class="box" x="16" y="24" width="210" height="36" rx="8"/>
+<text class="t" x="121" y="46">banking-service</text>
+<path class="purple" d="M226 42 H263"/>
+<rect class="box" x="16" y="72" width="210" height="36" rx="8"/>
+<text class="t" x="121" y="94">membership-service</text>
+<path class="purple" d="M226 90 H263"/>
+<rect class="box" x="16" y="120" width="210" height="36" rx="8"/>
+<text class="t" x="121" y="142">money-service</text>
+<rect class="box" x="16" y="168" width="210" height="36" rx="8"/>
+<text class="t" x="121" y="190">payment-service</text>
+<path class="purple" d="M226 186 H263"/>
+<rect class="box" x="16" y="216" width="210" height="36" rx="8"/>
+<text class="t" x="121" y="238">remittance-service</text>
+<path class="purple" d="M226 234 H263"/>
+<path class="purple" d="M263 42 V234"/>
+<path class="purple" d="M226 138 H300"/>
+<path class="purplef" d="M292 133 L292 143 L300 138 Z"/>
+<rect class="purplebox" x="300" y="120" width="250" height="36" rx="18"/>
+<text class="t" x="425" y="142">jaypay.flow.events</text>
+<path class="purple" d="M550 138 H640"/>
+<path class="purplef" d="M632 133 L632 143 L640 138 Z"/>
+<rect class="box" x="640" y="120" width="180" height="36" rx="8"/>
+<text class="t" x="730" y="142">event-flow-service</text>
+<text class="l purplef" text-anchor="middle" x="425" y="114">one record for each flow step</text>
+</svg>

@@ -1,0 +1,12 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - install.yaml
+  - gateway-class.yaml
+  - valkey.yaml
+  - gateway-metrics.yaml
+images:
+  - name: envoyproxy/gateway
+    newTag: v1.10.0@sha256:c2243d43518bed91d3ed8c2db849a4b7a14ac9b96eb019f2ab104bb1ca8572b1
+patches:
+  - path: envoy-gateway-config.yaml

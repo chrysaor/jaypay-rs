@@ -1,0 +1,24 @@
+{{- if eq .Release.Name "kafka" }}
+{{ include "dependency.service" . }}
+    - name: kafka
+      port: 9092
+      targetPort: kafka
+---
+{{ include "dependency.statefulSet" . }}
+      containers:
+        - {{- include "dependency.container" . | nindent 10 }}
+          ports:
+            - name: kafka
+              containerPort: 9092
+          readinessProbe:
+            tcpSocket:
+              port: kafka
+            periodSeconds: 5
+          volumeMounts:
+            {{- include "dependency.scratchMounts" . | nindent 12 }}
+            - name: data
+              mountPath: /var/lib/kafka/data
+      volumes:
+        {{- include "dependency.scratchVolumes" . | nindent 8 }}
+  {{- include "dependency.dataClaim" . | nindent 2 }}
+{{- end }}

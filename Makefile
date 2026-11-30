@@ -1,0 +1,179 @@
+SERVICES := $(shell python3 scripts/service_images.py built)
+FRONTEND_APPS := web admin partner
+IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) gateway)
+REGISTRY ?= ghcr.io/chrysaor
+TAG ?=
+GITHUB_REPOSITORY ?= chrysaor/jaypay-rs
+ENV_REPO_DIR ?=
+CHART_REVISION ?=
+VERSION ?=
+STEPS ?=
+
+TRIVY_IMAGE := aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
+GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+TRIVY_CACHE := -v jaypay-trivy-cache:/root/.cache/trivy
+FRONTEND_DEPS := frontend/node_modules/.package-lock.json
+GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
+
+.DEFAULT_GOAL := help
+.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest promote deploy-staging promote-production up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy gateway-config diagrams lock release-branch
+
+help:
+	@echo "make build                     compile the backend and build the frontend"
+	@echo "make test                      run backend and frontend tests"
+	@echo "make coverage                  run the frontend tests and print their line coverage"
+	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify.sh)"
+	@echo "make verify-selftest           prove the gate fails on planted errors"
+	@echo "make images                    build jaypay/frontend-<app> and jaypay/gateway"
+	@echo "make scan                      trivy fs scan and gitleaks history scan"
+	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
+	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-<name>:<tag>"
+	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
+	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
+	@echo "make deploy-staging ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin staging in the environment repository to the digests of <rc>"
+	@echo "make promote-production ENV_REPO_DIR=<clone>  copy the charts and digests of staging to production in the environment repository"
+	@echo "make up | down                 start or stop the local stack in infra/docker"
+	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
+	@echo "make smoke                     drive the running stack end to end"
+	@echo "make e2e                       drive the three sites of the running stack in a browser, then delete its accounts"
+	@echo "make k8s-up | k8s-down         start or delete the local minikube cluster, profile jaypay"
+	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
+	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
+	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
+	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
+	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
+	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
+	@echo "make lock                      refresh backend/Cargo.lock and frontend/package-lock.json"
+	@echo "make release-branch VERSION=X.Y.Z  cut release/X.Y.Z from origin/develop, Unreleased becomes X.Y.Z"
+
+$(FRONTEND_DEPS): frontend/package-lock.json
+	cd frontend && npm ci --no-audit --no-fund
+
+build: $(FRONTEND_DEPS)
+	cd backend && cargo build --locked --workspace
+	cd frontend && npm run build
+
+test: $(FRONTEND_DEPS)
+	cd backend && cargo test --locked --workspace
+	cd frontend && npm test
+
+coverage: $(FRONTEND_DEPS)
+	cd frontend && npm test
+	@python3 scripts/coverage.py
+
+verify:
+	scripts/verify.sh $(STEPS)
+
+verify-selftest:
+	scripts/verify-selftest.sh
+
+images:
+	@for app in $(FRONTEND_APPS); do \
+	  docker build --pull --build-arg APP=$$app --tag jaypay/frontend-$$app frontend || exit 1; \
+	done
+	docker build --pull --tag jaypay/gateway infra/docker/gateway
+
+scan:
+	docker run --rm $(TRIVY_CACHE) -v "$(CURDIR):/repo" -w /repo $(TRIVY_IMAGE) fs --scanners vuln,misconfig .
+	docker run --rm -v "$(CURDIR):/repo" -v "$(GIT_COMMON_DIR):$(GIT_COMMON_DIR):ro" $(GITLEAKS_IMAGE) git /repo --redact --verbose
+
+scan-images:
+	@status=0; for name in $(IMAGES); do \
+	  echo "==> jaypay/$$name"; \
+	  docker run --rm $(TRIVY_CACHE) -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY_IMAGE) \
+	    image --severity HIGH,CRITICAL --exit-code 1 --no-progress jaypay/$$name || status=1; \
+	done; exit $$status
+
+push:
+	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
+	@for name in $(filter-out gateway,$(IMAGES)); do \
+	  docker tag jaypay/$$name $(REGISTRY)/jaypay-$$name:$(TAG) && \
+	  docker push $(REGISTRY)/jaypay-$$name:$(TAG) || exit 1; \
+	done
+
+ARCHITECTURES ?= amd64 arm64
+
+push-manifest:
+	@test -n "$(TAG)" || { echo "usage: make push-manifest TAG=<tag>"; exit 2; }
+	@for name in $(filter-out gateway,$(IMAGES)); do \
+	  docker buildx imagetools create --tag $(REGISTRY)/jaypay-$$name:$(TAG) \
+	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-$$name:$(TAG)-$(arch)) || exit 1; \
+	done
+
+promote:
+	@test -n "$(FROM)" && test -n "$(TAG)" || { echo "usage: make promote FROM=<release candidate tag> TAG=<tag>"; exit 2; }
+	python3 scripts/release_candidate.py promote $(REGISTRY) $(FROM) $(TAG) $(filter-out gateway,$(IMAGES))
+
+deploy-staging:
+	@test -n "$(ENV_REPO_DIR)" && test -n "$(FROM)" || { echo "usage: make deploy-staging ENV_REPO_DIR=<clone of the environment repository> FROM=<release candidate tag> [CHART_REVISION=<commit>]"; exit 2; }
+	python3 scripts/promotion.py deploy --registry $(REGISTRY) --repository $(GITHUB_REPOSITORY) --body build/promotion/staging.md \
+	  $(if $(CHART_REVISION),--chart-revision $(CHART_REVISION)) $(ENV_REPO_DIR) staging $(FROM)
+
+promote-production:
+	@test -n "$(ENV_REPO_DIR)" || { echo "usage: make promote-production ENV_REPO_DIR=<clone of the environment repository>"; exit 2; }
+	python3 scripts/promotion.py promote --registry $(REGISTRY) --repository $(GITHUB_REPOSITORY) --body build/promotion/production.md \
+	  $(ENV_REPO_DIR) staging production
+
+infra/docker/.env: infra/docker/.env.example
+	python3 scripts/init-env.py
+
+up: infra/docker/.env
+	cd infra/docker && docker compose up -d --wait --remove-orphans
+	scripts/wait-for-gateway.sh
+
+SEED_VOLUMES := postgres-data axon-data axon-events axon-log axon-config kafka-data dynamodb-data clickhouse-data
+
+seed: infra/docker/.env
+	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --wait --remove-orphans
+	scripts/wait-for-gateway.sh
+	python3 scripts/seed.py
+
+smoke:
+	scripts/smoke.sh
+
+e2e: $(FRONTEND_DEPS)
+	scripts/e2e.sh
+
+down:
+	cd infra/docker && docker compose down
+
+k8s-up: infra/docker/.env images
+	scripts/k8s.sh up
+
+k8s-smoke:
+	scripts/k8s.sh smoke
+
+k8s-gitops-check:
+	scripts/k8s.sh gitops-check
+
+k8s-policy-check:
+	scripts/k8s.sh policy-check
+
+k8s-down:
+	scripts/k8s.sh down
+
+network-policy:
+	scripts/verify.sh render
+	python3 scripts/check-deploy.py . build/charts --write-network-policy
+
+gateway-config:
+	scripts/verify.sh render
+	python3 scripts/check-deploy.py . build/charts --write-gateway-config
+
+diagrams:
+	python3 scripts/check-docs.py . --write-diagrams
+
+lock:
+	cd backend && cargo update --workspace
+	cd frontend && npm install --package-lock-only --no-audit --no-fund
+
+release-branch:
+	@echo "$(VERSION)" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$$' || { echo "usage: make release-branch VERSION=X.Y.Z"; exit 2; }
+	@git diff --quiet HEAD -- && git diff --cached --quiet -- || { echo "release-branch: commit or stash these changes first, the release commit would take them along:"; git status --short --untracked-files=no; exit 2; }
+	git fetch origin develop
+	mkdir -p build && git show origin/develop:CHANGELOG.md >build/release-CHANGELOG.md
+	python3 scripts/changelog.py release build/release-CHANGELOG.md $(VERSION) $$(date +%F)
+	git switch --no-track --create release/$(VERSION) origin/develop
+	python3 scripts/changelog.py release CHANGELOG.md $(VERSION) $$(date +%F)
+	git commit --quiet --message "chore: release $(VERSION)" -- CHANGELOG.md
+	@echo "Created release/$(VERSION) with its release commit. Push it with: git push -u origin release/$(VERSION)"

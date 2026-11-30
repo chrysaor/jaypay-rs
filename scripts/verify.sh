@@ -1,0 +1,143 @@
+#!/usr/bin/env bash
+set -uo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root" || exit 1
+
+TERRAFORM_IMAGE=hashicorp/terraform:1.17.2@sha256:6e9c1e647c31a960dc9b59e13272f9111d90010c10b717f77ffb324767660475
+ACTIONLINT_IMAGE=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+HELM_IMAGE=alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184599af5fd408a361b2e67
+KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
+KUBECTL_IMAGE=registry.k8s.io/kubectl:v1.34.9@sha256:06a7ce6adc8e89486cedf0afe1e818c10e1f4da2d45493bf2ee87336838e3187
+KUBERNETES_VERSION=$(sed -n 's/^kubernetes_version=v//p' scripts/k8s.sh)
+ARGOCD_VERSION=v3.5.9
+ARGOCD_INSTALL_SHA256=6eb366a0a0719a82ea084e382ce09ac67be53da3c3190c2ede8f82e4102e87d6
+ENVOY_GATEWAY_VERSION=v1.10.0
+ENVOY_GATEWAY_INSTALL_SHA256=f87f4d59b983aa760da52a2a0002c612028106fe69beefdf3d30cfb03905944e
+ALL_STEPS=(changelog docs english env scripts terraform actionlint charts frontend backend)
+
+step_changelog() {
+  python3 scripts/changelog.py check CHANGELOG.md &&
+    { [ -z "${CHANGELOG_BASE:-}" ] || python3 scripts/changelog.py entry CHANGELOG.md "$CHANGELOG_BASE"; }
+}
+
+step_docs() {
+  python3 scripts/check-docs.py .
+}
+
+step_english() {
+  python3 scripts/check-english.py .
+}
+
+step_env() {
+  python3 scripts/check-env.py .
+}
+
+step_scripts() {
+  (cd scripts && python3 -m unittest discover --pattern 'test_*.py')
+}
+
+terraform_run() {
+  local dir=$1
+  shift
+  docker run --rm --user "$(id -u):$(id -g)" -e CHECKPOINT_DISABLE=1 \
+    -v "$root/infra/terraform:/tf" -w "/tf/$dir" "$TERRAFORM_IMAGE" "$@"
+}
+
+step_terraform() {
+  terraform_run . fmt -check -recursive -diff &&
+    terraform_run envs/dev init -backend=false -input=false -no-color >/dev/null &&
+    terraform_run envs/dev validate -no-color &&
+    terraform_run envs/dev test -no-color
+}
+
+step_actionlint() {
+  local workflows=(.github/workflows/*.yml)
+  docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color "${workflows[@]}"
+}
+
+pinned_install() {
+  local name=$1 file=$2 version=$3 sha256=$4 url=$5 out=$6 cache overlay stage status image
+  cache=${INSTALL_CACHE:-$root/build/install}
+  local install=$cache/$name-$version.yaml
+  mkdir -p "$cache" "$out" build/install || return
+  if [ ! -f "$install" ]; then
+    curl -fsSL -o "$install.part" "$url" && mv "$install.part" "$install" || return
+  fi
+  echo "$sha256  $install" | shasum -a 256 -c --quiet - ||
+    { echo "$name: $file of $version does not match its pinned SHA-256" >&2; return 1; }
+  for overlay in deploy/"$name"/*/; do
+    stage=$(mktemp -d build/install/stage.XXXXXX) || return
+    cp "$overlay"* "$stage/" && cp "$install" "$stage/$file" &&
+      docker run --rm -v "$root/$stage:/overlay:ro" "$KUBECTL_IMAGE" kustomize /overlay >"$out/$(basename "$overlay").yaml"
+    status=$?
+    rm -rf "$stage"
+    [ "$status" -eq 0 ] || return "$status"
+    for image in $(sed -n 's/^ *-* *image: *//p' "$install" | tr -d '"' | sort -u); do
+      grep -qF "$image" "$out/$(basename "$overlay").yaml" ||
+        { echo "$name: $overlay does not run $image, the image that $file of $version names" >&2; return 1; }
+    done
+  done
+}
+
+step_render() {
+  local out=build/charts
+  rm -rf "$out" && mkdir -p "$out" &&
+    pinned_install argocd core-install.yaml "$ARGOCD_VERSION" "$ARGOCD_INSTALL_SHA256" \
+      "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml" "$out/argocd" &&
+    pinned_install envoy-gateway install.yaml "$ENVOY_GATEWAY_VERSION" "$ENVOY_GATEWAY_INSTALL_SHA256" \
+      "https://github.com/envoyproxy/gateway/releases/download/$ENVOY_GATEWAY_VERSION/install.yaml" "$out/envoy-gateway" &&
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
+      --entrypoint sh "$HELM_IMAGE" scripts/render-charts.sh "$out"
+}
+
+step_charts() {
+  local out=build/charts schemas=build/install/schemas
+  rm -rf "$schemas" && step_render &&
+    python3 scripts/crd-schemas.py "$out/argocd.json" "$schemas" &&
+    python3 scripts/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
+    docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
+      -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
+      -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
+    python3 scripts/check-deploy.py . "$out" &&
+    prometheus_rules
+}
+
+prometheus_rules() {
+  local image
+  image=$(sed -n 's/^ *image: *\(prom\/prometheus:.*\)$/\1/p' infra/docker/compose.yaml)
+  [ -n "$image" ] || { echo "verify: infra/docker/compose.yaml runs no prom/prometheus image" >&2; return 1; }
+  docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" check config --lint-fatal prometheus.yml &&
+    docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" test rules alerts.test.yml
+}
+
+step_frontend() {
+  (cd frontend && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build)
+}
+
+step_backend() {
+  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace)
+}
+
+steps=("$@")
+[ ${#steps[@]} -gt 0 ] || steps=("${ALL_STEPS[@]}")
+for step in "${steps[@]}"; do
+  declare -F "step_$step" >/dev/null || { echo "unknown step: $step (known: ${ALL_STEPS[*]})" >&2; exit 2; }
+done
+
+failed=()
+for step in "${steps[@]}"; do
+  echo "==> $step"
+  if "step_$step"; then
+    echo "<== $step ok"
+  else
+    echo "<== $step FAILED"
+    failed+=("$step")
+  fi
+done
+
+if [ ${#failed[@]} -gt 0 ]; then
+  echo "FAILED: ${failed[*]}"
+  exit 1
+fi
+echo "PASSED: ${steps[*]}"

@@ -1,0 +1,67 @@
+{{- if .Values.standalone }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: GatewayClass
+metadata:
+  name: {{ .Values.gatewayClassName }}
+spec:
+  controllerName: gateway.envoyproxy.io/gatewayclass-controller
+{{- else }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyProxy
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  provider:
+    type: Kubernetes
+    kubernetes:
+      envoyDeployment:
+        replicas: {{ .Values.replicas }}
+        container:
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+      envoyService:
+        type: ClusterIP
+{{- end }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  gatewayClassName: {{ .Values.gatewayClassName }}
+  {{- if not .Values.standalone }}
+  infrastructure:
+    parametersRef:
+      group: gateway.envoyproxy.io
+      kind: EnvoyProxy
+      name: {{ .Release.Name }}
+  {{- end }}
+  listeners:
+    {{- range $name, $port := .Values.listeners }}
+    - name: {{ $name }}
+      protocol: HTTP
+      port: {{ $port }}
+      allowedRoutes:
+        namespaces:
+          from: Same
+    {{- end }}
+{{- with .Values.dns }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: {{ $.Release.Name }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ $.Release.Name }}
+  dns:
+    {{- toYaml . | nindent 4 }}
+{{- end }}

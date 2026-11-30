@@ -1,0 +1,75 @@
+{{- $fromRepository := ne .Values.environmentRepoURL "" }}
+apiVersion: argoproj.io/v1alpha1
+kind: ApplicationSet
+metadata:
+  name: {{ .Values.environment }}
+  namespace: argocd
+  labels:
+    app.kubernetes.io/part-of: jaypay
+spec:
+  goTemplate: true
+  goTemplateOptions: [missingkey=error]
+  generators:
+    {{- if $fromRepository }}
+    - matrix:
+        generators:
+          - git:
+              repoURL: {{ .Values.environmentRepoURL }}
+              revision: {{ required "environmentRevision is required with environmentRepoURL" .Values.environmentRevision }}
+              requeueAfterSeconds: {{ .Values.pollSeconds }}
+              pathParamPrefix: charts
+              files:
+                - path: {{ .Values.environment }}/charts.yaml
+          - git:
+              repoURL: {{ .Values.environmentRepoURL }}
+              revision: {{ .Values.environmentRevision }}
+              requeueAfterSeconds: {{ .Values.pollSeconds }}
+              files:
+                - path: {{ .Values.environment }}/*/*.yaml
+    {{- else }}
+    - git:
+        repoURL: {{ .Values.repoURL }}
+        revision: {{ .Values.revision }}
+        requeueAfterSeconds: {{ .Values.pollSeconds }}
+        files:
+          - path: deploy/envs/{{ .Values.environment }}/*/*.yaml
+    {{- end }}
+  template:
+    metadata:
+      name: '{{ .Values.environment }}-{{`{{ trimSuffix ".yaml" .path.filename }}`}}'
+      labels:
+        app.kubernetes.io/part-of: jaypay
+        app.kubernetes.io/component: '{{`{{ .path.basename }}`}}'
+    spec:
+      project: {{ .Values.environment }}
+      {{- if $fromRepository }}
+      sources:
+        - repoURL: {{ required "chartRepoURL is required with environmentRepoURL" .Values.chartRepoURL }}
+          targetRevision: '{{`{{ .chartRevision }}`}}'
+          path: '{{`deploy/charts/{{ .path.basename }}`}}'
+          helm:
+            releaseName: '{{`{{ trimSuffix ".yaml" .path.filename }}`}}'
+            valueFiles:
+              - '{{`$values/{{ .path.path }}.yaml`}}'
+              - '{{`$values/{{ .path.path }}/{{ .path.filename }}`}}'
+        - repoURL: {{ .Values.environmentRepoURL }}
+          targetRevision: {{ .Values.environmentRevision }}
+          ref: values
+      {{- else }}
+      source:
+        repoURL: {{ .Values.repoURL }}
+        targetRevision: {{ .Values.revision }}
+        path: '{{`deploy/charts/{{ .path.basename }}`}}'
+        helm:
+          releaseName: '{{`{{ trimSuffix ".yaml" .path.filename }}`}}'
+          valueFiles:
+            - '{{`../../../{{ .path.path }}.yaml`}}'
+            - '{{`../../../{{ .path.path }}/{{ .path.filename }}`}}'
+      {{- end }}
+      destination:
+        server: https://kubernetes.default.svc
+        namespace: {{ .Values.namespace }}
+      syncPolicy:
+        automated:
+          prune: true
+          selfHeal: true

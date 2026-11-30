@@ -1,0 +1,12 @@
+image: ""
+user: 0
+group: 0
+readOnlyRootFilesystem: true
+scratch: []
+secretName: jaypay
+env: {}
+secretEnv: {}
+storage: 1Gi
+resources:
+  requests:
+    cpu: 100m

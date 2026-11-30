@@ -1,0 +1,277 @@
+rule_files:
+  - alerts.yml
+
+evaluation_interval: 30s
+
+tests:
+  - name: the first failed call of a proxy creates the counter at 1
+    interval: 10s
+    input_series:
+      - series: 'envoy_cluster_ratelimit_failure_mode_allowed{envoy_cluster_name="httproute/jaypay/web-open-membership/rule/0", instance="10.244.0.9:19001", job="gateway"}'
+        values: '_x60 1x200'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts: []
+      - eval_time: 10m30s
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts:
+          - exp_labels:
+              envoy_cluster_name: httproute/jaypay/web-open-membership/rule/0
+              instance: 10.244.0.9:19001
+              job: gateway
+            exp_annotations:
+              summary: The gateway let a request of httproute/jaypay/web-open-membership/rule/0 through uncounted because a call to the rate limit service failed
+      - eval_time: 19m
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts:
+          - exp_labels:
+              envoy_cluster_name: httproute/jaypay/web-open-membership/rule/0
+              instance: 10.244.0.9:19001
+              job: gateway
+            exp_annotations:
+              summary: The gateway let a request of httproute/jaypay/web-open-membership/rule/0 through uncounted because a call to the rate limit service failed
+      - eval_time: 21m
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts: []
+
+  - name: a later failed call raises the counter
+    interval: 10s
+    input_series:
+      - series: 'envoy_cluster_ratelimit_failure_mode_allowed{envoy_cluster_name="httproute/jaypay/web-api-money/rule/0", instance="10.244.0.9:19001", job="gateway"}'
+        values: '1x120 2x200'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts: []
+      - eval_time: 20m30s
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts:
+          - exp_labels:
+              envoy_cluster_name: httproute/jaypay/web-api-money/rule/0
+              instance: 10.244.0.9:19001
+              job: gateway
+            exp_annotations:
+              summary: The gateway let a request of httproute/jaypay/web-api-money/rule/0 through uncounted because a call to the rate limit service failed
+      - eval_time: 31m
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts: []
+
+  - name: every call answered
+    interval: 10s
+    input_series:
+      - series: 'envoy_cluster_ratelimit_ok{envoy_cluster_name="httproute/jaypay/web-open-membership/rule/0", instance="10.244.0.9:19001", job="gateway"}'
+        values: '0+5x200'
+    alert_rule_test:
+      - eval_time: 10m30s
+        alertname: GatewayRateLimitFailedOpen
+        exp_alerts: []
+
+  - name: the payout stop raises the alert until an admin lifts it
+    interval: 10s
+    input_series:
+      - series: 'jaypay_settlement_payouts_stopped{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x30 1x60 0x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: SettlementPayoutsStopped
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: SettlementPayoutsStopped
+        exp_alerts:
+          - exp_labels:
+              instance: payment-service:9080
+              job: jaypay
+              service: payment-service
+            exp_annotations:
+              summary: Settlement on payment-service:9080 pays no merchant until an admin lifts the payout stop, because the ledger did not reconcile or could not be read
+      - eval_time: 16m
+        alertname: SettlementPayoutsStopped
+        exp_alerts: []
+
+  - name: a wallet changed past the ledger raises the alert until the ledger reconciles again
+    interval: 10s
+    input_series:
+      - series: 'jaypay_ledger_difference{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30 -500x60 0x30'
+      - series: 'jaypay_ledger_mismatched_wallets{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30 1x60 0x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LedgerDoesNotReconcile
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LedgerDoesNotReconcile
+        exp_alerts:
+          - exp_labels:
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled does not match the wallets, because money moved past the ledger or a wallet differs from its account in it
+      - eval_time: 16m
+        alertname: LedgerDoesNotReconcile
+        exp_alerts: []
+
+  - name: wallets that differ from the ledger raise the alert although the difference is 0
+    interval: 10s
+    input_series:
+      - series: 'jaypay_ledger_difference{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x60'
+      - series: 'jaypay_ledger_mismatched_wallets{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '2x60'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: LedgerDoesNotReconcile
+        exp_alerts:
+          - exp_labels:
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled does not match the wallets, because money moved past the ledger or a wallet differs from its account in it
+
+  - name: an entry that does not balance raises the alert
+    interval: 10s
+    input_series:
+      - series: 'jaypay_ledger_unbalanced_entries{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30 2x60 0x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LedgerEntryUnbalanced
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: LedgerEntryUnbalanced
+        exp_alerts:
+          - exp_labels:
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled holds 2 entries whose lines do not add up to 0
+      - eval_time: 16m
+        alertname: LedgerEntryUnbalanced
+        exp_alerts: []
+
+  - name: a ledger that reconciles every minute raises no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x30'
+      - series: 'jaypay_ledger_difference{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30'
+      - series: 'jaypay_ledger_mismatched_wallets{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30'
+      - series: 'jaypay_ledger_unbalanced_entries{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LedgerDoesNotReconcile
+        exp_alerts: []
+      - eval_time: 25m
+        alertname: LedgerEntryUnbalanced
+        exp_alerts: []
+
+  - name: a reconciliation that stops raises the alert 5 minutes after its last success
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x10 600x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: LedgerNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+
+  - name: no money-service reporting a reconciliation raises the alert after 3 minutes
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x5 stale'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: LedgerNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+
+  - name: one replica that still reconciles keeps the alert quiet
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="10.244.0.21:9080", job="jaypay", service="money-service"}'
+        values: '0+60x5 300x30'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="10.244.0.22:9080", job="jaypay", service="money-service"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 25m
+        alertname: LedgerNotReconciled
+        exp_alerts: []
+
+  - name: an item in the bank transfer clearing account older than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '3000+60x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: BankTransferNotConfirmed
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: BankTransferNotConfirmed
+        exp_alerts:
+          - exp_annotations:
+              summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left
+
+  - name: an old item in the direct top-up clearing account raises no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="DIRECT_TOP_UP_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '86400+60x20'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: BankTransferNotConfirmed
+        exp_alerts: []
+
+  - name: an environment that stops reconciling raises the alert while another still reconciles
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.development.svc.cluster.local:9080", job="jaypay", namespace="development", service="money-service"}'
+        values: '0+60x5 stale'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.staging.svc.cluster.local:9080", job="jaypay", namespace="staging", service="money-service"}'
+        values: '0+60x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LedgerNotReconciled
+        exp_alerts:
+          - exp_labels:
+              namespace: development
+            exp_annotations:
+              summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
+
+  - name: an old bank transfer in one environment names that environment
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.staging.svc.cluster.local:9080", job="jaypay", namespace="staging", service="money-service"}'
+        values: '3000+60x20'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.production.svc.cluster.local:9080", job="jaypay", namespace="production", service="money-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 11m
+        alertname: BankTransferNotConfirmed
+        exp_alerts:
+          - exp_labels:
+              namespace: staging
+            exp_annotations:
+              summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left

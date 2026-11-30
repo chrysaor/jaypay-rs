@@ -1,0 +1,8 @@
+repoURL: file:///jaypay/git/jaypay.git
+revision: local
+environment: staging
+namespace: staging
+pollSeconds: 20
+chartRepoURL: https://github.com/example/jaypay.git
+environmentRepoURL: git@github.com:example/jaypay-environments.git
+environmentRevision: main

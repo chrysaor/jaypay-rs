@@ -1,0 +1,8 @@
+gateway: {}
+calls:
+  clickhouse:
+    native: [grafana, otel-collector]
+  otel-collector:
+    otlp-http: [development/banking-service, development/event-flow-service, development/membership-service, development/money-aggregation-service, development/money-query-service, development/money-service, development/payment-service, development/remittance-service, production/banking-service, production/event-flow-service, production/membership-service, production/money-aggregation-service, production/money-query-service, production/money-service, production/payment-service, production/remittance-service, staging/banking-service, staging/event-flow-service, staging/membership-service, staging/money-aggregation-service, staging/money-query-service, staging/money-service, staging/payment-service, staging/remittance-service]
+  prometheus:
+    http: [grafana]

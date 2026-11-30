@@ -1,0 +1,90 @@
+import * as membershipShared from '@jaypay/api/membership'
+import { fakeServer, type ReceivedRequest } from '@jaypay/api/testing'
+import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { describe, expect, it } from 'vitest'
+import * as eventFlow from './eventFlow'
+import * as member from './member'
+import * as membership from './membership'
+import * as merchant from './merchant'
+import * as money from './money'
+import * as settlement from './settlement'
+
+const screenCalls: Record<string, () => Promise<unknown>> = {
+  findMembership: () => membershipShared.findMembership('12'),
+  findMemberships: () => membership.findMemberships('Kim', 1),
+  modifyMembership: () => membership.modifyMembership({ membershipId: '12', name: 'Kim', email: 'kim@example.com', address: 'Seoul', valid: true, corp: false }),
+  findWallet: () => member.findWallet('12'),
+  findBankAccount: () => member.findBankAccount('12'),
+  findTopUps: () => member.findTopUps('12'),
+  findRemittances: () => member.findRemittances('12'),
+  findPayments: () => member.findPayments('12'),
+  findMerchant: () => merchant.findMerchant('12'),
+  changeMerchant: () => merchant.changeMerchant({ merchantId: '12', feeRateBasisPoints: 300, merchantStatus: 'SUSPENDED' }),
+  aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
+  queryMoneySum: () => money.queryMoneySum('Seoul'),
+  findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
+  findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
+  findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
+}
+
+const labels = ['flowTypeLabel', 'formatGap', 'stepLabel']
+
+const routesWithoutAScreenYet = ['GET /settlement/payout-stop', 'POST /settlement/payout-stop/lift']
+
+type Route = { key: string; role: string; pattern: RegExp }
+
+function routes(): Route[] {
+  const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
+  const admin = /^adminConsole:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
+  return [...admin.matchAll(/^ {4}- \{ role: ([a-z]+), service: ([a-z-]+), method: ([A-Z]+), path: "?([^",}]+)"? \}/gm)].map(
+    ([, role = '', service = '', method = '', path = '']) => ({
+      key: `${method} ${path}`,
+      role,
+      pattern: new RegExp(`^${method} /api/${service}${path}$`),
+    }),
+  )
+}
+
+function functionsOf(...modules: object[]) {
+  return modules.flatMap((module) => Object.entries(module).filter(([, value]) => typeof value === 'function').map(([name]) => name))
+}
+
+async function screenRequests() {
+  const received: ReceivedRequest[] = fakeServer({ body: {} })
+  for (const call of Object.values(screenCalls)) await call().catch(() => undefined)
+  return received.map((request) => `${request.method} ${request.url.split('?')[0] ?? ''}`)
+}
+
+describe('the admin console routes of the gateway', () => {
+  it('lists every API call the screens make', () => {
+    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, settlement).filter(
+      (name) => !labels.includes(name),
+    )
+    expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
+  })
+
+  it('has exactly one route for each screen request', async () => {
+    const table = routes()
+    for (const request of await screenRequests()) {
+      const matched = table.filter((route) => route.pattern.test(request))
+      expect(matched.length, request).toBe(1)
+    }
+  })
+
+  it('has no route the screens do not request', async () => {
+    const requests = await screenRequests()
+    const unused = routes().filter((route) => !requests.some((request) => route.pattern.test(request)))
+    expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
+  })
+
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, and only an admin lift the payout stop', () => {
+    const table = routes()
+    expect(table.length).toBeGreaterThan(0)
+    expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
+      'operator PUT /memberships/[^/]+',
+      'operator PUT /merchants/[0-9]+',
+      'admin POST /settlement/payout-stop/lift',
+    ])
+  })
+})

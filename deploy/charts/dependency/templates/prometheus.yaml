@@ -1,0 +1,66 @@
+{{- if eq .Release.Name "prometheus" }}
+{{- $config := .Files.Get "files/prometheus/prometheus.yml" | fromYaml }}
+{{- $jobs := list }}
+{{- range $job := $config.scrape_configs }}
+{{- if eq $job.job_name "jaypay" }}
+{{- $static := list }}
+{{- range $namespace := $.Values.scrapeNamespaces | required "prometheus needs scrapeNamespaces" }}
+{{- $targets := list }}
+{{- range (index $job.static_configs 0).targets }}
+{{- $address := splitList ":" . }}
+{{- $targets = append $targets (printf "%s.%s.svc.cluster.local:%s" (index $address 0) $namespace (index $address 1)) }}
+{{- end }}
+{{- $static = append $static (dict "targets" $targets "labels" (dict "namespace" $namespace)) }}
+{{- end }}
+{{- $_ := set $job "static_configs" $static }}
+{{- end }}
+{{- $jobs = append $jobs $job }}
+{{- end }}
+{{- $_ := set $config "scrape_configs" $jobs }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-files
+  labels:
+    {{- include "dependency.labels" . | nindent 4 }}
+data:
+  prometheus.yml: {{ toYaml $config | quote }}
+  alerts.yml: {{ .Files.Get "files/prometheus/alerts.yml" | required "files/prometheus/alerts.yml is empty or missing" | quote }}
+---
+{{ include "dependency.service" . }}
+    - name: http
+      port: 9090
+      targetPort: http
+---
+{{ include "dependency.statefulSet" . }}
+      containers:
+        - {{- include "dependency.container" . | nindent 10 }}
+          args: [--config.file=/etc/prometheus/prometheus.yml, --storage.tsdb.path=/prometheus, --storage.tsdb.retention.time=3d]
+          ports:
+            - name: http
+              containerPort: 9090
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+            {{- include "dependency.scratchMounts" . | nindent 12 }}
+            - name: data
+              mountPath: /prometheus
+            - name: files
+              mountPath: /etc/prometheus/prometheus.yml
+              subPath: prometheus.yml
+              readOnly: true
+            - name: files
+              mountPath: /etc/prometheus/alerts.yml
+              subPath: alerts.yml
+              readOnly: true
+      volumes:
+        {{- include "dependency.scratchVolumes" . | nindent 8 }}
+        - name: files
+          configMap:
+            name: prometheus-files
+  {{- include "dependency.dataClaim" . | nindent 2 }}
+{{- end }}

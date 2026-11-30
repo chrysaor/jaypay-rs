@@ -1,0 +1,625 @@
+name: jaypay
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: 10m
+    max-file: "3"
+
+x-hardened: &hardened
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+x-service: &service
+  <<: *hardened
+  user: "10001:10001"
+  tmpfs: [/tmp]
+  restart: unless-stopped
+  mem_limit: 512m
+  logging: *logging
+  depends_on: &service-depends-on
+    kafka:
+      condition: service_healthy
+    axon-server:
+      condition: service_healthy
+    otel-collector:
+      condition: service_healthy
+
+x-jpa-service-depends-on: &jpa-service-depends-on
+  <<: *service-depends-on
+  postgres:
+    condition: service_healthy
+
+x-dynamodb-table-name: &dynamodb-table-name MoneyIncreaseEventByRegion
+
+x-service-env: &service-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  AXON_AXONSERVER_SERVERS: axon-server:8124
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
+  LOG_FORMAT: ecs
+
+x-jpa-service-env: &jpa-service-env
+  <<: *service-env
+  SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+
+x-realm-env: &realm-env
+  STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/init-env.py}
+  STAFF_ADMIN_PASSWORD: ${STAFF_ADMIN_PASSWORD:?run scripts/init-env.py}
+  STAFF_OPERATOR_USERNAME: ${STAFF_OPERATOR_USERNAME:?run scripts/init-env.py}
+  STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/init-env.py}
+  STAFF_VIEWER_USERNAME: ${STAFF_VIEWER_USERNAME:?run scripts/init-env.py}
+  STAFF_VIEWER_PASSWORD: ${STAFF_VIEWER_PASSWORD:?run scripts/init-env.py}
+  CUSTOMER_SITE_URL: http://localhost:8090
+  PARTNER_SITE_URL: http://localhost:8094
+  CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
+
+services:
+  kafka:
+    image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
+    <<: *hardened
+    user: "1000:1000"
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *logging
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      CLUSTER_ID: jaypay-local-kraft-01
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: INTERNAL://:29092,EXTERNAL://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: INTERNAL://kafka:29092,EXTERNAL://localhost:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: INTERNAL:PLAINTEXT,EXTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT
+      KAFKA_INTER_BROKER_LISTENER_NAME: INTERNAL
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    tmpfs:
+      - /etc/kafka/secrets
+      - /mnt/shared/config
+      - /opt/kafka/config:uid=1000,gid=1000
+      - /opt/kafka/logs:uid=1000,gid=1000
+      - /tmp
+    healthcheck:
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 >/dev/null 2>&1"]
+      interval: 10s
+      timeout: 20s
+      start_period: 30s
+      retries: 10
+
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
+    <<: *hardened
+    user: "100:101"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 384m
+    logging: *logging
+    ports:
+      - "127.0.0.1:8989:8080"
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:29092
+      KAFKA_CLUSTERS_0_READONLY: "true"
+      JAVA_OPTS: -Xmx256m
+    depends_on:
+      kafka:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
+
+  axon-server:
+    image: axoniq/axonserver:2026.1.8-nonroot@sha256:9f7171b3b47b0310f897fe14fb803838c0fdd80b40f5293fab55e2356c76cf70
+    <<: *hardened
+    user: "1001:1001"
+    hostname: axon-server
+    restart: unless-stopped
+    mem_limit: 768m
+    logging: *logging
+    ports:
+      - "127.0.0.1:8024:8024"
+      - "127.0.0.1:8124:8124"
+    environment:
+      AXONIQ_AXONSERVER_STANDALONE: "true"
+      JAVA_TOOL_OPTIONS: -Xmx384m
+    volumes:
+      - axon-data:/axonserver/data
+      - axon-events:/axonserver/events
+      - axon-log:/axonserver/log
+      - axon-config:/axonserver/config
+    tmpfs:
+      - /axonserver/exts:mode=1777
+      - /axonserver/plugins:mode=1777
+      - /axonserver/transformation:mode=1777
+      - /tmp
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8024/actuator/health"]
+      interval: 10s
+      timeout: 5s
+      start_period: 60s
+      retries: 10
+
+  postgres:
+    image: postgres:19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
+    <<: *hardened
+    user: "70:70"
+    tmpfs:
+      - /var/run/postgresql:uid=70,gid=70
+      - /tmp
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *logging
+    ports:
+      - "127.0.0.1:5432:5432"
+    environment:
+      POSTGRES_USER: jaypay
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+    volumes:
+      - postgres-data:/var/lib/postgresql
+      - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
+      - ./postgres/create-databases.sh:/usr/local/bin/create-databases.sh:ro
+    post_start:
+      - command: ["sh", "/usr/local/bin/create-databases.sh"]
+    healthcheck:
+      test: ["CMD", "psql", "-h", "127.0.0.1", "-U", "jaypay", "-d", "keycloak", "-tAc", "select 1"]
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
+      retries: 12
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
+    command: ["start", "--import-realm"]
+    <<: *hardened
+    read_only: false
+    user: "1000:1000"
+    restart: unless-stopped
+    mem_limit: 768m
+    logging: *logging
+    ports:
+      - "127.0.0.1:8092:8080"
+    environment:
+      <<: *realm-env
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: jaypay
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KC_DB_POOL_MAX_SIZE: "10"
+      JAVA_OPTS_KC_HEAP: -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25
+      KC_HOSTNAME: http://localhost:8091
+      KC_HOSTNAME_ADMIN: http://localhost:8092
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+      KC_CACHE: local
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run scripts/init-env.py}
+    volumes:
+      - ./keycloak/import:/opt/keycloak/data/import:ro
+      - ./keycloak/password-blacklists:/opt/keycloak/data/password-blacklists:ro
+      - ./keycloak/themes/jaypay:/opt/keycloak/themes/jaypay:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "for realm in staff customer partner; do exec 3<>/dev/tcp/127.0.0.1/8080 && printf 'GET /realms/%s/.well-known/openid-configuration HTTP/1.0\\r\\n\\r\\n' $$realm >&3 && head -1 <&3 | grep -q ' 200 ' || exit 1; done"]
+      interval: 10s
+      timeout: 5s
+      start_period: 90s
+      retries: 12
+
+  keycloak-config:
+    image: adorsys/keycloak-config-cli:6.6.0-26.8.1@sha256:1fafe0823820981c5d33d0e7682a27a817f4a178ab6933387a5c2fca366f92f2
+    <<: *hardened
+    user: "65534:65534"
+    tmpfs: [/tmp]
+    restart: "no"
+    mem_limit: 512m
+    logging: *logging
+    environment:
+      <<: *realm-env
+      KEYCLOAK_URL: http://keycloak:8080
+      KEYCLOAK_USER: admin
+      KEYCLOAK_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run scripts/init-env.py}
+      KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
+      IMPORT_FILES_LOCATIONS: /config/*
+      IMPORT_VARSUBSTITUTION_ENABLED: "true"
+      IMPORT_VARSUBSTITUTION_PREFIX: "$${"
+      IMPORT_VARSUBSTITUTION_SUFFIX: "}"
+    volumes:
+      - ./keycloak/import:/config:ro
+    depends_on:
+      keycloak:
+        condition: service_healthy
+
+  vault:
+    image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
+    <<: *hardened
+    user: "100:1000"
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *logging
+    ports:
+      - "127.0.0.1:8200:8200"
+    environment:
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?run scripts/init-env.py}
+      VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
+      VAULT_TOKEN: ${VAULT_TOKEN:?run scripts/init-env.py}
+      VAULT_MEMBERSHIP_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/init-env.py}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run scripts/init-env.py}
+    volumes:
+      - ./vault:/scripts:ro
+    tmpfs:
+      - /vault/file
+      - /vault/logs
+      - /home/vault:uid=100,gid=1000
+    entrypoint: ["sh", "-c", "sh /scripts/encryption-key.sh write & exec docker-entrypoint.sh server -dev"]
+    healthcheck:
+      test: ["CMD", "sh", "/scripts/encryption-key.sh", "check"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
+  dynamodb-data-owner:
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    <<: *hardened
+    user: "0:0"
+    cap_add: [CHOWN]
+    network_mode: none
+    restart: "no"
+    mem_limit: 32m
+    logging: *logging
+    entrypoint: ["chown", "-R", "1000:1000", "/data"]
+    volumes:
+      - dynamodb-data:/data
+
+  dynamodb:
+    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
+    <<: *hardened
+    user: "1000:1000"
+    tmpfs: ["/tmp:exec"]
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    ports:
+      - "127.0.0.1:8000:8000"
+    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
+    environment:
+      DYNAMODB_TABLE_NAME: *dynamodb-table-name
+    volumes:
+      - dynamodb-data:/home/dynamodblocal/data
+      - ./dynamodb:/scripts:ro
+      - ../terraform/modules/dynamodb-money-sum/table.json:/schema/table.json:ro
+    depends_on:
+      dynamodb-data-owner:
+        condition: service_completed_successfully
+    post_start:
+      - command: ["bash", "/scripts/table.sh", "create"]
+    healthcheck:
+      test: ["CMD", "bash", "/scripts/table.sh", "check"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:26.10.12.13-alpine@sha256:f3b3c02741a77758052d300a167c75324ef4d53f1c0ee7270ac2c7829fe743cd
+    <<: *hardened
+    user: "101:101"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 1g
+    logging: *logging
+    ports:
+      - "127.0.0.1:8123:8123"
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/init-env.py}
+      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/init-env.py}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/config.d/jaypay.xml:/etc/clickhouse-server/config.d/jaypay.xml:ro
+      - ./clickhouse/users.d/jaypay.xml:/etc/clickhouse-server/users.d/jaypay.xml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+
+  otel-collector:
+    build: ./otel-collector
+    <<: *hardened
+    user: "10001:10001"
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    ports:
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+    environment:
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/init-env.py}
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+
+  prometheus:
+    image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
+    <<: *hardened
+    user: "65534:65534"
+    restart: unless-stopped
+    mem_limit: 256m
+    logging: *logging
+    ports:
+      - "127.0.0.1:9090:9090"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=3d
+    volumes:
+      - prometheus-data:/prometheus
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./prometheus/alerts.yml:/etc/prometheus/alerts.yml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9090/-/ready"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
+  grafana:
+    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    <<: *hardened
+    user: "472:472"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 512m
+    logging: *logging
+    ports:
+      - "127.0.0.1:3030:3000"
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/init-env.py}
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.23.5
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/service-overview.json
+      GF_ANALYTICS_REPORTING_ENABLED: "false"
+      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/init-env.py}
+    volumes:
+      - grafana-data:/var/lib/grafana
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./grafana/dashboards:/etc/grafana/dashboards:ro
+    depends_on:
+      clickhouse:
+        condition: service_healthy
+      prometheus:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
+      interval: 5s
+      timeout: 5s
+      start_period: 60s
+      retries: 12
+
+  membership-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: membership-service
+    environment:
+      <<: *service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/membership
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      SPRING_CLOUD_VAULT_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/init-env.py}
+      SPRING_CLOUD_VAULT_HOST: vault
+      CUSTOMER_ACCOUNTS_URL: http://keycloak:8080
+      CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
+    depends_on:
+      <<: *jpa-service-depends-on
+      vault:
+        condition: service_healthy
+
+  banking-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: banking-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/banking
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+    depends_on: *jpa-service-depends-on
+
+  money-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: money-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+      SERVICE_BANKING_URL: http://banking-service:8080
+    depends_on: *jpa-service-depends-on
+
+  remittance-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: remittance-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/remittance
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+      SERVICE_BANKING_URL: http://banking-service:8080
+      SERVICE_MONEY_URL: http://money-service:8080
+    depends_on: *jpa-service-depends-on
+
+  payment-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: payment-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment
+      SERVICE_BANKING_URL: http://banking-service:8080
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+      SERVICE_MONEY_URL: http://money-service:8080
+    depends_on: *jpa-service-depends-on
+
+  money-aggregation-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: money-aggregation-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money_aggregation
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+      SERVICE_MONEY_URL: http://money-service:8080
+    depends_on: *jpa-service-depends-on
+
+  money-query-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: money-query-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money_query
+      SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+      AWS_ACCESS_KEY_ID: dynamodblocal
+      AWS_SECRET_ACCESS_KEY: dynamodblocal
+      AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
+      DYNAMODB_TABLE_NAME: *dynamodb-table-name
+    depends_on:
+      <<: *jpa-service-depends-on
+      dynamodb:
+        condition: service_healthy
+
+  event-flow-service:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: event-flow-service
+    environment:
+      <<: *jpa-service-env
+      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_flow
+    depends_on: *jpa-service-depends-on
+
+  frontend-web:
+    image: jaypay/frontend-web
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: web
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
+  frontend-admin:
+    image: jaypay/frontend-admin
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: admin
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
+  frontend-partner:
+    image: jaypay/frontend-partner
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: partner
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
+  gateway-certificates:
+    image: jaypay/gateway
+    <<: *hardened
+    user: "65532:65532"
+    command: ["certgen", "--local"]
+    pull_policy: never
+    restart: "no"
+    mem_limit: 128m
+    logging: *logging
+    volumes:
+      - gateway-state:/home/nonroot
+
+  gateway:
+    image: jaypay/gateway
+    <<: *hardened
+    user: "65532:65532"
+    command: ["server", "--config-path", "/etc/envoy-gateway/envoy-gateway.yaml"]
+    tmpfs: [/tmp]
+    build:
+      context: ./gateway
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 384m
+    logging: *logging
+    ports:
+      - "127.0.0.1:8090:8090"
+      - "127.0.0.1:8091:8091"
+      - "127.0.0.1:8094:8094"
+    volumes:
+      - gateway-state:/home/nonroot
+    depends_on:
+      gateway-certificates:
+        condition: service_completed_successfully
+      keycloak-config:
+        condition: service_completed_successfully
+
+volumes:
+  gateway-state:
+  kafka-data:
+  axon-data:
+  axon-events:
+  axon-log:
+  axon-config:
+  postgres-data:
+  dynamodb-data:
+  clickhouse-data:
+  prometheus-data:
+  grafana-data:

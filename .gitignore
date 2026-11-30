@@ -1,0 +1,9 @@
+build/
+coverage/
+target/
+.idea/
+.vscode/
+.DS_Store
+.env
+.audit/
+__pycache__/

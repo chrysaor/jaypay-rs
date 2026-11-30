@@ -1,0 +1,11 @@
+image: otel/opentelemetry-collector-contrib:0.165.0@sha256:e40d61f10c9a617cca1ffd1be4d7e2b3a4b0f0001798ff07e58cabe82e618cea
+user: 10001
+group: 10001
+secretEnv:
+  CLICKHOUSE_PASSWORD: CLICKHOUSE_PASSWORD
+resources:
+  requests:
+    cpu: 50m
+    memory: 128Mi
+  limits:
+    memory: 256Mi

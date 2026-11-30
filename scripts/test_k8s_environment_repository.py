@@ -1,0 +1,169 @@
+import os
+import pathlib
+import shutil
+import stat
+import subprocess
+import tempfile
+import unittest
+import uuid
+
+import service_images
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+CHART_REVISION = "3d04049" + "0" * 33
+PLANTED_CONTENT = uuid.uuid4().hex
+DIGEST = "sha256:" + "4" * 64
+
+KUBECTL = """#!/usr/bin/env bash
+echo "kubectl $*" >>"$FAKE_STATE/calls"
+case "$*" in
+  *"create secret"*) echo "kind: Secret" ;;
+  *"label --local"*) cat ;;
+  *apply*) cat >/dev/null ;;
+esac
+"""
+
+DOCKER = """#!/usr/bin/env bash
+echo "docker $*" >>"$FAKE_STATE/calls"
+echo "kind: ApplicationSet"
+"""
+
+
+def git(path, *args):
+    subprocess.run(["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid", *args],
+                   cwd=path, check=True, capture_output=True)
+
+
+class EnvironmentRepository(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.work = pathlib.Path(directory.name)
+        self.root = self.work / "jaypay"
+        for path in ["scripts/k8s.sh", "scripts/verify.sh", "scripts/service_images.py", "infra/docker/service-images.yaml", *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]:
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(ROOT / path, self.root / path)
+        for name, script in (("kubectl", KUBECTL), ("docker", DOCKER)):
+            fake = self.work / name
+            fake.write_text(script)
+            fake.chmod(fake.stat().st_mode | stat.S_IEXEC)
+        self.key = self.work / "deploy-key"
+        self.key.write_text(PLANTED_CONTENT)
+        self.environments = self.work / "environments"
+        self.environments.mkdir()
+        git(self.environments, "init", "--quiet", "--initial-branch", "main")
+        self.write("staging/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
+        self.write("staging/spring-service.yaml",
+                   f"image:\n  tag: 0.8.0-rc.2c97a3a\n  digests:\n    first-service: {DIGEST}\n")
+        self.write("staging/spring-service/first-service.yaml", "env:\n  SPRING_CLOUD_VAULT_HOST: vault\n")
+
+    def write(self, path, content):
+        target = self.environments / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(content)
+        git(self.environments, "add", path)
+        git(self.environments, "commit", "--quiet", "-m", f"change {path}")
+
+    def run_step(self, **variables):
+        env = {key: value for key, value in os.environ.items() if not key.startswith("K8S_ENV_REPO")}
+        env.update(PATH=f"{self.work}:{os.environ['PATH']}", FAKE_STATE=str(self.work), **variables)
+        result = subprocess.run([str(self.root / "scripts" / "k8s.sh"), "environment-repository"],
+                                capture_output=True, text=True, env=env, timeout=60)
+        calls = self.work / "calls"
+        return result, calls.read_text() if calls.exists() else ""
+
+    def connected(self):
+        return self.run_step(K8S_ENV_REPO=f"file://{self.environments}", K8S_ENV_REPO_KEY=str(self.key))
+
+    def test_without_an_environment_repository_the_credential_is_removed_and_nothing_is_rendered(self):
+        result, calls = self.run_step()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("delete secret environment-repository", calls)
+        self.assertNotIn("docker", calls)
+
+    def test_a_repository_without_its_key_fails(self):
+        result, calls = self.run_step(K8S_ENV_REPO=f"file://{self.environments}")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("K8S_ENV_REPO_KEY", result.stderr)
+        self.assertNotIn("secret", calls)
+
+    def test_the_key_reaches_the_cluster_as_a_file_path_and_never_as_its_content(self):
+        result, calls = self.connected()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"--from-file=sshPrivateKey={self.key}", calls)
+        self.assertIn("argocd.argoproj.io/secret-type=repository", calls)
+        self.assertNotIn(PLANTED_CONTENT, calls + result.stdout + result.stderr)
+
+    def test_staging_reads_the_repository_and_production_without_a_directory_stays_on_the_mirror(self):
+        result, calls = self.connected()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        renders = [line for line in calls.splitlines() if line.startswith("docker ")]
+        self.assertEqual(len(renders), 1, calls)
+        self.assertIn("-f deploy/envs/staging/gitops.yaml", renders[0])
+        self.assertIn(f"environmentRepoURL=file://{self.environments}", renders[0])
+        self.assertEqual((self.root / "build/charts/staging/gitops.yaml").read_text(), "kind: ApplicationSet\n")
+        self.assertIn("production", result.stdout)
+
+    def test_a_values_file_that_never_pulls_its_image_fails(self):
+        self.write("staging/frontend.yaml", "image:\n  tag: v0.8.0\n  pullPolicy: Never\n")
+
+        result, calls = self.connected()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("staging/frontend.yaml", result.stderr)
+        self.assertNotIn("docker", calls)
+
+    def test_a_working_tree_image_fails(self):
+        self.write("staging/frontend.yaml", "image:\n  tag: working-tree\n")
+
+        result, _ = self.connected()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("staging/frontend.yaml", result.stderr)
+
+    def test_a_workload_whose_image_has_no_digest_fails(self):
+        self.write("staging/spring-service/second-service.yaml", "replicas: 1\n")
+
+        result, calls = self.connected()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("staging/spring-service.yaml", result.stderr)
+        self.assertIn("second-service", result.stderr)
+        self.assertNotIn("first-service", result.stderr)
+        self.assertNotIn("docker", calls)
+
+    def test_a_workload_that_runs_a_released_image_of_service_images_yaml_needs_no_digest(self):
+        pulled = service_images.pulled(ROOT)
+        if not pulled:
+            self.skipTest("infra/docker/service-images.yaml pulls no image")
+        self.write(f"staging/spring-service/{pulled[0]}.yaml", "replicas: 1\n")
+
+        result, _ = self.connected()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_a_chart_revision_that_is_not_a_full_commit_fails(self):
+        self.write("staging/charts.yaml", "chartRevision: v0.8.0\n")
+
+        result, calls = self.connected()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("staging/charts.yaml", result.stderr)
+        self.assertNotIn("docker", calls)
+
+    def test_a_repository_with_no_environment_fails(self):
+        git(self.environments, "rm", "--quiet", "-r", "staging")
+        self.write("README.md", "empty\n")
+
+        result, _ = self.connected()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("staging", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

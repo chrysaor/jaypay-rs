@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+import json
+import os
+import re
+import subprocess
+import sys
+
+INTERPOLATION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
+
+
+def read(path):
+    with open(path, encoding="utf-8") as handle:
+        return handle.read()
+
+
+def compose_config(docker_dir):
+    result = subprocess.run(
+        ["docker", "compose", "config", "--no-interpolate", "--format", "json"],
+        cwd=docker_dir, capture_output=True, text=True,
+    )
+    if result.returncode != 0:
+        sys.exit(f"docker compose config failed:\n{result.stderr}")
+    return json.loads(result.stdout)
+
+
+def frontend_site(root):
+    return set(INTERPOLATION.findall(read(os.path.join(root, "frontend", "site.conf.template"))))
+
+
+def main():
+    root = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else ".")
+    docker_dir = os.path.join(root, "infra", "docker")
+    problems = []
+
+    example = {}
+    for number, line in enumerate(read(os.path.join(docker_dir, ".env.example")).splitlines(), 1):
+        if "=" not in line or line.lstrip().startswith("#"):
+            problems.append(f".env.example:{number}: expected KEY=value, found {line!r}")
+            continue
+        example[line.split("=", 1)[0]] = line.split("=", 1)[1]
+
+    used = set(INTERPOLATION.findall(read(os.path.join(docker_dir, "compose.yaml"))))
+    seed = read(os.path.join(root, "scripts", "seed.py"))
+    problems += [f"compose.yaml uses ${{{name}}} but .env.example has no {name}" for name in sorted(used - set(example))]
+    problems += [f".env.example has {name} but neither compose.yaml nor scripts/seed.py uses it"
+                 for name in sorted(set(example) - used) if not re.search(rf"\b{name}\b", seed)]
+
+    for name, service in sorted(compose_config(docker_dir)["services"].items()):
+        if not (name.startswith("frontend-") and os.path.isdir(os.path.join(root, "frontend", "apps", name[9:]))):
+            continue
+        referenced = frontend_site(root)
+        for key in sorted(service.get("environment") or {}):
+            if key not in referenced:
+                problems.append(f"{name}: {key} is passed but nothing in the site reads it")
+
+    for problem in problems:
+        print(problem)
+    if problems:
+        print(f"check-env: {len(problems)} problem(s)")
+        sys.exit(1)
+    print("check-env: compose.yaml, .env.example and the sites agree")
+
+
+if __name__ == "__main__":
+    main()

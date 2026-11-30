@@ -1,0 +1,5 @@
+gatewayProxy:
+  namespace: envoy-gateway-system
+  podLabels:
+    gateway.envoyproxy.io/owning-gateway-namespace: production
+    gateway.envoyproxy.io/owning-gateway-name: gateway

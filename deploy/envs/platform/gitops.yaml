@@ -1,0 +1,5 @@
+repoURL: file:///jaypay/git/jaypay.git
+revision: local
+environment: platform
+namespace: platform
+pollSeconds: 20

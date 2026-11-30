@@ -1,0 +1,705 @@
+# Services
+
+This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. Every service still runs the image of the Java version 0.9.0 that `infra/docker/service-images.yaml` names, so a service section describes that image, and a path under `backend/` in it is a path of [the Java repository at v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0/backend). The PR that moves a service to Rust rewrites its section. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/development/network-policy/calls.yaml` and the Kafka and Axon facts of the 0.9.0 images that `scripts/check-docs.py` keeps. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080, set once in `backend/libs/common/src/main/resources/jaypay-common.yml`, for health, the liveness and readiness probes and the Prometheus metrics. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves neither Actuator nor the OpenAPI pages, which springdoc serves only under the Spring profile `local`.
+
+The services that use PostgreSQL get their tables from Flyway when they start, from the migrations in `src/main/resources/db/migration` of each service, and Hibernate only checks that the entities match them (`ddl-auto: validate`), both set once in `jaypay-common.yml`. A database that 0.7.0 made without Flyway is taken over at version 1 and gets only the later migrations. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks named on an entity, such as the `wallet` balance and the `payment` fee, stay. See decision [0048](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0048-flyway-changes-the-schema-when-a-service-starts.md) and the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
+
+Each of these services keeps a fixed pool of three connections, set once as `spring.datasource.hikari.maximum-pool-size` in `jaypay-common.yml`, and Keycloak keeps up to ten. An idle connection costs PostgreSQL about 1.8 MiB, so the eight services and Keycloak hold about 34 connections at most. With the Hikari default of ten each, the nine services of that time held 93 and filled the 256 MiB limit the postgres container had then. `SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE` changes the pool of one service without a new image. The limit is 512 MiB, so the shared buffers can fill with data and leave more than half of it free. `make smoke` fails when PostgreSQL uses more than 80% of its memory limit. See decisions [0033](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0033-three-postgres-connections-per-service.md) and [0034](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0034-postgres-memory-limit-of-512-mib.md).
+
+money-service, remittance-service and payment-service send flow steps to Kafka from the request thread, so every service that scans `backend/libs/common` gets ready for that before it opens its ports: `KafkaWarmUp` reads the Kafka cluster ID, which the send observation tags each record with, and creates the producer with the partitions of `jaypay.flow.events`. On a broker that answers, this takes under half a second, and the first request then answers in milliseconds. While Kafka does not answer, the service starts anyway, at most 7 seconds later: reading the cluster ID gives up after 5 seconds, set as `spring.kafka.admin.properties` in `jaypay-common.yml`, and the topic after `max.block.ms`, 2 seconds. The send observation then goes without the cluster ID and Spring Kafka reads it again, on whichever thread sends, at most once every 5 minutes. A send while the broker does not answer still waits up to `max.block.ms` for the partitions of its topic.
+
+## Log levels
+
+Every service logs at the Spring Boot default, `INFO`, and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). Spring Boot reads a level from the environment, so `LOGGING_LEVEL_COM_JAYPAY=DEBUG` turns on the `DEBUG` lines of our code in one service without a new image. A variable such as `LOGGING_LEVEL_COM_JAYPAY_MONEY` narrows it to one package.
+
+With Compose, write the variable into a second file for one service and recreate only that container. `build/` is ignored by git:
+
+```sh
+printf 'services:\n  money-service:\n    environment:\n      LOGGING_LEVEL_COM_JAYPAY: DEBUG\n' > build/log-level.yaml
+docker compose -f infra/docker/compose.yaml -f build/log-level.yaml up -d --no-deps money-service
+```
+
+`cd infra/docker && docker compose up -d --no-deps money-service` puts the default back.
+
+On Kubernetes, add the variable to `env` in `deploy/envs/<env>/spring-service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
+
+## membership-service
+
+Members of the customer site: sign up, look-up, edits and the customer tokens.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `membership`, table `membership` |
+| Calls | none |
+| Called by | `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `gateway` |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up |
+| Axon | Command handler `CheckMembershipHandler` for `CheckMembershipCommand`, publishing `CheckedMembershipEvent` |
+| Other stores | Vault, KV version 2 mount `kv-v1/data/encrypt`, secret `dbkey`, field `key`, read once at startup |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SPRING_CLOUD_VAULT_TOKEN`, `SPRING_CLOUD_VAULT_SCHEME`, `SPRING_CLOUD_VAULT_HOST`, `SPRING_CLOUD_VAULT_PORT`, `CUSTOMER_ACCOUNTS_URL`, `CUSTOMER_ACCOUNTS_REALM`, `CUSTOMER_ACCOUNTS_CLIENT_ID`, `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. Secrets are `SPRING_DATASOURCE_PASSWORD`, `SPRING_CLOUD_VAULT_TOKEN`, which is `VAULT_MEMBERSHIP_TOKEN` and may only read `dbkey`, and `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. |
+
+The other services call `GET /memberships/{membershipId}` to check that a member exists and is valid. money-query-service uses the same call to read the member's address. money-aggregation-service calls `GET /memberships/address/{addressName}` to list the members at one address.
+
+### What it does
+
+- Sign-up stores a member with a name, an email, an address and a corporate flag, and creates the member's account in the Keycloak realm `customer` with the email as the username, the password of the request and the member id as the attribute `membership_id`. The member is stored first, in a transaction of its own, and removed when Keycloak refuses the account or cannot be reached. When the request for the account gets no answer, the service looks for an account that names the member: found, the sign-up went through, not found, the member is removed. When the lookup gets no answer either, the member stays, because the account may name it. No database connection is held during the Keycloak calls. A new member is always valid. Decisions [0044](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0044-customers-sign-in-through-keycloak.md) and [0050](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0050-member-stored-before-its-account.md).
+- The service gets a token for the Admin API with the client `jaypay-membership-service` and its secret, whose service account may manage the users of the realm and nothing else. It neither stores nor logs the password.
+- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service fails to start.
+- The service issues and checks no tokens. Customers sign in at Keycloak, and the gateway checks the token.
+- `GET /memberships/{membershipId}` answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site, which the gateway marks with `X-JayPay-Customer-Site`, names another member in `X-JayPay-Member-Id` or no member. A request without the mark, which is how the other services and the admin console call, is answered as before.
+- `GET /memberships/{membershipId}/name` answers any caller with `membershipId`, `name` and `corp` of a valid member, so the customer site can show whom money goes to. A member that does not exist or is not valid answers 404 `MEMBERSHIP_NOT_FOUND`. It carries neither the email nor the address and decrypts nothing. Decision [0046](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0046-another-member-is-shown-only-the-name.md).
+- `GET /memberships/merchants` lists the valid corporate members, the ones payment-service accepts as a merchant, with the same three fields, ordered by name.
+- `GET /memberships` lists the members for the admin console, newest first, one page at a time. Each member carries `membershipId`, `name`, `corp` and `valid`, and neither the email nor the address, which only `GET /memberships/{membershipId}` shows. `search` of digits only finds the member with that id, and any other `search` finds the members whose name holds it, without regard to case and with `%` and `_` taken as they are. The email is stored encrypted, so it cannot be searched. `page` counts from 0, and `size` is 20 unless given and at most 100. The answer adds `page`, `size` and `total`, the number of members that match. A request of the customer site answers 403 `NOT_YOUR_MEMBERSHIP`, whatever member it names, and the customer site has no route to it.
+- An edit replaces the name, email, address, valid flag and corporate flag. It first changes the email, the username and the first name of the Keycloak account that names the member, and changes the member only when Keycloak took that change. A member without an account, from before 0.7.0, is changed alone.
+- For the first step of a saga top-up, `CheckMembershipCommand` asks whether a member exists and is valid. The answer is `CheckedMembershipEvent` with `valid` false for a member that does not exist or is not valid.
+
+### Endpoints
+
+- `POST /memberships` signs a member up. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED`, `PASSWORD_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED` for an email that is not of the form `name@domain.tld`, 400 `PASSWORD_REFUSED` with the rule the password breaks, 409 `EMAIL_TAKEN` for an email that has an account, 503 `ACCOUNTS_NOT_AVAILABLE` when Keycloak cannot be reached and nobody was signed up, 503 `ACCOUNT_NOT_CONFIRMED` when it is not known whether Keycloak created the account, and 500 `ACCOUNTS_REFUSE_THE_SERVICE` when Keycloak refuses membership-service itself.
+- `GET /memberships` returns one page of the members, searched by name or member id, without their email or address.
+- `GET /memberships/{membershipId}` returns one member, or answers 404 when the id names no member.
+- `GET /memberships/{membershipId}/name` returns the name and the corporate flag of a valid member.
+- `GET /memberships/merchants` returns the id, the name and the corporate flag of every valid corporate member.
+- `GET /memberships/address/{addressName}` returns the members at one address.
+- `PUT /memberships/{membershipId}` edits a member. It answers 400 `MEMBERSHIP_ID_REQUIRED`, `NAME_REQUIRED`, `EMAIL_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED`, 400 `MEMBERSHIP_MUST_STAY_VALID` for `valid: false`, 409 `EMAIL_TAKEN` for an email that another account has, and the 503 and 500 answers of the sign-up when Keycloak does not take the change. None of these changes the member, and the same edit sent again settles a 503.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- `PUT /memberships/{membershipId}` edits the member named by `membershipId` in the request body and ignores the id in the path.
+- When the request for the account of a sign-up and the lookup after it both get no answer, the member stays and may have no account. Nothing removes it later.
+- When a lookup finds no account while Keycloak still works on the request that timed out, that account stays without a member once Keycloak finishes it.
+- When the account of an edit was changed and the member then cannot be stored, the two differ until the same edit is sent again.
+- The column `refresh_token` is no longer written and is not removed yet, decision [0041](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0041-schema-changes-only-go-forward.md).
+- A search of `GET /memberships` by name reads the whole table, because no index covers a part of the name.
+
+## banking-service
+
+Registered bank accounts and firm banking requests against a fake bank.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `banking`, tables `registered_bank_account` and `bank_transfer` |
+| Calls | `membership-service` |
+| Called by | `money-service`, `payment-service`, `remittance-service`, `gateway` |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up |
+| Axon | Aggregates `RegisteredBankAccountAggregate` and `FirmBankingRequestAggregate`. Command handlers for `CreateRegisteredBankAccountCommand`, `CheckRegisteredBankAccountCommand`, `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand`. Applies `CreateRegisteredBankAccountEvent`, `CheckedRegisteredBankAccountEvent`, `RequestFirmBankingFinishedEvent`, `RollbackFirmBankingFinishedEvent`, `RollbackFirmBankingUnconfirmedEvent` and `RollbackFirmBankingRefusedEvent`. |
+| Other stores | none |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+
+banking-service calls membership-service for the member check before it registers an account.
+
+### What it does
+
+- Registering an account checks the member, asks the fake bank whether the account exists, creates a `RegisteredBankAccountAggregate` through Axon, and stores the account with the aggregate id. The `-eda` variant skips the two checks and stores the account when the command completes.
+- banking-service owns the company account, `banking.company-account.bank-name` and `banking.company-account.bank-account-number` in its `application.yml`. Every top-up charge goes into it, and every remittance and payout leaves it. No other service names it.
+- A firm banking request moves money from the company account to another account once per `requestId`. `POST /banking/firmbanking/request` takes `requestId`, `toBankName`, `toBankAccountNumber` and `moneyAmount`, and ignores a source account in the request. A transfer stored before the company account had one owner, with the same id, receiver and amount, is answered as a repeat of that request. `requestId` is 1 to 64 letters, digits, `-` or `_`, and `moneyAmount` is a whole number from 1 to `banking.amount.max`, 10000000. A bad id, amount or account answers 400 with `INVALID_REQUEST_ID`, `INVALID_AMOUNT` or `INVALID_BANK_ACCOUNT`.
+- The first request with an id stores a `bank_transfer` row as `PENDING` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, locks it, and sends the transfer to the bank under that id. The bank's answer moves the row to `SUCCEEDED` or `FAILED` once. A repeated request with the same content answers with the stored result and sends nothing, and concurrent copies wait for the first. A request that reuses an id for another transfer answers 409 with `REQUEST_ID_REUSED`.
+- When the bank does not answer, the row stays `PENDING` and the request answers 503 with `TRANSFER_NOT_CONFIRMED`. Sending the same request again asks the bank again under the same id. This relies on the bank deduplicating a transfer by its request id, the way a firm banking transaction number works. The fake bank keeps that memory in the process.
+- The answer carries the request with `transferStatus` `SUCCEEDED` or `FAILED`.
+- In the money top-up saga, `CheckRegisteredBankAccountCommand` checks the account and answers with `CheckedRegisteredBankAccountEvent`. `RequestFirmBankingCommand` names the member's account and sends the transfer to the company account under the request id `recharge-<rechargingRequestId>`. It answers with `RequestFirmBankingFinishedEvent`, which names the company account the transfer went to and whose status is `0` when the bank confirmed it, `1` when the bank refused it and `2` when the bank did not answer. `RollbackFirmBankingRequestCommand` sends the amount back under `recharge-<rechargingRequestId>-refund` only when the charge landed, and first records the charge id as cancelled, so a charge the bank never confirmed cannot land later. It answers with `RollbackFirmBankingFinishedEvent` when the refund landed or no charge landed, with `RollbackFirmBankingUnconfirmedEvent` when the bank did not answer the refund or still does not answer the charge, and with `RollbackFirmBankingRefusedEvent` when the bank refused the refund. A rollback sent again asks the bank again under the same refund id, so the refund lands once, and a refused refund stays refused without asking the bank again. banking-service logs a refused refund as an error. [docs/architecture.md](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md) shows the whole saga.
+- `BankAccountAdapter` is the fake bank. It reports every account as valid, refuses a transfer from or to an account number that ends in `-refused`, and accepts every other transfer.
+
+### Endpoints
+
+- `POST /banking/account/register` registers a bank account for a member.
+- `POST /banking/account/register-eda` registers a bank account through an Axon command and returns no body.
+- `GET /banking/account/{membershipId}` returns the registered account of a member, or 404 when the member has no registered account.
+- `POST /banking/info` asks the fake bank whether an account is valid.
+- `POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- The fake bank accepts every account and every transfer to an account number that does not end in `-refused`. It forgets the transfers it answered when banking-service restarts.
+- A transfer left `PENDING` stays that way until the same request is sent again. Nothing retries it in the background.
+- Firm banking requests from before the `bank_transfer` table stay in the old `request_firm_banking` table, which banking-service no longer reads.
+- `POST /banking/account/register` throws a `NullPointerException` when the member is not valid, because the membership adapter returns no status for such a member.
+
+## money-service
+
+Wallet balances, the two ways to top a wallet up, and the ledger of every change of a balance and every payout.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry` and `ledger_line` |
+| Calls | `membership-service`, `banking-service` |
+| Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up |
+| Axon | Aggregate `MemberMoneyAggregate`, with command handlers for `MemberMoneyCreatedCommand` and `RechargingMoneyRequestCreateCommand`, applying `MemberMoneyCreatedEvent` and `RechargingRequestCreatedEvent`. Saga `MoneyRechargeSaga`, which handles `RechargingRequestCreatedEvent`, `CheckedMembershipEvent`, `CheckedRegisteredBankAccountEvent`, `RequestFirmBankingFinishedEvent`, `RollbackFirmBankingFinishedEvent`, `RollbackFirmBankingUnconfirmedEvent` and `RollbackFirmBankingRefusedEvent`, sends `CheckMembershipCommand`, `CheckRegisteredBankAccountCommand`, `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand`, and publishes `WalletRechargedEvent`. |
+| Other stores | none |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `MONEY_AMOUNT_MAX`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+
+money-service calls membership-service for the member check of a synchronous top-up. It calls `GET /banking/account/{membershipId}` on banking-service to find the registered account before a saga top-up.
+
+### What it does
+
+Every change of a balance takes a JSON body with `requestId`, `targetMembershipId` and `amount`, except a refund, which takes `requestId` and `refundedRequestId`.
+
+- `amount` is a whole number from 1 to `money.amount.max`, 10000000 unless `MONEY_AMOUNT_MAX` sets another limit. Any other amount answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
+- `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id records a `wallet_change` row under it. A repeated request answers with the result of the first and changes nothing. A request that reuses an id for another member, direction or amount answers 409 with `{"error":"REQUEST_ID_REUSED"}`. A missing or malformed id answers 400 with `{"error":"INVALID_REQUEST_ID"}`.
+- `wallet` holds one row per member, a unique `membership_id`, and a `bigint` balance that a check constraint keeps at or above 0. An increase is one `INSERT ... ON CONFLICT DO UPDATE` that adds the amount, so concurrent top-ups all count and a first top-up creates the only row. A decrease is one `UPDATE ... WHERE balance >= amount`, so it fails instead of going below 0.
+- The answer carries `moneyChangingRequestId`, the request id, `moneyChangingType` `1` for an increase or `2` for a decrease, `moneyChangingResultStatus` `1` for success, `2` for failure, `0` while a saga top-up is still running, or `3` for a saga top-up whose rollback banking-service never confirmed, and `amount`.
+
+- `POST /money/increase` checks the member and adds the amount to the balance. A member without a wallet gets one. A member that does not exist or is not valid answers with the status `2`.
+- `POST /money/decrease` checks the member and takes the amount from the balance. A balance lower than the amount answers with the status `2` and stays as it was. A decrease that also names `merchantId`, a member number, and `fee`, a whole number from 0 to the amount, is a payment to that merchant in the ledger. Another fee answers 400 with `{"error":"INVALID_FEE"}` and writes nothing. payment-service sends both. A decrease with `"bankTransfer":true` is money that leaves for a bank account, and waits in the bank transfer clearing until the bank confirms it. remittance-service sends it for a remittance to a bank account.
+- `POST /money/refund` gives back a decrease that succeeded, whatever the state of the member is now. `refundedRequestId` is the request id of that decrease, and money-service adds its amount to the wallet of its member without asking membership-service, as the increase `1`. A repeated `requestId` answers with the first result. A refund that names no decrease that succeeded, or a decrease that another `requestId` already refunded, answers 409 with `{"error":"NOT_REFUNDABLE"}` and writes nothing. The `wallet_change` row of a refund keeps the refunded id in the unique column `refunded_request_id`, so a decrease is refunded once. A refund that 0.4.0 refused as an increase for a member that was not valid, and stored under the same `requestId`, is applied when it comes back as a refund.
+- When membership-service does not answer, or answers with neither a member nor 404, `POST /money/increase` and `POST /money/decrease` answer 503 with `{"error":"MEMBERSHIP_NOT_CONFIRMED"}` and record nothing under the request id. Sending the same request again checks the member again and applies the change once.
+- `POST /money/increase-eda` records the request as running and sends `RechargingMoneyRequestCreateCommand` with the request id as `rechargingRequestId`, and answers at once with the wallet change. A repeated request id sends nothing and answers with the current status. A member without a registered bank account, which banking-service answers with 404, fails at once with the status `2`. When banking-service does not answer, or answers with neither an account nor 404, the request answers 503 with `{"error":"REGISTERED_ACCOUNT_NOT_CONFIRMED"}`, records nothing under the request id and starts no saga. Sending the same request again looks the account up again and tops up once.
+- The saga first sends `CheckMembershipCommand` to membership-service, then checks the bank account, requests the firm banking, and adds the amount to the balance once, only when the bank confirmed the charge. After it added the amount, it publishes `WalletRechargedEvent` with the `rechargingRequestId`, the member and the amount, which money-query-service counts. A member that does not exist or is not valid, an account that fails the check, or a charge the bank refuses ends the wallet change as `2` and moves no money. When membership-service does not answer, or the command cannot reach it, the deadline ends the saga. A saga that is not finished within `money.recharge.deadline`, 60 seconds, ends the wallet change as `2` and sends `RollbackFirmBankingRequestCommand`, which refunds the charge if it landed. When the wallet change is no longer running as the charge lands, the saga rolls the charge back too. The saga sends the rollback again when banking-service has not confirmed it after `money.recharge.rollback.retry-after`, 30 seconds, and doubles the wait after each send. The saga ends only on a `RollbackFirmBankingFinishedEvent`, which banking-service sends when the bank confirmed the refund. When the refund is not confirmed yet, the saga waits for its next send. After `money.recharge.rollback.attempts`, five sends, it logs an error, stores the wallet change as `ROLLBACK_UNCONFIRMED`, answered as `3`, and ends. When the bank refused the refund, the saga does the same at once, because sending the rollback again gets the same refusal. banking-service refunds a charge once however many rollbacks arrive.
+- At start and every `money.recharge.sweep.every`, 30 seconds, money-service publishes `RechargeSweptEvent` for each top-up saga that is still running. A saga whose deadline or rollback deadline is due by more than that period runs the deadline itself, so a top-up still settles after every money-service instance restarted. A saga that is not due ignores the event, and the saga event processor handles one event at a time, so instances that sweep at once settle a top-up once.
+- `POST /money/create-member-money` creates a `MemberMoneyAggregate` and a wallet with the balance 0, or links the aggregate to the wallet that a top-up already created. It waits for the command, so a failure answers as an error. A wallet keeps the first aggregate it was linked to. A saga top-up for a member without an aggregate creates one first.
+- `POST /money/member-money` returns the wallets of a list of member ids. money-aggregation-service uses it to read balances.
+
+The ledger is double-entry, with six kinds of account: the wallet of each member, the payables of each merchant, the fee revenue, the bank, which is the one company account that banking-service owns ([0020](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0020-company-account-owned-by-banking-service.md)), and two clearing accounts for money the bank has not confirmed. The direct top-up clearing holds the top-ups that no bank transfer brought, and the bank transfer clearing holds the bank transfers and payouts the bank has not confirmed or refused. Each item of a clearing account is owned by the key of the entry that opened it ([0057](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0057-ledger-clearing-accounts.md)). An entry is a row of `ledger_entry` under a unique key and its lines in `ledger_line`, each with an account and an amount that is positive for a debit and negative for a credit. The lines of an entry add up to 0, and an entry is written in the same transaction as the wallet change it records, so the two cannot part. Decision [0052](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0052-double-entry-ledger-in-money-service.md).
+
+| Event | Entry | Key |
+| --- | --- | --- |
+| An increase that is not the credit of a remittance, a direct top-up | debit the direct top-up clearing, credit the wallet | the request id |
+| A saga top-up the bank confirmed, or the credit of a remittance, an increase `remittance-<id>-increase` whose debit `remittance-<id>-decrease` credited the bank by the same amount | debit the bank, credit the wallet | the request id |
+| A decrease without a merchant, such as the debit of a remittance to a member | debit the wallet, credit the bank | the request id |
+| A decrease with `"bankTransfer":true`, the debit of a remittance to a bank account | debit the wallet, credit the bank transfer clearing | the request id |
+| `POST /ledger/transfers/confirm` for a decrease that credited the bank transfer clearing | debit the bank transfer clearing, credit the bank | `confirmed:<request id>` |
+| A decrease with `merchantId` and `fee`, the debit of a payment | debit the wallet by the amount, credit the payables of the merchant by the amount less the fee, credit the fee revenue by the fee | the request id |
+| A refund | the lines of the entry of the refunded decrease, reversed, or debit the bank and credit the wallet for a decrease that has no entry | the request id of the refund |
+| A payout, sent by payment-service before it sends the transfer | debit the payables of the merchant, credit the bank transfer clearing | `payout:<paymentId>` |
+| `POST /ledger/payouts/confirm`, sent by payment-service once the bank confirmed the payout | debit the bank transfer clearing, credit the bank | `confirmed:payout:<paymentId>` |
+| The migration `V2`, once for each wallet with a balance | debit the bank, credit the wallet by the balance | `opening:<membershipId>` |
+| A payout of a payment whose debit has no entry that credits the payables of its merchant, such as a payment taken before `V2`, in the transaction of the payout and before it. The migration `V3` writes it for each payout recorded before it | debit the bank, credit the payables of the merchant by the payout | `opening:payment:<paymentId>` |
+
+- `POST /ledger/payouts` takes `{"paymentId":"<payment number>","debitRequestId":"<request id of the debit>","merchantId":"<member number>","amount":<payout>}` and records the payout once. When the entry under `debitRequestId` does not credit the payables of the merchant, it first opens them from the bank by the payout, once for the payment, so a payout never takes the payables below zero. The same payment sent again answers the same and writes nothing, and the same payment with another merchant or amount answers 409 with `{"error":"PAYOUT_RECORDED_OTHERWISE"}`. A bad payment id answers 400 `INVALID_PAYMENT_ID`, and a bad `debitRequestId` answers 400 `INVALID_REQUEST_ID`.
+- `POST /ledger/payouts/confirm` takes `{"paymentId":"<payment number>"}` and moves the payout from the bank transfer clearing to the bank once, answering with the request. A payout that was not recorded answers 409 `PAYOUT_NOT_RECORDED` and writes nothing. A payout recorded before the clearing accounts already credited the bank, so it moves nothing.
+- `POST /ledger/transfers/confirm` takes `{"requestId":"<request id of the decrease>"}` and moves a bank transfer from the bank transfer clearing to the bank once, answering with the request. A decrease that did not credit the bank transfer clearing, or that the ledger does not hold, moves nothing. A transfer the bank refused stays in the clearing until its refund reverses it.
+- `GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
+- At start and every `money.ledger.reconcile.every`, 60 seconds, money-service reconciles the ledger the same way and keeps the answer for Prometheus. The gauges `jaypay_ledger_difference`, `jaypay_ledger_mismatched_wallets` and `jaypay_ledger_unbalanced_entries` carry the numbers of the last reconciliation that succeeded, `jaypay_ledger_clearing_oldest_item_age_seconds` the age of the oldest open item of each clearing account, labelled `account`, or 0 when none is open, and `jaypay_ledger_reconciled_timestamp_seconds` when it succeeded. None of them exists before the first reconciliation that succeeds, and a reconciliation that fails changes none of them. In `infra/docker/prometheus/alerts.yml`, `LedgerDoesNotReconcile` fires while the difference or the count of mismatched wallets is not 0, `LedgerEntryUnbalanced` while an entry does not balance, and `LedgerNotReconciled` once no money-service has reconciled the ledger for 5 minutes, or for 3 minutes no money-service reports a reconciliation at all. `BankTransferNotConfirmed` fires while the oldest item in `BANK_TRANSFER_CLEARING` is older than an hour, a payout or a bank transfer the bank has not confirmed. A balance in a clearing account, and any item in `DIRECT_TOP_UP_CLEARING`, raise no alert. Decision [0058](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0058-ledger-reconciled-on-a-schedule-for-its-alerts.md).
+- `GET /money/top-ups/{membershipId}` returns the newest 50 top-ups of the member, newest first, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED` or `ROLLBACK_UNCONFIRMED`) and `requestedAt`. A top-up is an increase that is no refund and whose request id does not start with `remittance-`, the prefix of the credit of a remittance. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+
+### Endpoints
+
+- `POST /money/increase` tops a wallet up synchronously.
+- `POST /money/increase-eda` tops a wallet up through the Axon saga and returns the wallet change.
+- `POST /money/decrease` lowers a wallet synchronously.
+- `POST /money/refund` gives a decrease back to its member.
+- `POST /money/create-member-money` creates a wallet.
+- `POST /money/member-money` returns the wallets of the given members.
+- `GET /money/top-ups/{membershipId}` returns the newest top-ups of a member.
+- `POST /ledger/payouts` records a payout in the ledger. Only payment-service calls it.
+- `POST /ledger/payouts/confirm` moves a payout the bank confirmed to the bank. Only payment-service calls it.
+- `POST /ledger/transfers/confirm` moves a bank transfer the bank confirmed to the bank. Only remittance-service calls it.
+- `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- `POST /money/increase` is open to the customer site and tops up any member's wallet without a bank withdrawal. Moving the wallet page to the saga needs the member from the token ([#91](https://github.com/chrysaor/JayPay/issues/91)) first.
+- The saga deadline and the rollback retries live in the memory of the money-service instance. When that instance stops, the sweep runs a lost deadline on any instance that runs, but only once the deadline is `money.recharge.sweep.every` past due, so a top-up settles up to two sweep periods, about a minute, late. A crash between a rollback send and the save of the saga can send one rollback more than `money.recharge.rollback.attempts`. A saga that 0.4.0 started has no due time, so the first sweep after the upgrade runs its deadline at once.
+- Two concurrent first top-ups of a member without an aggregate can each create an aggregate. The wallet keeps one, and the other stays unused.
+- `GET /money/top-ups/{membershipId}` does not tell a direct top-up from a saga top-up, because a `wallet_change` row does not record which one it was. A top-up whose caller chose a request id that starts with `remittance-` is not listed.
+- Wallets from before the `wallet` table stay in the old `member_money` table, which money-service no longer reads.
+- The bank account of the ledger is what the ledger records, not a balance read from the bank, and nothing matches it with a bank statement. A remittance between two members takes the amount out of the bank account with its debit and brings it back with its credit, so the bank account is low by a remittance that is not finished.
+- Nothing closes the items of the direct top-up clearing. They stay open until a bank transfer is matched with them, which nothing does yet.
+- The ledger tells the credit of a remittance from a direct top-up only by its request id. An increase `remittance-<id>-increase` that a caller sends with the amount of a debit `remittance-<id>-decrease` it did not make, before remittance-service credits it, is booked against the bank, not the direct top-up clearing.
+- The entries written before the clearing accounts keep their accounts. A direct top-up and the opening balances of `V2` stay in the bank, because a `wallet_change` row does not tell a direct top-up from a saga top-up, and a payout or a bank transfer recorded before them already credited the bank. A payout that a payment-service before 0.8.0 recorded without its settlement, then recorded again by 0.8.0, answers 409 `PAYOUT_RECORDED_OTHERWISE` and stays `PAID` for an operator.
+- The ledger starts at the migration `V2`. The payments, fees and payouts before it are not in the ledger. A payment taken before it and not settled has its payables in the ledger only from its payout on, so until payment-service pays it out, which waits while its merchant is switched off, the payables and the bank are both low by its payout. The fee of a payment taken before `V2` never enters the fee revenue.
+- A wallet changed by a money-service of 0.7.0 on the new schema, during a rollout or a rollback, has no entry. The reconciliation shows it as a `difference` and a mismatched wallet, and nothing corrects the ledger. A payout settled by a payment-service of 0.7.0 is not in the ledger either, and leaves the payables and the bank too high by the same amount, which the `difference` does not show.
+- `GET /ledger/reconciliation` is not routed through the admin gateway. It answers on the service port.
+- Every money-service replica reconciles the whole ledger each minute, so the database reads it once a minute for each replica. A ledger that goes off shows in the gauges up to a minute and a scrape later, and the age of a clearing item is its age at the last reconciliation.
+- The oldest item of the direct top-up clearing only grows older, because nothing closes those items, so its age says nothing that needs action.
+
+## remittance-service
+
+Sends money from one member's wallet to another member or to a bank account.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `remittance`, table `remittance` |
+| Calls | `membership-service`, `banking-service`, `money-service` |
+| Called by | `gateway` |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a remittance |
+| Axon | none |
+| Other stores | none |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `SERVICE_MONEY_URL`, `REMITTANCE_AMOUNT_MAX`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+
+remittance-service calls `GET /memberships/{membershipId}` on membership-service to check the sender and the receiving member. It calls `POST /money/decrease`, `POST /money/increase` and `POST /money/refund` on money-service to take the amount from the sender, to give it to the receiving member, and to refund it, and `POST /ledger/transfers/confirm` once the bank confirmed a transfer. It calls `POST /banking/info` and `POST /banking/firmbanking/request` on banking-service to check the target account and to send the transfer.
+
+### What it does
+
+`POST /remittance/request` takes a JSON body with `requestId`, `fromMembershipId`, `remittanceType` and `amount`. `remittanceType` `0` sends to the member `toMembershipId`, and `1` sends to the bank account `toBankName` and `toBankAccountNumber`.
+
+- `amount` is a whole number of won from 1 to `remittance.amount.max`, 10000000 unless `REMITTANCE_AMOUNT_MAX` sets another limit, the same limit as money-service. Any other amount answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
+- The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
+- `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id checks the sender and the receiver, then stores a `remittance` row with a new UUID as `remittanceId` and the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before any money moves.
+- A repeated request with the same id and the same sender, receiver and amount answers with the stored remittance, or carries an unfinished one on from where it stopped. A request that reuses an id for another remittance answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
+
+Every move of money goes through money-service with a request id made from the remittance, so money-service applies it once however often it is repeated:
+
+| Move | money-service call | Request id |
+| --- | --- | --- |
+| Take the amount from the sender, with `"bankTransfer":true` for a bank account | `POST /money/decrease` | `remittance-<remittanceId>-decrease` |
+| Give it to the receiving member | `POST /money/increase` | `remittance-<remittanceId>-increase` |
+| Give it back to the sender | `POST /money/refund` with `refundedRequestId` `remittance-<remittanceId>-decrease` | `remittance-<remittanceId>-refund` |
+
+The statuses move only this way, and each move is one `UPDATE ... WHERE remittance_id = ? AND remittance_status = ?`, so of two concurrent copies only one makes it:
+
+| From | To | When |
+| --- | --- | --- |
+| `REQUESTED` | `DEBITED` | money-service took the amount from the sender |
+| `REQUESTED` | `FAILED` | the sender's balance is lower than the amount. No money moved. |
+| `DEBITED` | `COMPLETED` | money-service gave the amount to the receiving member |
+| `DEBITED` | `REFUNDING` | money-service refused to give the amount to the receiving member |
+| `DEBITED` | `TRANSFERRING` | a bank remittance is about to send the firm banking transfer |
+| `TRANSFERRING` | `COMPLETED` | the bank reported the transfer as done and money-service confirmed it in the ledger |
+| `TRANSFERRING` | `REFUNDING` | the bank reported the transfer as failed |
+| `REFUNDING` | `REFUNDED` | money-service gave the amount back to the sender |
+
+`COMPLETED`, `FAILED` and `REFUNDED` are final and answer 200 with the remittance. When money-service gives no answer, the request answers 503 with `{"error":"REMITTANCE_NOT_CONFIRMED"}` and the remittance stays `REQUESTED`, `DEBITED` or `REFUNDING` until the same request is sent again or the sweep carries it on. Sending the same request again repeats the unanswered call with the same request id and finishes the remittance, so a remittance whose credit failed ends `REFUNDED` with the sender's balance as before. The members are checked only on the first request, and money-service refunds whatever the state of the sender, so a remittance that took the sender's money ends `COMPLETED` or `REFUNDED` even after the sender or the receiver stopped being valid, see [0029](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0029-refund-passes-whatever-the-member-state.md).
+
+A bank remittance sends its transfer with the request id `remittance-<remittanceId>-transfer`, after the sender was debited, so the company account never pays out money the sender still holds. banking-service sends a transfer once per request id. When the bank gives no answer, or the service stops between the status change and the call, the remittance stays `TRANSFERRING` and the request answers 503 with `REMITTANCE_NOT_CONFIRMED`. Sending the same request again asks banking-service again under the same id, so the transfer lands once, and a refused transfer ends `REFUNDED`. Once the bank reported the transfer as done, remittance-service sends `POST /ledger/transfers/confirm` with the request id of the debit, and the remittance stays `TRANSFERRING` until money-service answers it, so a repeat or the sweep confirms it once without sending the transfer again. banking-service answering 400 counts as a refused transfer. Any other answer without a transfer status leaves the remittance `TRANSFERRING`.
+
+At start and every `remittance.sweep.every`, 30 seconds, remittance-service sweeps the remittances that are still `REQUESTED`, `DEBITED`, `TRANSFERRING` or `REFUNDING` after `remittance.sweep.retry-after`, 60 seconds, and carries each on through the same code as a repeated request, with the same request ids. A remittance is swept again each further `remittance.sweep.retry-after` after its request, up to `remittance.sweep.attempts`, five sweeps. The sweep counts each one in `sweep_attempts` in the same `UPDATE ... FOR UPDATE SKIP LOCKED` that picks the remittance, so instances that sweep at once do not pick it twice in one wait, and a sweep and a repeated request at once send the same request ids, which money-service and banking-service apply once. A remittance the sweep finishes is logged at `INFO`. When the last sweep still gets no confirmation, remittance-service logs an error with the remittance id and the status it stays in, and the remittance keeps that status with `sweep_attempts` at the limit. The status names the call that was not confirmed: `REQUESTED` the debit, `DEBITED` the credit, `TRANSFERRING` the transfer and `REFUNDING` the refund, each under `remittance-<remittanceId>-<move>`. The same request sent again still finishes it.
+
+- `GET /remittance/{membershipId}` returns the newest 50 remittances of the member, newest first by the time of the request: every one the member sent, and the ones the member received that are `COMPLETED`, because the others never reached the receiver's wallet. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+
+Every answer with a remittance carries `remittanceId`, `requestId`, `fromMembershipId`, `remittanceType`, `toMembershipId`, `toBankName`, `toBankAccountNumber`, `amount`, `remittanceStatus` and `requestedAt`. `make smoke` sends money between two members, repeats the remittance, reuses its id for another amount, sends more than the balance, a bad amount and a remittance to the sender, sends money to a bank account and repeats it, and checks that the two wallets always hold the same total.
+
+### Endpoints
+
+- `POST /remittance/request` sends money to a member or to a bank account. It reads a JSON body and answers 415 to a form.
+- `GET /remittance/{membershipId}` returns the newest remittances a member sent or received.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- The sender comes from the request body, not from a token, so a caller can send money from any member's wallet ([#91](https://github.com/chrysaor/JayPay/issues/91)).
+- A remittance that money-service or banking-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `remittance` table by a status other than `COMPLETED`, `FAILED` or `REFUNDED` and `sweep_attempts` at `remittance.sweep.attempts`. A remittance that a version before the sweep left unfinished has waited longer than every sweep, so its sweeps come one per `remittance.sweep.every`, all five within about two minutes of the start.
+- A refund that money-service refuses with `NOT_REFUNDABLE` is swept like an unanswered one and ends at the error log.
+- remittance-service trusts any caller and calls money-service and banking-service without service-to-service authentication ([#100](https://github.com/chrysaor/JayPay/issues/100)).
+- Remittances from before the `remittance` table stay in the old `request_remittance` table, which remittance-service no longer reads.
+
+## payment-service
+
+Takes payments from member wallets to merchants and pays each merchant its payouts every 30 seconds.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `payment`, tables `payment`, `merchant`, `payout`, `payout_payment` and `payout_stop` |
+| Calls | `banking-service`, `membership-service`, `money-service` |
+| Called by | `gateway` |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a payment and of its settlement |
+| Axon | none |
+| Other stores | none |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_BANKING_URL`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `PAYMENT_FEE_RATE_BASIS_POINTS`, `PAYMENT_AMOUNT_MAX`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+
+payment-service calls `GET /memberships/{membershipId}` on membership-service to check the paying member and the merchant. It calls `POST /money/decrease` on money-service to take the price from the paying member's wallet, naming the merchant and the fee for the ledger, `POST /ledger/payouts` to record the payout of a payment before it sends it, `POST /ledger/payouts/confirm` once the bank confirmed it, and `GET /ledger/reconciliation` before a settlement run pays anything. It calls `GET /banking/account/{membershipId}` on banking-service for the merchant's account and `POST /banking/firmbanking/request` for the transfer of a payout.
+
+### What it does
+
+`POST /payment/request` takes a JSON body with `requestId`, `requestMembershipId`, `franchiseId` and `requestPrice`.
+
+- `requestPrice` is a whole number of won from 1 to `payment.amount.max`, 10000000 unless `PAYMENT_AMOUNT_MAX` sets another limit, the same limit as money-service. Any other price answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
+- The paying member must be a valid member, or the request answers 400 with `{"error":"INVALID_PAYER"}`. The merchant, `franchiseId`, must be a valid corporate member, or the request answers 400 with `{"error":"INVALID_MERCHANT"}`, and must not be switched off, or the request answers 400 with `{"error":"MERCHANT_SUSPENDED"}`. payment-service checks all three only on the first request with an id, the way remittance-service checks the sender and the receiver.
+- The server sets the fee from the merchant's record in the `merchant` table, which holds the merchant's member id, its fee rate in basis points and its status, `ACTIVE` or `SUSPENDED`. The first payment to a corporate member that has no record stores one through `INSERT ... ON CONFLICT (merchant_id) DO NOTHING`, at `payment.fee-rate-basis-points`, 300 or 3% unless `PAYMENT_FEE_RATE_BASIS_POINTS` sets another rate, and `ACTIVE`. The rate of the merchant is stored on the payment, so a later change of the rate leaves the payments taken before it as they are. A fee rate in the body is ignored. Decision [0051](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0051-merchant-model-in-payment-service.md).
+- The fee is `floor(requestPrice * basis points / 10000)` won, so any fraction of a won goes to the merchant. The payout is `requestPrice - fee`. Both are stored on the payment when it is taken, and a check constraint keeps `fee + payout = request_price`. `FeeRateTest` pins the rounding at the edges: 33 won at 3% has the fee 0, 34 won has the fee 1, and 10000000 won has the fee 300000.
+- `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id stores a `payment` row with the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before anything else. Then payment-service calls `POST /money/decrease` with the request id `payment-<paymentId>-decrease`, so money-service takes the price once however often the call is repeated.
+- A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
+- A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
+- When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
+- At start and every `payment.sweep.every`, 30 seconds, payment-service sweeps the payments that are still `REQUESTED` after `payment.sweep.retry-after`, 60 seconds, and calls money-service again with the same debit id, the way a repeated request does. A payment is swept again each further `payment.sweep.retry-after`, up to `payment.sweep.attempts`, five sweeps. The sweep counts each one in `sweep_attempts` in the same `UPDATE ... FOR UPDATE SKIP LOCKED` that picks the payment, so instances that sweep at once do not pick it twice in one wait. A payment whose debit landed ends `PAID`, one whose debit was refused ends `FAILED`, and the sweep logs each at `INFO`. When money-service still gives no answer at the last sweep, payment-service logs an error with the payment id and the debit id, and the payment stays `REQUESTED` with `sweep_attempts` at the limit. The same request sent again still finishes it.
+
+The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` to `SETTLED`.
+
+- `GET /payment/normal-status` returns the `PAID` payments that wait for settlement, without those of a merchant whose record is not `ACTIVE`, the same list the settlement reads, so no payout goes to a switched-off merchant. A payment whose merchant has no record is listed. Switched on again, the merchant's payments are listed again.
+- `GET /merchants/{merchantId}` returns `merchantId`, `feeRateBasisPoints` and `merchantStatus` of a merchant, or 404 `MERCHANT_NOT_FOUND` when the member has no record yet.
+- `PUT /merchants/{merchantId}` takes `{"feeRateBasisPoints":<0 to 10000>,"merchantStatus":"ACTIVE"|"SUSPENDED"}`, stores both, creating the record when there is none, and answers with the record. Another fee rate answers 400 `INVALID_FEE_RATE`, another status 400 `INVALID_MERCHANT_STATUS`, and a member that is not a corporate member, valid or not, 404 `MERCHANT_NOT_FOUND`. It asks membership-service, and answers 503 `MEMBERSHIP_NOT_CONFIRMED` when that gets no answer. The admin console calls it for an operator or an admin.
+- `GET /payment/history/{membershipId}` returns the newest 50 payments the member made, newest first by the time of the request. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+- `POST /payment/finish-settlement` takes `{"paymentId":"<id>"}`. For a `PAID` payment it first records the payout with `POST /ledger/payouts` on money-service, with the payment id, the request id of its debit, the merchant and the `payout`, and confirms it with `POST /ledger/payouts/confirm`. When money-service does not confirm either, the call answers 503 with `{"error":"PAYOUT_NOT_RECORDED"}` and the payment stays `PAID`, so the next settlement run sends the payout under the same request id, which banking-service answers as a repeat, and records it again, which money-service records once. Then it runs one `UPDATE ... SET payment_status = 'SETTLED' WHERE payment_id = ? AND payment_status = 'PAID'`. The call that changes the row answers `{"paymentId":<id>,"paymentStatus":"SETTLED","alreadySettled":false}`. A payment that is already settled answers the same with `"alreadySettled":true` and changes nothing. A `REQUESTED` or `FAILED` payment answers 409 with `{"error":"PAYMENT_NOT_PAID"}`, and an unknown id answers 404 with `{"error":"PAYMENT_NOT_FOUND"}`. The settlement of payment-service does the same steps in process and does not call it. It stays for a settlement-service of 0.7.0 that runs during a rollout or a rollback. The admin console has no button for it, and auth-service refuses it to every staff role.
+
+Every answer with a payment carries `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus` and `approvedAt`, and the history adds `requestedAt`. `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again.
+
+### Settlement
+
+`SettlementScheduler` settles the paid payments every `payment.settlement.every`, 30 seconds, after the last run ended. It runs on the scheduler of the sweep, which has two threads, so neither waits for the other. The test profile turns it off with `payment.settlement.enabled: false`. Each run:
+
+1. Does nothing while a payout stop is in force.
+2. Reads the paid payments, the list of `GET /payment/normal-status`, and ends when there are none.
+3. Reads `GET /ledger/reconciliation` from money-service. When `difference`, `unbalancedEntries` or `mismatchedWalletCount` is not 0, or money-service answers an error, an empty body, a body without one of the three or nothing within `jaypay.http.request-timeout`, the run pays nothing, logs an error with the reason and stores a payout stop, described below.
+4. Reads each merchant's account from `GET /banking/account/{franchiseId}`, once per merchant. A payment whose merchant has no registered bank account stays `PAID` for a later run.
+5. Records the payout with `POST /ledger/payouts` on money-service, which moves it from the payables of the merchant to the bank transfer clearing once. A payout the ledger did not record is not sent, and the run logs a warning and leaves the payment `PAID` for the next run.
+6. Sends one firm banking request for that payment's `payout`, from banking-service's company account, for the payment's current payout attempt. The first run stores attempt 1 with the merchant's account of that moment, and every later run sends the stored attempt with the stored account again, under the request id `settlement-<paymentId>` for attempt 1 and `settlement-<paymentId>-<attempt>` after it, the ids settlement-service of 0.7.0 used.
+7. When the bank refused the stored attempt and the merchant has registered another account since, stores the next attempt with the new account and sends it in the same run. An unanswered or confirmed attempt is never replaced, even after the merchant changes the account.
+8. Only when the bank confirmed the transfer does it confirm the payout with `POST /ledger/payouts/confirm` on money-service and then settle the payment with the same `UPDATE` as `POST /payment/finish-settlement`. A payout the ledger did not confirm leaves the payment `PAID` in the bank transfer clearing, and the next run sends the same request id, which banking-service answers as a repeat, and confirms it once. A refused transfer is logged as an error and an unanswered one as a warning, and both leave the payment `PAID`.
+
+Each attempt is one row of `payout`, the record of one transfer: `request_id`, `merchant_id`, `amount`, `bank_name`, `bank_account_number`, `payout_status`, `requested_at` and `answered_at`. `payout_payment` links the payout to the payment it covers and the attempt it is, with the key `(payment_id, attempt)`, so a payout that covers several payments later needs no new table. A run stores the attempt with `UNCONFIRMED` before it sends the transfer, in one `INSERT ... ON CONFLICT (request_id) DO NOTHING` for both rows. The bank's answer moves `payout_status` to `PAID` or `REFUSED` with `answered_at` once, through `UPDATE ... WHERE payout_status = 'UNCONFIRMED'`, and an unanswered transfer stays `UNCONFIRMED` until a later run gets the answer. Decision [0055](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0055-settlement-in-payment-service.md).
+
+The amounts are whole won. payment-service computes the fee and the payout when it takes the payment, so the settlement does no arithmetic and pays out exactly the stored `payout`. Every run sends the same request id and the same account for an attempt, and banking-service sends a transfer once per request id, so a second run, a run on another replica or a run after an unanswered transfer never pays the same payment twice. A new attempt starts only after banking-service answered that the one before it failed, so at most one attempt of a payment can still land. `SettlementTest` lets the bank stay silent for the first run, then runs the settlement four times at once and twice more, and checks that each payment lands at the bank once. It also changes the merchants' accounts after a refused payout, a payout the ledger did not confirm and an unanswered payout, and checks that only the refused one is sent again, to the new account, once.
+
+### Payout stop
+
+Money that leaves fails closed. A run that cannot read the reconciliation pays nothing out in that run and stores nothing, so payouts go on once money-service answers again. A run that finds the ledger off stores a row in `payout_stop` with `reason` and `stopped_at`, and pays nothing out until an admin lifts the stop, even after the ledger reconciles again. Payments and top-ups go on while payouts are stopped. A lift fills `lifted_by`, `lift_reason` and `lifted_at` of that row in one `UPDATE ... WHERE lifted_at IS NULL`, and no row is deleted, so the table keeps every stop and every lift. The next run after the lift reads the reconciliation again and stops again when the ledger is still off. A partial unique index keeps at most one stop in force, and runs that stop at once store it through `INSERT ... ON CONFLICT DO NOTHING`, so they store one row. A check constraint keeps the three lift columns empty together, or filled together with a name and a reason that are not blank. Decision [0056](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0056-payout-stop-on-an-unreconciled-ledger.md).
+
+- `GET /settlement/payout-stop` answers `{"stopped":<true|false>,"reason":…,"stoppedAt":…,"liftedBy":…,"liftReason":…,"liftedAt":…}` from the newest stop, with `stopped` true while it is in force, and all other fields null when there has never been a stop. The admin console routes it for every staff role.
+- `POST /settlement/payout-stop/lift` takes `{"reason":"<1 to 1000 characters>"}` and answers with the lifted stop. The staff member who lifts it is the `X-JayPay-Staff` header, which the gateway fills from `preferred_username` of the staff token. A request without the header answers 403 `STAFF_NOT_NAMED`, a reason that is missing, blank or longer answers 400 `LIFT_REASON_REQUIRED`, and a lift while no stop is in force answers 409 `PAYOUTS_NOT_STOPPED`. The admin console routes it only for an admin.
+- The gauge `jaypay_settlement_payouts_stopped` is 1 while a stop is in force and 0 otherwise. It reads the newest stop at each scrape. The alert `SettlementPayoutsStopped` in `infra/docker/prometheus/alerts.yml` fires while it is 1.
+
+`SettlementTest` answers the reconciliation with each of the three counts off, with 500, an empty body, `{}`, a missing count, a body that is not JSON and no answer within the timeout, and checks that the run sends no payout and stores the stop with its reason. It runs four runs at once on a ledger that is off and checks one stop, keeps the stop through a run on a ledger that reconciles again, refuses lifts without a reason or a name, and checks that the run after a lift pays and that a later stop keeps the lift. `make smoke` checks that a stack whose ledger reconciles has no stop in force, that an operator may not lift one and that an admin is answered `PAYOUTS_NOT_STOPPED`, which shows that the gateway names the admin.
+
+### Endpoints
+
+- `POST /payment/request` takes a payment from the paying member's wallet. It reads a JSON body and answers 415 to a form.
+- `GET /payment/normal-status` returns the paid payments that wait for settlement.
+- `GET /payment/history/{membershipId}` returns the newest payments a member made.
+- `POST /payment/finish-settlement` marks one paid payment as settled. Nothing in this release calls it.
+- `GET /merchants/{merchantId}` returns the fee rate and the status of a merchant.
+- `PUT /merchants/{merchantId}` changes the fee rate and the status of a merchant.
+- `GET /settlement/payout-stop` returns the newest payout stop and whether it is in force.
+- `POST /settlement/payout-stop/lift` lifts the payout stop in force with a reason.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- The paying member comes from the request body, not from a token, so a caller can pay from any member's wallet ([#91](https://github.com/chrysaor/JayPay/issues/91)).
+- Payments from before the `payment` table stay in the old `payment_request` table, which payment-service no longer reads, so they are not paid out.
+- Nothing returns the money of a `PAID` payment to the wallet. There is no refund or cancellation.
+- A merchant switched off after a settlement run read the list still gets the payouts of that run. A payout the bank did not answer before the merchant was switched off is asked again only once the merchant is switched on.
+- The payout account is not part of the merchant record. The settlement pays the account the merchant registered in banking-service.
+- A payout the bank refuses keeps its payment `PAID` until the merchant registers another account. A refusal for a reason that passes, with the same account, is never sent again.
+- An unanswered payout is sent to the account it was first sent to, even after the merchant changes the account, until the bank answers.
+- The attempts settlement-service of 0.7.0 stored stay in its `settlement` database, which payment-service does not read. payment-service starts each payment it finds `PAID` at attempt 1, under the same request ids. A payment that 0.7.0 sent to an account the merchant has changed since gets `REQUEST_ID_REUSED` from banking-service, so it stays `PAID` with an `UNCONFIRMED` payout for an operator, and nothing is paid twice.
+- The payout stop reads the reconciliation once, at the start of a run. A ledger that goes off during the run is found by the next run, and the payouts of that run are sent.
+- money-service builds the reconciliation from several queries, so a top-up or a payment that commits between them can show a difference that is not there. That stops the payouts until an admin lifts the stop.
+- A money-service that does not answer, during a restart or a rollout, stops the payouts when a payment is due in that time.
+- No admin console screen shows or lifts the payout stop yet ([#315](https://github.com/chrysaor/JayPay/issues/315)). An admin calls the routes of the console directly.
+- The gauge has no value while the `payment` database does not answer, so the alert does not fire then.
+- A payment that money-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `payment` table by the status `REQUESTED` and `sweep_attempts` at `payment.sweep.attempts`.
+
+## money-aggregation-service
+
+Sums the wallet balances of the members at one address.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `money_aggregation`, no JPA entities |
+| Calls | `membership-service`, `money-service` |
+| Called by | `gateway` |
+| Kafka | none |
+| Axon | none |
+| Other stores | none |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+
+money-aggregation-service calls membership-service to list the members at an address and money-service to read their balances.
+
+### What it does
+
+The service reads the member ids at the address from `GET /memberships/address/{addressName}`. It asks `POST /money/member-money` for their wallets in batches of at most 100 ids and returns the sum of the balances. The admin console shows this sum next to the one from money-query-service.
+
+### Endpoints
+
+- `POST /money/aggregation/get-money-sum-by-address` returns the sum of the balances at one address.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+## money-query-service
+
+Read model of the money that saga top-ups added per address, kept in DynamoDB.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `money_query`, no JPA entities |
+| Calls | `membership-service` |
+| Called by | `gateway` |
+| Kafka | none |
+| Axon | Event handler `MoneyIncreaseEventHandler` for `WalletRechargedEvent`, in the processing group `com.jaypay.money.query.adapter.axon`. No query handler. |
+| Other stores | DynamoDB table named by `DYNAMODB_TABLE_NAME`, `MoneyIncreaseEventByRegion` in Compose, defined in `infra/terraform/modules/dynamodb-money-sum/table.json` |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `DYNAMODB_TABLE_NAME`, `AWS_REGION`, `AWS_ENDPOINT_URL_DYNAMODB`, `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`. Secrets are `SPRING_DATASOURCE_PASSWORD` and, against AWS, `AWS_SECRET_ACCESS_KEY`. |
+
+money-query-service calls membership-service to read the address of the member in each event. When membership-service fails or does not answer, it asks again every two seconds for 15 seconds (`region-total.membership-retry-after`, `region-total.membership-patience`), and the events behind wait. Axon interrupts an event handler after 30 seconds, so the patience plus one request timeout of 10 seconds has to stay below that. After that time it leaves the top-up out of the region total and logs one `ERROR` with the recharge id, the member and the amount. A top-up of a member that does not exist is left out with a `WARN`.
+
+### What it does
+
+- For each `WalletRechargedEvent`, a saga top-up that increased the wallet, the service reads the member's address from `GET /memberships/{membershipId}`. In one DynamoDB transaction it writes an item for the top-up under the key `recharge#<rechargingRequestId>` with the sort key `recharge`, only if that item does not exist yet, and adds the amount to two totals: the day total under `<address>#<yyyyMMdd>#summary` and the overall total under `<address>`. Both totals use the sort key `-1`.
+- A charge the bank confirmed but the saga rolled back never increased the wallet, so it is not counted.
+- An event that arrives again, or every event handled again after the tracking token in `money_query` is lost, finds the item of its top-up and changes no total.
+- The HTTP endpoint reads the overall total of an address straight from DynamoDB and returns 0 when there is none.
+- `AWS_REGION` defaults to `ap-northeast-2`. Compose points the client at DynamoDB Local through `AWS_ENDPOINT_URL_DYNAMODB`. [infra/terraform/README.md](../infra/terraform/README.md) points it at the AWS table.
+
+### Endpoints
+
+- `GET /money/query/get-money-sum-by-address/{address}` returns the total that saga top-ups added for one address.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- Only top-ups through the Axon saga reach the read model. `POST /money/increase` publishes no event, so the total can differ from the sum that money-aggregation-service returns.
+- Totals written before 0.5.0 counted every charge the bank confirmed, including charges the saga rolled back. They are not corrected. A top-up whose charge was confirmed just before the upgrade and whose wallet was increased just after it is counted twice.
+
+## event-flow-service
+
+Read model of the flows that move money: it collects the step records of each saga top-up, remittance, payment and settlement and serves the flows to the admin console.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `512m` |
+| Database | PostgreSQL `event_flow`, tables `flow_step` and `flow` |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service` |
+| Axon | none |
+| Other stores | none |
+| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `FLOW_RETENTION_PERIOD`. The topic is the key `flow.topic` in `backend/libs/common/src/main/resources/jaypay-common.yml`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+
+### What it does
+
+`FlowEventPublisher` in `backend/libs/common` writes one JSON record to `jaypay.flow.events` for each step, keyed by the flow id, so the steps of one flow stay in order on one partition. A record holds `flowType`, `flowId`, `step`, `service`, `outcome`, `reason`, `occurredAt`, `membershipId` and `amount`, and nothing else: no name, email, address or account number. The flow id of a top-up, a remittance and a payment is its request id, and the flow id of a settlement is `settlement-<paymentId>`, the request id of its payout. The member id of a remittance is the sender, of a payment the payer and of a settlement the merchant. The publisher sends after the step's transaction commits, waits at most two seconds for Kafka and never throws, so a Kafka outage loses flow records but never stops or changes the money.
+
+| Step | Service | Outcome |
+| --- | --- | --- |
+| `RECHARGE_REQUESTED` | money-service | succeeded, or failed when the member has no registered bank account |
+| `MEMBERSHIP_CHECKED` | membership-service | succeeded, or failed for a member that does not exist or is not valid |
+| `BANK_ACCOUNT_CHECKED` | banking-service | succeeded, or failed when the bank does not confirm the account |
+| `BANK_CHARGED` | banking-service | succeeded, in progress while the bank has not answered, or failed when it refused |
+| `WALLET_INCREASED` | money-service | succeeded, which ends the flow |
+| `RECHARGE_FAILED` | money-service | failed, with the reason the saga gave up |
+| `CHARGE_ROLLED_BACK` | banking-service | succeeded, in progress or failed, for the refund of a charge |
+
+| Remittance step | Outcome |
+| --- | --- |
+| `REMITTANCE_REQUESTED` | succeeded, or failed when the sender, the receiver or the receiving bank account is not valid |
+| `SENDER_DEBITED` | succeeded, or failed when money-service refused to take the amount from the sender's wallet |
+| `RECEIVER_CREDITED` | succeeded, which ends a remittance to a member, or failed when money-service refused to add the amount |
+| `BANK_TRANSFERRED` | succeeded, which ends a remittance to a bank account, or failed when the bank refused the transfer |
+| `SENDER_REFUNDED` | succeeded once the amount is back in the sender's wallet |
+
+| Payment step | Outcome |
+| --- | --- |
+| `PAYMENT_REQUESTED` | succeeded, or failed when the payer or the merchant is not valid |
+| `PAYER_DEBITED` | succeeded, which ends the payment, or failed when money-service refused to take the price |
+
+| Settlement step | Outcome |
+| --- | --- |
+| `SETTLEMENT_STARTED` | succeeded, or in progress while the merchant has no registered bank account |
+| `MERCHANT_PAID_OUT` | succeeded, or failed when the bank refused the payout |
+| `PAYMENT_SETTLED` | succeeded once payment-service marked the payment settled, which ends the flow |
+
+remittance-service publishes every remittance step and payment-service every payment and settlement step. A step whose call got no answer publishes nothing until the retry gets one.
+
+The service stores each step once per flow and step. A record that Kafka delivers again keeps the first copy, and a record that is not a well formed step is logged and skipped. A record whose step belongs to another type of flow is skipped too. After each new step it recomputes the flow: failed once any step failed, succeeded once its last step succeeded (`WALLET_INCREASED`, `RECEIVER_CREDITED`, `BANK_TRANSFERRED`, `PAYER_DEBITED` or `PAYMENT_SETTLED`), in progress otherwise.
+
+The steps of a flow are in the order their flow type defines, the order `FlowStep` in `backend/libs/common` declares them, and not in the order of `occurredAt`. Each `occurredAt` comes from the clock of the service that reported the step, and a clock can step back, so the times of two steps can run backwards. The last step and the first failed step follow the same order. The start time of a flow is its earliest `occurredAt` and its last time the latest.
+
+Every hour it deletes each flow, with its steps, whose newest step is older than `flow.retention.period`. The period is `FLOW_RETENTION_PERIOD` and defaults to `30d`. The test profile turns the schedule off with `flow.retention.schedule.enabled: false`.
+
+### Endpoints
+
+- `GET /flows` returns the 50 newest flows by start time, each with its status, member id, amount, start and last time, last step, failed step and step count. `?flowType=RECHARGE`, `REMITTANCE`, `PAYMENT` or `SETTLEMENT` keeps one type, and any other type answers 400 `INVALID_FLOW_TYPE`. `?status=IN_PROGRESS`, `SUCCEEDED` or `FAILED` keeps one status, and any other status answers 400 `INVALID_STATUS`. The two filters combine.
+- `GET /flows/{flowType}/{flowId}` returns one flow with its steps in the order of its flow type, or 404 `FLOW_NOT_FOUND`.
+
+The admin console reaches both through `/api/event-flow/` for every staff role.
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- `POST /money/increase` and the settlement an admin finishes by hand with `POST /payment/finish-settlement` publish no steps.
+- A request that is refused and then sent again under the same request id keeps the first, failed copy of its first step.
+- A flow whose records were lost while Kafka was down shows fewer steps or stays in progress.
+- A settlement waiting for a merchant account sends its first step again on every run until the account appears. The service keeps the first copy, so the flow shows when the wait began.
+
+## frontend-web
+
+The customer site, a React app that nginx serves as static files. The browser reaches it and the services through the [gateway](#gateway).
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Axon | none |
+| Other stores | The session in the browser's `localStorage` under `jaypay.session` |
+| Configuration | none |
+
+### What it does
+
+`frontend/site.conf.template`, which the three sites share, serves the single-page app and answers 404 under `/api/`, which is what a request gets when the gateway has no route for its method and path, internal endpoints, Actuator and the OpenAPI pages included. The routes are `customerSite.routes` of the gateway. `src/api/gateway-routes.test.ts` runs every API call of the screens and fails when one has no route, when more than one route matches it, or when a route is not used.
+
+The site has these pages:
+
+- `/sign-up` signs a member up with a password and then offers to sign in.
+- `/sign-in` has the button that sends the visitor to the sign-in page of Keycloak, realm `customer`, with the Authorization Code flow and PKCE. `/callback` trades the code for tokens, and `/signed-out` is where Keycloak returns after a sign-out.
+- `/` shows the wallet balance and tops it up through `POST /money/increase`. It keeps the request id of a failed top-up and sends it again when the member retries the same amount, so a retry never charges twice.
+- `/history` lists the top-ups, the remittances sent and received and the payments of the member, newest first, the newest 50 of them, each with its amount, time and outcome. It reads `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, and names the other members through `GET /memberships/{id}/name`. A list that does not answer shows an error, and the others are still listed.
+- `/account` shows or registers the bank account.
+- `/send` sends money to a member or to a bank account. It offers the last five members the member sent to as buttons, and shows the name of a typed member id before the money goes. The send button waits until the name is confirmed, and an unknown id or the member's own id says so.
+- `/pay` pays a merchant picked from `GET /memberships/merchants`, which lists the corporate members other than the member itself. When there is none, the page says so and shows no form.
+
+The sign-in code is `frontend/packages/api/src/oidc.ts`, which the admin console uses too. The tokens live in memory only. The site reads the member id from the claim `membership_id` of the access token, sends the token with every `/api` request, and refreshes the tokens 30 seconds before the access token expires. After a reload a member who was signed in goes through Keycloak again without a click, and Keycloak's session cookie signs the tab in without the form while the session lasts. A failed refresh or a 401 ends the session in the tab and shows the sign-in button.
+
+### Known limitations
+
+- A customer cannot reset a forgotten password or change the email address of the account, and the email address is not verified.
+- `/history` does not show what a merchant received or what settlement paid out, and does not tell a direct top-up from a saga top-up. A member who is no longer valid is named `member <id>`.
+
+## frontend-admin
+
+The admin console, a React app that nginx serves as static files. The browser reaches it, Keycloak and the services through the [gateway](#gateway).
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Axon | none |
+| Other stores | The staff tokens in memory only. The state, PKCE verifier and return path of a sign-in in progress in the tab's `sessionStorage` under `jaypay.admin.sign-in` |
+| Configuration | none |
+
+### What it does
+
+`frontend/site.conf.template` serves the app and answers 404 to `/api/` and `/realms/`, which is what a request gets when the gateway has no route for its path and method, including the old `/api/auth/staff/` sign-in.
+
+The menu is Members, Event flow, Settlement, Regional money and My account, and each page opens with a line that says what it shows. A member id on the event flow timeline, on the settlement list and in a member's history links to that member's page, and each request in a member's history links to its flow. `src/api/gateway-routes.test.ts` runs every API call of the screens and fails when one has no route in `adminConsole.routes` of the gateway, when more than one route matches it, when a route is not used other than the two payout stop routes, which have no screen until [#315](https://github.com/chrysaor/JayPay/issues/315), or when a route other than the member edit, the merchant change and the payout stop lift needs more than the viewer role.
+
+The console has these pages:
+
+- `/callback` finishes a Keycloak sign-in. It refuses a `state` that this tab did not start, trades the code and the PKCE verifier for tokens, and opens the page the visitor asked for.
+- `/signed-out` is where Keycloak returns after sign-out.
+- `/members` lists the members from `GET /memberships`, newest first, 20 to a page, with the id, the name, personal or corporate, and active or inactive. The search field takes a name or a member id, and the search and the page stay in the address. A click on a row opens the member.
+- `/members/:membershipId` shows the profile, which an operator or admin may edit, the wallet balance from `POST /money/member-money`, the bank account from `GET /banking/account/{id}`, for a corporate member the merchant record from `GET /merchants/{id}`, whose fee rate and status an operator or admin may change, and the history: the top-ups, the remittances sent and received and the payments from `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, the newest 50 of them, newest first, each with its time, amount, status, the other member and its request id. A list that does not answer shows an error, and the others are still listed. Every staff role sees all of it, and only the profile edit and the merchant form change data.
+- `/money` shows the sum of balances at an address from money-aggregation-service and the total from money-query-service.
+- `/event-flow` lists the 50 newest flows, newest first, filtered by type and status, with a column that names each type, and refreshes the list every 5 seconds. Selecting a flow shows its steps in order with the service, the outcome, the time since the previous step and the reason of a failure. The timeline refreshes every 2 seconds while the flow is in progress and stops once it succeeded or failed. On a screen narrower than 1500 pixels the timeline shows above the list. Members appear by id only. Every staff role may open it.
+- `/settlement` lists the paid payments with their fee and payout, and lets an operator or admin mark one settled. Marking a payment that is settled already says so and changes nothing.
+- `/account` shows the username and role and links to the Keycloak account console at `/realms/staff/account`, where staff change their password and set up an authenticator app.
+
+Staff accounts are managed in the Keycloak admin console, which replaced the staff accounts page. [infra/docker/README.md](../infra/docker/README.md#staff-accounts) describes how to open it.
+
+## frontend-partner
+
+A test site of a partner company, a React app that nginx serves as static files. It shows that a JayPay account signs a member in on another site, over OpenID Connect and over SAML. The browser reaches it and the partner realm of Keycloak through the [gateway](#gateway).
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Axon | none |
+| Other stores | The tokens in memory only. The state, PKCE verifier and return path of a sign-in in progress in the tab's `sessionStorage` under `jaypay.partner.sign-in.oidc` and `jaypay.partner.sign-in.saml` |
+| Configuration | none |
+
+### What it does
+
+The site calls no JayPay service. It signs the visitor in and shows the claims of the ID token it received: the member id, the name and the email address.
+
+- OIDC: the site sends the browser to the realm `customer` on the customer site, `http://localhost:8090`, as the public client `jaypay-partner-site` with PKCE, and trades the code at `/callback/oidc`.
+- SAML: the site sends the browser to the realm `partner` on its own origin as the public client `partner-site`. That realm holds no passwords. Its identity provider `jaypay` sends a SAML request to the realm `customer`, checks the signature of the answer against the keys the realm `customer` publishes, links the partner account to the persistent name id of the assertion, which the realm `customer` keeps on the member as the attribute `saml.persistent.name.id.for.<partner realm>`, creates or updates that account from the name, the email address and the member id, with the email address as its username, and the site trades the code at `/callback/saml`.
+- `/signed-out` is where Keycloak returns after sign-out.
+
+## gateway
+
+Envoy Gateway, the one entry of the three sites. It holds the route tables, checks the customer token on the customer API, checks the staff token and the role each route of the admin console needs, limits the request rate of the customer API in the cluster, and forwards. Decision [0040](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0040-gateway-api-with-envoy-gateway.md).
+
+| | |
+| --- | --- |
+| Host port | `8090`, `8091`, `8094` |
+| Memory limit | `384m` |
+| Database | none |
+| Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
+| Called by | the browser, and in the cluster Prometheus, which scrapes the rate limit counters of every proxy on port 19001 |
+| Kafka | none |
+| Axon | none |
+| Other stores | Its own certificates in the volume `gateway-state`, written by `gateway-certificates` before it starts |
+| Configuration | `infra/docker/gateway/envoy-gateway.yaml` and the resources in `infra/docker/gateway/config/gateway.yaml`, both copied into the image `jaypay/gateway` |
+
+### What it does
+
+The routes, the rate limits, the staff realm and the roles are values of the chart `deploy/charts/gateway`. `make gateway-config` renders them into `infra/docker/gateway/config/gateway.yaml` for Compose, where Envoy Gateway runs in its standalone mode and reads that file, and Argo CD applies the same chart to the cluster. `make verify` fails when the file and the chart differ. In Compose the gateway starts only after `keycloak-config` applied the realm files to Keycloak and exited, so it never checks a token against a realm that lacks a setting of its file.
+
+On the listener `web`, port 8090:
+
+- A method and path of the table below go to the service, without the `/api/<service>` prefix. A member id is digits only.
+- Before it routes a request, the gateway removes a header `X-JayPay-Member-Id` that the client sent and sets `X-JayPay-Customer-Site`, on every request of this listener. The client can neither send the member id nor drop the mark.
+- Every route of the table except the sign-up needs an access token of the realm `customer` for the client `jaypay-customer-site`, signed with a key of the realm. The gateway answers 401 `UNAUTHENTICATED` without one and refuses an ID token. It writes the claim `membership_id` of the token into the header `X-JayPay-Member-Id`. A service answers 403 `NOT_YOUR_MEMBERSHIP` to a request with `X-JayPay-Customer-Site` that names another member or carries no member id, so a token without the claim opens nothing. Decisions [0044](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0044-customers-sign-in-through-keycloak.md) and [0045](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0045-customer-requests-marked-by-the-gateway.md).
+- `/realms/customer/` and `/resources/` go to Keycloak, which serves the sign-in page, the tokens and the theme. The master and the staff realm have no route on this listener. The client `admin-cli` of the realm gives no token for a password.
+- Everything else goes to frontend-web.
+- In the cluster, one client address may send 300 requests a minute to these routes together, and 30 a minute to the route marked sign-in, which is the sign-up, with or without a query string. The Keycloak route counts 300 a minute of its own. The gateway answers 429 above a limit. The counts live in Valkey, so the limit holds across proxies. A request passes uncounted when the rate limit service or Valkey does not answer, and Prometheus then raises the alert `GatewayRateLimitFailedOpen` until 10 minutes after the last such request. The Compose stack has no rate limit. Decisions [0042](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0042-rate-limits-of-the-customer-api.md) and [0053](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0053-rate-limit-fails-open-in-sight.md).
+
+| Method and path | Limit |
+| --- | --- |
+| `POST /api/membership/memberships`, without a token | sign-in |
+| `GET /api/membership/memberships/{id}` | |
+| `GET /api/membership/memberships/{id}/name` | |
+| `GET /api/membership/memberships/merchants` | |
+| `GET /api/banking/banking/account/{id}` | |
+| `POST /api/banking/banking/account/register` | |
+| `POST /api/money/money/member-money` | |
+| `POST /api/money/money/increase` | |
+| `GET /api/money/money/top-ups/{id}` | |
+| `POST /api/remittance/remittance/request` | |
+| `GET /api/remittance/remittance/{id}` | |
+| `POST /api/payment/payment/request` | |
+| `GET /api/payment/payment/history/{id}` | |
+
+On the listener `admin`, port 8091:
+
+- `/realms/staff/` and `/resources/` go to Keycloak, so the browser signs in on the origin of the console.
+- A method and path of the table below go to the service, without the `/api/<service>` prefix, when the request carries a staff token with the role. A valid token is signed by a key of the realm, has the issuer `http://localhost:8091/realms/staff` and the audience `jaypay-admin-console`, and has not expired. The gateway fetches the keys from Keycloak.
+- Without a valid token the answer is 401 `UNAUTHENTICATED`, and with a token that lacks the role or names another audience 403 `FORBIDDEN`, both as JSON.
+- This listener sets no `X-JayPay-Customer-Site`, so the services answer staff as they answer each other, for any member.
+- Before it routes a request, the gateway removes a header `X-JayPay-Staff` that the client sent, and on a route of the table it writes the claim `preferred_username` of the staff token into `X-JayPay-Staff`, so a service learns who acts and the client cannot name someone else. Only the payout stop lift reads it.
+- Everything else goes to frontend-admin.
+
+| Method and path | Role |
+| --- | --- |
+| `GET /api/membership/memberships` | viewer |
+| `GET /api/membership/memberships/{id}` | viewer |
+| `PUT /api/membership/memberships/{id}` | operator |
+| `GET /api/banking/banking/account/{id}` | viewer |
+| `POST /api/money/money/member-money` | viewer |
+| `GET /api/money/money/top-ups/{id}` | viewer |
+| `GET /api/remittance/remittance/{id}` | viewer |
+| `GET /api/payment/payment/history/{id}` | viewer |
+| `POST /api/money-aggregation/money/aggregation/get-money-sum-by-address` | viewer |
+| `GET /api/money-query/money/query/get-money-sum-by-address/{address}` | viewer |
+| `GET /api/payment/payment/normal-status` | viewer |
+| `GET /api/payment/merchants/{id}` | viewer |
+| `PUT /api/payment/merchants/{id}` | operator |
+| `GET /api/payment/settlement/payout-stop` | viewer |
+| `POST /api/payment/settlement/payout-stop/lift` | admin |
+| `GET /api/event-flow/flows` | viewer |
+| `GET /api/event-flow/flows/{type}/{id}` | viewer |
+
+The realm roles `viewer`, `operator` and `admin` in `realm_access.roles` are the roles. A route for viewer admits all three, a route for operator admits operator and admin, and a route for admin admits only admin. A disabled account or a removed role stops new sign-ins and refreshes at once, and an access token issued before keeps working until it expires, at most 3 minutes later.
+
+The image `jaypay/gateway` is the Envoy Gateway image with the Envoy binary of the matching release copied in, because the standalone mode would otherwise download Envoy when it starts.
+
+On the listener `partner`, port 8094:
+
+- `/realms/partner/` and `/resources/` go to Keycloak, so the SAML sign-in runs on the origin of the partner site.
+- Everything else goes to frontend-partner.
+- No JayPay service is reachable, and the gateway checks no token here.
