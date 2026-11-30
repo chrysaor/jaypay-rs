@@ -11,14 +11,23 @@ jobs:
   enable:
     if: github.event.pull_request.user.login == 'dependabot[bot]'
     runs-on: ubuntu-latest
+    timeout-minutes: 70
     permissions:
       contents: write
       pull-requests: write
+      checks: read
+      statuses: read
     steps:
       - id: update
         uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
       - if: steps.update.outputs.update-type == 'version-update:semver-patch' || steps.update.outputs.update-type == 'version-update:semver-minor'
-        run: gh pr merge --auto --merge "$PR_URL"
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - if: steps.update.outputs.update-type == 'version-update:semver-patch' || steps.update.outputs.update-type == 'version-update:semver-minor'
+        run: python3 scripts/merge_when_checks_pass.py "$PR_URL" "$HEAD_SHA" "$GITHUB_JOB"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           GH_TOKEN: ${{ github.token }}
