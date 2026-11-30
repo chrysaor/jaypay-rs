@@ -22,6 +22,7 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("development", "platform")
+DOCKER_LOGS = "/var/lib/docker/containers"
 
 
 def read(path):
@@ -37,6 +38,10 @@ def compose_services(docker_dir):
     if result.returncode != 0:
         sys.exit(f"docker compose config failed:\n{result.stderr}")
     return json.loads(result.stdout)["services"]
+
+
+def reads_docker_logs(service):
+    return [(volume.get("source"), volume.get("read_only")) for volume in service.get("volumes") or []] == [(DOCKER_LOGS, True)]
 
 
 def to_bytes(quantity):
@@ -76,7 +81,7 @@ def pods_blind_to_their_files(manifests_path):
     problems = []
     for line in read(manifests_path).splitlines():
         manifest = json.loads(line)
-        if manifest.get("kind") not in ("Deployment", "StatefulSet"):
+        if manifest.get("kind") not in ("Deployment", "StatefulSet", "DaemonSet"):
             continue
         template = manifest["spec"]["template"]
         mounted = [volume["configMap"]["name"] for volume in template["spec"].get("volumes", []) if "configMap" in volume]
@@ -99,7 +104,8 @@ def compose_hardening(services):
             problems.append(f"{name}: compose.yaml must drop every capability with cap_drop: [ALL]")
         if "no-new-privileges:true" not in (service.get("security_opt") or []):
             problems.append(f"{name}: compose.yaml must set security_opt no-new-privileges:true")
-        if service.get("restart") != "no" and not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", str(service.get("user") or "")):
+        if service.get("restart") != "no" and not re.fullmatch(r"[1-9][0-9]*:[1-9][0-9]*", str(service.get("user") or "")) \
+                and not (service.get("user") == "0:0" and service.get("read_only") and reads_docker_logs(service)):
             problems.append(f"{name}: compose.yaml runs it as {service.get('user') or 'the image user'}, set a numeric user:group where neither is root")
     return problems
 
@@ -109,7 +115,7 @@ def compare_security(name, service, pod):
     context = {**(pod.get("securityContext") or {}), **(container.get("securityContext") or {})}
     problems = []
     user = f"{context.get('runAsUser')}:{context.get('runAsGroup')}"
-    if user != service.get("user"):
+    if user != service.get("user") and not reads_docker_logs(service):
         problems.append(f"{name}: deploy/envs/development runs it as {user}, compose.yaml as {service.get('user')}")
     if context.get("runAsNonRoot") is not True:
         problems.append(f"{name}: deploy/envs/development does not set runAsNonRoot")
@@ -161,7 +167,7 @@ def unpulled_images(root, rendered_dir):
         env, extension = os.path.splitext(file_name)
         if extension != ".json" or loaded_by_k8s_up(root, env):
             continue
-        for kind in ("Deployment", "StatefulSet", "Job"):
+        for kind in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
             for name, container in sorted(rendered_containers(os.path.join(rendered_dir, file_name), kind).items()):
                 if container.get("imagePullPolicy") == "Never":
                     problems.append(f"{env}: {name} uses imagePullPolicy Never, which only an environment that Argo CD reads from the local mirror may use")
@@ -410,7 +416,7 @@ def main():
     local = os.path.join(rendered_dir, "development.json")
     stack = [os.path.join(rendered_dir, f"{env}.json") for env in COMPOSE_ENVS]
     deployed_pods = {name: pod for path in stack for name, pod in rendered_pods(path, "Deployment").items()}
-    dependency_pods = {name: pod for path in stack for name, pod in rendered_pods(path, "StatefulSet").items()}
+    dependency_pods = {name: pod for path in stack for kind in ("StatefulSet", "DaemonSet") for name, pod in rendered_pods(path, kind).items()}
     deployed = {name: pod["containers"][0] for name, pod in deployed_pods.items()}
     dependencies = {name: pod["containers"][0] for name, pod in dependency_pods.items()}
     job_pods = {name: pod for path in stack for name, pod in rendered_jobs(path).items()}

@@ -39,6 +39,18 @@ class DerivedCallsTest(unittest.TestCase):
 
         self.assertEqual({("platform", "otel-collector", "otlp-http", "jaypay/money-service")}, edges)
 
+    def test_a_daemon_set_calls_what_its_configuration_names(self):
+        collector = {"kind": "DaemonSet", "metadata": {"name": "otel-collector"}, "spec": {"template": {
+            "metadata": {"labels": {network_policy.NAME: "otel-collector"}},
+            "spec": {"containers": [{}], "volumes": [{"name": "files", "configMap": {"name": "otel-collector-files"}}]}}}}
+        files = {"otel-collector-files": {"config.yaml": {"exporters": {"clickhouse": {"endpoint": "tcp://clickhouse:9000"}}}}}
+
+        edges, problems = network_policy.derived_calls([("platform", [service("clickhouse", 9000, "native"), collector], files)])
+
+        self.assertEqual([], problems)
+        self.assertEqual({("platform", "clickhouse", "native", "otel-collector")}, edges)
+
+
 
 class AllowedCallsTest(unittest.TestCase):
     def test_a_peer_of_another_namespace_is_read_as_that_namespace_and_workload(self):

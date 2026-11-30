@@ -5,6 +5,7 @@ x-logging: &logging
   options:
     max-size: 10m
     max-file: "3"
+    labels: jaypay.logs,com.docker.compose.service
 
 x-hardened: &hardened
   read_only: true
@@ -350,10 +351,13 @@ services:
   otel-collector:
     build: ./otel-collector
     <<: *hardened
-    user: "10001:10001"
+    user: "0:0"
+    tmpfs: [/var/lib/otelcol]
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"

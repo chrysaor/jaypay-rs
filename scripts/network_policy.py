@@ -78,7 +78,7 @@ def derived_calls(envs):
 
     for namespace, manifests, config_files in envs:
         for manifest in manifests:
-            if manifest.get("kind") not in ("Deployment", "StatefulSet", "Job"):
+            if manifest.get("kind") not in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
                 continue
             pod = manifest["spec"]["template"]
             caller = pod["metadata"]["labels"][NAME]

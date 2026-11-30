@@ -37,3 +37,4 @@ When the Collector gets its `filelog` receiver as a DaemonSet in the cluster and
 
 - Issue [#1](https://github.com/chrysaor/jaypay-rs/issues/1)
 - Owner's decision [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358)
+- The Collector reads these lines since [0004](0004-collector-reads-the-stdout-of-rust-services.md)
