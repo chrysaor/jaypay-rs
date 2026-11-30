@@ -320,7 +320,7 @@ services:
       retries: 12
 
   clickhouse:
-    image: clickhouse/clickhouse-server:26.10.12.13-alpine@sha256:f3b3c02741a77758052d300a167c75324ef4d53f1c0ee7270ac2c7829fe743cd
+    image: clickhouse/clickhouse-server:26.11.2.4-alpine@sha256:dd5871f7a5b6edfc0489cdfd772a6ce867bd5929b832745bb090f4e81e618f15
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]

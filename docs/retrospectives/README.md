@@ -1,0 +1,9 @@
+# Retrospectives
+
+One file for each bug that was worth learning from, in the format of [the Java version's retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md), which also holds the retrospectives up to 0.9.0.
+
+## List
+
+| Date | Retrospective | Fixed in |
+| --- | --- | --- |
+| 2026-12-01 | [Three Dependabot PRs merged with failed checks](2026-12-01-dependabot-merged-with-failed-checks.md) | [#8](https://github.com/chrysaor/jaypay-rs/pull/8) |
