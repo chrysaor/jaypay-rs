@@ -1,5 +1,8 @@
 env:
+  AXON_AXONSERVER_SERVERS: axon-server:8124
   CUSTOMER_ACCOUNTS_URL: http://keycloak:8080
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  LOG_FORMAT: ecs
   SPRING_CLOUD_VAULT_HOST: vault
   SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/membership
 secretEnv:

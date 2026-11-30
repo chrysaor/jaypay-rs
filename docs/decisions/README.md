@@ -1,0 +1,40 @@
+# Decisions
+
+One file for each decision that shaped the Rust version of JayPay: the situation, the options, the choice, what it cost, and the release it was made for. The code shows what was built. These records say why. The decisions of the Java version up to 0.9.0 are in [its records](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md), and a record here links one of them by its full URL.
+
+## When to write one
+
+Add a record in the PR that makes the decision when any of these is true:
+
+- The PR picks one of two or more options that an issue or a review named.
+- It adds a component, a workload, a Kafka topic or a tool, or removes one.
+- It changes a rule in `CLAUDE.md`, `CONTRIBUTING.md` or the gate.
+- It undoes or replaces an earlier decision. Mark the old record `superseded` and link the new one.
+
+A bug fix that follows the existing design does not need one. Write down only what the issue, the PR or the owner says. When the reason for a choice is not written anywhere, ask before you record it.
+
+## Format
+
+Name the file `NNNN-short-name.md` with the next free number, and add it to the index below. Use these sections, in this order:
+
+| Section | What it says |
+| --- | --- |
+| Release | The release the decision went into, as `X.Y.Z`. A decision on `develop` that is not released yet is `X.Y.Z (unreleased)` with the next milestone |
+| Status | `accepted`, `superseded by NNNN`, or `open` |
+| Context | The situation and the problem, with the evidence |
+| Options | The options that were on the table. Say so when only one was recorded |
+| Decision | What was chosen and how it works now |
+| What we gave up | The costs, limits and leftovers the choice accepted |
+| When to decide again | The event or the open issue that would reopen it |
+| Links | The issues and PRs |
+
+Keep it to one page. Leave out secrets, account values and request examples that would work as an attack.
+
+## Index
+
+| # | Decision | Release | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| [0001](0001-management-contract-and-metrics-of-the-java-images.md) | A Rust service serves the management port, the health paths and the HTTP metrics of the Java images | 0.10.0 (unreleased) | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
+| [0002](0002-one-dockerfile-for-every-rust-service.md) | One Dockerfile builds every Rust service as a static binary on distroless, without BuildKit | 0.10.0 (unreleased) | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
+| [0003](0003-logs-on-stdout-traces-over-otlp.md) | A Rust service writes its logs to stdout as JSON lines and sends its traces over OTLP | 0.10.0 (unreleased) | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1), [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358) |
+| [0004](0004-collector-reads-the-stdout-of-rust-services.md) | The Collector reads the stdout of the Rust services from the container log files | 0.10.0 (unreleased) | accepted | [#9](https://github.com/chrysaor/jaypay-rs/issues/9), [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358) |

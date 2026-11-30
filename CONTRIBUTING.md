@@ -82,7 +82,7 @@ Each backend log line takes the level of what it tells the operator:
 - Never log a bank account number, or a whole request or command object.
 - A failure is logged once, where it is caught. A web error handler that turns an exception into 4xx or 503 logs nothing more.
 
-Every service logs at `INFO` by default. [docs/services.md](docs/services.md#log-levels) says how to raise the level of one service that runs its Java image.
+Every service logs at `INFO` by default. [docs/services.md](docs/services.md#log-levels) says how to raise the level of one service, in Java or in Rust.
 
 ## Messages between releases
 

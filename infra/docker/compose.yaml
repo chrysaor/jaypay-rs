@@ -5,6 +5,7 @@ x-logging: &logging
   options:
     max-size: 10m
     max-file: "3"
+    labels: jaypay.logs,com.docker.compose.service
 
 x-hardened: &hardened
   read_only: true
@@ -33,11 +34,14 @@ x-jpa-service-depends-on: &jpa-service-depends-on
 
 x-dynamodb-table-name: &dynamodb-table-name MoneyIncreaseEventByRegion
 
-x-service-env: &service-env
-  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-  AXON_AXONSERVER_SERVERS: axon-server:8124
+x-telemetry-env: &telemetry-env
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
+
+x-service-env: &service-env
+  <<: *telemetry-env
+  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+  AXON_AXONSERVER_SERVERS: axon-server:8124
   LOG_FORMAT: ecs
 
 x-jpa-service-env: &jpa-service-env
@@ -347,10 +351,13 @@ services:
   otel-collector:
     build: ./otel-collector
     <<: *hardened
-    user: "10001:10001"
+    user: "0:0"
+    tmpfs: [/var/lib/otelcol]
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
@@ -489,15 +496,17 @@ services:
 
   money-aggregation-service:
     <<: *service
+    mem_limit: 64m
     extends:
       file: service-images.yaml
       service: money-aggregation-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money_aggregation
+      <<: *telemetry-env
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on:
+      otel-collector:
+        condition: service_healthy
 
   money-query-service:
     <<: *service

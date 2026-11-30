@@ -8,7 +8,7 @@ This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https
 
 | Area | Path | Commands |
 | --- | --- | --- |
-| Backend, Rust, one Cargo workspace | `backend/` | `make build`, `make test`, `make lock` |
+| Backend, Rust, one Cargo workspace, one `Dockerfile` for every service | `backend/` | `make build`, `make test`, `make images`, `make lock` |
 | Which image each service runs | `infra/docker/service-images.yaml` | read by Compose, the `spring-service` chart and `scripts/service_images.py` |
 | Frontend, React, Vite, npm workspaces `apps/web`, `apps/admin`, `packages/*` | `frontend/` | `make build`, `make test`, `make images` |
 | Local stack, Docker Compose | `infra/docker/` | `make images`, `make up`, `make smoke`, `make down` |

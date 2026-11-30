@@ -10,7 +10,7 @@ JayPay is a study project for a wallet-based payment service: members sign up, r
 
 This repository rewrites the backend in Rust, one service at a time. Until a service moves, the stack runs the image that the Java version released as 0.9.0, pulled from `ghcr.io/chrysaor/jaypay-<service>` by digest. [infra/docker/service-images.yaml](infra/docker/service-images.yaml) names the image of every service, and it is the only place that changes when a service moves. The frontend, the Keycloak realms, the Compose stack, the Helm charts, the Terraform module and the smoke and end-to-end tests come from the Java version as they were, and the smoke and end-to-end tests are the bar that every Rust service has to pass. Axon Server stays in the stack while any service still runs its Java image. A Rust service starts with empty data. The plan is in [chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325).
 
-The backend workspace holds no service yet. Every service runs its Java image.
+money-aggregation-service is the first service in Rust. Every other service runs its Java image.
 
 JayPay is not safe to run with real money or real users, see [Known limitations](#known-limitations).
 
@@ -114,7 +114,7 @@ Every service and site has a section in [docs/services.md](docs/services.md) wit
 | [money-service](docs/services.md#money-service) | Wallet balances and top-ups, synchronous or through the Axon saga, and the double-entry ledger | none | PostgreSQL `money` | Axon aggregate and recharge saga, writes the flow topic |
 | [remittance-service](docs/services.md#remittance-service) | Send money to a member or a bank account through money-service and banking-service | none | PostgreSQL `remittance` | Writes the flow topic |
 | [payment-service](docs/services.md#payment-service) | Take payments from wallets to corporate merchants at a server-set fee, and every 30 seconds pay each paid payment's payout through firm banking once and mark it settled | none | PostgreSQL `payment` | Writes the flow topic |
-| [money-aggregation-service](docs/services.md#money-aggregation-service) | Sum the wallet balances of the members at one address | none | PostgreSQL `money_aggregation`, no tables | none |
+| [money-aggregation-service](docs/services.md#money-aggregation-service) | Sum the wallet balances of the members at one address | none | none | none |
 | [money-query-service](docs/services.md#money-query-service) | Read model of saga top-ups per address, read over HTTP | none | DynamoDB `MoneyIncreaseEventByRegion`, PostgreSQL `money_query` with no tables | Axon event handler |
 | [event-flow-service](docs/services.md#event-flow-service) | Collects the steps of each saga top-up and serves the flows and their timelines to the admin console | none | PostgreSQL `event_flow` | Kafka `jaypay.flow.events` in |
 | [frontend-web](docs/services.md#frontend-web) | Customer site: nginx serves the React app | none | The session in the browser | none |
@@ -122,7 +122,7 @@ Every service and site has a section in [docs/services.md](docs/services.md) wit
 | [frontend-partner](docs/services.md#frontend-partner) | Partner test site: nginx serves the React app that signs in with a JayPay account over OIDC or SAML | none | The tokens in the tab's memory | none |
 | [gateway](docs/services.md#gateway) | Envoy Gateway: the entry of the sites. Routes, the customer token check, the staff token check and the role of each admin route, and the rate limits of the customer API in the cluster | 8090, 8091, 8094 | none | none |
 
-Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. The Java images serve health and metrics on the management port 9080, which no host port publishes.
+Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service, Java or Rust, serves health and metrics on the management port 9080, which no host port publishes.
 
 | Area | Versions | Pinned in |
 | --- | --- | --- |
@@ -133,11 +133,11 @@ Inside Compose every service listens on port 8080 and is reached by its service 
 
 ## Observability
 
-Every service sends its logs and traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. The sources below are those of the Java images.
+Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. The Java images send their logs the same way. A Rust service writes its logs to stdout as JSON lines instead, and the Collector reads them from the container log files with its `file_log` receiver and writes them to the same table, so the dashboards and queries show both alike. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. The sources below are those of the Java images, and [docs/services.md](docs/services.md#logs-traces-and-metrics) describes those of money-aggregation-service.
 
 | Signal | Source | Store | Where to look |
 | --- | --- | --- | --- |
-| Logs | Logback through the OpenTelemetry appender | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
+| Logs | Logback through the OpenTelemetry appender, and the stdout of a Rust service | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
 | Traces | Micrometer Tracing across HTTP, Kafka and Axon | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
 | Metrics | Micrometer, `/actuator/prometheus` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 
@@ -163,7 +163,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. Until the first service moves it holds one empty crate, `libs/common` |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds `services/money-aggregation-service` and the crate every service shares, `libs/common` |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The AWS DynamoDB table of money-query-service. One file defines the table for DynamoDB Local and for AWS, see [infra/terraform/README.md](infra/terraform/README.md) |

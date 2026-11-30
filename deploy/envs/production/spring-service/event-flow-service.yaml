@@ -1,4 +1,7 @@
 env:
+  AXON_AXONSERVER_SERVERS: axon-server:8124
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  LOG_FORMAT: ecs
   SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_flow
 secretEnv:
   SPRING_DATASOURCE_PASSWORD: POSTGRES_PASSWORD

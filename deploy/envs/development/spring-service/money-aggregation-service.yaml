@@ -1,6 +1,9 @@
 env:
   SERVICE_MEMBERSHIP_URL: http://membership-service:8080
   SERVICE_MONEY_URL: http://money-service:8080
-  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money_aggregation
-secretEnv:
-  SPRING_DATASOURCE_PASSWORD: POSTGRES_PASSWORD
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 64Mi

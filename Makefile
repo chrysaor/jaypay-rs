@@ -24,7 +24,7 @@ help:
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify.sh)"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
-	@echo "make images                    build jaypay/frontend-<app> and jaypay/gateway"
+	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app> and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
 	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-<name>:<tag>"
@@ -68,6 +68,9 @@ verify-selftest:
 	scripts/verify-selftest.sh
 
 images:
+	@for service in $(SERVICES); do \
+	  docker build --pull --build-arg SERVICE=$$service --tag jaypay/$$service backend || exit 1; \
+	done
 	@for app in $(FRONTEND_APPS); do \
 	  docker build --pull --build-arg APP=$$app --tag jaypay/frontend-$$app frontend || exit 1; \
 	done
@@ -118,13 +121,13 @@ infra/docker/.env: infra/docker/.env.example
 	python3 scripts/init-env.py
 
 up: infra/docker/.env
-	cd infra/docker && docker compose up -d --wait --remove-orphans
+	cd infra/docker && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 
 SEED_VOLUMES := postgres-data axon-data axon-events axon-log axon-config kafka-data dynamodb-data clickhouse-data
 
 seed: infra/docker/.env
-	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --wait --remove-orphans
+	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 	python3 scripts/seed.py
 
