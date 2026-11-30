@@ -496,6 +496,7 @@ services:
 
   money-aggregation-service:
     <<: *service
+    mem_limit: 64m
     extends:
       file: service-images.yaml
       service: money-aggregation-service

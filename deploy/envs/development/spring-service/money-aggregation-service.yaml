@@ -1,3 +1,9 @@
 env:
   SERVICE_MEMBERSHIP_URL: http://membership-service:8080
   SERVICE_MONEY_URL: http://money-service:8080
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 64Mi

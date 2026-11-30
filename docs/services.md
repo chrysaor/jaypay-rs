@@ -395,7 +395,7 @@ Sums the wallet balances of the members at one address. It is the first service 
 | | |
 | --- | --- |
 | Host port | none |
-| Memory limit | `512m` |
+| Memory limit | `64m`. The process held 4 MiB after 3,200 requests |
 | Database | none |
 | Calls | `membership-service`, `money-service` |
 | Called by | `gateway` |
