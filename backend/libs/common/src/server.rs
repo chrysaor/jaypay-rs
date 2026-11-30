@@ -1,0 +1,197 @@
+use std::{error::Error, net::SocketAddr, process::ExitCode, time::Instant};
+
+use axum::{
+    Json, Router,
+    extract::{MatchedPath, Request, State},
+    http::{StatusCode, header::CONTENT_TYPE},
+    middleware::{Next, from_fn_with_state},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use opentelemetry::global;
+use opentelemetry_http::HeaderExtractor;
+use serde_json::json;
+use tokio::{net::TcpListener, sync::watch};
+use tracing::{Instrument, error, field::Empty, info, info_span};
+use tracing_opentelemetry::OpenTelemetrySpanExt;
+
+use crate::{error::default_error, metrics::Metrics, observability};
+
+pub const SERVICE_PORT: u16 = 8080;
+pub const MANAGEMENT_PORT: u16 = 9080;
+
+pub struct App {
+    pub service: Router,
+    pub management: Router,
+}
+
+impl App {
+    pub fn new(routes: Router, metrics: Metrics) -> Self {
+        let service = routes
+            .fallback(not_found)
+            .method_not_allowed_fallback(method_not_allowed)
+            .layer(from_fn_with_state(metrics.clone(), observe));
+        let management = Router::new()
+            .route("/actuator/health", get(up))
+            .route("/actuator/health/liveness", get(up))
+            .route("/actuator/health/readiness", get(up))
+            .route("/actuator/prometheus", get(prometheus))
+            .fallback(not_found)
+            .method_not_allowed_fallback(method_not_allowed)
+            .with_state(metrics);
+        Self {
+            service,
+            management,
+        }
+    }
+}
+
+pub fn run(
+    service: &'static str,
+    routes: impl FnOnce(Metrics) -> Result<Router, Box<dyn Error>>,
+) -> ExitCode {
+    let telemetry = match observability::init(service) {
+        Ok(telemetry) => telemetry,
+        Err(failure) => {
+            eprintln!("{service} did not start its telemetry: {failure}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(failure) => {
+            error!(error = %failure, "{service} did not start its runtime");
+            return ExitCode::FAILURE;
+        }
+    };
+    let served = runtime.block_on(async {
+        let metrics = Metrics::default();
+        let app = App::new(routes(metrics.clone())?, metrics);
+        serve(service, app).await
+    });
+    drop(runtime);
+    let code = match served {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(failure) => {
+            error!(error = %failure, "{service} stopped");
+            ExitCode::FAILURE
+        }
+    };
+    drop(telemetry);
+    code
+}
+
+async fn serve(service: &'static str, app: App) -> Result<(), Box<dyn Error>> {
+    let requests = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], SERVICE_PORT))).await?;
+    let management = TcpListener::bind(SocketAddr::from(([0, 0, 0, 0], MANAGEMENT_PORT))).await?;
+    let (stop, stopping) = watch::channel(false);
+    tokio::spawn(async move {
+        terminated().await;
+        let _ = stop.send(true);
+    });
+    info!(
+        port = SERVICE_PORT,
+        management_port = MANAGEMENT_PORT,
+        "{service} started"
+    );
+    let until = |mut stopping: watch::Receiver<bool>| async move {
+        let _ = stopping.wait_for(|stopped| *stopped).await;
+    };
+    let (served, managed) = tokio::join!(
+        axum::serve(requests, app.service).with_graceful_shutdown(until(stopping.clone())),
+        axum::serve(management, app.management).with_graceful_shutdown(until(stopping)),
+    );
+    served?;
+    managed?;
+    info!("{service} stopped");
+    Ok(())
+}
+
+async fn terminated() {
+    let interrupted = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let killed = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                terminate.recv().await;
+            }
+            Err(_) => std::future::pending().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let killed = std::future::pending::<()>();
+    tokio::select! {
+        () = interrupted => {}
+        () = killed => {}
+    }
+}
+
+async fn observe(State(metrics): State<Metrics>, request: Request, next: Next) -> Response {
+    let method = request.method().clone();
+    let route = request
+        .extensions()
+        .get::<MatchedPath>()
+        .map(|path| path.as_str().to_owned());
+    let parent = global::get_text_map_propagator(|propagator| {
+        propagator.extract(&HeaderExtractor(request.headers()))
+    });
+    let span = info_span!(
+        "http server",
+        otel.name = %match &route {
+            Some(route) => format!("{method} {route}"),
+            None => method.to_string(),
+        },
+        otel.kind = "server",
+        http.request.method = %method,
+        http.route = route.as_deref().unwrap_or_default(),
+        url.path = request.uri().path(),
+        http.response.status_code = Empty,
+        otel.status_code = Empty,
+    );
+    let _ = span.set_parent(parent);
+    let started = Instant::now();
+    let response = next.run(request).instrument(span.clone()).await;
+    let status = response.status();
+    span.record("http.response.status_code", status.as_u16());
+    if status.is_server_error() {
+        span.record("otel.status_code", "error");
+    }
+    let uri = route.unwrap_or_else(|| {
+        if status == StatusCode::NOT_FOUND {
+            "NOT_FOUND"
+        } else {
+            "UNKNOWN"
+        }
+        .to_owned()
+    });
+    metrics.answered(&method, &uri, status, started.elapsed());
+    response
+}
+
+async fn not_found(request: Request) -> Response {
+    default_error(StatusCode::NOT_FOUND, request.uri().path())
+}
+
+async fn method_not_allowed(request: Request) -> Response {
+    default_error(StatusCode::METHOD_NOT_ALLOWED, request.uri().path())
+}
+
+async fn up() -> Json<serde_json::Value> {
+    Json(json!({"status": "UP"}))
+}
+
+async fn prometheus(State(metrics): State<Metrics>) -> Response {
+    (
+        [(
+            CONTENT_TYPE,
+            "application/openmetrics-text; version=1.0.0; charset=utf-8",
+        )],
+        metrics.encode(),
+    )
+        .into_response()
+}

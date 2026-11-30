@@ -39,7 +39,6 @@ JAVA_0_9_0 = {
     "banking-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "2 aggregates", "batch": None},
     "event-flow-service": {"produces": set(), "consumes": {"jaypay.flow.events"}, "axon": "", "batch": None},
     "membership-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "command handler", "batch": None},
-    "money-aggregation-service": {"produces": set(), "consumes": set(), "axon": "", "batch": None},
     "money-query-service": {"produces": set(), "consumes": set(), "axon": "event handler", "batch": None},
     "money-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "aggregate, saga", "batch": None},
     "payment-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "", "batch": None},
@@ -208,6 +207,15 @@ def gateway_sites(root):
     return sites
 
 
+def rust_facts(root, name):
+    source = os.path.join("backend", "services", name, "src")
+    code = "".join(read(os.path.join(directory, file)) for directory, _, files in os.walk(os.path.join(root, source)) for file in sorted(files) if file.endswith(".rs"))
+    if not code:
+        return NO_FACTS, [f"scripts/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics, Axon roles and batch period from"]
+    return NO_FACTS, [f"scripts/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/check-docs.py whether it writes or reads it"
+                      for topic in sorted(TOPIC_PURPOSES) if topic in code]
+
+
 def model(root):
     compose = compose_services(root)
     services = sorted(service_images.load(root))
@@ -216,8 +224,12 @@ def model(root):
     workloads = services + sites + [GATEWAY]
     calls = read_calls(os.path.join(root, CALLS_FILE))
     http = {(a, b) for a, b, port in calls if port == "http" and a in workloads and b in workloads}
-    problems = [f"scripts/check-docs.py: {name} is built in this repository, so read its Kafka topics, Axon roles and batch period from its code"
-                for name in services if name not in pulled]
+    facts = {name: JAVA_0_9_0.get(name, NO_FACTS) for name in pulled}
+    problems = []
+    for name in services:
+        if name not in pulled:
+            facts[name], found = rust_facts(root, name)
+            problems += found
     problems += [f"scripts/check-docs.py: JAVA_0_9_0 has no Kafka topics, Axon roles and batch period of {name}" for name in pulled if name not in JAVA_0_9_0]
     problems += [f"scripts/check-docs.py: JAVA_0_9_0 describes {name}, which infra/docker/service-images.yaml does not pull" for name in JAVA_0_9_0 if name not in pulled]
     info = {}
@@ -235,7 +247,7 @@ def model(root):
             "stores": sorted(b for a, b, _ in calls if a == name and b in ("vault", "dynamodb")),
         }
         if name in services:
-            info[name].update(JAVA_0_9_0.get(name, NO_FACTS))
+            info[name].update(facts[name])
         if name not in compose:
             problems.append(f"{name}: compose.yaml has no service {name}")
     table = compose.get("money-query-service", {}).get("environment", {}).get("DYNAMODB_TABLE_NAME")

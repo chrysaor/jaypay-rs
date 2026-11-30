@@ -1,16 +1,16 @@
 # Services
 
-This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. Every service still runs the image of the Java version 0.9.0 that `infra/docker/service-images.yaml` names, so a service section describes that image, and a path under `backend/` in it is a path of [the Java repository at v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0/backend). The PR that moves a service to Rust rewrites its section. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/development/network-policy/calls.yaml` and the Kafka and Axon facts of the 0.9.0 images that `scripts/check-docs.py` keeps. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080, set once in `backend/libs/common/src/main/resources/jaypay-common.yml`, for health, the liveness and readiness probes and the Prometheus metrics. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves neither Actuator nor the OpenAPI pages, which springdoc serves only under the Spring profile `local`.
+This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. money-aggregation-service runs the Rust image that this repository builds from `backend/services/money-aggregation-service`. Every other service still runs the image of the Java version 0.9.0 that `infra/docker/service-images.yaml` names, so its section describes that image, and a path under `backend/` in it is a path of [the Java repository at v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0/backend). The PR that moves a service to Rust rewrites its section. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/development/network-policy/calls.yaml`, the Kafka and Axon facts of the 0.9.0 images that `scripts/check-docs.py` keeps and the code of the Rust services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/main/resources/jaypay-common.yml` for the Java images and in `backend/libs/common/src/server.rs` for the Rust services. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves neither Actuator nor the OpenAPI pages, which springdoc serves only under the Spring profile `local` and the Rust services do not serve.
 
-The services that use PostgreSQL get their tables from Flyway when they start, from the migrations in `src/main/resources/db/migration` of each service, and Hibernate only checks that the entities match them (`ddl-auto: validate`), both set once in `jaypay-common.yml`. A database that 0.7.0 made without Flyway is taken over at version 1 and gets only the later migrations. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks named on an entity, such as the `wallet` balance and the `payment` fee, stay. See decision [0048](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0048-flyway-changes-the-schema-when-a-service-starts.md) and the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
+The Java services that use PostgreSQL get their tables from Flyway when they start, from the migrations in `src/main/resources/db/migration` of each service, and Hibernate only checks that the entities match them (`ddl-auto: validate`), both set once in `jaypay-common.yml`. A database that 0.7.0 made without Flyway is taken over at version 1 and gets only the later migrations. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks named on an entity, such as the `wallet` balance and the `payment` fee, stay. See decision [0048](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0048-flyway-changes-the-schema-when-a-service-starts.md) and the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
 
-Each of these services keeps a fixed pool of three connections, set once as `spring.datasource.hikari.maximum-pool-size` in `jaypay-common.yml`, and Keycloak keeps up to ten. An idle connection costs PostgreSQL about 1.8 MiB, so the eight services and Keycloak hold about 34 connections at most. With the Hikari default of ten each, the nine services of that time held 93 and filled the 256 MiB limit the postgres container had then. `SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE` changes the pool of one service without a new image. The limit is 512 MiB, so the shared buffers can fill with data and leave more than half of it free. `make smoke` fails when PostgreSQL uses more than 80% of its memory limit. See decisions [0033](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0033-three-postgres-connections-per-service.md) and [0034](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0034-postgres-memory-limit-of-512-mib.md).
+Each of these services keeps a fixed pool of three connections, set once as `spring.datasource.hikari.maximum-pool-size` in `jaypay-common.yml`, and Keycloak keeps up to ten. An idle connection costs PostgreSQL about 1.8 MiB, so the seven Java services that use PostgreSQL and Keycloak hold about 31 connections at most. With the Hikari default of ten each, the nine services of that time held 93 and filled the 256 MiB limit the postgres container had then. `SPRING_DATASOURCE_HIKARI_MAXIMUMPOOLSIZE` changes the pool of one service without a new image. The limit is 512 MiB, so the shared buffers can fill with data and leave more than half of it free. `make smoke` fails when PostgreSQL uses more than 80% of its memory limit. See decisions [0033](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0033-three-postgres-connections-per-service.md) and [0034](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0034-postgres-memory-limit-of-512-mib.md).
 
-money-service, remittance-service and payment-service send flow steps to Kafka from the request thread, so every service that scans `backend/libs/common` gets ready for that before it opens its ports: `KafkaWarmUp` reads the Kafka cluster ID, which the send observation tags each record with, and creates the producer with the partitions of `jaypay.flow.events`. On a broker that answers, this takes under half a second, and the first request then answers in milliseconds. While Kafka does not answer, the service starts anyway, at most 7 seconds later: reading the cluster ID gives up after 5 seconds, set as `spring.kafka.admin.properties` in `jaypay-common.yml`, and the topic after `max.block.ms`, 2 seconds. The send observation then goes without the cluster ID and Spring Kafka reads it again, on whichever thread sends, at most once every 5 minutes. A send while the broker does not answer still waits up to `max.block.ms` for the partitions of its topic.
+money-service, remittance-service and payment-service send flow steps to Kafka from the request thread, so every Java service that scans `backend/libs/common` gets ready for that before it opens its ports: `KafkaWarmUp` reads the Kafka cluster ID, which the send observation tags each record with, and creates the producer with the partitions of `jaypay.flow.events`. On a broker that answers, this takes under half a second, and the first request then answers in milliseconds. While Kafka does not answer, the service starts anyway, at most 7 seconds later: reading the cluster ID gives up after 5 seconds, set as `spring.kafka.admin.properties` in `jaypay-common.yml`, and the topic after `max.block.ms`, 2 seconds. The send observation then goes without the cluster ID and Spring Kafka reads it again, on whichever thread sends, at most once every 5 minutes. A send while the broker does not answer still waits up to `max.block.ms` for the partitions of its topic.
 
 ## Log levels
 
-Every service logs at the Spring Boot default, `INFO`, and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). Spring Boot reads a level from the environment, so `LOGGING_LEVEL_COM_JAYPAY=DEBUG` turns on the `DEBUG` lines of our code in one service without a new image. A variable such as `LOGGING_LEVEL_COM_JAYPAY_MONEY` narrows it to one package.
+Every Java service logs at the Spring Boot default, `INFO`, and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). Spring Boot reads a level from the environment, so `LOGGING_LEVEL_COM_JAYPAY=DEBUG` turns on the `DEBUG` lines of our code in one service without a new image. A variable such as `LOGGING_LEVEL_COM_JAYPAY_MONEY` narrows it to one package.
 
 With Compose, write the variable into a second file for one service and recreate only that container. `build/` is ignored by git:
 
@@ -20,6 +20,8 @@ docker compose -f infra/docker/compose.yaml -f build/log-level.yaml up -d --no-d
 ```
 
 `cd infra/docker && docker compose up -d --no-deps money-service` puts the default back.
+
+A Rust service logs at `INFO` too and reads its levels from `RUST_LOG` instead, a list of `target=level` with a bare level for every other target, such as `RUST_LOG=money_aggregation_service=debug,info`. The same second file and the same `env` entry change it.
 
 On Kubernetes, add the variable to `env` in `deploy/envs/<env>/spring-service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
 
@@ -388,31 +390,43 @@ Money that leaves fails closed. A run that cannot read the reconciliation pays n
 
 ## money-aggregation-service
 
-Sums the wallet balances of the members at one address.
+Sums the wallet balances of the members at one address. It is the first service in Rust.
 
 | | |
 | --- | --- |
 | Host port | none |
 | Memory limit | `512m` |
-| Database | PostgreSQL `money_aggregation`, no JPA entities |
+| Database | none |
 | Calls | `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | none |
 | Axon | none |
 | Other stores | none |
-| Configuration | `KAFKA_BOOTSTRAP_SERVERS`, `AXON_AXONSERVER_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `LOG_FORMAT`, `SPRING_DATASOURCE_URL`, `SPRING_DATASOURCE_USERNAME`, `SPRING_DATASOURCE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`. The secret is `SPRING_DATASOURCE_PASSWORD`. |
+| Configuration | `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. It has no secret. |
 
-money-aggregation-service calls membership-service to list the members at an address and money-service to read their balances.
+money-aggregation-service calls membership-service to list the members at an address and money-service to read their balances. The code is in `backend/services/money-aggregation-service`, and the HTTP server, the HTTP client, the management port, the metrics and the logs come from the crate `backend/libs/common` that every Rust service shares.
 
 ### What it does
 
-The service reads the member ids at the address from `GET /memberships/address/{addressName}`. It asks `POST /money/member-money` for their wallets in batches of at most 100 ids and returns the sum of the balances. The admin console shows this sum next to the one from money-query-service.
+The service reads the member ids at the address from `GET /memberships/address/{addressName}`, with the address as one encoded path segment. It asks `POST /money/member-money` for their wallets in batches of at most 100 ids and returns the sum of the balances. It asks for no balance when nobody lives at the address and returns 0. The admin console shows this sum next to the one from money-query-service.
+
+When either service does not answer, answers a status other than 2xx, an empty body or a body that is not the JSON it expects, the request answers 503 with the error `MONEY_SUM_NOT_CONFIRMED`, and the same request sent again reads the whole sum again. A call gives up after 2 seconds to connect and 10 seconds in all. A request without `address` answers 500, as the Java version did.
+
+### Logs, traces and metrics
+
+The service writes one JSON line per log event to stdout, with `timestamp`, `level`, `target`, `message`, the `fields` of the event, and the `trace_id` and `span_id` of the request it belongs to. It sends its spans over OTLP HTTP to the Collector and carries the trace to membership-service and money-service in the `traceparent` header. It sends no logs over OTLP, so its logs do not reach ClickHouse and the Grafana dashboard Logs does not show them. `docker compose logs money-aggregation-service` or `kubectl logs` shows them.
+
+The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome` that the Java images use, so the panels of the dashboard Service overview that read them show this service. The JVM, Hikari and Kafka panels show nothing for it.
 
 ### Endpoints
 
 - `POST /money/aggregation/get-money-sum-by-address` returns the sum of the balances at one address.
 
 [docs/api-contract.md](api-contract.md) lists every endpoint of every service.
+
+### Known limitations
+
+- PostgreSQL still creates the database `money_aggregation`, which no service uses.
 
 ## money-query-service
 
