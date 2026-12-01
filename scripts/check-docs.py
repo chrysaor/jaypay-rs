@@ -46,7 +46,6 @@ JAVA_0_9_0 = {
     "membership-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "command handler", "batch": None},
     "money-query-service": {"produces": set(), "consumes": set(), "axon": "event handler", "batch": None},
     "money-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "aggregate, saga", "batch": None},
-    "payment-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "", "batch": None},
 }
 NO_FACTS = {"produces": set(), "consumes": set(), "axon": "", "batch": None}
 

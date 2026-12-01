@@ -1735,6 +1735,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "payment-service"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "jaypay-common",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "pbkdf2"
 version = "0.12.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

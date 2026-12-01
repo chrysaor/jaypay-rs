@@ -492,16 +492,25 @@ services:
 
   payment-service:
     <<: *service
+    mem_limit: 64m
     extends:
       file: service-images.yaml
       service: payment-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/payment
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on:
+      kafka:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
 
   money-aggregation-service:
     <<: *service

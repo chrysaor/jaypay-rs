@@ -1,0 +1,466 @@
+#![allow(dead_code)]
+
+pub mod jaypay;
+
+use std::{
+    cell::RefCell,
+    io::Write,
+    net::SocketAddr,
+    ops::RangeInclusive,
+    sync::{Arc, Mutex, Once},
+    time::Duration,
+};
+
+use axum::Router;
+use jaypay_common::{
+    database::Database,
+    flow::{FlowEvents, FlowStepEvent},
+    http_client::Url,
+    metrics::Metrics,
+    server::App,
+};
+use payment_service::{
+    AMOUNT_MAX, Neighbours, Payments, Policy, adapter::persistence::migrations,
+    application::SweepPolicy, domain::FeeRate,
+};
+use reqwest::StatusCode;
+use serde_json::Value;
+use sqlx::{Connection, PgConnection};
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{IntoContainerPort, WaitFor},
+    runners::AsyncRunner,
+};
+use tokio::{net::TcpListener, sync::mpsc::Receiver, time::sleep};
+use uuid::Uuid;
+
+pub use jaypay::JayPay;
+
+pub const POSTGRES: &str = "postgres";
+const SERVER_LISTENS: &str = "listening on IPv4 address";
+pub const POSTGRES_TAG: &str =
+    "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
+pub const CONCURRENT_REQUESTS: usize = 16;
+pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
+    retry_after: Duration::ZERO,
+    attempts: 3,
+};
+
+pub fn test_policy() -> Policy {
+    Policy {
+        fee_rate: FeeRate::new(250).unwrap(),
+        sweep: TEST_SWEEP,
+        request_timeout: Duration::from_secs(2),
+    }
+}
+
+pub struct Postgres {
+    pub container: ContainerAsync<GenericImage>,
+    pub url: String,
+}
+
+impl Postgres {
+    pub async fn start() -> Self {
+        Self::start_in(None).await
+    }
+
+    pub async fn start_in(network: Option<(&str, &str)>) -> Self {
+        let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
+            .with_exposed_port(5432.tcp())
+            .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .with_env_var("POSTGRES_USER", "jaypay")
+            .with_env_var("POSTGRES_DB", "payment")
+            .with_startup_timeout(Duration::from_secs(120));
+        if let Some((network, name)) = network {
+            request = request.with_network(network).with_container_name(name);
+        }
+        let container = request.start().await.unwrap();
+        let port = container.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://jaypay@127.0.0.1:{port}/payment");
+        answers(&url).await;
+        Self { container, url }
+    }
+
+    pub async fn database(&self) -> Database {
+        Database::connect(&self.url, None, &Metrics::default())
+            .await
+            .unwrap()
+    }
+}
+
+async fn answers(url: &str) {
+    let mut last = None;
+    for _ in 0..120 {
+        match PgConnection::connect(url).await {
+            Ok(connection) => {
+                connection.close().await.unwrap();
+                return;
+            }
+            Err(failure) => last = Some(failure),
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    panic!("PostgreSQL at {url} did not answer: {last:?}");
+}
+
+pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
+
+pub async fn listener() -> TcpListener {
+    for _ in 0..1000 {
+        let offset =
+            Uuid::new_v4().as_u128() % u128::from(TEST_PORTS.end() - TEST_PORTS.start() + 1);
+        let port = TEST_PORTS.start() + u16::try_from(offset).unwrap();
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return listener;
+        }
+    }
+    panic!("no free port in {TEST_PORTS:?}");
+}
+
+pub async fn serve(router: Router) -> SocketAddr {
+    let listener = listener().await;
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+pub fn url(address: SocketAddr) -> Url {
+    Url::parse(&format!("http://{address}")).unwrap()
+}
+
+pub struct Payment {
+    pub service: String,
+    pub management: String,
+    pub payments: Arc<Payments>,
+    pub database: Database,
+    pub jaypay: JayPay,
+    pub postgres: Postgres,
+    client: reqwest::Client,
+    steps: Mutex<(Receiver<FlowStepEvent>, Vec<Value>)>,
+}
+
+impl Payment {
+    pub async fn start() -> Self {
+        Self::start_on(Postgres::start().await).await
+    }
+
+    pub async fn start_on(postgres: Postgres) -> Self {
+        let jaypay = JayPay::default();
+        let url = jaypay.start().await;
+        let metrics = Metrics::default();
+        let database = Database::connect(&postgres.url, None, &metrics)
+            .await
+            .unwrap();
+        database.migrate(migrations()).await.unwrap();
+        jaypay.settles_through(database.pool().clone());
+        let (flow, steps) = FlowEvents::waiting();
+        let neighbours = Neighbours {
+            membership: url.clone(),
+            banking: url.clone(),
+            money: url,
+        };
+        let payments = Arc::new(
+            payment_service::payments(
+                database.clone(),
+                neighbours,
+                flow,
+                metrics.clone(),
+                test_policy(),
+            )
+            .unwrap(),
+        );
+        let app = App::with_database(
+            payment_service::router(payments.clone(), AMOUNT_MAX),
+            metrics,
+            database.clone(),
+        );
+        Self {
+            service: format!("http://{}", serve(app.service).await),
+            management: format!("http://{}", serve(app.management).await),
+            payments,
+            database,
+            jaypay,
+            postgres,
+            client: reqwest::Client::new(),
+            steps: Mutex::new((steps, Vec::new())),
+        }
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    pub async fn post_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.send(self.client.get(format!("{}{path}", self.service)))
+            .await
+    }
+
+    pub async fn put_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .put(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn post(&self, body: &str) -> (StatusCode, Value) {
+        self.post_json("/payment/request", body).await
+    }
+
+    pub async fn pay(&self, body: &str) -> Value {
+        let (status, answer) = self.post(body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    }
+
+    pub async fn finish(&self, payment_id: i64) -> (StatusCode, Value) {
+        self.post_json(
+            "/payment/finish-settlement",
+            &format!(r#"{{"paymentId":"{payment_id}"}}"#),
+        )
+        .await
+    }
+
+    pub async fn payable_ids(&self) -> Vec<i64> {
+        let (status, answer) = self.get("/payment/normal-status").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|payment| payment["paymentId"].as_i64().unwrap())
+            .collect()
+    }
+
+    pub async fn payout_stop(&self) -> Value {
+        let (status, answer) = self.get("/settlement/payout-stop").await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    }
+
+    pub async fn lift(&self, staff: Option<&str>, body: &str) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .post(format!("{}/settlement/payout-stop/lift", self.service))
+            .header("content-type", "application/json")
+            .body(body.to_owned());
+        if let Some(staff) = staff {
+            request = request.header("X-JayPay-Staff", staff);
+        }
+        self.send(request).await
+    }
+
+    pub async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/actuator/prometheus", self.management))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
+    }
+
+    pub async fn payouts_stopped_gauge(&self) -> String {
+        self.metrics()
+            .await
+            .lines()
+            .find(|line| line.starts_with("jaypay_settlement_payouts_stopped "))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    pub async fn sweep(&self) {
+        self.payments.sweep().await.unwrap();
+    }
+
+    pub async fn settle(&self) {
+        self.payments.settle_paid_payments().await.unwrap();
+    }
+
+    pub async fn paid(&self, merchant: &str, payout: i64) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+             fee_rate_basis_points, fee, payout, payment_status, requested_at, approved_at) \
+             VALUES ($1, 7, $2, $3, 300, 300, $4, 'PAID', now(), now()) RETURNING payment_id",
+        )
+        .bind(request_id())
+        .bind(merchant.parse::<i64>().unwrap())
+        .bind(payout + 300)
+        .bind(payout)
+        .fetch_one(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    pub async fn status_of(&self, payment_id: i64) -> String {
+        sqlx::query_scalar("SELECT payment_status FROM payment WHERE payment_id = $1")
+            .bind(payment_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn count(&self, sql: &'static str) -> i64 {
+        sqlx::query_scalar(sql)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn payouts(&self) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT payout.request_id || ' ' || payout_payment.attempt || ' ' || payout.bank_account_number || ' ' || payout.payout_status \
+             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id ORDER BY payout.payout_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    fn seen(&self) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let (waiting, seen) = &mut *steps;
+        while let Ok(step) = waiting.try_recv() {
+            seen.push(serde_json::to_value(step).unwrap());
+        }
+        seen.clone()
+    }
+
+    pub fn flow_steps(&self, flow_id: &str) -> Vec<Value> {
+        self.seen()
+            .into_iter()
+            .filter(|step| step["flowId"] == flow_id)
+            .collect()
+    }
+
+    pub fn all_flow_steps(&self) -> Vec<Value> {
+        self.seen()
+    }
+
+    pub fn steps_and_outcomes(&self, flow_id: &str) -> Vec<String> {
+        self.flow_steps(flow_id)
+            .iter()
+            .map(|step| {
+                format!(
+                    "{} {}",
+                    step["step"].as_str().unwrap(),
+                    step["outcome"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+}
+
+pub fn request_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn payment(request_id: &str, payer: &str, merchant: &str, price: &str) -> String {
+    format!(
+        r#"{{"requestId":"{request_id}","requestMembershipId":"{payer}","franchiseId":"{merchant}","requestPrice":{price}}}"#
+    )
+}
+
+pub fn error(answer: &Value) -> &str {
+    answer["error"].as_str().unwrap_or_default()
+}
+
+pub fn status(answer: &Value) -> &str {
+    answer["paymentStatus"].as_str().unwrap()
+}
+
+pub fn id(answer: &Value) -> i64 {
+    answer["paymentId"].as_i64().unwrap()
+}
+
+pub fn assert_default_error(body: &Value, status: u16, error: &str, path: &str) {
+    assert_eq!(body["status"], status, "{body}");
+    assert_eq!(body["error"], error, "{body}");
+    assert_eq!(body["path"], path, "{body}");
+    assert!(body["timestamp"].is_string(), "{body}");
+    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+}
+
+#[derive(Clone, Default)]
+pub struct Captured(pub Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    pub fn lines(&self) -> Vec<String> {
+        String::from_utf8(self.0.lock().unwrap().clone())
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect()
+    }
+}
+
+thread_local! {
+    static CAPTURING: RefCell<Option<Captured>> = const { RefCell::new(None) };
+}
+
+static ONE_SUBSCRIBER: Once = Once::new();
+
+struct WriterOfThisThread;
+
+impl Write for WriterOfThisThread {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        CAPTURING.with(|capturing| {
+            if let Some(output) = capturing.borrow_mut().as_mut() {
+                output.write_all(bytes)?;
+            }
+            Ok(bytes.len())
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+    ONE_SUBSCRIBER.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| WriterOfThisThread)
+                .finish(),
+        )
+        .unwrap();
+    });
+    let output = Captured::default();
+    CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
+    let result = work.await;
+    CAPTURING.with(|capturing| capturing.take());
+    (result, output)
+}

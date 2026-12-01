@@ -51,7 +51,7 @@ What this does not cover:
 
 ## Payments and settlement
 
-A payment takes its price from the paying member's wallet once, through money-service with a request id derived from the payment, and the server sets the fee. The merchant must be a valid corporate member, and the price is a whole number from 1 to `PAYMENT_AMOUNT_MAX`. A paid payment moves to settled once, and its payout goes to the bank under one request id, so it is paid out at most once. [docs/services.md](docs/services.md#payment-service) has the rules and the rounding.
+A payment takes its price from the paying member's wallet once, through money-service with a request id derived from the payment, and the server sets the fee. The merchant must be a valid corporate member, and the price is a whole number from 1 to 10000000. A paid payment moves to settled once, and its payout goes to the bank under one request id, so it is paid out at most once. [docs/services.md](docs/services.md#payment-service) has the rules and the rounding.
 
 What this does not cover:
 
