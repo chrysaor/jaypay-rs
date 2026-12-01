@@ -58,8 +58,14 @@ def cri_line(text, stream, stamp):
     return f"{stamp} {stream} F {text}\n"
 
 
-def rust_lines():
-    return [(line, "stdout", stamp) for line, stamp in zip(RUST_LINES, RUST_TIMES)] + [(PANIC[0], "stderr", PANIC[1])]
+def later(stamp, order):
+    seconds, _, fraction = stamp.rstrip("Z").partition(".")
+    return f"{seconds}.{int(fraction) + order:09d}Z"
+
+
+def rust_lines(order=0):
+    lines = [(line, "stdout", stamp) for line, stamp in zip(RUST_LINES, RUST_TIMES)] + [(PANIC[0], "stderr", PANIC[1])]
+    return [(text, stream, later(stamp, order)) for text, stream, stamp in lines]
 
 
 def plain(value):
@@ -70,9 +76,9 @@ def plain(value):
     return str(int(number)) if float(number).is_integer() else str(number)
 
 
-def expected(service, environment):
+def expected(service, environment, order=0):
     records = []
-    for text, _, stamp in rust_lines():
+    for text, _, stamp in rust_lines(order):
         if not text.startswith("{"):
             records.append({"service": service, "environment": environment, "body": text, "level": "", "severity": 0,
                             "time": nanos(stamp), "trace": "", "span": "", "scope": None, "fields": {}})
@@ -140,11 +146,11 @@ def cluster_inputs(work, built, pulled):
             if service in pulled:
                 write(os.path.join(directory, "0.log"), docker_line(JAVA_LINE, "stdout", JAVA_TIME, {}))
             elif environment == "staging":
-                write(os.path.join(directory, "0.log"), "".join(docker_line(text, stream, stamp, {}) for text, stream, stamp in rust_lines()))
+                write(os.path.join(directory, "0.log"), "".join(docker_line(text, stream, stamp, {}) for text, stream, stamp in rust_lines(number)))
             else:
-                write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in rust_lines()))
+                write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in rust_lines(number)))
             if service in built:
-                records += expected(service, environment)
+                records += expected(service, environment, number)
     return records
 
 

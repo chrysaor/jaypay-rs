@@ -40,11 +40,11 @@ async fn concurrently(remittance: &Arc<Remittance>, body: &str, sweeps_too: bool
             Some(remittance.remit(&body).await)
         }));
     }
-    let mut results = Vec::new();
+    let mut answers = Vec::new();
     for answer in pending {
-        results.extend(answer.await.unwrap());
+        answers.push(answer.await);
     }
-    results
+    answers.into_iter().flat_map(Result::unwrap).collect()
 }
 
 #[tokio::test]
