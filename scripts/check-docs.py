@@ -32,6 +32,9 @@ TOPIC_PURPOSES = {
 RUST_PRODUCERS = {
     "FlowEvents::start": "jaypay.flow.events",
 }
+RUST_CONSUMERS = {
+    "consume_steps": "jaypay.flow.events",
+}
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site"}
 GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
@@ -40,7 +43,6 @@ REQUEST_PATH = "request-path.svg"
 STORE_PURPOSES = {"vault": "email encryption key"}
 JAVA_0_9_0 = {
     "banking-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "2 aggregates", "batch": None},
-    "event-flow-service": {"produces": set(), "consumes": {"jaypay.flow.events"}, "axon": "", "batch": None},
     "membership-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "command handler", "batch": None},
     "money-query-service": {"produces": set(), "consumes": set(), "axon": "event handler", "batch": None},
     "money-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "aggregate, saga", "batch": None},
@@ -214,7 +216,8 @@ def rust_facts(root, name):
     code = "".join(read(os.path.join(directory, file)) for directory, _, files in os.walk(os.path.join(root, source)) for file in sorted(files) if file.endswith(".rs"))
     if not code:
         return NO_FACTS, [f"scripts/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics, Axon roles and batch period from"]
-    facts = dict(NO_FACTS, produces={topic for call, topic in RUST_PRODUCERS.items() if call in code})
+    facts = dict(NO_FACTS, produces={topic for call, topic in RUST_PRODUCERS.items() if call in code},
+                 consumes={topic for call, topic in RUST_CONSUMERS.items() if call in code})
     return facts, [f"scripts/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/check-docs.py whether it writes or reads it"
                    for topic in sorted(TOPIC_PURPOSES) if topic in code]
 

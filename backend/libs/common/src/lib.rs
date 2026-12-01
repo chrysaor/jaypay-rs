@@ -1,4 +1,5 @@
 pub mod config;
+pub mod consumer;
 pub mod customer;
 pub mod database;
 pub mod error;

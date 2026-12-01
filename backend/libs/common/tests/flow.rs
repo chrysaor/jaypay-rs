@@ -1,4 +1,6 @@
-use std::{net::TcpListener, time::Duration};
+mod support;
+
+use std::time::Duration;
 
 use chrono::Utc;
 use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent, TOPIC};
@@ -6,46 +8,7 @@ use rskafka::client::{
     ClientBuilder,
     partition::{OffsetAt, UnknownTopicHandling},
 };
-use testcontainers::{
-    ContainerAsync, GenericImage, ImageExt,
-    core::{ContainerPort, WaitFor},
-    runners::AsyncRunner,
-};
-
-const KAFKA: &str = "apache/kafka";
-const KAFKA_TAG: &str =
-    "4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f";
-
-async fn kafka() -> (ContainerAsync<GenericImage>, String) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let container = GenericImage::new(KAFKA, KAFKA_TAG)
-        .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
-        .with_mapped_port(port, ContainerPort::Tcp(9092))
-        .with_env_var("KAFKA_NODE_ID", "1")
-        .with_env_var("KAFKA_PROCESS_ROLES", "broker,controller")
-        .with_env_var("KAFKA_LISTENERS", "PLAINTEXT://:9092,CONTROLLER://:9093")
-        .with_env_var(
-            "KAFKA_ADVERTISED_LISTENERS",
-            format!("PLAINTEXT://127.0.0.1:{port}"),
-        )
-        .with_env_var(
-            "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP",
-            "CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT",
-        )
-        .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
-        .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
-        .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
-        .with_env_var("KAFKA_NUM_PARTITIONS", "3")
-        .with_startup_timeout(Duration::from_secs(120))
-        .start()
-        .await
-        .unwrap();
-    (container, format!("127.0.0.1:{port}"))
-}
+use support::kafka;
 
 fn step(flow_id: &str, step: &'static str) -> FlowStepEvent {
     FlowStepEvent {

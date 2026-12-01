@@ -541,9 +541,17 @@ services:
       file: service-images.yaml
       service: event-flow-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_flow
-    depends_on: *jpa-service-depends-on
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka:
+        condition: service_healthy
+      otel-collector:
+        condition: service_healthy
+      postgres:
+        condition: service_healthy
 
   frontend-web:
     image: jaypay/frontend-web
