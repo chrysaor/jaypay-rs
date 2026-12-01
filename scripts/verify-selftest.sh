@@ -102,8 +102,9 @@ perl -pi -e 's/^(    image: ghcr\.io\/chrysaor\/jaypay-banking-service:v[0-9.]+)
 expect docs fail "$dir" "banking-service must pull a released image by digest"
 
 dir=$(copy_repo images-built)
-perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: missing\n/$1jaypay\/banking-service\n    pull_policy: never\n/' "$dir/infra/docker/service-images.yaml"
-expect docs fail "$dir" "banking-service is built in this repository"
+rm -rf "$dir/backend/services/money-query-service"
+perl -0pi -e 's/(\n  money-query-service:\n    image: )\S+\n    pull_policy: missing\n/$1jaypay\/money-query-service\n    pull_policy: never\n/' "$dir/infra/docker/service-images.yaml"
+expect docs fail "$dir" "money-query-service is built in this repository"
 
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"

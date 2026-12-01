@@ -1,15 +1,11 @@
-use jaypay_common::database::Database;
+use jaypay_common::database::{Database, HibernateIds};
 use sqlx::{FromRow, migrate::Migrator};
-use tokio::sync::Mutex;
 use tracing::error;
 
 use crate::{
     application::{Members, StoreFailed},
     domain::{Membership, MembershipId, PageRequest, StoredMember},
 };
-
-pub const ID_BLOCK: i64 = 50;
-const FIRST_ID: i64 = 1;
 
 pub fn migrations() -> Migrator {
     sqlx::migrate!()
@@ -47,57 +43,16 @@ impl From<Row> for Membership {
     }
 }
 
-#[derive(Clone, Copy)]
-struct IdBlock {
-    next: i64,
-    last: i64,
-}
-
 pub struct PgMembers {
     database: Database,
-    ids: Mutex<Option<IdBlock>>,
+    ids: HibernateIds,
 }
 
 impl PgMembers {
     pub fn new(database: Database) -> Self {
         Self {
             database,
-            ids: Mutex::new(None),
-        }
-    }
-
-    async fn next_value(&self) -> Result<i64, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_scalar("SELECT nextval('membership_seq')")
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(failed)
-    }
-
-    async fn next_id(&self) -> Result<MembershipId, StoreFailed> {
-        let mut ids = self.ids.lock().await;
-        let block = match *ids {
-            Some(block) if block.next <= block.last => block,
-            Some(_) => self.block_ending_at(self.next_value().await?),
-            None => match self.next_value().await? {
-                FIRST_ID => IdBlock {
-                    next: FIRST_ID,
-                    last: self.next_value().await?,
-                },
-                last => self.block_ending_at(last),
-            },
-        };
-        *ids = Some(IdBlock {
-            next: block.next + 1,
-            ..block
-        });
-        Ok(MembershipId::new(block.next))
-    }
-
-    fn block_ending_at(&self, last: i64) -> IdBlock {
-        IdBlock {
-            next: last - (ID_BLOCK - 1),
-            last,
+            ids: HibernateIds::of("membership_seq"),
         }
     }
 
@@ -127,7 +82,7 @@ fn like_literal(text: &str) -> String {
 
 impl Members for PgMembers {
     async fn add(&self, member: &StoredMember) -> Result<MembershipId, StoreFailed> {
-        let id = self.next_id().await?;
+        let id = MembershipId::new(self.ids.next(&self.database).await.map_err(failed)?);
         self.changed(sqlx::query(
             "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token) \
              VALUES ($1, $2, $3, $4, $5, $6, '')",

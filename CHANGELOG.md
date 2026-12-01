@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - membership-service has a Rust version in `backend/services/membership-service` that answers every endpoint of the Java 0.9.0 image, takes over the `membership` database the Java image filled, reads the emails it encrypted with the Vault key, and leaves a database the Java image still starts on. The stack keeps running the Java image until the other services of the top-up saga exist in Rust ([#49](https://github.com/chrysaor/jaypay-rs/issues/49))
+- banking-service has a Rust version in `backend/services/banking-service` that answers every endpoint of the Java 0.9.0 image, takes over the `banking` database the Java image filled, and leaves a database the Java image still starts on. It adds two internal endpoints, `POST /banking/firmbanking/recharge` and `POST /banking/firmbanking/recharge/rollback`, through which the top-up saga charges and refunds over HTTP instead of Axon. The stack keeps running the Java image until the other services of the top-up saga exist in Rust ([#51](https://github.com/chrysaor/jaypay-rs/issues/51))
 
 ### Changed
 

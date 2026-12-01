@@ -1,20 +1,20 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode, Uri, header::CONTENT_TYPE},
+    http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::get,
 };
 use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
+    jackson::{Fields, Unreadable},
     java,
 };
 use serde::Serialize;
-use serde_json::value::RawValue;
 
 use crate::{
     Memberships,
@@ -471,86 +471,6 @@ fn address(value: Option<String>) -> Result<String, Rejection> {
         "Send an address that is not blank.",
     )?;
     fitting(address, "ADDRESS_TOO_LONG", "an address")
-}
-
-struct Unreadable;
-
-enum BodyRefused {
-    NotJson,
-    Unreadable,
-}
-
-impl BodyRefused {
-    fn answer(self, path: &str) -> Response {
-        match self {
-            Self::NotJson => default_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, path),
-            Self::Unreadable => default_error(StatusCode::BAD_REQUEST, path),
-        }
-    }
-}
-
-struct Fields(HashMap<String, Box<RawValue>>);
-
-impl Fields {
-    fn json(headers: &HeaderMap, body: &[u8]) -> Result<Self, BodyRefused> {
-        if !is_json(headers) {
-            return Err(BodyRefused::NotJson);
-        }
-        serde_json::from_slice(body)
-            .map(Self)
-            .map_err(|_| BodyRefused::Unreadable)
-    }
-
-    fn raw(&self, name: &str) -> Option<&str> {
-        self.0.get(name).map(|raw| raw.get())
-    }
-
-    fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {
-        let Some(raw) = self.raw(name) else {
-            return Ok(None);
-        };
-        match raw.as_bytes().first() {
-            Some(b'"') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
-            Some(b'n') => Ok(None),
-            Some(b'{' | b'[') | None => Err(Unreadable),
-            Some(_) => Ok(Some(raw.to_owned())),
-        }
-    }
-
-    fn flag(&self, name: &str) -> Result<bool, Unreadable> {
-        let Some(raw) = self.raw(name) else {
-            return Ok(false);
-        };
-        match raw.as_bytes().first() {
-            Some(b't') => Ok(true),
-            Some(b'f' | b'n') => Ok(false),
-            Some(b'"') => {
-                let text: String = serde_json::from_str(raw).map_err(|_| Unreadable)?;
-                match text.as_str() {
-                    "true" | "True" | "TRUE" => Ok(true),
-                    "false" | "False" | "FALSE" | "" | "null" => Ok(false),
-                    _ => Err(Unreadable),
-                }
-            }
-            Some(b'-' | b'0'..=b'9') if !raw.contains(['.', 'e', 'E']) => Ok(raw
-                .trim_start_matches('-')
-                .bytes()
-                .any(|digit| digit != b'0')),
-            _ => Err(Unreadable),
-        }
-    }
-}
-
-fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .map(|essence| essence.trim().to_ascii_lowercase())
-        .is_some_and(|essence| {
-            essence == "application/json"
-                || essence.starts_with("application/") && essence.ends_with("+json")
-        })
 }
 
 #[cfg(test)]

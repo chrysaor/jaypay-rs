@@ -13,12 +13,14 @@ use sqlx::{
     pool::PoolConnection,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use tokio::time::timeout;
+use tokio::{sync::Mutex, time::timeout};
 
 use crate::{config, metrics::Metrics};
 
 pub const POOL_SIZE: u32 = 3;
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+pub const ID_BLOCK: i64 = 50;
+const FIRST_ID: i64 = 1;
 
 #[derive(Clone, Debug)]
 pub struct Database {
@@ -94,5 +96,62 @@ impl Database {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+}
+
+#[derive(Clone, Copy)]
+struct IdBlock {
+    next: i64,
+    last: i64,
+}
+
+impl IdBlock {
+    fn ending_at(last: i64) -> Self {
+        Self {
+            next: last - (ID_BLOCK - 1),
+            last,
+        }
+    }
+}
+
+pub struct HibernateIds {
+    sequence: &'static str,
+    block: Mutex<Option<IdBlock>>,
+}
+
+impl HibernateIds {
+    pub fn of(sequence: &'static str) -> Self {
+        Self {
+            sequence,
+            block: Mutex::new(None),
+        }
+    }
+
+    pub async fn next(&self, database: &Database) -> Result<i64, sqlx::Error> {
+        let mut held = self.block.lock().await;
+        let block = match *held {
+            Some(block) if block.next <= block.last => block,
+            Some(_) => IdBlock::ending_at(self.next_value(database).await?),
+            None => match self.next_value(database).await? {
+                FIRST_ID => IdBlock {
+                    next: FIRST_ID,
+                    last: self.next_value(database).await?,
+                },
+                last => IdBlock::ending_at(last),
+            },
+        };
+        *held = Some(IdBlock {
+            next: block.next + 1,
+            ..block
+        });
+        Ok(block.next)
+    }
+
+    async fn next_value(&self, database: &Database) -> Result<i64, sqlx::Error> {
+        let mut connection = database.acquire().await?;
+        sqlx::query_scalar("SELECT nextval($1::regclass)")
+            .bind(self.sequence)
+            .fetch_one(&mut *connection)
+            .await
     }
 }

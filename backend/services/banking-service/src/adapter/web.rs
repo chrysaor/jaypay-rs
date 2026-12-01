@@ -1,0 +1,464 @@
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use jaypay_common::{
+    customer::may_act_for,
+    error::{JsonBody, default_error},
+    jackson::{BodyRefused, Fields, Unreadable},
+    java,
+};
+use serde::{Deserialize, Serialize};
+
+use crate::{
+    adapter::{membership::MembershipService, persistence::PgBanking},
+    application::{Bank, BankingService, Recharge, RegisterFailed, StoreFailed, TransferFailed},
+    domain::{
+        BankTransfer, CompanyAccount, ExternalBankingInfo, LONGEST_REQUEST_ID, RECHARGE_PREFIX,
+        REFUND_SUFFIX, RecordedTransfer, RegisteredBankAccount, Registration, TransferStatus,
+        well_formed_request_id,
+    },
+};
+
+pub const LONGEST_RECHARGE_REQUEST_ID: usize =
+    LONGEST_REQUEST_ID - RECHARGE_PREFIX.len() - REFUND_SUFFIX.len();
+
+pub type Banking<B> = BankingService<PgBanking, B, MembershipService>;
+
+type Service<B> = State<Arc<Banking<B>>>;
+
+pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
+    Router::new()
+        .route("/banking/account/{membershipId}", get(account::<B>))
+        .route("/banking/account/register", post(register::<B>))
+        .route(
+            "/banking/account/register-eda",
+            post(register_unchecked::<B>),
+        )
+        .route("/banking/info", post(info::<B>))
+        .route("/banking/firmbanking/request", post(firm_banking::<B>))
+        .route("/banking/firmbanking/recharge", post(charge::<B>))
+        .route(
+            "/banking/firmbanking/recharge/rollback",
+            post(roll_back::<B>),
+        )
+        .with_state(banking)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Rejection {
+    error: &'static str,
+    message: String,
+}
+
+impl Rejection {
+    fn new(error: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            error,
+            message: message.into(),
+        }
+    }
+
+    fn answer(self, status: StatusCode) -> Response {
+        (status, Json(self)).into_response()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountResponse<'a> {
+    registered_bank_account_id: String,
+    membership_id: Option<&'a str>,
+    bank_name: Option<&'a str>,
+    bank_account_number: Option<&'a str>,
+    linked_status_is_valid: bool,
+    aggregate_identifier: Option<&'a str>,
+}
+
+impl<'a> From<&'a RegisteredBankAccount> for AccountResponse<'a> {
+    fn from(account: &'a RegisteredBankAccount) -> Self {
+        Self {
+            registered_bank_account_id: account.registered_bank_account_id.to_string(),
+            membership_id: account.membership_id.as_deref(),
+            bank_name: account.bank_name.as_deref(),
+            bank_account_number: account.bank_account_number.as_deref(),
+            linked_status_is_valid: account.linked_status_is_valid,
+            aggregate_identifier: account.aggregate_identifier.as_deref(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InfoResponse {
+    bank_name: Option<String>,
+    bank_account_number: Option<String>,
+    valid: bool,
+}
+
+impl From<ExternalBankingInfo> for InfoResponse {
+    fn from(info: ExternalBankingInfo) -> Self {
+        Self {
+            bank_name: info.bank_name,
+            bank_account_number: info.bank_account_number,
+            valid: info.valid,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferDetail<'a> {
+    request_id: &'a str,
+    from_bank_name: Option<&'a str>,
+    from_bank_account_number: Option<&'a str>,
+    to_bank_name: Option<&'a str>,
+    to_bank_account_number: Option<&'a str>,
+    money_amount: i64,
+    transfer_status: &'static str,
+}
+
+impl<'a> From<&'a RecordedTransfer> for TransferDetail<'a> {
+    fn from(recorded: &'a RecordedTransfer) -> Self {
+        let transfer = &recorded.transfer;
+        let status = match recorded.status {
+            TransferStatus::Cancelled => TransferStatus::Failed,
+            status => status,
+        };
+        Self {
+            request_id: &transfer.request_id,
+            from_bank_name: transfer.from_bank_name.as_deref(),
+            from_bank_account_number: transfer.from_bank_account_number.as_deref(),
+            to_bank_name: transfer.to_bank_name.as_deref(),
+            to_bank_account_number: transfer.to_bank_account_number.as_deref(),
+            money_amount: transfer.amount,
+            transfer_status: status.name(),
+        }
+    }
+}
+
+async fn account<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(membership_id): Path<String>,
+) -> Response {
+    if let Err(refused) = may_act_for(&headers, Some(&membership_id)) {
+        return refused.into_response();
+    }
+    match banking.account_of(&membership_id).await {
+        Ok(Some(account)) => Json(AccountResponse::from(&account)).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+fn registration(headers: &HeaderMap, body: &[u8]) -> Result<Registration, BodyRefused> {
+    let fields = Fields::json(headers, body)?;
+    let read = || -> Result<Registration, Unreadable> {
+        Ok(Registration {
+            membership_id: fields.text("membershipId")?,
+            bank_name: fields.text("bankName")?,
+            bank_account_number: fields.text("bankAccountNumber")?,
+            valid: fields.flag("valid")?,
+        })
+    };
+    read().map_err(|Unreadable| BodyRefused::Unreadable)
+}
+
+async fn register<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let registration = match registration(&headers, &body) {
+        Ok(registration) => registration,
+        Err(refused) => return refused.answer(path),
+    };
+    if let Err(refused) = may_act_for(&headers, registration.membership_id.as_deref()) {
+        return refused.into_response();
+    }
+    match banking.register(&registration).await {
+        Ok(Some(account)) => Json(AccountResponse::from(&account)).into_response(),
+        Ok(None) => StatusCode::OK.into_response(),
+        Err(RegisterFailed::MembershipNotConfirmed) => Rejection::new(
+            "MEMBERSHIP_NOT_CONFIRMED",
+            "The member could not be checked, so nothing was registered. Send the same request again.",
+        )
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(RegisterFailed::StoreFailed) => store_failed(path),
+    }
+}
+
+async fn register_unchecked<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let registration = match registration(&headers, &body) {
+        Ok(registration) => registration,
+        Err(refused) => return refused.answer(path),
+    };
+    match banking.register_unchecked(&registration).await {
+        Ok(_) => StatusCode::OK.into_response(),
+        Err(StoreFailed) => store_failed(path),
+    }
+}
+
+async fn info<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(path),
+    };
+    let (Ok(bank_name), Ok(bank_account_number)) =
+        (fields.text("bankName"), fields.text("bankAccountNumber"))
+    else {
+        return default_error(StatusCode::BAD_REQUEST, path);
+    };
+    Json(InfoResponse::from(
+        banking.banking_info(bank_name, bank_account_number),
+    ))
+    .into_response()
+}
+
+fn invalid_request() -> Response {
+    Rejection::new(
+        "INVALID_REQUEST",
+        "Send a JSON body with requestId, both bank accounts and moneyAmount.",
+    )
+    .answer(StatusCode::BAD_REQUEST)
+}
+
+fn invalid_amount() -> Rejection {
+    Rejection::new(
+        "INVALID_AMOUNT",
+        format!(
+            "Send a moneyAmount that is a whole number from 1 to {}.",
+            crate::AMOUNT_MAX
+        ),
+    )
+}
+
+fn invalid_bank_account(side: &str) -> Rejection {
+    Rejection::new(
+        "INVALID_BANK_ACCOUNT",
+        format!("Send the bank name and account number of the {side} account."),
+    )
+}
+
+fn present(value: Option<String>, side: &str) -> Result<String, Rejection> {
+    value
+        .filter(|value| !java::is_blank(value))
+        .ok_or_else(|| invalid_bank_account(side))
+}
+
+struct TransferRequest {
+    request_id: Option<String>,
+    to_bank_name: Option<String>,
+    to_bank_account_number: Option<String>,
+    money_amount: Option<jaypay_common::jackson::Decimal>,
+}
+
+impl TransferRequest {
+    fn read(fields: &Fields) -> Result<Self, Unreadable> {
+        Ok(Self {
+            request_id: fields.text("requestId")?,
+            to_bank_name: fields.text("toBankName")?,
+            to_bank_account_number: fields.text("toBankAccountNumber")?,
+            money_amount: fields.decimal("moneyAmount")?,
+        })
+    }
+
+    fn check(self, company: &CompanyAccount) -> Result<BankTransfer, Rejection> {
+        let request_id = self
+            .request_id
+            .filter(|request_id| well_formed_request_id(request_id))
+            .ok_or_else(|| {
+                Rejection::new(
+                    "INVALID_REQUEST_ID",
+                    "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
+                )
+            })?;
+        let to_bank_name = present(self.to_bank_name, "receiving")?;
+        let to_bank_account_number = present(self.to_bank_account_number, "receiving")?;
+        let amount = self
+            .money_amount
+            .and_then(|amount| amount.whole_number_up_to(crate::AMOUNT_MAX.unsigned_abs()))
+            .and_then(|amount| i64::try_from(amount).ok())
+            .ok_or_else(invalid_amount)?;
+        Ok(company.send(
+            &request_id,
+            Some(to_bank_name),
+            Some(to_bank_account_number),
+            amount,
+        ))
+    }
+}
+
+async fn firm_banking<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(BodyRefused::Unreadable) => return invalid_request(),
+        Err(refused) => return refused.answer(path),
+    };
+    let Ok(request) = TransferRequest::read(&fields) else {
+        return invalid_request();
+    };
+    let transfer = match request.check(banking.company()) {
+        Ok(transfer) => transfer,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    match banking.transfer(&transfer).await {
+        Ok(recorded) if recorded.is_final() => {
+            Json(TransferDetail::from(&recorded)).into_response()
+        }
+        Ok(_) => Rejection::new(
+            "TRANSFER_NOT_CONFIRMED",
+            "The bank did not confirm the transfer. Send the same request again.",
+        )
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(failed) => transfer_failed(failed, path),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RechargeRequest {
+    recharge_request_id: String,
+    from_bank_name: String,
+    from_bank_account_number: String,
+    money_amount: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChargeResponse<'a> {
+    recharge_request_id: &'a str,
+    to_bank_name: Option<&'a str>,
+    to_bank_account_number: Option<&'a str>,
+    money_amount: i64,
+    status: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackRequest {
+    recharge_request_id: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RollbackResponse<'a> {
+    recharge_request_id: &'a str,
+    outcome: &'static str,
+}
+
+fn recharge_request_id(recharge_request_id: String) -> Result<String, Rejection> {
+    if recharge_request_id.len() <= LONGEST_RECHARGE_REQUEST_ID
+        && well_formed_request_id(&recharge_request_id)
+    {
+        Ok(recharge_request_id)
+    } else {
+        Err(Rejection::new(
+            "INVALID_REQUEST_ID",
+            format!(
+                "Send a rechargeRequestId of 1 to {LONGEST_RECHARGE_REQUEST_ID} letters, digits, '-' or '_'."
+            ),
+        ))
+    }
+}
+
+impl RechargeRequest {
+    fn check(self) -> Result<Recharge, Rejection> {
+        let recharge_request_id = recharge_request_id(self.recharge_request_id)?;
+        let from_bank_name = present(Some(self.from_bank_name), "sending")?;
+        let from_bank_account_number = present(Some(self.from_bank_account_number), "sending")?;
+        if !(1..=crate::AMOUNT_MAX).contains(&self.money_amount) {
+            return Err(invalid_amount());
+        }
+        Ok(Recharge {
+            recharge_request_id,
+            from_bank_name,
+            from_bank_account_number,
+            amount: self.money_amount,
+        })
+    }
+}
+
+async fn charge<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    JsonBody(request): JsonBody<RechargeRequest>,
+) -> Response {
+    let recharge = match request.check() {
+        Ok(recharge) => recharge,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    match banking.charge(&recharge).await {
+        Ok(charge) => Json(ChargeResponse {
+            recharge_request_id: &recharge.recharge_request_id,
+            to_bank_name: charge.transfer.to_bank_name.as_deref(),
+            to_bank_account_number: charge.transfer.to_bank_account_number.as_deref(),
+            money_amount: charge.transfer.amount,
+            status: charge.status.code(),
+        })
+        .into_response(),
+        Err(failed) => transfer_failed(failed, uri.path()),
+    }
+}
+
+async fn roll_back<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    JsonBody(request): JsonBody<RollbackRequest>,
+) -> Response {
+    let recharge_request_id = match recharge_request_id(request.recharge_request_id) {
+        Ok(recharge_request_id) => recharge_request_id,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    match banking.roll_back(&recharge_request_id).await {
+        Ok(outcome) => Json(RollbackResponse {
+            recharge_request_id: &recharge_request_id,
+            outcome: outcome.name(),
+        })
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+fn transfer_failed(failed: TransferFailed, path: &str) -> Response {
+    match failed {
+        TransferFailed::RequestIdReused => Rejection::new(
+            "REQUEST_ID_REUSED",
+            "This requestId was already used for a different transfer.",
+        )
+        .answer(StatusCode::CONFLICT),
+        TransferFailed::StoreFailed => store_failed(path),
+    }
+}
+
+fn store_failed(path: &str) -> Response {
+    default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+}

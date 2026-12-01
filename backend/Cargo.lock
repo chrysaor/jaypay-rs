@@ -190,6 +190,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "banking-service"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "jaypay-common",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
