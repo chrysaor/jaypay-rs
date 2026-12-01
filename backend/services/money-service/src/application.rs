@@ -1,8 +1,8 @@
 use tracing::info;
 
 use crate::domain::{
-    Account, ChangeStatus, ChangeType, Entry, Payee, Reconciliation, TopUp, Wallet, WalletChange,
-    debit_of_the_remittance,
+    Account, ChangeStatus, ChangeType, Entry, Payee, RechargeFailure, Reconciliation,
+    RegisteredAccount, TopUp, Wallet, WalletChange, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -15,10 +15,14 @@ pub struct StoreFailed;
 pub struct MembershipNotConfirmed;
 
 #[derive(Debug, PartialEq, Eq)]
+pub struct AccountNotConfirmed;
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum ChangeFailed {
     RequestIdReused,
     NotRefundable,
     MembershipNotConfirmed,
+    AccountNotConfirmed,
     StoreFailed,
 }
 
@@ -31,6 +35,12 @@ impl From<StoreFailed> for ChangeFailed {
 impl From<MembershipNotConfirmed> for ChangeFailed {
     fn from(_: MembershipNotConfirmed) -> Self {
         Self::MembershipNotConfirmed
+    }
+}
+
+impl From<AccountNotConfirmed> for ChangeFailed {
+    fn from(_: AccountNotConfirmed) -> Self {
+        Self::AccountNotConfirmed
     }
 }
 
@@ -61,6 +71,19 @@ pub trait Members: Send + Sync {
     ) -> impl Future<Output = Result<bool, MembershipNotConfirmed>> + Send;
 }
 
+pub trait Accounts: Send + Sync {
+    fn registered_account(
+        &self,
+        membership_id: &str,
+    ) -> impl Future<Output = Result<Option<RegisteredAccount>, AccountNotConfirmed>> + Send;
+}
+
+pub trait RechargeSteps: Send + Sync {
+    fn requested(&self, recharge: &WalletChange);
+
+    fn request_failed(&self, recharge: &WalletChange, failure: RechargeFailure);
+}
+
 pub trait Store: Send + Sync {
     type Work: Work;
 
@@ -87,6 +110,12 @@ pub trait Work: Send {
     type Books: Books;
 
     fn books(&mut self) -> &mut Self::Books;
+
+    fn start_recharge(
+        &mut self,
+        recharge: &WalletChange,
+        account: &RegisteredAccount,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn commit(self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
@@ -144,14 +173,54 @@ pub trait Books: Send {
     ) -> impl Future<Output = Result<Option<Entry>, StoreFailed>> + Send;
 }
 
-pub struct MoneyService<S, M> {
+pub struct MoneyService<S, M, A, F> {
     store: S,
     members: M,
+    accounts: A,
+    steps: F,
 }
 
-impl<S: Store, M: Members> MoneyService<S, M> {
-    pub fn new(store: S, members: M) -> Self {
-        Self { store, members }
+impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, F> {
+    pub fn new(store: S, members: M, accounts: A, steps: F) -> Self {
+        Self {
+            store,
+            members,
+            accounts,
+            steps,
+        }
+    }
+
+    pub async fn recharge(
+        &self,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Result<WalletChange, ChangeFailed> {
+        let mut work = self.store.begin().await?;
+        let pending =
+            WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
+        if let Some(earlier) = earlier(work.books(), &pending).await? {
+            return Ok(earlier);
+        }
+        let Some(account) = self.accounts.registered_account(membership_id).await? else {
+            let failed = work
+                .books()
+                .settle(request_id, ChangeStatus::Failed)
+                .await?;
+            work.commit().await?;
+            info!(
+                request_id,
+                membership_id, "The member has no registered bank account, so the recharge fails"
+            );
+            self.steps
+                .request_failed(&failed, RechargeFailure::NoBankAccount);
+            return Ok(failed);
+        };
+        work.books().open_wallet(membership_id).await?;
+        work.start_recharge(&pending, &account).await?;
+        work.commit().await?;
+        self.steps.requested(&pending);
+        Ok(pending)
     }
 
     pub async fn increase(

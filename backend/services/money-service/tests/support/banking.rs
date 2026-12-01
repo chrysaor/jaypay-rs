@@ -1,0 +1,286 @@
+use std::{
+    collections::{HashSet, VecDeque},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::{
+    Json, Router,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use jaypay_common::http_client::Url;
+use serde_json::{Value, json};
+use tokio::{sync::watch, time::sleep};
+
+use super::{serve, url};
+
+pub const LONGER_THAN_A_REQUEST: Duration = Duration::from_millis(2500);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Charge {
+    #[default]
+    Confirmed,
+    Refused,
+    Unconfirmed,
+    Rejected,
+    Unanswered,
+    Silent,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Refund {
+    #[default]
+    Finished,
+    Unconfirmed,
+    Refused,
+    Unanswered,
+    Silent,
+}
+
+#[derive(Default)]
+struct World {
+    without_account: HashSet<String>,
+    lookup_failing: HashSet<String>,
+    lookup_silent: HashSet<String>,
+    account_refused: bool,
+    account_check_unanswered: bool,
+    account_check_silent: bool,
+    charge: Charge,
+    refunds: VecDeque<Refund>,
+    refund: Refund,
+    account_lookups: usize,
+    account_checks: usize,
+    charges: Vec<String>,
+    rollbacks: Vec<String>,
+    unanswered_rollbacks: usize,
+}
+
+#[derive(Clone)]
+pub struct Banking {
+    world: Arc<Mutex<World>>,
+    held: watch::Sender<bool>,
+}
+
+impl Default for Banking {
+    fn default() -> Self {
+        Self {
+            world: Arc::default(),
+            held: watch::Sender::new(false),
+        }
+    }
+}
+
+pub fn account_of(member: &str) -> String {
+    format!("1002-{member}")
+}
+
+impl Banking {
+    pub async fn start(&self) -> Url {
+        url(serve(
+            Router::new()
+                .route("/banking/account/{membershipId}", get(account))
+                .route("/banking/info", post(info))
+                .route("/banking/firmbanking/recharge", post(charge))
+                .route("/banking/firmbanking/recharge/rollback", post(roll_back))
+                .with_state(self.clone()),
+        )
+        .await)
+    }
+
+    fn with<T>(&self, change: impl FnOnce(&mut World) -> T) -> T {
+        change(&mut self.world.lock().unwrap())
+    }
+
+    pub fn without_account(&self, member: &str) {
+        self.with(|world| world.without_account.insert(member.to_owned()));
+    }
+
+    pub fn lookup_failing(&self, member: &str, failing: bool) {
+        self.with(|world| toggle(&mut world.lookup_failing, member, failing));
+    }
+
+    pub fn lookup_silent(&self, member: &str, silent: bool) {
+        self.with(|world| toggle(&mut world.lookup_silent, member, silent));
+    }
+
+    pub fn refuse_accounts(&self, refused: bool) {
+        self.with(|world| world.account_refused = refused);
+    }
+
+    pub fn account_check_unanswered(&self) {
+        self.with(|world| world.account_check_unanswered = true);
+    }
+
+    pub fn account_check_silent(&self) {
+        self.with(|world| world.account_check_silent = true);
+    }
+
+    pub fn charge(&self, charge: Charge) {
+        self.with(|world| world.charge = charge);
+    }
+
+    pub fn hold_charges(&self) {
+        self.held.send_replace(true);
+    }
+
+    pub fn release_charges(&self) {
+        self.held.send_replace(false);
+    }
+
+    pub fn refunds(&self, first: &[Refund], then: Refund) {
+        self.with(|world| {
+            world.refunds = first.iter().copied().collect();
+            world.refund = then;
+        });
+    }
+
+    pub fn account_lookups(&self) -> usize {
+        self.with(|world| world.account_lookups)
+    }
+
+    pub fn account_checks(&self) -> usize {
+        self.with(|world| world.account_checks)
+    }
+
+    pub fn charges(&self) -> usize {
+        self.with(|world| world.charges.len())
+    }
+
+    pub fn rollbacks(&self) -> usize {
+        self.with(|world| world.rollbacks.len())
+    }
+
+    pub fn unanswered_rollbacks(&self) -> usize {
+        self.with(|world| world.unanswered_rollbacks)
+    }
+}
+
+fn toggle(members: &mut HashSet<String>, member: &str, on: bool) {
+    if on {
+        members.insert(member.to_owned());
+    } else {
+        members.remove(member);
+    }
+}
+
+fn unavailable() -> Response {
+    StatusCode::SERVICE_UNAVAILABLE.into_response()
+}
+
+async fn account(State(banking): State<Banking>, Path(member): Path<String>) -> Response {
+    let (missing, failing, silent) = banking.with(|world| {
+        world.account_lookups += 1;
+        (
+            world.without_account.contains(&member),
+            world.lookup_failing.contains(&member),
+            world.lookup_silent.contains(&member),
+        )
+    });
+    if silent {
+        sleep(LONGER_THAN_A_REQUEST).await;
+    }
+    if failing {
+        return unavailable();
+    }
+    if missing {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(json!({
+        "registeredBankAccountId": "1",
+        "membershipId": member,
+        "bankName": "jay-bank",
+        "bankAccountNumber": account_of(&member),
+        "linkedStatusIsValid": true,
+        "aggregateIdentifier": "account-aggregate",
+    }))
+    .into_response()
+}
+
+async fn info(State(banking): State<Banking>, Json(request): Json<Value>) -> Response {
+    let (unanswered, silent, refused) = banking.with(|world| {
+        (
+            world.account_check_unanswered,
+            world.account_check_silent,
+            world.account_refused,
+        )
+    });
+    if unanswered {
+        return unavailable();
+    }
+    banking.with(|world| world.account_checks += 1);
+    if silent {
+        sleep(LONGER_THAN_A_REQUEST).await;
+    }
+    Json(json!({
+        "bankName": request["bankName"],
+        "bankAccountNumber": request["bankAccountNumber"],
+        "valid": !refused,
+    }))
+    .into_response()
+}
+
+async fn charge(State(banking): State<Banking>, Json(request): Json<Value>) -> Response {
+    let id = request["rechargeRequestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let mut held = banking.held.subscribe();
+    let charge = banking.with(|world| world.charge);
+    if charge == Charge::Unanswered {
+        return unavailable();
+    }
+    banking.with(|world| world.charges.push(id.clone()));
+    let _ = held.wait_for(|held| !*held).await;
+    let status = match banking.with(|world| world.charge) {
+        Charge::Confirmed => 0,
+        Charge::Refused => 1,
+        Charge::Unconfirmed => 2,
+        Charge::Rejected => {
+            return (
+                StatusCode::CONFLICT,
+                Json(json!({ "error": "REQUEST_ID_REUSED", "message": "reused" })),
+            )
+                .into_response();
+        }
+        Charge::Unanswered => return unavailable(),
+        Charge::Silent => {
+            sleep(LONGER_THAN_A_REQUEST).await;
+            0
+        }
+    };
+    Json(json!({
+        "rechargeRequestId": id,
+        "toBankName": "jaypay",
+        "toBankAccountNumber": "0000",
+        "moneyAmount": request["moneyAmount"],
+        "status": status,
+    }))
+    .into_response()
+}
+
+async fn roll_back(State(banking): State<Banking>, Json(request): Json<Value>) -> Response {
+    let id = request["rechargeRequestId"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let refund = banking.with(|world| world.refunds.pop_front().unwrap_or(world.refund));
+    if refund == Refund::Unanswered {
+        banking.with(|world| world.unanswered_rollbacks += 1);
+        return unavailable();
+    }
+    banking.with(|world| world.rollbacks.push(id.clone()));
+    let outcome = match refund {
+        Refund::Finished => "FINISHED",
+        Refund::Unconfirmed => "UNCONFIRMED",
+        Refund::Refused => "REFUSED",
+        Refund::Unanswered => unreachable!("answered above"),
+        Refund::Silent => {
+            sleep(LONGER_THAN_A_REQUEST).await;
+            "FINISHED"
+        }
+    };
+    Json(json!({ "rechargeRequestId": id, "outcome": outcome })).into_response()
+}

@@ -261,7 +261,7 @@ async fn an_order_whose_payment_never_answers_releases_its_stock_at_the_deadline
     );
 
     let early = worker.run_once().await.unwrap();
-    sqlx::query("UPDATE durably_deadline SET due_at = now()")
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
         .execute(&pool)
         .await
         .unwrap();

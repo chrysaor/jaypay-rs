@@ -120,7 +120,7 @@ async fn drain<T: Transport>(dispatcher: &Dispatcher<T>) -> Vec<Outcome> {
 }
 
 async fn end_leases(pool: &PgPool) {
-    sqlx::query("UPDATE durably_outbox SET lease_until = now() WHERE lease_until IS NOT NULL")
+    sqlx::query("UPDATE durably_outbox SET lease_until = now() - interval '1 minute' WHERE lease_until IS NOT NULL")
         .execute(pool)
         .await
         .unwrap();
@@ -134,7 +134,7 @@ async fn takes_over<T: Transport>(dispatcher: &Dispatcher<T>) -> Outcome {
 }
 
 async fn make_available(pool: &PgPool) {
-    sqlx::query("UPDATE durably_outbox SET available_at = now()")
+    sqlx::query("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
         .execute(pool)
         .await
         .unwrap();

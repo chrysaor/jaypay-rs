@@ -112,7 +112,7 @@ async fn effects(pool: &PgPool) -> Vec<(String, i32)> {
 }
 
 async fn make_due(pool: &PgPool) {
-    sqlx::query("UPDATE durably_deadline SET due_at = now()")
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
         .execute(pool)
         .await
         .unwrap();
@@ -129,7 +129,7 @@ async fn seconds_until_due(pool: &PgPool, id: DeadlineId) -> f64 {
 }
 
 async fn end_leases(pool: &PgPool) {
-    sqlx::query("UPDATE durably_deadline SET lease_until = now() WHERE lease_until IS NOT NULL")
+    sqlx::query("UPDATE durably_deadline SET lease_until = now() - interval '1 minute' WHERE lease_until IS NOT NULL")
         .execute(pool)
         .await
         .unwrap();

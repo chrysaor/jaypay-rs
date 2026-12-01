@@ -327,7 +327,7 @@ async fn received(pool: &PgPool, message_id: Uuid) -> bool {
 }
 
 async fn make_due(pool: &PgPool) {
-    sqlx::query("UPDATE durably_deadline SET due_at = now()")
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
         .execute(pool)
         .await
         .unwrap();

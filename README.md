@@ -163,7 +163,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds `services/money-aggregation-service`, `services/remittance-service`, `services/event-flow-service`, `services/payment-service` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL that no service uses yet, see [backend/libs/durably/README.md](backend/libs/durably/README.md), and `libs/recharge-saga` tests them with the recharge saga of the Java version |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds `services/money-aggregation-service`, `services/remittance-service`, `services/event-flow-service`, `services/payment-service` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL, which money-service runs its top-up saga on, see [backend/libs/durably/README.md](backend/libs/durably/README.md) |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The AWS DynamoDB table of money-query-service. One file defines the table for DynamoDB Local and for AWS, see [infra/terraform/README.md](infra/terraform/README.md) |

@@ -2,23 +2,31 @@ pub mod adapter;
 pub mod application;
 pub mod domain;
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
 use axum::Router;
+use durably_deadline::{Backoff, DeadlineWorker, WorkerConfig};
+use durably_outbox::{Dispatcher, DispatcherConfig};
+use durably_saga::Timeouts;
 use jaypay_common::{
     config,
     database::Database,
+    flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
     server::App,
 };
+use sqlx::PgPool;
 use tokio::time::sleep;
 
 use crate::{
     adapter::{
+        banking::BankingService,
+        flow::Flow,
         membership::MembershipService,
         metrics::LedgerGauges,
         persistence::{PgMoney, migrations},
+        recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
     },
     application::MoneyService,
@@ -27,19 +35,57 @@ use crate::{
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
+pub const STEP_SENDERS: usize = 4;
 
 pub type Money = web::Money;
 
+#[derive(Clone, Debug)]
+pub struct Settings {
+    pub membership: Url,
+    pub banking: Url,
+    pub request_timeout: Duration,
+    pub recharge: RechargeTiming,
+}
+
+impl Settings {
+    pub fn from_env() -> Result<Self, config::ConfigError> {
+        Ok(Self {
+            membership: config::url("SERVICE_MEMBERSHIP_URL")?,
+            banking: config::url("SERVICE_BANKING_URL")?,
+            request_timeout: REQUEST_TIMEOUT,
+            recharge: RechargeTiming::default(),
+        })
+    }
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
-    let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
+    let settings = Settings::from_env()?;
+    let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
+    let flow = FlowEvents::start(&kafka);
     let money = Arc::new(money(
         database.clone(),
-        membership,
+        &settings,
+        flow.clone(),
         metrics.clone(),
-        REQUEST_TIMEOUT,
     )?);
+    let pool = database.pool().clone();
+    for _ in 0..STEP_SENDERS {
+        let steps = recharge_steps(
+            pool.clone(),
+            &settings,
+            flow.clone(),
+            metrics.clone(),
+            DispatcherConfig::default(),
+        )?;
+        tokio::spawn(async move { steps.run(pending()).await });
+    }
+    let relay = wallet_recharges(pool.clone(), &kafka);
+    tokio::spawn(async move { relay.run(pending()).await });
+    let deadlines = recharge_deadlines(pool, &settings, flow);
+    tokio::spawn(async move { deadlines.run(pending()).await });
     tokio::spawn(reconcile_every(
         money.clone(),
         LedgerGauges::new(&metrics),
@@ -50,14 +96,62 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
 
 pub fn money(
     database: Database,
-    membership: Url,
+    settings: &Settings,
+    flow: FlowEvents,
     metrics: Metrics,
-    request_timeout: Duration,
 ) -> Result<Money, reqwest::Error> {
+    let client = HttpClient::new(metrics, settings.request_timeout)?;
+    let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database),
-        MembershipService::new(HttpClient::new(metrics, request_timeout)?, membership),
+        PgMoney::new(database, Recharge::new(settings.recharge, flow.clone())),
+        MembershipService::new(client.clone(), settings.membership.clone()),
+        BankingService::new(client, settings.banking.clone()),
+        flow,
     ))
+}
+
+pub fn recharge_steps(
+    pool: PgPool,
+    settings: &Settings,
+    flow: FlowEvents,
+    metrics: Metrics,
+    retries: DispatcherConfig,
+) -> Result<Dispatcher<Calls>, reqwest::Error> {
+    let client = HttpClient::new(metrics, settings.request_timeout)?;
+    let calls = Calls::new(
+        pool.clone(),
+        Recharge::new(settings.recharge, Flow::new(flow)),
+        MembershipService::new(client.clone(), settings.membership.clone()),
+        BankingService::new(client, settings.banking.clone()),
+    );
+    Ok(Dispatcher::new(pool, calls, retries))
+}
+
+pub fn recharge_deadlines(
+    pool: PgPool,
+    settings: &Settings,
+    flow: FlowEvents,
+) -> DeadlineWorker<Timeouts<Recharge>> {
+    DeadlineWorker::new(
+        pool,
+        Timeouts::new(Recharge::new(settings.recharge, Flow::new(flow))),
+        WorkerConfig {
+            max_attempts: u32::MAX,
+            backoff: Backoff {
+                first: Duration::from_secs(1),
+                max: SWEEP_EVERY,
+            },
+            ..WorkerConfig::default()
+        },
+    )
+}
+
+pub fn wallet_recharges(pool: PgPool, bootstrap_servers: &str) -> Dispatcher<WalletRecharges> {
+    Dispatcher::new(
+        pool,
+        WalletRecharges::new(bootstrap_servers),
+        DispatcherConfig::default(),
+    )
 }
 
 pub fn router(money: Arc<Money>) -> Router {
