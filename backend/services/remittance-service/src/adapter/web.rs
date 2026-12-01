@@ -1,0 +1,563 @@
+use std::{collections::HashMap, sync::Arc};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, Uri, header::CONTENT_TYPE},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use chrono::SecondsFormat;
+use jaypay_common::{
+    customer::may_act_for,
+    error::{Refusal as Answer, default_error},
+};
+use serde::Serialize;
+use serde_json::value::RawValue;
+
+use crate::{
+    application::{RemittanceRefused, RemittanceUseCases},
+    domain::{BankAccount, MembershipId, NewRemittance, Receiver, Refusal, Remittance, RequestId},
+};
+
+const BANK_FIELD_MAX: usize = 64;
+
+const INVALID_REQUEST: Answer = Answer {
+    error: "INVALID_REQUEST",
+    message: "Send a JSON body with the fields this endpoint documents.",
+};
+
+struct Web<S> {
+    remittances: Arc<S>,
+    amount_max: i64,
+}
+
+pub fn routes<S: RemittanceUseCases>(remittances: Arc<S>, amount_max: i64) -> Router {
+    Router::new()
+        .route("/remittance/request", post(request::<S>))
+        .route("/remittance/{membershipId}", get(history::<S>))
+        .with_state(Arc::new(Web {
+            remittances,
+            amount_max,
+        }))
+}
+
+#[derive(Serialize)]
+struct Rejected {
+    error: &'static str,
+    message: String,
+}
+
+fn rejected(error: &'static str, message: impl Into<String>) -> Rejected {
+    Rejected {
+        error,
+        message: message.into(),
+    }
+}
+
+impl IntoResponse for Rejected {
+    fn into_response(self) -> Response {
+        (StatusCode::BAD_REQUEST, Json(self)).into_response()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RemittanceDetail<'a> {
+    remittance_id: String,
+    request_id: &'a str,
+    from_membership_id: &'a str,
+    remittance_type: u8,
+    to_membership_id: Option<&'a str>,
+    to_bank_name: Option<&'a str>,
+    to_bank_account_number: Option<&'a str>,
+    amount: i64,
+    remittance_status: &'static str,
+    requested_at: String,
+}
+
+impl<'a> From<&'a Remittance> for RemittanceDetail<'a> {
+    fn from(remittance: &'a Remittance) -> Self {
+        let request = &remittance.request;
+        let (remittance_type, to_membership_id, to_bank_name, to_bank_account_number) =
+            match &request.receiver {
+                Receiver::Member(member) => (0, Some(member.as_str()), None, None),
+                Receiver::BankAccount(account) => (
+                    1,
+                    None,
+                    Some(account.bank_name.as_str()),
+                    Some(account.account_number.as_str()),
+                ),
+            };
+        Self {
+            remittance_id: remittance.id.to_string(),
+            request_id: request.request_id.as_str(),
+            from_membership_id: request.from.as_str(),
+            remittance_type,
+            to_membership_id,
+            to_bank_name,
+            to_bank_account_number,
+            amount: request.amount,
+            remittance_status: remittance.status.as_str(),
+            requested_at: remittance
+                .requested_at
+                .to_rfc3339_opts(SecondsFormat::AutoSi, true),
+        }
+    }
+}
+
+async fn request<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !is_json(&headers) {
+        return default_error(StatusCode::UNSUPPORTED_MEDIA_TYPE, uri.path());
+    }
+    let Ok(body) = Body::read(&body) else {
+        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
+    };
+    if let Err(not_yours) = may_act_for(&headers, body.from_membership_id.as_deref()) {
+        return not_yours.into_response();
+    }
+    let requested = match body.parse(web.amount_max) {
+        Ok(requested) => requested,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.remittances.request(requested).await {
+        Ok(remittance) => Json(RemittanceDetail::from(&remittance)).into_response(),
+        Err(refused) => answer(refused, uri.path()),
+    }
+}
+
+async fn history<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(membership_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    if let Err(not_yours) = may_act_for(&headers, Some(&membership_id)) {
+        return not_yours.into_response();
+    }
+    let Some(membership_id) = MembershipId::parse(&membership_id) else {
+        return rejected(
+            "INVALID_MEMBERSHIP_ID",
+            "Send the membershipId as a member number.",
+        )
+        .into_response();
+    };
+    match web.remittances.history(&membership_id).await {
+        Ok(remittances) => Json(
+            remittances
+                .iter()
+                .map(RemittanceDetail::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+fn answer(refused: RemittanceRefused, path: &str) -> Response {
+    let (status, error, message) = match refused {
+        RemittanceRefused::Refused(Refusal::InvalidSender) => (
+            StatusCode::BAD_REQUEST,
+            "INVALID_SENDER",
+            "The sending member does not exist or is not valid.",
+        ),
+        RemittanceRefused::Refused(Refusal::InvalidReceiver) => (
+            StatusCode::BAD_REQUEST,
+            "INVALID_RECEIVER",
+            "The receiving member does not exist or is not valid.",
+        ),
+        RemittanceRefused::Refused(Refusal::InvalidBankAccount) => (
+            StatusCode::BAD_REQUEST,
+            "INVALID_BANK_ACCOUNT",
+            "The bank does not know this account.",
+        ),
+        RemittanceRefused::RequestIdReused => (
+            StatusCode::CONFLICT,
+            "REQUEST_ID_REUSED",
+            "This requestId was already used for a different remittance.",
+        ),
+        RemittanceRefused::NotConfirmed => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "REMITTANCE_NOT_CONFIRMED",
+            "The wallet did not confirm the remittance. Send the same request again.",
+        ),
+        RemittanceRefused::MembershipNotConfirmed => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "MEMBERSHIP_NOT_CONFIRMED",
+            "A member could not be checked, so nothing changed. Send the same request again.",
+        ),
+        RemittanceRefused::BankAccountNotConfirmed => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            "BANK_ACCOUNT_NOT_CONFIRMED",
+            "The bank account could not be checked, so nothing changed. Send the same request again.",
+        ),
+        RemittanceRefused::StoreFailed => {
+            return default_error(StatusCode::INTERNAL_SERVER_ERROR, path);
+        }
+    };
+    Answer { error, message }.answer(status)
+}
+
+fn is_json(headers: &HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(';').next())
+        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"))
+}
+
+struct Body {
+    request_id: Option<String>,
+    from_membership_id: Option<String>,
+    remittance_type: Option<i64>,
+    to_membership_id: Option<String>,
+    to_bank_name: Option<String>,
+    to_bank_account_number: Option<String>,
+    amount: Option<Decimal>,
+}
+
+struct Unreadable;
+
+impl Body {
+    fn read(bytes: &[u8]) -> Result<Self, Unreadable> {
+        let fields: HashMap<String, Box<RawValue>> =
+            serde_json::from_slice(bytes).map_err(|_| Unreadable)?;
+        let field = |name: &str| fields.get(name).map(|raw| raw.get());
+        Ok(Self {
+            request_id: text(field("requestId"))?,
+            from_membership_id: text(field("fromMembershipId"))?,
+            remittance_type: whole(field("remittanceType"))?,
+            to_membership_id: text(field("toMembershipId"))?,
+            to_bank_name: text(field("toBankName"))?,
+            to_bank_account_number: text(field("toBankAccountNumber"))?,
+            amount: decimal(field("amount"))?,
+        })
+    }
+
+    fn parse(self, amount_max: i64) -> Result<NewRemittance, Rejected> {
+        let request_id = self
+            .request_id
+            .as_deref()
+            .and_then(RequestId::parse)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_REQUEST_ID",
+                    "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
+                )
+            })?;
+        let from = self
+            .from_membership_id
+            .as_deref()
+            .and_then(MembershipId::parse)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_SENDER",
+                    "Send the fromMembershipId as a member number.",
+                )
+            })?;
+        let receiver = match self.remittance_type {
+            Some(0) => {
+                let member = self
+                    .to_membership_id
+                    .as_deref()
+                    .and_then(MembershipId::parse)
+                    .ok_or_else(|| {
+                        rejected(
+                            "INVALID_RECEIVER",
+                            "Send the toMembershipId as a member number.",
+                        )
+                    })?;
+                if member == from {
+                    return Err(rejected(
+                        "INVALID_RECEIVER",
+                        "Send the money to a member other than the sender.",
+                    ));
+                }
+                Receiver::Member(member)
+            }
+            Some(1) => match (
+                bank_field(self.to_bank_name),
+                bank_field(self.to_bank_account_number),
+            ) {
+                (Some(bank_name), Some(account_number)) => Receiver::BankAccount(BankAccount {
+                    bank_name,
+                    account_number,
+                }),
+                _ => {
+                    return Err(rejected(
+                        "INVALID_BANK_ACCOUNT",
+                        format!(
+                            "Send a toBankName and a toBankAccountNumber of 1 to {BANK_FIELD_MAX} characters."
+                        ),
+                    ));
+                }
+            },
+            _ => {
+                return Err(rejected(
+                    "INVALID_REMITTANCE_TYPE",
+                    "Send a remittanceType of 0 for a member or 1 for a bank account.",
+                ));
+            }
+        };
+        let amount = self
+            .amount
+            .and_then(|amount| amount.whole_within(amount_max))
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_AMOUNT",
+                    format!("Send an amount that is a whole number from 1 to {amount_max}."),
+                )
+            })?;
+        Ok(NewRemittance {
+            request_id,
+            from,
+            receiver,
+            amount,
+        })
+    }
+}
+
+fn bank_field(value: Option<String>) -> Option<String> {
+    value.filter(|value| {
+        !value.chars().all(java_whitespace) && value.encode_utf16().count() <= BANK_FIELD_MAX
+    })
+}
+
+fn java_whitespace(character: char) -> bool {
+    matches!(character, '\t'..='\r' | '\u{1c}'..='\u{1f}')
+        || character.is_whitespace()
+            && !matches!(character, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}')
+}
+
+fn text(raw: Option<&str>) -> Result<Option<String>, Unreadable> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match raw.as_bytes().first() {
+        Some(b'"') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
+        Some(b'n') => Ok(None),
+        Some(b'{' | b'[') | None => Err(Unreadable),
+        Some(_) => Ok(Some(raw.to_owned())),
+    }
+}
+
+fn whole(raw: Option<&str>) -> Result<Option<i64>, Unreadable> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match raw.as_bytes().first() {
+        Some(b'n') => Ok(None),
+        Some(b'"') => {
+            let text: String = serde_json::from_str(raw).map_err(|_| Unreadable)?;
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            text.parse::<i32>()
+                .map(|value| Some(i64::from(value)))
+                .map_err(|_| Unreadable)
+        }
+        Some(b'-' | b'0'..=b'9') => {
+            if raw
+                .bytes()
+                .all(|byte| byte == b'-' || byte.is_ascii_digit())
+            {
+                raw.parse::<i32>()
+                    .map(|value| Some(i64::from(value)))
+                    .map_err(|_| Unreadable)
+            } else {
+                Ok(Decimal::parse(raw).map(|decimal| decimal.truncated()))
+            }
+        }
+        _ => Err(Unreadable),
+    }
+}
+
+fn decimal(raw: Option<&str>) -> Result<Option<Decimal>, Unreadable> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match raw.as_bytes().first() {
+        Some(b'n') => Ok(None),
+        Some(b'"') => {
+            let text: String = serde_json::from_str(raw).map_err(|_| Unreadable)?;
+            let text = text.trim();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            Decimal::parse(text).map(Some).ok_or(Unreadable)
+        }
+        Some(b'-' | b'0'..=b'9') => Decimal::parse(raw).map(Some).ok_or(Unreadable),
+        _ => Err(Unreadable),
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+struct Decimal {
+    negative: bool,
+    digits: String,
+    exponent: i64,
+}
+
+impl Decimal {
+    fn parse(text: &str) -> Option<Self> {
+        let (negative, unsigned) = match text.as_bytes().first()? {
+            b'-' => (true, &text[1..]),
+            b'+' => (false, &text[1..]),
+            _ => (false, text),
+        };
+        let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
+            Some(at) => (&unsigned[..at], unsigned[at + 1..].parse::<i64>().ok()?),
+            None => (unsigned, 0),
+        };
+        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
+        if whole.is_empty() && fraction.is_empty()
+            || !whole
+                .bytes()
+                .chain(fraction.bytes())
+                .all(|byte| byte.is_ascii_digit())
+        {
+            return None;
+        }
+        let digits = format!("{whole}{fraction}");
+        let exponent = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
+        let significant = digits.trim_start_matches('0');
+        let trailing = significant.len() - significant.trim_end_matches('0').len();
+        Some(Self {
+            negative,
+            digits: significant.trim_end_matches('0').to_owned(),
+            exponent: if significant.is_empty() {
+                0
+            } else {
+                exponent.checked_add(i64::try_from(trailing).ok()?)?
+            },
+        })
+    }
+
+    fn whole_within(&self, max: i64) -> Option<i64> {
+        if self.negative || self.digits.is_empty() || self.exponent < 0 {
+            return None;
+        }
+        let length = i64::try_from(self.digits.len()).ok()? + self.exponent;
+        if length > 19 {
+            return None;
+        }
+        let zeros = usize::try_from(self.exponent).ok()?;
+        let value: i64 = format!("{}{}", self.digits, "0".repeat(zeros))
+            .parse()
+            .ok()?;
+        (value <= max).then_some(value)
+    }
+
+    fn truncated(&self) -> i64 {
+        if self.digits.is_empty() {
+            return 0;
+        }
+        let kept = i64::try_from(self.digits.len())
+            .unwrap_or(i64::MAX)
+            .saturating_add(self.exponent);
+        if kept <= 0 {
+            return 0;
+        }
+        let magnitude = if self.exponent >= 0 {
+            if kept > 19 {
+                i64::MAX
+            } else {
+                format!("{}{}", self.digits, "0".repeat(self.exponent as usize))
+                    .parse()
+                    .unwrap_or(i64::MAX)
+            }
+        } else {
+            self.digits[..kept as usize].parse().unwrap_or(i64::MAX)
+        };
+        if self.negative { -magnitude } else { magnitude }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn amount(text: &str, max: i64) -> Option<i64> {
+        Decimal::parse(text)?.whole_within(max)
+    }
+
+    #[test]
+    fn takes_an_amount_that_is_a_positive_whole_number_within_the_limit() {
+        assert_eq!(amount("10000000", 10_000_000), Some(10_000_000));
+        assert_eq!(amount("3000.00", 10_000_000), Some(3000));
+        assert_eq!(amount("1e3", 10_000_000), Some(1000));
+        assert_eq!(amount("12.5E1", 10_000_000), Some(125));
+        assert_eq!(amount("0.1e1", 10_000_000), Some(1));
+    }
+
+    #[test]
+    fn refuses_an_amount_that_is_not_a_positive_whole_number_within_the_limit() {
+        for refused in [
+            "-1000",
+            "0",
+            "0.0",
+            "10000001",
+            "1.5",
+            "9223372036854775808",
+            "1e400",
+            "10000000.0000000001",
+        ] {
+            assert_eq!(amount(refused, 10_000_000), None, "{refused}");
+        }
+        assert_eq!(Decimal::parse("ten"), None);
+        assert_eq!(Decimal::parse("1e"), None);
+        assert_eq!(Decimal::parse("."), None);
+    }
+
+    #[test]
+    fn reads_a_remittance_type_written_as_a_fraction_as_its_whole_part() {
+        assert_eq!(whole(Some("0.9")).ok(), Some(Some(0)));
+        assert_eq!(whole(Some("1.0")).ok(), Some(Some(1)));
+        assert_eq!(whole(Some("1e0")).ok(), Some(Some(1)));
+        assert_eq!(whole(Some("-1.5")).ok(), Some(Some(-1)));
+        assert_eq!(whole(Some("\"1\"")).ok(), Some(Some(1)));
+        assert!(whole(Some("\"bank\"")).is_err());
+        assert!(whole(Some("4294967296")).is_err());
+        assert!(whole(Some("true")).is_err());
+    }
+
+    #[test]
+    fn takes_a_bank_field_that_is_not_blank_the_way_java_reads_blank() {
+        assert_eq!(
+            bank_field(Some("Jay Bank".into())).as_deref(),
+            Some("Jay Bank")
+        );
+        assert_eq!(bank_field(Some("\u{a0}".into())).as_deref(), Some("\u{a0}"));
+        assert_eq!(
+            bank_field(Some("é".repeat(64))).map(|field| field.chars().count()),
+            Some(64)
+        );
+        for refused in [
+            "",
+            " \t\n",
+            "\u{1f}",
+            "\u{2003}",
+            &"x".repeat(65),
+            &"😀".repeat(33),
+        ] {
+            assert_eq!(bank_field(Some(refused.into())), None, "{refused:?}");
+        }
+        assert_eq!(bank_field(None), None);
+    }
+
+    #[test]
+    fn reads_a_number_or_a_string_where_a_text_field_is_expected() {
+        assert_eq!(text(Some("\"7\"")).ok(), Some(Some("7".to_owned())));
+        assert_eq!(text(Some("7")).ok(), Some(Some("7".to_owned())));
+        assert_eq!(text(Some("null")).ok(), Some(None));
+        assert!(text(Some("{}")).is_err());
+        assert!(text(Some("[\"7\"]")).is_err());
+    }
+}

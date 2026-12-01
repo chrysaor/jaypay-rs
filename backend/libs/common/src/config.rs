@@ -13,6 +13,10 @@ impl fmt::Display for ConfigError {
 
 impl Error for ConfigError {}
 
+pub fn required(name: &str) -> Result<String, ConfigError> {
+    env::var(name).map_err(|_| ConfigError(format!("{name} is not set")))
+}
+
 pub fn url(name: &str) -> Result<Url, ConfigError> {
     parse_url(name, env::var(name).ok())
 }

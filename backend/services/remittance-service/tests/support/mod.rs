@@ -1,0 +1,309 @@
+#![allow(dead_code)]
+
+pub mod jaypay;
+
+use std::{
+    net::SocketAddr,
+    ops::RangeInclusive,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use axum::Router;
+use jaypay_common::{
+    database::Database,
+    flow::{FlowEvents, FlowStepEvent},
+    http_client::Url,
+    metrics::Metrics,
+    server::App,
+};
+use remittance_service::{
+    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations, application::SweepPolicy,
+};
+use reqwest::StatusCode;
+use serde_json::Value;
+use sqlx::{Connection, PgConnection};
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{IntoContainerPort, WaitFor},
+    runners::AsyncRunner,
+};
+use tokio::{net::TcpListener, sync::mpsc::Receiver, time::sleep};
+use uuid::Uuid;
+
+pub use jaypay::JayPay;
+
+pub const POSTGRES: &str = "postgres";
+const SERVER_LISTENS: &str = "listening on IPv4 address";
+pub const POSTGRES_TAG: &str =
+    "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
+pub const CONCURRENT_REQUESTS: usize = 16;
+pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
+    retry_after: Duration::ZERO,
+    attempts: 3,
+};
+
+pub struct Postgres {
+    pub container: ContainerAsync<GenericImage>,
+    pub url: String,
+}
+
+impl Postgres {
+    pub async fn start() -> Self {
+        Self::start_in(None).await
+    }
+
+    pub async fn start_in(network: Option<(&str, &str)>) -> Self {
+        let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
+            .with_exposed_port(5432.tcp())
+            .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .with_env_var("POSTGRES_USER", "jaypay")
+            .with_env_var("POSTGRES_DB", "remittance")
+            .with_startup_timeout(Duration::from_secs(120));
+        if let Some((network, name)) = network {
+            request = request.with_network(network).with_container_name(name);
+        }
+        let container = request.start().await.unwrap();
+        let port = container.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://jaypay@127.0.0.1:{port}/remittance");
+        answers(&url).await;
+        Self { container, url }
+    }
+
+    pub async fn database(&self) -> Database {
+        Database::connect(&self.url, None, &Metrics::default())
+            .await
+            .unwrap()
+    }
+}
+
+async fn answers(url: &str) {
+    let mut last = None;
+    for _ in 0..120 {
+        match PgConnection::connect(url).await {
+            Ok(connection) => {
+                connection.close().await.unwrap();
+                return;
+            }
+            Err(failure) => last = Some(failure),
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    panic!("PostgreSQL at {url} did not answer: {last:?}");
+}
+
+pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
+
+pub async fn listener() -> TcpListener {
+    for _ in 0..1000 {
+        let offset =
+            Uuid::new_v4().as_u128() % u128::from(TEST_PORTS.end() - TEST_PORTS.start() + 1);
+        let port = TEST_PORTS.start() + u16::try_from(offset).unwrap();
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return listener;
+        }
+    }
+    panic!("no free port in {TEST_PORTS:?}");
+}
+
+pub async fn serve(router: Router) -> SocketAddr {
+    let listener = listener().await;
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+pub struct Remittance {
+    pub service: String,
+    pub management: String,
+    pub remittances: Arc<Remittances>,
+    pub database: Database,
+    pub jaypay: JayPay,
+    pub postgres: Postgres,
+    client: reqwest::Client,
+    steps: Mutex<(Receiver<FlowStepEvent>, Vec<Value>)>,
+}
+
+impl Remittance {
+    pub async fn start() -> Self {
+        Self::start_with(TEST_SWEEP).await
+    }
+
+    pub async fn start_with(sweep: SweepPolicy) -> Self {
+        let postgres = Postgres::start().await;
+        Self::start_on(postgres, sweep).await
+    }
+
+    pub async fn start_on(postgres: Postgres, sweep: SweepPolicy) -> Self {
+        let jaypay = JayPay::default();
+        let url = jaypay.start().await;
+        let metrics = Metrics::default();
+        let database = Database::connect(&postgres.url, None, &metrics)
+            .await
+            .unwrap();
+        database.migrate(migrations()).await.unwrap();
+        let (flow, steps) = FlowEvents::waiting();
+        let neighbours = Neighbours {
+            membership: url.clone(),
+            banking: url.clone(),
+            money: url,
+        };
+        let remittances = Arc::new(
+            remittance_service::remittances(
+                database.clone(),
+                neighbours,
+                flow,
+                metrics.clone(),
+                sweep,
+            )
+            .unwrap(),
+        );
+        let app = App::with_database(
+            remittance_service::router(remittances.clone(), AMOUNT_MAX),
+            metrics,
+            database.clone(),
+        );
+        Self {
+            service: format!("http://{}", serve(app.service).await),
+            management: format!("http://{}", serve(app.management).await),
+            remittances,
+            database,
+            jaypay,
+            postgres,
+            client: reqwest::Client::new(),
+            steps: Mutex::new((steps, Vec::new())),
+        }
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    pub async fn post(&self, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}/remittance/request", self.service))
+                .header("content-type", "application/json")
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn remit(&self, body: &str) -> Value {
+        let (status, answer) = self.post(body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    }
+
+    pub async fn history(&self, membership_id: &str) -> Value {
+        let (status, answer) = self
+            .send(
+                self.client
+                    .get(format!("{}/remittance/{membership_id}", self.service)),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    }
+
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    pub async fn sweep(&self) {
+        self.remittances.sweep().await.unwrap();
+    }
+
+    pub async fn stored_status(&self, request_id: &str) -> String {
+        self.stored(
+            "SELECT remittance_status FROM remittance WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
+    pub async fn stored_remittance_id(&self, request_id: &str) -> String {
+        self.stored(
+            "SELECT remittance_id::text FROM remittance WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
+    async fn stored(&self, sql: &'static str, request_id: &str) -> String {
+        sqlx::query_scalar(sql)
+            .bind(request_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub fn flow_steps(&self, request_id: &str) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let (waiting, seen) = &mut *steps;
+        while let Ok(step) = waiting.try_recv() {
+            seen.push(serde_json::to_value(step).unwrap());
+        }
+        seen.iter()
+            .filter(|step| step["flowId"] == request_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn steps_and_outcomes(&self, request_id: &str) -> Vec<String> {
+        self.flow_steps(request_id)
+            .iter()
+            .map(|step| {
+                format!(
+                    "{} {}",
+                    step["step"].as_str().unwrap(),
+                    step["outcome"].as_str().unwrap()
+                )
+            })
+            .collect()
+    }
+}
+
+pub fn request_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn to_member(request_id: &str, sender: &str, receiver: &str, amount: &str) -> String {
+    format!(
+        r#"{{"requestId":"{request_id}","fromMembershipId":"{sender}","toMembershipId":"{receiver}","remittanceType":0,"amount":{amount}}}"#
+    )
+}
+
+pub fn to_bank(request_id: &str, sender: &str, bank: &str, account: &str, amount: &str) -> String {
+    format!(
+        r#"{{"requestId":"{request_id}","fromMembershipId":"{sender}","toBankName":"{bank}","toBankAccountNumber":"{account}","remittanceType":1,"amount":{amount}}}"#
+    )
+}
+
+pub fn error(answer: &Value) -> &str {
+    answer["error"].as_str().unwrap_or_default()
+}
+
+pub fn status(answer: &Value) -> &str {
+    answer["remittanceStatus"].as_str().unwrap()
+}
+
+pub fn id(answer: &Value) -> &str {
+    answer["remittanceId"].as_str().unwrap()
+}
+
+pub fn assert_default_error(body: &Value, status: u16, error: &str, path: &str) {
+    assert_eq!(body["status"], status, "{body}");
+    assert_eq!(body["error"], error, "{body}");
+    assert_eq!(body["path"], path, "{body}");
+    assert!(body["timestamp"].is_string(), "{body}");
+    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+}
+
+pub fn url(address: SocketAddr) -> Url {
+    Url::parse(&format!("http://{address}")).unwrap()
+}

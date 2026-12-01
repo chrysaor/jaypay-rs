@@ -1,0 +1,218 @@
+use std::time::Duration;
+
+use chrono::{DateTime, Utc};
+use jaypay_common::database::Database;
+use sqlx::{Row, migrate::Migrator, postgres::PgRow};
+use tracing::error;
+use uuid::Uuid;
+
+use crate::{
+    application::{Remittances, StoreFailed, Swept},
+    domain::{BankAccount, MembershipId, NewRemittance, Receiver, Remittance, RequestId, Status},
+};
+
+pub fn migrations() -> Migrator {
+    sqlx::migrate!()
+}
+
+const MEMBER: &str = "MEMBER";
+const BANK_ACCOUNT: &str = "BANK_ACCOUNT";
+macro_rules! columns {
+    () => {
+        "remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
+         to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, sweep_attempts"
+    };
+}
+
+macro_rules! select_where {
+    ($condition:literal) => {
+        concat!("SELECT ", columns!(), " FROM remittance WHERE ", $condition)
+    };
+}
+
+pub struct PgRemittances {
+    database: Database,
+}
+
+impl PgRemittances {
+    pub fn new(database: Database) -> Self {
+        Self { database }
+    }
+
+    async fn one(&self, query: SqlQuery<'_>) -> Result<Option<Remittance>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let row = query
+            .fetch_optional(&mut *connection)
+            .await
+            .map_err(failed)?;
+        row.as_ref().map(remittance).transpose()
+    }
+}
+
+type SqlQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
+
+fn failed(failure: sqlx::Error) -> StoreFailed {
+    error!(error = %failure, "The remittance store failed");
+    StoreFailed
+}
+
+fn unreadable(column: &str) -> StoreFailed {
+    error!(
+        column,
+        "A stored remittance holds a value this version does not read"
+    );
+    StoreFailed
+}
+
+fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
+    let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
+    let receiver = match text("remittance_type")?.as_str() {
+        MEMBER => Receiver::Member(member(
+            row.try_get("to_membership_id").map_err(failed)?,
+            "to_membership_id",
+        )?),
+        BANK_ACCOUNT => Receiver::BankAccount(BankAccount {
+            bank_name: text("to_bank_name")?,
+            account_number: text("to_bank_account_number")?,
+        }),
+        _ => return Err(unreadable("remittance_type")),
+    };
+    let request = NewRemittance {
+        request_id: RequestId::parse(&text("request_id")?)
+            .ok_or_else(|| unreadable("request_id"))?,
+        from: member(
+            row.try_get("from_membership_id").map_err(failed)?,
+            "from_membership_id",
+        )?,
+        receiver,
+        amount: row.try_get("amount").map_err(failed)?,
+    };
+    Ok(Remittance {
+        id: row.try_get("remittance_id").map_err(failed)?,
+        request,
+        status: Status::parse(&text("remittance_status")?)
+            .ok_or_else(|| unreadable("remittance_status"))?,
+        requested_at: row
+            .try_get::<DateTime<Utc>, _>("requested_at")
+            .map_err(failed)?,
+    })
+}
+
+fn member(number: i64, column: &str) -> Result<MembershipId, StoreFailed> {
+    MembershipId::parse(&number.to_string()).ok_or_else(|| unreadable(column))
+}
+
+impl Remittances for PgRemittances {
+    async fn find_by_request_id(
+        &self,
+        request_id: &RequestId,
+    ) -> Result<Option<Remittance>, StoreFailed> {
+        self.one(sqlx::query(select_where!("request_id = $1")).bind(request_id.as_str()))
+            .await
+    }
+
+    async fn claim(&self, request: &NewRemittance) -> Result<Remittance, StoreFailed> {
+        let (kind, to_member, bank_name, account_number) = match &request.receiver {
+            Receiver::Member(member) => (MEMBER, Some(member.number()), None, None),
+            Receiver::BankAccount(account) => (
+                BANK_ACCOUNT,
+                None,
+                Some(account.bank_name.clone()),
+                Some(account.account_number.clone()),
+            ),
+        };
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
+             to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, updated_at) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REQUESTED', now(), now()) \
+             ON CONFLICT (request_id) DO NOTHING",
+        )
+        .bind(Uuid::new_v4())
+        .bind(request.request_id.as_str())
+        .bind(request.from.number())
+        .bind(kind)
+        .bind(to_member)
+        .bind(bank_name)
+        .bind(account_number)
+        .bind(request.amount)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        drop(connection);
+        self.find_by_request_id(&request.request_id)
+            .await?
+            .ok_or_else(|| unreadable("request_id"))
+    }
+
+    async fn advance(&self, id: Uuid, from: Status, to: Status) -> Result<bool, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let updated = sqlx::query(
+            "UPDATE remittance SET remittance_status = $3, updated_at = now() \
+             WHERE remittance_id = $1 AND remittance_status = $2",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.as_str())
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn find(&self, id: Uuid) -> Result<Remittance, StoreFailed> {
+        self.one(sqlx::query(select_where!("remittance_id = $1")).bind(id))
+            .await?
+            .ok_or_else(|| unreadable("remittance_id"))
+    }
+
+    async fn sent_or_received_by(
+        &self,
+        membership_id: &MembershipId,
+        limit: i64,
+    ) -> Result<Vec<Remittance>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = sqlx::query(select_where!(
+            "from_membership_id = $1 OR (to_membership_id = $1 AND remittance_status = 'COMPLETED') \
+             ORDER BY requested_at DESC, remittance_id LIMIT $2"
+        ))
+            .bind(membership_id.number())
+            .bind(limit)
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(failed)?;
+        rows.iter().map(remittance).collect()
+    }
+
+    async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
+        let unfinished: Vec<&str> = Status::UNFINISHED
+            .iter()
+            .map(|status| status.as_str())
+            .collect();
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "UPDATE remittance SET sweep_attempts = sweep_attempts + 1 \
+             WHERE remittance_id IN (SELECT remittance_id FROM remittance \
+                                     WHERE remittance_status = ANY($1) AND sweep_attempts < $2 \
+                                       AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
+                                     FOR UPDATE SKIP LOCKED) \
+             RETURNING ",
+            columns!()
+        ))
+            .bind(unfinished)
+            .bind(attempts)
+            .bind(retry_after.as_secs_f64())
+            .fetch_all(&mut *connection)
+            .await
+            .map_err(failed)?;
+        drop(connection);
+        rows.iter()
+            .map(|row| {
+                Ok(Swept {
+                    remittance: remittance(row)?,
+                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
+                })
+            })
+            .collect()
+    }
+}

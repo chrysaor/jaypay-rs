@@ -1,14 +1,22 @@
-use std::{sync::Arc, time::Duration};
+use std::{
+    fmt,
+    sync::{Arc, OnceLock},
+    time::Duration,
+};
 
 use axum::http::{Method, StatusCode};
 use prometheus_client::{
-    encoding::{EncodeLabelSet, text::encode},
+    collector::Collector,
+    encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric, text::encode},
     metrics::{
         family::Family,
+        gauge::ConstGauge,
         histogram::{Histogram, exponential_buckets},
     },
     registry::Registry,
 };
+
+use crate::database::Database;
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct Exchange {
@@ -25,13 +33,54 @@ pub struct Metrics {
     registry: Arc<Registry>,
     server: Timings,
     client: Timings,
+    database: Arc<OnceLock<Database>>,
+}
+
+#[derive(Debug)]
+struct PoolGauges(Arc<OnceLock<Database>>);
+
+impl Collector for PoolGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let Some(database) = self.0.get() else {
+            return Ok(());
+        };
+        let usage = database.usage();
+        for (name, help, value) in [
+            (
+                "hikaricp_connections_active",
+                "Database connections in use",
+                usage.active,
+            ),
+            (
+                "hikaricp_connections_idle",
+                "Database connections open and unused",
+                usage.idle,
+            ),
+            (
+                "hikaricp_connections_pending",
+                "Callers waiting for a database connection",
+                usage.pending,
+            ),
+            (
+                "hikaricp_connections_max",
+                "Database connections the pool opens at most",
+                usage.max,
+            ),
+        ] {
+            let gauge = ConstGauge::new(value);
+            gauge.encode(encoder.encode_descriptor(name, help, None, gauge.metric_type())?)?;
+        }
+        Ok(())
+    }
 }
 
 impl Default for Metrics {
     fn default() -> Self {
         let server = Timings::new_with_constructor(timing as fn() -> Histogram);
         let client = Timings::new_with_constructor(timing as fn() -> Histogram);
+        let database = Arc::new(OnceLock::new());
         let mut registry = Registry::default();
+        registry.register_collector(Box::new(PoolGauges(database.clone())));
         registry.register(
             "http_server_requests_seconds",
             "Requests this service answered",
@@ -46,6 +95,7 @@ impl Default for Metrics {
             registry: Arc::new(registry),
             server,
             client,
+            database,
         }
     }
 }
@@ -55,6 +105,10 @@ impl Metrics {
         let mut text = String::new();
         encode(&mut text, &self.registry).expect("writing to a String does not fail");
         text
+    }
+
+    pub(crate) fn watch(&self, database: &Database) {
+        let _ = self.database.set(database.clone());
     }
 
     pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {

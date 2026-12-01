@@ -1,0 +1,65 @@
+mod support;
+
+use std::time::{Duration, Instant};
+
+use jaypay_common::{database::Database, flow::FlowEvents, metrics::Metrics};
+use remittance_service::{AMOUNT_MAX, Neighbours, SWEEP, adapter::persistence::migrations};
+use reqwest::StatusCode;
+use std::sync::Arc;
+use support::{Postgres, serve, url};
+
+const WELL_UNDER_EVERY_KAFKA_TIMEOUT: Duration = Duration::from_secs(3);
+
+async fn kafka_that_never_answers() -> String {
+    let listener = support::listener().await;
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((connection, _)) = listener.accept().await {
+            held.push(connection);
+        }
+    });
+    address.to_string()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafka() {
+    let postgres = Postgres::start().await;
+    let metrics = Metrics::default();
+    let database = Database::connect(&postgres.url, None, &metrics)
+        .await
+        .unwrap();
+    database.migrate(migrations()).await.unwrap();
+    let knows_nobody = url(serve(axum::Router::new()).await);
+    let remittances = remittance_service::remittances(
+        database,
+        Neighbours {
+            membership: knows_nobody.clone(),
+            banking: knows_nobody.clone(),
+            money: knows_nobody,
+        },
+        FlowEvents::start(&kafka_that_never_answers().await),
+        metrics,
+        SWEEP,
+    )
+    .unwrap();
+    let service = serve(remittance_service::router(
+        Arc::new(remittances),
+        AMOUNT_MAX,
+    ))
+    .await;
+
+    let started = Instant::now();
+    let response = reqwest::Client::new()
+        .post(format!("http://{service}/remittance/request"))
+        .header("content-type", "application/json")
+        .body(r#"{"requestId":"first-request","fromMembershipId":"41","toMembershipId":"42","remittanceType":0,"amount":1000}"#)
+        .send()
+        .await
+        .unwrap();
+    let took = started.elapsed();
+
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(response.text().await.unwrap().contains("INVALID_SENDER"));
+    assert!(took < WELL_UNDER_EVERY_KAFKA_TIMEOUT, "{took:?}");
+}

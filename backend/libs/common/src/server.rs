@@ -15,7 +15,7 @@ use tokio::{net::TcpListener, sync::watch};
 use tracing::{Instrument, error, field::Empty, info, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::{error::default_error, metrics::Metrics, observability};
+use crate::{database::Database, error::default_error, metrics::Metrics, observability};
 
 pub const SERVICE_PORT: u16 = 8080;
 pub const MANAGEMENT_PORT: u16 = 9080;
@@ -27,12 +27,20 @@ pub struct App {
 
 impl App {
     pub fn new(routes: Router, metrics: Metrics) -> Self {
+        Self::build(routes, metrics, None)
+    }
+
+    pub fn with_database(routes: Router, metrics: Metrics, database: Database) -> Self {
+        Self::build(routes, metrics, Some(database))
+    }
+
+    fn build(routes: Router, metrics: Metrics, database: Option<Database>) -> Self {
         let service = routes
             .fallback(not_found)
             .method_not_allowed_fallback(method_not_allowed)
             .layer(from_fn_with_state(metrics.clone(), observe));
         let management = Router::new()
-            .route("/actuator/health", get(up))
+            .route("/actuator/health", get(health).with_state(database))
             .route("/actuator/health/liveness", get(up))
             .route("/actuator/health/readiness", get(up))
             .route("/actuator/prometheus", get(prometheus))
@@ -48,7 +56,7 @@ impl App {
 
 pub fn run(
     service: &'static str,
-    routes: impl FnOnce(Metrics) -> Result<Router, Box<dyn Error>>,
+    app: impl AsyncFnOnce(Metrics) -> Result<App, Box<dyn Error>>,
 ) -> ExitCode {
     let telemetry = match observability::init(service) {
         Ok(telemetry) => telemetry,
@@ -68,8 +76,7 @@ pub fn run(
         }
     };
     let served = runtime.block_on(async {
-        let metrics = Metrics::default();
-        let app = App::new(routes(metrics.clone())?, metrics);
+        let app = app(Metrics::default()).await?;
         serve(service, app).await
     });
     drop(runtime);
@@ -183,6 +190,17 @@ async fn method_not_allowed(request: Request) -> Response {
 
 async fn up() -> Json<serde_json::Value> {
     Json(json!({"status": "UP"}))
+}
+
+async fn health(State(database): State<Option<Database>>) -> Response {
+    match database {
+        Some(database) if !database.is_up().await => (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"status": "DOWN"})),
+        )
+            .into_response(),
+        _ => up().await.into_response(),
+    }
 }
 
 async fn prometheus(State(metrics): State<Metrics>) -> Response {

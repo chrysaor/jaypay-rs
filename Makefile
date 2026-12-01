@@ -54,7 +54,7 @@ build: $(FRONTEND_DEPS)
 	cd frontend && npm run build
 
 test: $(FRONTEND_DEPS)
-	cd backend && cargo test --locked --workspace
+	cd backend && DOCKER_HOST=$${DOCKER_HOST:-$$(docker context inspect --format '{{.Endpoints.docker.Host}}')} cargo test --locked --workspace
 	cd frontend && npm test
 
 coverage: $(FRONTEND_DEPS)
