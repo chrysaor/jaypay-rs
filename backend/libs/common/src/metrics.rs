@@ -1,6 +1,6 @@
 use std::{
     fmt,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
 
@@ -15,6 +15,8 @@ use prometheus_client::{
     },
     registry::Registry,
 };
+
+pub use prometheus_client::metrics::gauge::Gauge;
 
 use crate::database::Database;
 
@@ -34,6 +36,25 @@ pub struct Metrics {
     server: Timings,
     client: Timings,
     database: Arc<OnceLock<Database>>,
+    gauges: Gauges,
+}
+
+type Gauges = Arc<Mutex<Vec<(&'static str, &'static str, Gauge)>>>;
+
+#[derive(Debug)]
+struct ServiceGauges(Gauges);
+
+impl Collector for ServiceGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let gauges = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (name, help, gauge) in gauges.iter() {
+            gauge.encode(encoder.encode_descriptor(name, help, None, gauge.metric_type())?)?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -79,8 +100,10 @@ impl Default for Metrics {
         let server = Timings::new_with_constructor(timing as fn() -> Histogram);
         let client = Timings::new_with_constructor(timing as fn() -> Histogram);
         let database = Arc::new(OnceLock::new());
+        let gauges = Gauges::default();
         let mut registry = Registry::default();
         registry.register_collector(Box::new(PoolGauges(database.clone())));
+        registry.register_collector(Box::new(ServiceGauges(gauges.clone())));
         registry.register(
             "http_server_requests_seconds",
             "Requests this service answered",
@@ -96,6 +119,7 @@ impl Default for Metrics {
             server,
             client,
             database,
+            gauges,
         }
     }
 }
@@ -105,6 +129,15 @@ impl Metrics {
         let mut text = String::new();
         encode(&mut text, &self.registry).expect("writing to a String does not fail");
         text
+    }
+
+    pub fn gauge(&self, name: &'static str, help: &'static str) -> Gauge {
+        let gauge = Gauge::default();
+        self.gauges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((name, help, gauge.clone()));
+        gauge
     }
 
     pub(crate) fn watch(&self, database: &Database) {
@@ -184,5 +217,21 @@ mod tests {
         assert!(text.contains(
             r#"http_client_requests_seconds_count{method="GET",uri="/members",status="IO_ERROR",outcome="UNKNOWN"} 1"#
         ));
+    }
+
+    #[test]
+    fn writes_a_gauge_of_the_service_with_the_value_it_holds_when_scraped() {
+        let metrics = Metrics::default();
+        let gauge = metrics.gauge("jaypay_things_stopped", "1 while things stop");
+        gauge.set(1);
+
+        let text = metrics.encode();
+
+        assert!(text.contains("# HELP jaypay_things_stopped 1 while things stop\n"));
+        assert!(text.contains("# TYPE jaypay_things_stopped gauge\n"));
+        assert!(text.contains("\njaypay_things_stopped 1\n"));
+
+        gauge.set(0);
+        assert!(metrics.encode().contains("\njaypay_things_stopped 0\n"));
     }
 }

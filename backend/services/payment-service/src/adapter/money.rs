@@ -1,0 +1,196 @@
+use jaypay_common::http_client::{HttpClient, Url};
+use serde::{Deserialize, Serialize};
+use tracing::warn;
+
+use crate::{
+    application::Wallet,
+    domain::{Debit, Payment, Reconciliation},
+};
+
+const SUCCEEDED: i64 = 1;
+const FAILED: i64 = 2;
+
+pub struct MoneyService {
+    client: HttpClient,
+    base: Url,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MoneyChangingRequest<'a> {
+    request_id: &'a str,
+    target_membership_id: &'a str,
+    amount: i64,
+    merchant_id: &'a str,
+    fee: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MoneyChangingResult {
+    #[serde(default)]
+    money_changing_request_id: Option<String>,
+    #[serde(default)]
+    money_changing_result_status: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutRecord<'a> {
+    payment_id: &'a str,
+    debit_request_id: &'a str,
+    merchant_id: &'a str,
+    amount: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutConfirmation<'a> {
+    payment_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutAnswer {
+    #[serde(default)]
+    payment_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LedgerReconciliation {
+    #[serde(default)]
+    difference: Option<i64>,
+    #[serde(default)]
+    unbalanced_entries: Option<i64>,
+    #[serde(default)]
+    mismatched_wallet_count: Option<i64>,
+}
+
+impl MoneyService {
+    pub fn new(client: HttpClient, base: Url) -> Self {
+        Self { client, base }
+    }
+
+    async fn ledger(
+        &self,
+        route: &'static str,
+        payment_id: &str,
+        request: &impl Serialize,
+    ) -> bool {
+        match self
+            .client
+            .post::<_, PayoutAnswer>(&self.base, route, &[], request)
+            .await
+        {
+            Ok(reply) => {
+                if reply
+                    .body
+                    .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
+                {
+                    return true;
+                }
+                warn!(
+                    payment_id,
+                    route,
+                    status = reply.status.as_u16(),
+                    "money-service did not record the payout of a payment in the ledger"
+                );
+            }
+            Err(unanswered) => {
+                warn!(payment_id, route, error = %unanswered, "money-service did not answer about the payout of a payment");
+            }
+        }
+        false
+    }
+}
+
+impl Wallet for MoneyService {
+    async fn debit(&self, payment: &Payment) -> Debit {
+        let request_id = payment.debit_request_id();
+        let request = MoneyChangingRequest {
+            request_id: &request_id,
+            target_membership_id: payment.request.payer.as_str(),
+            amount: payment.request.price.amount(),
+            merchant_id: payment.request.merchant.as_str(),
+            fee: payment.charge.fee,
+        };
+        match self
+            .client
+            .post::<_, MoneyChangingResult>(&self.base, "/money/decrease", &[], &request)
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.money_changing_request_id.as_deref() == Some(request_id.as_str())
+                {
+                    match result.money_changing_result_status {
+                        SUCCEEDED => return Debit::Succeeded,
+                        FAILED => return Debit::Failed,
+                        _ => {}
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    "money-service did not confirm the debit"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "money-service did not answer the debit");
+            }
+        }
+        Debit::Unconfirmed
+    }
+
+    async fn record_payout(&self, payment: &Payment) -> bool {
+        let payment_id = payment.id.to_string();
+        let request = PayoutRecord {
+            payment_id: &payment_id,
+            debit_request_id: &payment.debit_request_id(),
+            merchant_id: payment.request.merchant.as_str(),
+            amount: payment.charge.payout,
+        };
+        self.ledger("/ledger/payouts", &payment_id, &request).await
+    }
+
+    async fn confirm_payout(&self, payment: &Payment) -> bool {
+        let payment_id = payment.id.to_string();
+        let request = PayoutConfirmation {
+            payment_id: &payment_id,
+        };
+        self.ledger("/ledger/payouts/confirm", &payment_id, &request)
+            .await
+    }
+
+    async fn reconcile(&self) -> Option<Reconciliation> {
+        match self
+            .client
+            .get::<LedgerReconciliation>(&self.base, "/ledger/reconciliation", &[])
+            .await
+        {
+            Ok(reply) => {
+                if let Some(LedgerReconciliation {
+                    difference: Some(difference),
+                    unbalanced_entries: Some(unbalanced_entries),
+                    mismatched_wallet_count: Some(mismatched_wallet_count),
+                }) = reply.body
+                {
+                    return Some(Reconciliation {
+                        difference,
+                        unbalanced_entries,
+                        mismatched_wallet_count,
+                    });
+                }
+                warn!(
+                    status = reply.status.as_u16(),
+                    "money-service did not answer the reconciliation of the ledger"
+                );
+            }
+            Err(unanswered) => {
+                warn!(error = %unanswered, "money-service did not answer the reconciliation of the ledger");
+            }
+        }
+        None
+    }
+}
