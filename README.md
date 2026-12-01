@@ -8,9 +8,7 @@ This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https
 
 JayPay is a study project for a wallet-based payment service: members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments. Around the services it ships two React sites and a partner test site behind one gateway, a Docker Compose stack and a local Kubernetes cluster that run the same workloads, logs, traces and metrics for every service, and one `make` gate that CI runs.
 
-This repository rewrites the backend in Rust, one service at a time. Until a service moves, the stack runs the image that the Java version released as 0.9.0, pulled from `ghcr.io/chrysaor/jaypay-<service>` by digest. [infra/docker/service-images.yaml](infra/docker/service-images.yaml) names the image of every service, and it is the only place that changes when a service moves. The frontend, the Keycloak realms, the Compose stack, the Helm charts, the Terraform module and the smoke and end-to-end tests come from the Java version as they were, and the smoke and end-to-end tests are the bar that every Rust service has to pass. Axon Server stays in the stack while any service still runs its Java image. A Rust service with a database takes over the tables that the Java version left and leaves them so that the Java image still runs on them. The plan is in [chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325).
-
-money-aggregation-service, remittance-service, event-flow-service and payment-service run in Rust. Every other service runs its Java image.
+This repository rewrote the backend in Rust, one service at a time, and every service of the stack now runs the image that this repository builds from `backend/services`. [infra/docker/service-images.yaml](infra/docker/service-images.yaml) names the image of every service. The frontend, the Keycloak realms, the Compose stack, the Helm charts and the smoke and end-to-end tests come from the Java version, and the smoke and end-to-end tests are the bar that every Rust service has to pass. The stack runs neither Axon Server nor DynamoDB Local, see decision [0015](docs/decisions/0015-the-stack-runs-every-service-from-the-rust-images.md). A Rust service with a database takes over the tables that the Java version left and leaves them so that the Java image still runs on them. The plan is in [chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325).
 
 JayPay is not safe to run with real money or real users, see [Known limitations](#known-limitations).
 
@@ -45,9 +43,9 @@ make down
 
 | Command | What it does |
 | --- | --- |
-| `make images` | Builds the three sites and the gateway. The services run released images, which `make up` pulls |
-| `make up` | Writes `infra/docker/.env` with random secrets the first time, pulls the released images that are not on the machine yet, starts the Compose project `jaypay` and waits until every container is healthy |
-| `make seed` | Stops the stack, deletes its databases, the event store and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/seed.json`, through the customer site. Everything else that the stack held is gone. It prints every address it seeds with its balance |
+| `make images` | Builds the eight services, the three sites and the gateway |
+| `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy |
+| `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/seed.json`, through the customer site. Everything else that the stack held is gone. It prints every address it seeds with its balance |
 | `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure |
 | `make down` | Stops the stack and keeps its volumes |
 
@@ -93,55 +91,54 @@ The services then call each other over HTTP. Each row is a caller, each column t
 
 ### Messaging and storage
 
-Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow.
+Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, and a record for each credited top-up, which money-query-service adds to the total of its address.
 
-![Five services write one record for each flow step to jaypay.flow.events, which event-flow-service reads.](docs/diagrams/kafka.svg)
+![money-service, payment-service and remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](docs/diagrams/kafka.svg)
 
-Axon Server routes the commands and events of the money top-up saga and stores the events of the Axon aggregates.
+money-service runs the top-up saga on the durably crates in its own database and calls membership-service and banking-service over HTTP for its steps.
 
-![Axon Server connects membership-service, banking-service, money-service and money-query-service. membership-service reads a key from Vault, money-query-service writes to DynamoDB, and eight services each use their own PostgreSQL database.](docs/diagrams/axon-and-storage.svg)
+![Seven services each use their own PostgreSQL database, and membership-service reads the email encryption key from Vault.](docs/diagrams/storage.svg)
 
-`make diagrams` draws these four pictures from `deploy/envs/development/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka and Axon facts of the Java 0.9.0 images that `scripts/check-docs.py` keeps, and `make verify` fails when a committed picture differs from what the script draws. The [architecture document of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md) walks through the saga top-up step by step.
+`make diagrams` draws these four pictures from `deploy/envs/development/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka producers and consumers that `scripts/check-docs.py` finds in the code of the services, and `make verify` fails when a committed picture differs from what the script draws. [docs/services.md](docs/services.md#money-service) walks through the saga top-up step by step.
 
 ## Services
 
-Every service and site has a section in [docs/services.md](docs/services.md) with what it does, its endpoints, data, calls, messaging, memory limit and configuration keys. The flow topic is `jaypay.flow.events`.
+Every service and site has a section in [docs/services.md](docs/services.md) with what it does, its endpoints, data, calls, messaging, memory limit and configuration keys. The flow topic is `jaypay.flow.events`, and the topic of credited top-ups is `jaypay.wallet.recharged`.
 
 | Service | Role | Host port | Storage | Messaging |
 | --- | --- | --- | --- | --- |
-| [membership-service](docs/services.md#membership-service) | Sign up, look members up by id or address, edit members, issue and check member JWTs, and check the member of a saga top-up | none | PostgreSQL `membership`, Vault for the key that encrypts member email | Axon command handler for the member check, writes the flow topic |
-| [banking-service](docs/services.md#banking-service) | Register bank accounts and run firm banking requests against a fake bank | none | PostgreSQL `banking` | Axon aggregates for bank accounts and firm banking, writes the flow topic |
-| [money-service](docs/services.md#money-service) | Wallet balances and top-ups, synchronous or through the Axon saga, and the double-entry ledger | none | PostgreSQL `money` | Axon aggregate and recharge saga, writes the flow topic |
+| [membership-service](docs/services.md#membership-service) | Sign up, look members up by id or address, edit members, and create the customer accounts in Keycloak | none | PostgreSQL `membership`, Vault for the key that encrypts member email | none |
+| [banking-service](docs/services.md#banking-service) | Register bank accounts and run firm banking requests against a fake bank | none | PostgreSQL `banking` | none |
+| [money-service](docs/services.md#money-service) | Wallet balances and top-ups, synchronous or through the saga, and the double-entry ledger | none | PostgreSQL `money` | Writes the flow topic and `jaypay.wallet.recharged` |
 | [remittance-service](docs/services.md#remittance-service) | Send money to a member or a bank account through money-service and banking-service | none | PostgreSQL `remittance` | Writes the flow topic |
 | [payment-service](docs/services.md#payment-service) | Take payments from wallets to corporate merchants at a server-set fee, and every 30 seconds pay each paid payment's payout through firm banking once and mark it settled | none | PostgreSQL `payment` | Writes the flow topic |
 | [money-aggregation-service](docs/services.md#money-aggregation-service) | Sum the wallet balances of the members at one address | none | none | none |
-| [money-query-service](docs/services.md#money-query-service) | Read model of saga top-ups per address, read over HTTP | none | DynamoDB `MoneyIncreaseEventByRegion`, PostgreSQL `money_query` with no tables | Axon event handler |
+| [money-query-service](docs/services.md#money-query-service) | Read model of saga top-ups per address, read over HTTP | none | PostgreSQL `money_query` | Kafka `jaypay.wallet.recharged` in |
 | [event-flow-service](docs/services.md#event-flow-service) | Collects the steps of each saga top-up and serves the flows and their timelines to the admin console | none | PostgreSQL `event_flow` | Kafka `jaypay.flow.events` in |
 | [frontend-web](docs/services.md#frontend-web) | Customer site: nginx serves the React app | none | The session in the browser | none |
 | [frontend-admin](docs/services.md#frontend-admin) | Admin console: nginx serves the React app | none | The staff tokens in the tab's memory | none |
 | [frontend-partner](docs/services.md#frontend-partner) | Partner test site: nginx serves the React app that signs in with a JayPay account over OIDC or SAML | none | The tokens in the tab's memory | none |
 | [gateway](docs/services.md#gateway) | Envoy Gateway: the entry of the sites. Routes, the customer token check, the staff token check and the role of each admin route, and the rate limits of the customer API in the cluster | 8090, 8091, 8094 | none | none |
 
-Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service, Java or Rust, serves health and metrics on the management port 9080, which no host port publishes.
+Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service serves health and metrics on the management port 9080, which no host port publishes.
 
 | Area | Versions | Pinned in |
 | --- | --- | --- |
 | Backend | Rust 1.100.0 | `backend/rust-toolchain.toml`, with the crate versions in `backend/Cargo.lock` |
-| Services not yet in Rust | The images of the Java version 0.9.0, by digest | `infra/docker/service-images.yaml` |
 | Frontend | React 19, Vite 8 | the `package.json` files under `frontend/` |
-| Containers | Axon Server, Kafka, PostgreSQL, Keycloak and the others, by digest | `infra/docker/compose.yaml` |
+| Containers | Kafka, PostgreSQL, Keycloak and the others, by digest | `infra/docker/compose.yaml` |
 
 ## Observability
 
-Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. The Java images send their logs the same way. A Rust service writes its logs to stdout as JSON lines instead, and the Collector reads them from the container log files with its `file_log` receiver and writes them to the same table, so the dashboards and queries show both alike. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. The sources below are those of the Java images, and [docs/services.md](docs/services.md#logs-traces-and-metrics) describes those of money-aggregation-service.
+Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. It writes its logs to stdout as JSON lines, and the Collector reads them from the container log files with its `file_log` receiver and writes them to ClickHouse too. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. [docs/services.md](docs/services.md#logs-traces-and-metrics) describes the logs, traces and metrics of a service.
 
 | Signal | Source | Store | Where to look |
 | --- | --- | --- | --- |
-| Logs | Logback through the OpenTelemetry appender, and the stdout of a Rust service | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
-| Traces | Micrometer Tracing across HTTP, Kafka and Axon | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
-| Metrics | Micrometer, `/actuator/prometheus` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
+| Logs | The stdout of each service, read by the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
+| Traces | `tracing` with OpenTelemetry across HTTP and Kafka | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
+| Metrics | `/actuator/prometheus` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 
-Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs. The Collector drops the spans of `/actuator` requests. Container output is ECS JSON because Compose sets `LOG_FORMAT=ecs`.
+Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs. The Collector drops the spans of `/actuator` requests.
 
 ## Development
 
@@ -163,10 +160,10 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds `services/money-aggregation-service`, `services/remittance-service`, `services/event-flow-service`, `services/payment-service` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL, which money-service runs its top-up saga on, see [backend/libs/durably/README.md](backend/libs/durably/README.md) |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL, which money-service runs its top-up saga on, see [backend/libs/durably/README.md](backend/libs/durably/README.md) |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
-| `infra/terraform/` | The AWS DynamoDB table of money-query-service. One file defines the table for DynamoDB Local and for AWS, see [infra/terraform/README.md](infra/terraform/README.md) |
+| `infra/terraform/` | The Terraform root of the AWS account, which holds no resource yet, see [infra/terraform/README.md](infra/terraform/README.md) |
 | `deploy/` | Helm charts and the values of every workload per environment, see [deploy/README.md](deploy/README.md) |
 | `scripts/` | The scripts behind the `make` targets and the checks that `make verify` runs |
 | `docs/` | The documents listed [below](#documents) |
@@ -185,7 +182,7 @@ One maintainer develops JayPay with coding agents. The agents follow the rules i
 
 ## Known limitations
 
-JayPay is a study project and is not safe to run with real money or real users. The limits below are those of the Java 0.9.0 images that the stack runs.
+JayPay is a study project and is not safe to run with real money or real users. The limits below are those of the services that the stack runs.
 
 **Customers**
 
@@ -215,7 +212,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 
 - Vault runs in dev mode: it keeps the key in memory, unsealed, and writes it again from `ENCRYPTION_KEY` at every start, and its root token sits in `infra/docker/.env`.
 - Grafana lets anyone on the machine view dashboards and query ClickHouse and Prometheus through them without a login.
-- Kafka, Axon Server and DynamoDB Local take any client on their loopback ports without credentials.
+- Kafka takes any client on its loopback port without credentials.
 
 [SECURITY.md](SECURITY.md) explains how to report a vulnerability and lists the CodeQL, Trivy, gitleaks and Dependabot checks and when each one runs. [chrysaor/JayPay#53](https://github.com/chrysaor/JayPay/issues/53) tracks the endpoints and fixes that the two sites still need.
 
@@ -227,7 +224,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
 | [infra/docker/README.md](infra/docker/README.md) | The Compose stack: addresses, staff accounts, environment keys |
 | [deploy/README.md](deploy/README.md) | The Helm charts, the gateway, the network policy, the local cluster and GitOps |
-| [infra/terraform/README.md](infra/terraform/README.md) | The DynamoDB table on AWS: create it, point the service at it, destroy it |
+| [infra/terraform/README.md](infra/terraform/README.md) | The Terraform root of the AWS account and its checks |
 | [CONTRIBUTING.md](CONTRIBUTING.md), [CLAUDE.md](CLAUDE.md) | Branches, the steps for a change and a release, and the rules that coding agents follow |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the automated checks |

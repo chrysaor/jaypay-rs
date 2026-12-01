@@ -12,7 +12,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | Dependency review | `security.yml` | PR |
 | Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning) | `security.yml` | PR, push to a long-lived branch, weekly |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
-| Trivy image scan of every image this repository builds, fails on HIGH or CRITICAL. The released Java images that `infra/docker/service-images.yaml` pulls were scanned when the Java version released them | `release.yml` | Push to `release/**`, push of a `v*` tag |
+| Trivy image scan of every image this repository builds, fails on HIGH or CRITICAL. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
@@ -46,7 +46,7 @@ What this does not cover:
 
 - Vault runs in dev mode: unsealed, in memory, over plain HTTP, with the root token in `infra/docker/.env`. A production Vault needs storage, unsealing, TLS and an auth method per service instead of a fixed token.
 - A viewer in Grafana can still run any `SELECT` on `otel` and any PromQL query through Explore, so anyone on the machine reads every log and trace.
-- Kafka, Axon Server and DynamoDB Local take any client on their loopback ports, and inside the Compose network every container reaches them ([#100](https://github.com/chrysaor/JayPay/issues/100)).
+- Kafka takes any client on its loopback port, and inside the Compose network every container reaches it ([#100](https://github.com/chrysaor/JayPay/issues/100)).
 - Keycloak keeps a writable root file system.
 
 ## Payments and settlement

@@ -204,23 +204,11 @@ PY
 
 cluster() { kubectl --context jaypay --namespace "${SMOKE_NAMESPACE:?scripts/k8s.sh sets it}" "$@"; }
 
-pod_exists() { cluster get pod "$1" >"$work/last" 2>&1; }
 every_namespace() {
   local each
   for each in ${SMOKE_NAMESPACES:-$SMOKE_NAMESPACE}; do
     kubectl --context jaypay --namespace "$each" "$@" || return 1
   done
-}
-
-recreate_dynamodb() {
-  if [ "$stack" = kubernetes ]; then
-    cluster delete pod dynamodb-0 >"$work/recreate" 2>&1 &&
-      eventually 60 "the pod dynamodb-0 did not come back" pod_exists dynamodb-0 &&
-      cluster wait --for=condition=Ready pod/dynamodb-0 --timeout=120s >>"$work/recreate" 2>&1
-  else
-    docker compose -f "$compose_file" rm --stop --force dynamodb >"$work/recreate" 2>&1 &&
-      docker compose -f "$compose_file" up --detach --wait dynamodb >>"$work/recreate" 2>&1
-  fi || fail "could not recreate the dynamodb container: $(tail -5 "$work/recreate")"
 }
 
 sites=("web $web" "admin $admin" "partner $partner")
@@ -548,14 +536,14 @@ eventually 60 "the bank account never got an aggregate" bank_account_registered 
 log "open a wallet"
 open_wallet "$membership_id"
 
-log "top up 10000 through the Axon saga"
+log "top up 10000 through the saga"
 saga_trace=$(hex 16)
 saga_top_up='{"requestId":"smoke-saga-'$run'","targetMembershipId":"'$membership_id'","amount":10000}'
 request "saga top-up" POST "$money/money/increase-eda" "$saga_trace" "$saga_top_up"
 eventually 90 "the saga top-up never reached the wallet" wallet_balance_is "$membership_id" 10000
 request "repeated saga top-up" POST "$money/money/increase-eda" "$(hex 16)" "$saga_top_up"
 
-log "top up 5000 more through the Axon saga"
+log "top up 5000 more through the saga"
 kafka_trace=$(hex 16)
 request "second saga top-up" POST "$money/money/increase-eda" "$kafka_trace" '{"requestId":"smoke-saga-2-'$run'","targetMembershipId":"'$membership_id'","amount":5000}'
 eventually 90 "the second saga top-up never reached the wallet" wallet_balance_is "$membership_id" 15000
@@ -1103,10 +1091,8 @@ as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showe
 [ "$(json_field membershipId)" = "$merchant" ] && [ "$(json_field amount)" = 2910 ] || fail "the flow settlement-$payment_id names $(response)"
 ! grep -q -e "3002-$run" -e "$company_account" "$work/body" || fail "the flow settlement-$payment_id shows a bank account: $(response)"
 
-log "a viewer reads the saga top-ups of region $region, and the total survives a new DynamoDB container"
+log "a viewer reads the saga top-ups of region $region"
 as_staff VIEWER eventually 60 "the region total never reached 19000" region_total_is 19000
-recreate_dynamodb
-as_staff VIEWER eventually 30 "the region total did not survive a new DynamoDB container" region_total_is 19000
 
 log "an operator edits a member"
 as_staff OPERATOR request "member edit by an operator" PUT "$member_url" "$(hex 16)" "$member"
@@ -1254,7 +1240,7 @@ for check in \
   "HTTP:$payment_trace:payment-service,membership-service,money-service" \
   "Gate:$gate_trace:membership-service" \
   "Kafka:$kafka_trace:money-service,event-flow-service" \
-  "Axon:$saga_trace:money-service,banking-service"; do
+  "Saga:$saga_trace:money-service,banking-service"; do
   IFS=: read -r boundary trace required <<<"$check"
   eventually 60 "the $boundary trace does not span $required" trace_spans "$trace" "$required"
   log "$boundary trace $trace spans $required"
@@ -1265,7 +1251,7 @@ eventually 30 "no logs carry the saga trace id" trace_has_logs "$saga_trace"
 
 log "the traces dashboard lists a request that one service answers alone, and no trace that a scheduler starts"
 eventually 30 "the traces dashboard does not list the Gate trace" trace_listed "$gate_trace"
-scheduled=$(clickhouse_query "SELECT countIf(TraceId IN ($(listed_traces))), count() FROM (SELECT DISTINCT TraceId FROM otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR AND ParentSpanId = '' AND SpanName LIKE 'task %')")
+scheduled=$(clickhouse_query "SELECT countIf(TraceId IN ($(listed_traces))), count() FROM (SELECT DISTINCT TraceId FROM otel_traces WHERE Timestamp >= now() - INTERVAL 1 HOUR AND ParentSpanId = '' AND SpanKind != 'Server')")
 read -r scheduled_listed scheduled <<<"$scheduled"
 [ "$scheduled_listed" = 0 ] && [ "${scheduled:-0}" -gt 0 ] 2>/dev/null ||
   fail "the traces dashboard lists ${scheduled_listed:-?} of ${scheduled:-no} traces that a scheduler started"
