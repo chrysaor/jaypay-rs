@@ -307,7 +307,7 @@ Takes payments from member wallets to merchants and pays each merchant its payou
 | | |
 | --- | --- |
 | Host port | none |
-| Memory limit | `512m` |
+| Memory limit | `64m`. The process held 3 MiB after the smoke test |
 | Database | PostgreSQL `payment`, tables `payment`, `merchant`, `payout`, `payout_payment` and `payout_stop` |
 | Calls | `banking-service`, `membership-service`, `money-service` |
 | Called by | `gateway` |
