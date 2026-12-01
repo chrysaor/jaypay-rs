@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service.
 
 | Service | Method | Path |
 | --- | --- | --- |
