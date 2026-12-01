@@ -41,14 +41,22 @@ impl Fields {
     }
 
     pub fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {
+        self.raw(name).map_or(Ok(None), text)
+    }
+
+    pub fn texts(&self, name: &str) -> Result<Option<Vec<Option<String>>>, Unreadable> {
         let Some(raw) = self.raw(name) else {
             return Ok(None);
         };
         match raw.as_bytes().first() {
-            Some(b'"') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
+            Some(b'[') => serde_json::from_str::<Vec<Box<RawValue>>>(raw)
+                .map_err(|_| Unreadable)?
+                .iter()
+                .map(|element| text(element.get()))
+                .collect::<Result<_, _>>()
+                .map(Some),
             Some(b'n') => Ok(None),
-            Some(b'{' | b'[') | None => Err(Unreadable),
-            Some(_) => Ok(Some(raw.to_owned())),
+            _ => Err(Unreadable),
         }
     }
 
@@ -92,6 +100,15 @@ impl Fields {
             Some(b'-' | b'0'..=b'9') => Decimal::parse(raw).map(Some),
             _ => Err(Unreadable),
         }
+    }
+}
+
+fn text(raw: &str) -> Result<Option<String>, Unreadable> {
+    match raw.as_bytes().first() {
+        Some(b'"') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
+        Some(b'n') => Ok(None),
+        Some(b'{' | b'[') | None => Err(Unreadable),
+        Some(_) => Ok(Some(raw.to_owned())),
     }
 }
 
@@ -148,6 +165,13 @@ impl Decimal {
             .parse()
             .ok()?;
         u64::try_from(value).ok().filter(|value| *value <= largest)
+    }
+
+    pub fn whole_number_from_zero_up_to(&self, largest: u64) -> Option<u64> {
+        if self.digits.is_empty() {
+            return Some(0);
+        }
+        self.whole_number_up_to(largest)
     }
 }
 
@@ -218,6 +242,59 @@ mod tests {
             " 1",
         ] {
             assert_eq!(whole(unreadable), None, "{unreadable}");
+        }
+    }
+
+    fn texts(body: &str) -> Result<Option<Vec<Option<String>>>, Unreadable> {
+        let mut headers = HeaderMap::new();
+        headers.insert(CONTENT_TYPE, "application/json".parse().unwrap());
+        let Ok(fields) = Fields::json(&headers, body.as_bytes()) else {
+            panic!("{body}");
+        };
+        fields.texts("ids")
+    }
+
+    #[test]
+    fn reads_a_list_of_texts_the_way_jackson_reads_a_list_of_strings() {
+        assert_eq!(
+            texts(r#"{"ids":["7",8,1.50,true,null]}"#).ok(),
+            Some(Some(vec![
+                Some("7".to_owned()),
+                Some("8".to_owned()),
+                Some("1.50".to_owned()),
+                Some("true".to_owned()),
+                None
+            ]))
+        );
+        assert_eq!(texts(r#"{"ids":[]}"#).ok(), Some(Some(vec![])));
+        assert_eq!(texts(r#"{"ids":null}"#).ok(), Some(None));
+        assert_eq!(texts(r#"{}"#).ok(), Some(None));
+        for unreadable in [
+            r#"{"ids":"7"}"#,
+            r#"{"ids":7}"#,
+            r#"{"ids":[{}]}"#,
+            r#"{"ids":[[]]}"#,
+            r#"{"ids":{}}"#,
+        ] {
+            assert!(texts(unreadable).is_err(), "{unreadable}");
+        }
+    }
+
+    fn whole_or_zero(text: &str) -> Option<u64> {
+        Decimal::parse(text)
+            .ok()
+            .and_then(|decimal| decimal.whole_number_from_zero_up_to(1000))
+    }
+
+    #[test]
+    fn reads_zero_in_any_form_as_a_whole_number_from_zero() {
+        for zero in ["0", "-0", "0.000", "-0.0", "0e5"] {
+            assert_eq!(whole_or_zero(zero), Some(0), "{zero}");
+        }
+        assert_eq!(whole_or_zero("1000"), Some(1000));
+        assert_eq!(whole_or_zero("1.0e1"), Some(10));
+        for refused in ["-1", "0.5", "1001", "1e-1"] {
+            assert_eq!(whole_or_zero(refused), None, "{refused}");
         }
     }
 }
