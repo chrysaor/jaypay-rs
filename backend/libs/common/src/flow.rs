@@ -12,6 +12,11 @@ use serde::{Serialize, Serializer};
 use tokio::{sync::mpsc, time::timeout};
 use tracing::warn;
 
+use crate::{
+    consumer::{Consumer, Handler, Subscription},
+    database::Database,
+};
+
 pub const TOPIC: &str = "jaypay.flow.events";
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 const WAITING_STEPS: usize = 1024;
@@ -79,6 +84,19 @@ impl FlowEvents {
             );
         }
     }
+}
+
+pub fn consume_steps<H: Handler>(
+    group: &'static str,
+    bootstrap_servers: &str,
+    database: Database,
+    handler: H,
+) -> Consumer {
+    Consumer::start(
+        Subscription::new(group, TOPIC, bootstrap_servers),
+        database,
+        handler,
+    )
 }
 
 struct Producer {

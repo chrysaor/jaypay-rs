@@ -3,10 +3,13 @@ import os
 import re
 import secrets
 import string
+import subprocess
 import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 EXAMPLE = os.path.join(ROOT, "infra", "docker", ".env.example")
+COMPOSE_ENV = os.path.join(ROOT, "infra", "docker", ".env")
+COMPOSE_FILE = os.path.join(ROOT, "infra", "docker", "compose.yaml")
 PLACEHOLDER = re.compile(r"^([a-z-]*)<(hex|password):(\d+)>$")
 PASSWORD_CLASSES = (string.ascii_uppercase, string.ascii_lowercase, string.digits, "!@%+-.:=^_~")
 
@@ -40,8 +43,27 @@ def is_set(value):
     return value != "" and not PLACEHOLDER.match(value) and not (value.startswith("<") and value.endswith(">"))
 
 
-def main():
-    target = sys.argv[1] if len(sys.argv) > 1 else os.path.join(ROOT, "infra", "docker", ".env")
+def compose_volumes():
+    with open(COMPOSE_FILE, encoding="utf-8") as handle:
+        project = re.search(r"^name: *(\S+)$", handle.read(), re.MULTILINE).group(1)
+    listed = subprocess.run(["docker", "volume", "ls", "--quiet", "--filter", f"label=com.docker.compose.project={project}"],
+                            stdout=subprocess.PIPE, text=True, check=True)
+    return listed.stdout.split()
+
+
+def init(target, project_volumes):
+    if not os.path.exists(target):
+        volumes = project_volumes()
+        if volumes:
+            sys.exit(f"init-env: FAILED: {os.path.relpath(target, ROOT)} is missing, but the volumes {', '.join(volumes)} "
+                     "of the Compose project exist, and the databases in them keep the passwords of the .env they were created with. "
+                     "A new .env would not match them, and every service with a database would restart with "
+                     "password authentication failed. Copy infra/docker/.env from the checkout that created the volumes, "
+                     "then run make up again.")
+    write_env(target)
+
+
+def write_env(target):
     current = dict(read_env(target))
     example = read_env(EXAMPLE)
     lines = []
@@ -67,6 +89,13 @@ def main():
     os.replace(target + ".tmp", target)
     os.chmod(target, 0o600)
     print(f"init-env: {os.path.relpath(target, ROOT)} is ready")
+
+
+def main():
+    if len(sys.argv) > 1:
+        init(sys.argv[1], list)
+    else:
+        init(COMPOSE_ENV, compose_volumes)
 
 
 if __name__ == "__main__":

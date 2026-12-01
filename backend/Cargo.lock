@@ -580,6 +580,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "event-flow-service"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "jaypay-common",
+ "reqwest",
+ "rskafka",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "event-listener"
 version = "5.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
