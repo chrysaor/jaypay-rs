@@ -499,7 +499,7 @@ Read model of the flows that move money: it collects the step records of each sa
 | | |
 | --- | --- |
 | Host port | none |
-| Memory limit | `512m` |
+| Memory limit | `64m`. The process held 7 MiB while it read 284,803 records again, which took 141 seconds |
 | Database | PostgreSQL `event_flow`, tables `flow_step`, `flow` and `kafka_consumer_offset` |
 | Calls | none |
 | Called by | `gateway` |
