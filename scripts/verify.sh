@@ -66,7 +66,7 @@ pinned_install() {
   local install=$cache/$name-$version.yaml
   mkdir -p "$cache" "$out" build/install || return
   if [ ! -f "$install" ]; then
-    curl -fsSL -o "$install.part" "$url" && mv "$install.part" "$install" || return
+    curl -fsSL --retry 3 --retry-all-errors -o "$install.part" "$url" && mv "$install.part" "$install" || return
   fi
   echo "$sha256  $install" | shasum -a 256 -c --quiet - ||
     { echo "$name: $file of $version does not match its pinned SHA-256" >&2; return 1; }
