@@ -19,7 +19,7 @@ In the Java version 0.9.0 the top-up saga of money-service sends its steps to ot
 
 ## Decision
 
-A step of a saga calls the other service over HTTP. The bank transfers are idempotent by their request id, so a step whose call got no answer can send the same call again without moving the money twice. The saga needs no reply topic and no correlation key, which keeps it simple. The owner raised no objection and asked to go ahead with this option.
+A step of a saga calls the other service over HTTP. The bank transfers are idempotent by their request id, so a step whose call got no answer can send the same call again without moving the money twice. The saga needs no reply topic and no correlation key, which keeps it simple. The owner was shown both options in a design document that recommended this one, raised no objection, and had asked that a decision without an answer goes ahead with the recommended option.
 
 banking-service answers the three steps of the top-up saga over internal endpoints that the gateway does not route: `POST /banking/info` for the account check, which answers what `CheckRegisteredBankAccountCommand` checked, `POST /banking/firmbanking/recharge` for the charge and `POST /banking/firmbanking/recharge/rollback` for the refund. They keep the request ids and the outcomes of the commands: the charge answers `status` `0`, `1` or `2` as `RequestFirmBankingFinishedEvent` did, and the rollback answers `FINISHED`, `UNCONFIRMED` or `REFUSED` for the three events of the rollback. membership-service already answers the member check through `GET /memberships/{membershipId}`.
 
