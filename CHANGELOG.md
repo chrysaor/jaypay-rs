@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- membership-service has a Rust version in `backend/services/membership-service` that answers every endpoint of the Java 0.9.0 image, takes over the `membership` database the Java image filled, reads the emails it encrypted with the Vault key, and leaves a database the Java image still starts on. The stack keeps running the Java image until the other services of the top-up saga exist in Rust ([#49](https://github.com/chrysaor/jaypay-rs/issues/49))
+
 ### Changed
 
 - money-aggregation-service runs the Rust image that `make images` builds instead of the Java 0.9.0 image. It answers as before, needs no PostgreSQL, Kafka or Axon Server, and writes its logs to stdout as JSON lines ([#1](https://github.com/chrysaor/jaypay-rs/issues/1))

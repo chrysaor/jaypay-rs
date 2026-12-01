@@ -12,6 +12,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use jaypay_common::{
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
+    java,
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -372,7 +373,7 @@ async fn lift<S: PaymentUseCases>(
     let Some(staff) = headers
         .get(STAFF_HEADER)
         .and_then(|staff| staff.to_str().ok())
-        .map(java_strip)
+        .map(java::strip)
         .filter(|staff| !staff.is_empty())
     else {
         return Answer {
@@ -381,8 +382,8 @@ async fn lift<S: PaymentUseCases>(
         }
         .answer(StatusCode::FORBIDDEN);
     };
-    let reason = java_strip(reason.as_deref().unwrap_or_default());
-    if reason.is_empty() || reason.encode_utf16().count() > LONGEST_LIFT_REASON {
+    let reason = java::strip(reason.as_deref().unwrap_or_default());
+    if reason.is_empty() || java::length(reason) > LONGEST_LIFT_REASON {
         return rejected(
             "LIFT_REASON_REQUIRED",
             "Send the reason for lifting the stop, 1 to 1000 characters.",
@@ -577,16 +578,6 @@ impl PaymentBody {
     }
 }
 
-fn java_whitespace(character: char) -> bool {
-    matches!(character, '\t'..='\r' | '\u{1c}'..='\u{1f}')
-        || character.is_whitespace()
-            && !matches!(character, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}')
-}
-
-fn java_strip(value: &str) -> &str {
-    value.trim_matches(java_whitespace)
-}
-
 fn text(raw: Option<&str>) -> Result<Option<String>, Unreadable> {
     let Some(raw) = raw else {
         return Ok(None);
@@ -728,13 +719,6 @@ mod tests {
         ] {
             assert_eq!(whole(text, 0, FEE_RATE_MAX), expected, "{text}");
         }
-    }
-
-    #[test]
-    fn strips_the_whitespace_java_strips() {
-        assert_eq!(java_strip(" \t ops-admin \u{2003}"), "ops-admin");
-        assert_eq!(java_strip("\u{a0}reason\u{a0}"), "\u{a0}reason\u{a0}");
-        assert_eq!(java_strip(" \n "), "");
     }
 
     #[test]
