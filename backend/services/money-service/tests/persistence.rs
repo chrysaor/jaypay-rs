@@ -85,6 +85,10 @@ async fn an_empty_database_gets_the_schema_of_java_0_9_0_and_a_flyway_baseline_a
             "association_value_entry",
             "dead_letter_entry",
             "domain_event_entry",
+            "durably_deadline",
+            "durably_inbox",
+            "durably_outbox",
+            "durably_saga",
             "flyway_schema_history",
             "ledger_entry",
             "ledger_line",
@@ -153,7 +157,7 @@ async fn a_ledger_that_is_already_open_is_not_opened_again_and_flyway_keeps_its_
         "UPDATE flyway_schema_history SET version = '1'; \
          INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
          VALUES (2, '2', 'ledger', 'SQL', 'V2__ledger.sql', 1, 'jaypay', 1, true); \
-         DELETE FROM _sqlx_migrations",
+         DELETE FROM _sqlx_migrations WHERE version = 1",
     )
     .execute(database.pool())
     .await

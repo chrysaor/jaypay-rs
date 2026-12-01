@@ -6,10 +6,11 @@ use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
 use tracing::error;
 
 use crate::{
+    adapter::recharge::{Recharge, RechargeOrder},
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, ChangeStatus, ChangeType, Entry, Line, OpenItems, Reconciliation,
-        TopUp, Wallet, WalletChange, WalletMismatch,
+        RegisteredAccount, TopUp, Wallet, WalletChange, WalletMismatch,
     },
 };
 
@@ -19,15 +20,19 @@ pub fn migrations() -> Migrator {
 
 pub struct PgMoney {
     database: Database,
+    recharge: Recharge,
 }
 
 impl PgMoney {
-    pub fn new(database: Database) -> Self {
-        Self { database }
+    pub fn new(database: Database, recharge: Recharge) -> Self {
+        Self { database, recharge }
     }
 }
 
-pub struct PgWork(Transaction<'static, Postgres>);
+pub struct PgWork {
+    transaction: Transaction<'static, Postgres>,
+    recharge: Recharge,
+}
 
 #[derive(FromRow)]
 struct ChangeRow {
@@ -123,12 +128,11 @@ impl Store for PgMoney {
     type Work = PgWork;
 
     async fn begin(&self) -> Result<PgWork, StoreFailed> {
-        self.database
-            .pool()
-            .begin()
-            .await
-            .map(PgWork)
-            .map_err(failed)
+        let transaction = self.database.pool().begin().await.map_err(failed)?;
+        Ok(PgWork {
+            transaction,
+            recharge: self.recharge.clone(),
+        })
     }
 
     async fn wallets(&self, membership_ids: &[String]) -> Result<Vec<Wallet>, StoreFailed> {
@@ -278,11 +282,25 @@ impl Work for PgWork {
     type Books = PgConnection;
 
     fn books(&mut self) -> &mut PgConnection {
-        &mut self.0
+        &mut self.transaction
+    }
+
+    async fn start_recharge(
+        &mut self,
+        recharge: &WalletChange,
+        account: &RegisteredAccount,
+    ) -> Result<(), StoreFailed> {
+        self.recharge
+            .start(&mut self.transaction, RechargeOrder::of(recharge, account))
+            .await
+            .map_err(|failure| {
+                error!(error = %failure, "The recharge saga could not start");
+                StoreFailed
+            })
     }
 
     async fn commit(self) -> Result<(), StoreFailed> {
-        self.0.commit().await.map_err(failed)
+        self.transaction.commit().await.map_err(failed)
     }
 }
 

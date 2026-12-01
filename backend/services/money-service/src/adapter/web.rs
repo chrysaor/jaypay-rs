@@ -18,7 +18,9 @@ use serde::Serialize;
 
 use crate::{
     AMOUNT_MAX,
-    adapter::{membership::MembershipService, persistence::PgMoney},
+    adapter::{
+        banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
+    },
     application::{ChangeFailed, MoneyService, PayoutFailed, StoreFailed},
     domain::{
         Clearing, Payee, Reconciliation, TopUp, Wallet, WalletChange, WalletMismatch,
@@ -26,13 +28,14 @@ use crate::{
     },
 };
 
-pub type Money = MoneyService<PgMoney, MembershipService>;
+pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
 type Service = State<Arc<Money>>;
 
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
         .route("/money/increase", post(increase))
+        .route("/money/increase-eda", post(recharge))
         .route("/money/decrease", post(decrease))
         .route("/money/refund", post(refund))
         .route("/money/create-member-money", post(create_member_money))
@@ -136,6 +139,10 @@ impl From<ChangeFailed> for Refused {
             ChangeFailed::MembershipNotConfirmed => Self::Unavailable(Rejection::new(
                 "MEMBERSHIP_NOT_CONFIRMED",
                 "The member could not be checked, so nothing changed. Send the same request again.",
+            )),
+            ChangeFailed::AccountNotConfirmed => Self::Unavailable(Rejection::new(
+                "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+                "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
             ChangeFailed::StoreFailed => Self::Failed,
         }
@@ -293,6 +300,17 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
         let command = body.command()?;
         let change = money
             .increase(&command.request_id, &command.membership_id, command.amount)
+            .await?;
+        Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn recharge(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = async {
+        let command = ChangeBody::read(&headers, &body)?.command()?;
+        let change = money
+            .recharge(&command.request_id, &command.membership_id, command.amount)
             .await?;
         Ok(ChangeDetail::from(change))
     };

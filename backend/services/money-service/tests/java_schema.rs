@@ -368,6 +368,22 @@ fn replays(side: &str) -> Vec<Ask> {
         post("/money/increase", change(&format!("{side}-1"), "1", "5001")),
         post("/money/increase", change(&format!("{side}-1"), "2", "5000")),
         post(
+            "/money/increase-eda",
+            change(&format!("{side}-1"), "1", "5000"),
+        ),
+        post(
+            "/money/increase-eda",
+            change(&format!("{side}-1"), "1", "5001"),
+        ),
+        post(
+            "/money/increase-eda",
+            change(&format!("{side}-pay"), "1", "3000"),
+        ),
+        post(
+            "/money/increase-eda",
+            change(&format!("{side}-refused"), "2", "999999"),
+        ),
+        post(
             "/money/decrease",
             payment(&format!("{side}-pay"), "1", "12", "3000", "90"),
         ),
@@ -418,6 +434,7 @@ fn edges() -> Vec<Ask> {
     let mut asks = Vec::new();
     for amount in amounts() {
         asks.push(post("/money/increase", change("{id}", "1", amount)));
+        asks.push(post("/money/increase-eda", change("{id}", "1", amount)));
         asks.push(post("/money/decrease", change("{id}", "3", amount)));
         asks.push(post(
             "/ledger/payouts",
@@ -437,6 +454,7 @@ fn edges() -> Vec<Ask> {
         "+1",
     ] {
         asks.push(post("/money/increase", change("{id}", member, "10")));
+        asks.push(post("/money/increase-eda", change("{id}", member, "10")));
         asks.push(post("/money/decrease", change("{id}", member, "10")));
     }
     for body in [
@@ -454,6 +472,7 @@ fn edges() -> Vec<Ask> {
         r#"{"requestId":"{id}","targetMembershipId":"1","amount":1,"unknown":[1]}"#.to_owned(),
     ] {
         asks.push(post("/money/increase", body.clone()));
+        asks.push(post("/money/increase-eda", body.clone()));
         asks.push(post("/money/decrease", body));
     }
     for fee in [
@@ -548,6 +567,7 @@ fn edges() -> Vec<Ask> {
         (change("{id}", "2", "10"), SITE),
     ] {
         asks.push(post("/money/increase", body.clone()).sent_by(headers));
+        asks.push(post("/money/increase-eda", body.clone()).sent_by(headers));
         asks.push(post("/money/decrease", body.replace("\"2\"", "\"3\"")).sent_by(headers));
     }
     for path in [
@@ -600,6 +620,7 @@ fn edges() -> Vec<Ask> {
     }
     let posted = [
         "/money/increase",
+        "/money/increase-eda",
         "/money/decrease",
         "/money/refund",
         "/money/create-member-money",
@@ -653,8 +674,12 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
     let rust = stack.rust(postgres).await;
 
     assert_eq!(
-        texts(&rust, "select version::text from _sqlx_migrations").await,
-        ["1"]
+        texts(
+            &rust,
+            "select version::text from _sqlx_migrations order by version"
+        )
+        .await,
+        ["1", "2"]
     );
     assert_eq!(
         texts(

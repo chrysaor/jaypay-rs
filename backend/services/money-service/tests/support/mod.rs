@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+pub mod banking;
+pub mod kafka;
+
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -17,8 +20,24 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, server::App};
-use money_service::adapter::{metrics::LedgerGauges, persistence::migrations};
+use durably_deadline::DeadlineWorker;
+use durably_outbox::{Backoff, Dispatcher, DispatcherConfig};
+use durably_saga::Timeouts;
+use jaypay_common::{
+    database::Database,
+    flow::{FlowEvents, FlowStepEvent},
+    http_client::Url,
+    metrics::Metrics,
+    server::App,
+};
+use money_service::{
+    Settings,
+    adapter::{
+        metrics::LedgerGauges,
+        persistence::migrations,
+        recharge::{Calls, Recharge, RechargeTiming},
+    },
+};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
@@ -26,7 +45,11 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
-use tokio::{net::TcpListener, sync::Barrier, time::sleep};
+use tokio::{
+    net::TcpListener,
+    sync::{Barrier, mpsc},
+    time::sleep,
+};
 use uuid::Uuid;
 
 pub const POSTGRES: &str = "postgres";
@@ -36,6 +59,12 @@ const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
 pub const RECONCILE_EVERY: Duration = Duration::from_millis(200);
+pub const NOWHERE: &str = "http://127.0.0.1:9";
+pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
+    deadline: Duration::from_secs(60),
+    rollback_retry_after: Duration::from_secs(30),
+    rollback_attempts: 2,
+};
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -131,7 +160,9 @@ pub fn new_member() -> String {
 pub struct Members {
     invalid: Arc<Mutex<HashSet<String>>>,
     unanswered: Arc<Mutex<HashSet<String>>>,
+    silent: Arc<Mutex<HashSet<String>>>,
     asked: Arc<Mutex<HashMap<String, usize>>>,
+    traceparents: Arc<Mutex<Vec<String>>>,
 }
 
 impl Members {
@@ -158,9 +189,18 @@ impl Members {
             .insert(membership_id.to_owned());
     }
 
+    pub fn silent(&self, membership_id: &str) {
+        self.silent.lock().unwrap().insert(membership_id.to_owned());
+    }
+
     pub fn recover(&self, membership_id: &str) {
         self.invalid.lock().unwrap().remove(membership_id);
         self.unanswered.lock().unwrap().remove(membership_id);
+        self.silent.lock().unwrap().remove(membership_id);
+    }
+
+    pub fn traceparents(&self) -> Vec<String> {
+        self.traceparents.lock().unwrap().clone()
     }
 
     pub fn asked(&self, membership_id: &str) -> usize {
@@ -173,10 +213,27 @@ impl Members {
     }
 }
 
-async fn member(State(members): State<Members>, Path(id): Path<String>) -> Response {
+async fn member(
+    State(members): State<Members>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
     *members.asked.lock().unwrap().entry(id.clone()).or_default() += 1;
+    if let Some(traceparent) = headers
+        .get("traceparent")
+        .and_then(|value| value.to_str().ok())
+    {
+        members
+            .traceparents
+            .lock()
+            .unwrap()
+            .push(traceparent.to_owned());
+    }
     if members.unanswered.lock().unwrap().contains(&id) {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if members.silent.lock().unwrap().contains(&id) {
+        sleep(banking::LONGER_THAN_A_REQUEST).await;
     }
     let valid = !members.invalid.lock().unwrap().contains(&id);
     (
@@ -200,7 +257,16 @@ pub struct Money {
     pub database: Database,
     pub members: Members,
     pub postgres: Postgres,
+    pub settings: Settings,
+    flow: FlowEvents,
+    waiting_steps: Mutex<mpsc::Receiver<FlowStepEvent>>,
+    steps: Mutex<Vec<FlowStepEvent>>,
     client: reqwest::Client,
+}
+
+pub struct Process {
+    pub steps: Dispatcher<Calls>,
+    pub deadlines: DeadlineWorker<Timeouts<Recharge>>,
 }
 
 impl Money {
@@ -215,13 +281,35 @@ impl Money {
     }
 
     pub async fn start_with(postgres: Postgres, members: Members, membership: Url) -> Self {
+        let settings = Settings {
+            membership,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+        };
+        Self::start_wired(postgres, members, settings).await
+    }
+
+    pub async fn start_recharging(banking: &banking::Banking, request_timeout: Duration) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: banking.start().await,
+            request_timeout,
+            recharge: RECHARGE_TIMING,
+        };
+        Self::start_wired(Postgres::start().await, members, settings).await
+    }
+
+    pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
         database.migrate(migrations()).await.unwrap();
+        let (flow, waiting_steps) = FlowEvents::waiting();
         let money = Arc::new(
-            money_service::money(database.clone(), membership, metrics.clone(), TEST_TIMEOUT)
+            money_service::money(database.clone(), &settings, flow.clone(), metrics.clone())
                 .unwrap(),
         );
         tokio::spawn(money_service::reconcile_every(
@@ -236,8 +324,64 @@ impl Money {
             database,
             members,
             postgres,
+            settings,
+            flow,
+            waiting_steps: Mutex::new(waiting_steps),
+            steps: Mutex::default(),
             client: reqwest::Client::new(),
         }
+    }
+
+    pub async fn process(&self) -> Process {
+        let pool = self.postgres.database().await.pool().clone();
+        Process {
+            steps: money_service::recharge_steps(
+                pool.clone(),
+                &self.settings,
+                self.flow.clone(),
+                Metrics::default(),
+                DispatcherConfig {
+                    lease: Duration::from_secs(30),
+                    poll_interval: Duration::from_millis(20),
+                    backoff: Backoff {
+                        first: Duration::from_secs(600),
+                        max: Duration::from_secs(600),
+                    },
+                },
+            )
+            .unwrap(),
+            deadlines: money_service::recharge_deadlines(pool, &self.settings, self.flow.clone()),
+        }
+    }
+
+    pub async fn new_steps_are_due(&self) {
+        self.execute(
+            "UPDATE durably_outbox SET available_at = now() - interval '1 minute' \
+             WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
+        )
+        .await;
+    }
+
+    pub async fn settle(&self, process: &Process) {
+        loop {
+            self.new_steps_are_due().await;
+            if process.steps.run_once().await.unwrap().is_none() {
+                return;
+            }
+        }
+    }
+
+    pub fn flow_steps(&self, flow_id: &str) -> Vec<FlowStepEvent> {
+        let mut steps = self.steps.lock().unwrap();
+        let mut waiting = self.waiting_steps.lock().unwrap();
+        while let Ok(step) = waiting.try_recv() {
+            steps.push(step);
+        }
+        steps
+            .iter()
+            .filter(|step| step.flow_id == flow_id)
+            .cloned()
+            .collect()
     }
 
     pub fn client(&self) -> &reqwest::Client {

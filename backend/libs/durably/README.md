@@ -11,8 +11,6 @@ Outbox, inbox, deadlines and sagas on PostgreSQL, for services that run as sever
 | `durably` | Re-exports the four crates above, each under a feature. |
 | [`durably-core`](../durably-core) | The retry delay and the worker loop that the outbox and the deadlines share. |
 
-[`recharge-saga`](../recharge-saga) is a saga of a payment service written with `durably-saga`, with the scenarios that its earlier Java version was tested with.
-
 ## Features
 
 `durably` re-exports `durably-outbox`, `durably-inbox`, `durably-deadline` and `durably-saga`, each under a feature of the same name. Every feature is on by default.

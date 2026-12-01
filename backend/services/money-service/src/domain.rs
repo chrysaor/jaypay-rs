@@ -136,6 +136,33 @@ impl WalletChange {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RegisteredAccount {
+    pub bank_name: String,
+    pub bank_account_number: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RechargeFailure {
+    NoBankAccount,
+    MemberNotConfirmed,
+    BankAccountNotConfirmed,
+    ChargeRefused,
+    DeadlinePassed,
+}
+
+impl RechargeFailure {
+    pub fn reason(self) -> &'static str {
+        match self {
+            Self::NoBankAccount => "The member has no registered bank account",
+            Self::MemberNotConfirmed => "membership-service did not confirm the member",
+            Self::BankAccountNotConfirmed => "The bank did not confirm the account",
+            Self::ChargeRefused => "The bank refused the charge",
+            Self::DeadlinePassed => "The recharge did not finish before its deadline",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum AccountType {
     Wallet,
