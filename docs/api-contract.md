@@ -16,11 +16,15 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service.
+
 | Service | Method | Path |
 | --- | --- | --- |
 | banking-service | GET | `/banking/account/{membershipId}` |
 | banking-service | POST | `/banking/account/register` |
 | banking-service | POST | `/banking/account/register-eda` |
+| banking-service | POST | `/banking/firmbanking/recharge` |
+| banking-service | POST | `/banking/firmbanking/recharge/rollback` |
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/info` |
 | event-flow-service | GET | `/flows` |
@@ -56,7 +60,7 @@ The contract does not say which fields may be missing or null, and it leaves out
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
 
-37 endpoints.
+39 endpoints.
 
 ## banking-service
 
@@ -109,6 +113,42 @@ Request body: `object`
 | `valid` | `boolean` |
 
 Response body: none
+
+### POST `/banking/firmbanking/recharge`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `fromBankAccountNumber` | `string` |
+| `fromBankName` | `string` |
+| `moneyAmount` | `int64` |
+| `rechargeRequestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `moneyAmount` | `int64` |
+| `rechargeRequestId` | `string` |
+| `status` | `int32` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+
+### POST `/banking/firmbanking/recharge/rollback`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `rechargeRequestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of FINISHED, UNCONFIRMED, REFUSED` |
+| `rechargeRequestId` | `string` |
 
 ### POST `/banking/firmbanking/request`
 
