@@ -9,4 +9,6 @@ pub mod jackson;
 pub mod java;
 pub mod metrics;
 pub mod observability;
+pub mod producer;
 pub mod server;
+pub mod trace_context;
