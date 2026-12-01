@@ -1,0 +1,79 @@
+//! PostgreSQL in a container for the integration tests of the durably crates.
+
+use std::future::Future;
+use std::time::Duration;
+
+use sqlx::PgPool;
+use sqlx::postgres::PgPoolOptions;
+use testcontainers::core::{IntoContainerPort, WaitFor};
+use testcontainers::runners::AsyncRunner;
+use testcontainers::{ContainerAsync, GenericImage, ImageExt};
+
+const READY: &str = "database system is ready to accept connections";
+
+/// One PostgreSQL server with the given migrations applied, removed on drop.
+pub struct Postgres {
+    _container: ContainerAsync<GenericImage>,
+    url: String,
+}
+
+impl Postgres {
+    /// Starts a server and applies `migrations` in order.
+    pub async fn start(migrations: &[&'static str]) -> Postgres {
+        let container = GenericImage::new("postgres", "18.6-alpine3.24")
+            .with_exposed_port(5432.tcp())
+            .with_wait_for(WaitFor::message_on_stderr(READY))
+            .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .start()
+            .await
+            .expect("postgres container starts");
+        let host = container.get_host().await.expect("container host");
+        let port = container
+            .get_host_port_ipv4(5432)
+            .await
+            .expect("container port");
+        let db = Postgres {
+            _container: container,
+            url: format!("postgres://postgres@{host}:{port}/postgres"),
+        };
+        let pool = db.pool().await;
+        for sql in migrations {
+            sqlx::raw_sql(*sql)
+                .execute(&pool)
+                .await
+                .expect("migration applies");
+        }
+        pool.close().await;
+        db
+    }
+
+    /// A new pool, as one process of a service would hold.
+    pub async fn pool(&self) -> PgPool {
+        PgPoolOptions::new()
+            .max_connections(8)
+            .connect(&self.url)
+            .await
+            .expect("pool connects")
+    }
+}
+
+/// Polls `probe` every 20 ms until it returns `Some`, and panics with `what`
+/// after 20 seconds.
+pub async fn eventually<T, F, Fut>(what: &str, mut probe: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Option<T>>,
+{
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if let Some(value) = probe().await {
+            return value;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}

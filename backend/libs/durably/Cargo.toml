@@ -1,0 +1,24 @@
+[package]
+name = "durably"
+description = "Outbox, inbox, deadlines and sagas on PostgreSQL, for services that run as several processes that can stop at any time."
+version = "0.1.0"
+edition.workspace = true
+rust-version = "1.100"
+license = "MIT OR Apache-2.0"
+
+[features]
+default = ["outbox", "inbox", "deadline", "saga"]
+outbox = ["dep:durably-outbox"]
+inbox = ["dep:durably-inbox"]
+deadline = ["dep:durably-deadline"]
+saga = ["dep:durably-saga", "outbox", "inbox", "deadline"]
+
+[dependencies]
+durably-core.workspace = true
+durably-deadline = { workspace = true, optional = true }
+durably-inbox = { workspace = true, optional = true }
+durably-outbox = { workspace = true, optional = true }
+durably-saga = { workspace = true, optional = true }
+
+[package.metadata.docs.rs]
+all-features = true
