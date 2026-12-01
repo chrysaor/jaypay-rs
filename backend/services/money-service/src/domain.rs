@@ -1,0 +1,614 @@
+use std::{collections::HashMap, time::SystemTime};
+
+pub const LONGEST_REQUEST_ID: usize = 64;
+pub const LONGEST_NUMBER: usize = 18;
+
+const CREDIT_PREFIX: &str = "remittance-";
+const CREDIT_SUFFIX: &str = "-increase";
+const DEBIT_SUFFIX: &str = "-decrease";
+const PAYOUT_PREFIX: &str = "payout:";
+const PAYABLES_OPENING_PREFIX: &str = "opening:payment:";
+const CONFIRMED_PREFIX: &str = "confirmed:";
+
+pub fn well_formed_request_id(value: &str) -> bool {
+    (1..=LONGEST_REQUEST_ID).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
+pub fn well_formed_number(value: &str) -> bool {
+    (1..=LONGEST_NUMBER).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+pub fn debit_of_the_remittance(request_id: &str) -> Option<String> {
+    request_id
+        .strip_prefix(CREDIT_PREFIX)?
+        .strip_suffix(CREDIT_SUFFIX)
+        .filter(|remittance| !remittance.is_empty())
+        .map(|remittance| format!("{CREDIT_PREFIX}{remittance}{DEBIT_SUFFIX}"))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeType {
+    Increase,
+    Decrease,
+}
+
+impl ChangeType {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Increase => 1,
+            Self::Decrease => 2,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Increase => "INCREASE",
+            Self::Decrease => "DECREASE",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Increase, Self::Decrease]
+            .into_iter()
+            .find(|kind| kind.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChangeStatus {
+    Pending,
+    Succeeded,
+    Failed,
+    RollbackUnconfirmed,
+}
+
+impl ChangeStatus {
+    pub fn code(self) -> u8 {
+        match self {
+            Self::Pending => 0,
+            Self::Succeeded => 1,
+            Self::Failed => 2,
+            Self::RollbackUnconfirmed => 3,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pending => "PENDING",
+            Self::Succeeded => "SUCCEEDED",
+            Self::Failed => "FAILED",
+            Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::Pending,
+            Self::Succeeded,
+            Self::Failed,
+            Self::RollbackUnconfirmed,
+        ]
+        .into_iter()
+        .find(|status| status.name() == name)
+    }
+
+    pub fn of_applied(applied: bool) -> Self {
+        if applied {
+            Self::Succeeded
+        } else {
+            Self::Failed
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletChange {
+    pub request_id: String,
+    pub membership_id: String,
+    pub change_type: ChangeType,
+    pub amount: i64,
+    pub status: ChangeStatus,
+}
+
+impl WalletChange {
+    pub fn pending(
+        request_id: &str,
+        membership_id: &str,
+        change_type: ChangeType,
+        amount: i64,
+    ) -> Self {
+        Self {
+            request_id: request_id.to_owned(),
+            membership_id: membership_id.to_owned(),
+            change_type,
+            amount,
+            status: ChangeStatus::Pending,
+        }
+    }
+
+    pub fn same_change_as(&self, other: &Self) -> bool {
+        self.membership_id == other.membership_id
+            && self.change_type == other.change_type
+            && self.amount == other.amount
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AccountType {
+    Wallet,
+    MerchantPayables,
+    FeeRevenue,
+    Bank,
+    DirectTopUpClearing,
+    BankTransferClearing,
+}
+
+impl AccountType {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Wallet => "WALLET",
+            Self::MerchantPayables => "MERCHANT_PAYABLES",
+            Self::FeeRevenue => "FEE_REVENUE",
+            Self::Bank => "BANK",
+            Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
+            Self::BankTransferClearing => "BANK_TRANSFER_CLEARING",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::Wallet,
+            Self::MerchantPayables,
+            Self::FeeRevenue,
+            Self::Bank,
+            Self::DirectTopUpClearing,
+            Self::BankTransferClearing,
+        ]
+        .into_iter()
+        .find(|kind| kind.name() == name)
+    }
+
+    fn owned(self) -> bool {
+        !matches!(self, Self::FeeRevenue | Self::Bank)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub kind: AccountType,
+    pub owner: String,
+}
+
+impl Account {
+    pub fn new(kind: AccountType, owner: &str) -> Option<Self> {
+        (owner.trim().is_empty() != kind.owned()).then(|| Self {
+            kind,
+            owner: owner.to_owned(),
+        })
+    }
+
+    fn of(kind: AccountType, owner: &str) -> Self {
+        Self {
+            kind,
+            owner: owner.to_owned(),
+        }
+    }
+
+    pub fn bank() -> Self {
+        Self::of(AccountType::Bank, "")
+    }
+
+    pub fn fee_revenue() -> Self {
+        Self::of(AccountType::FeeRevenue, "")
+    }
+
+    pub fn wallet(membership_id: &str) -> Self {
+        Self::of(AccountType::Wallet, membership_id)
+    }
+
+    pub fn merchant_payables(merchant_id: &str) -> Self {
+        Self::of(AccountType::MerchantPayables, merchant_id)
+    }
+
+    pub fn direct_top_up_clearing(entry_key: &str) -> Self {
+        Self::of(AccountType::DirectTopUpClearing, entry_key)
+    }
+
+    pub fn bank_transfer_clearing(entry_key: &str) -> Self {
+        Self::of(AccountType::BankTransferClearing, entry_key)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Line {
+    pub account: Account,
+    pub amount: i64,
+}
+
+fn debit(account: Account, amount: i64) -> Option<Line> {
+    (amount != 0).then_some(Line { account, amount })
+}
+
+fn credit(account: Account, amount: i64) -> Option<Line> {
+    (amount != 0).then(|| Line {
+        account,
+        amount: -amount,
+    })
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payee {
+    pub merchant_id: String,
+    pub fee: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub key: String,
+    pub lines: Vec<Line>,
+}
+
+impl Entry {
+    pub fn found(key: &str, lines: Vec<Line>) -> Option<Self> {
+        let balanced = lines
+            .iter()
+            .try_fold(0_i64, |sum, line| sum.checked_add(line.amount))
+            == Some(0);
+        let well_formed = lines.iter().all(|line| {
+            line.amount != 0 && Account::new(line.account.kind, &line.account.owner).is_some()
+        });
+        (!key.trim().is_empty() && lines.len() >= 2 && balanced && well_formed).then(|| Self {
+            key: key.to_owned(),
+            lines,
+        })
+    }
+
+    fn of(key: &str, lines: impl IntoIterator<Item = Option<Line>>) -> Self {
+        Self {
+            key: key.to_owned(),
+            lines: lines.into_iter().flatten().collect(),
+        }
+    }
+
+    pub fn bank_to_wallet(request_id: &str, membership_id: &str, amount: i64) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::bank(), amount),
+                credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn direct_top_up(request_id: &str, membership_id: &str, amount: i64) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::direct_top_up_clearing(request_id), amount),
+                credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn wallet_to_bank(request_id: &str, membership_id: &str, amount: i64) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::wallet(membership_id), amount),
+                credit(Account::bank(), amount),
+            ],
+        )
+    }
+
+    pub fn wallet_to_bank_transfer(request_id: &str, membership_id: &str, amount: i64) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::wallet(membership_id), amount),
+                credit(Account::bank_transfer_clearing(request_id), amount),
+            ],
+        )
+    }
+
+    pub fn payment(request_id: &str, payer_id: &str, price: i64, payee: &Payee) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::wallet(payer_id), price),
+                credit(
+                    Account::merchant_payables(&payee.merchant_id),
+                    price - payee.fee,
+                ),
+                credit(Account::fee_revenue(), payee.fee),
+            ],
+        )
+    }
+
+    pub fn payout_key(payment_id: &str) -> String {
+        format!("{PAYOUT_PREFIX}{payment_id}")
+    }
+
+    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
+        let key = Self::payout_key(payment_id);
+        Self::of(
+            &key,
+            [
+                debit(Account::merchant_payables(merchant_id), amount),
+                credit(Account::bank_transfer_clearing(&key), amount),
+            ],
+        )
+    }
+
+    pub fn payables_opening(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{PAYABLES_OPENING_PREFIX}{payment_id}"),
+            [
+                debit(Account::bank(), amount),
+                credit(Account::merchant_payables(merchant_id), amount),
+            ],
+        )
+    }
+
+    pub fn credits(&self, account: &Account) -> bool {
+        self.lines
+            .iter()
+            .any(|line| &line.account == account && line.amount < 0)
+    }
+
+    pub fn credits_the_bank(&self, amount: i64) -> bool {
+        self.lines
+            .iter()
+            .any(|line| line.account == Account::bank() && line.amount == -amount)
+    }
+
+    pub fn confirmed_by_the_bank(&self) -> Option<Self> {
+        let item = Account::bank_transfer_clearing(&self.key);
+        let sent = -self
+            .lines
+            .iter()
+            .filter(|line| line.account == item)
+            .map(|line| line.amount)
+            .sum::<i64>();
+        (sent > 0).then(|| {
+            Self::of(
+                &format!("{CONFIRMED_PREFIX}{}", self.key),
+                [debit(item.clone(), sent), credit(Account::bank(), sent)],
+            )
+        })
+    }
+
+    pub fn reversed_as(&self, request_id: &str) -> Self {
+        Self {
+            key: request_id.to_owned(),
+            lines: self
+                .lines
+                .iter()
+                .map(|line| Line {
+                    account: line.account.clone(),
+                    amount: -line.amount,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Clearing {
+    pub balance: i64,
+    pub items: i64,
+    pub oldest_item_age_seconds: Option<i64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct OpenItems {
+    pub count: i64,
+    pub oldest_age_seconds: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletMismatch {
+    pub membership_id: String,
+    pub wallet_balance: i64,
+    pub ledger_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reconciliation {
+    pub bank: i64,
+    pub wallets: i64,
+    pub merchant_payables: i64,
+    pub fee_revenue: i64,
+    pub direct_top_up_clearing: Clearing,
+    pub bank_transfer_clearing: Clearing,
+    pub wallet_balances: i64,
+    pub difference: i64,
+    pub unbalanced_entries: i64,
+    pub mismatched_wallet_count: i64,
+    pub mismatched_wallets: Vec<WalletMismatch>,
+}
+
+impl Reconciliation {
+    pub fn of(
+        debits: &HashMap<AccountType, i64>,
+        open_items: &HashMap<AccountType, OpenItems>,
+        wallet_balances: i64,
+        unbalanced_entries: i64,
+        mismatched_wallet_count: i64,
+        mismatched_wallets: Vec<WalletMismatch>,
+    ) -> Self {
+        let debit_of = |kind| debits.get(&kind).copied().unwrap_or_default();
+        let clearing = |kind, balance| {
+            let open = open_items.get(&kind).copied().unwrap_or_default();
+            Clearing {
+                balance,
+                items: open.count,
+                oldest_item_age_seconds: open.oldest_age_seconds,
+            }
+        };
+        let bank = debit_of(AccountType::Bank);
+        let wallets = -debit_of(AccountType::Wallet);
+        let merchant_payables = -debit_of(AccountType::MerchantPayables);
+        let fee_revenue = -debit_of(AccountType::FeeRevenue);
+        let direct_top_ups = clearing(
+            AccountType::DirectTopUpClearing,
+            debit_of(AccountType::DirectTopUpClearing),
+        );
+        let bank_transfers = clearing(
+            AccountType::BankTransferClearing,
+            -debit_of(AccountType::BankTransferClearing),
+        );
+        Self {
+            bank,
+            wallets,
+            merchant_payables,
+            fee_revenue,
+            direct_top_up_clearing: direct_top_ups,
+            bank_transfer_clearing: bank_transfers,
+            wallet_balances,
+            difference: bank + direct_top_ups.balance
+                - bank_transfers.balance
+                - wallet_balances
+                - merchant_payables
+                - fee_revenue,
+            unbalanced_entries,
+            mismatched_wallet_count,
+            mismatched_wallets,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Wallet {
+    pub member_money_id: i64,
+    pub membership_id: i64,
+    pub balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopUp {
+    pub request_id: String,
+    pub amount: i64,
+    pub status: ChangeStatus,
+    pub requested_at: SystemTime,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn names_the_debit_of_a_remittance_only_for_its_credit() {
+        assert_eq!(
+            debit_of_the_remittance("remittance-r1-increase").as_deref(),
+            Some("remittance-r1-decrease")
+        );
+        assert_eq!(
+            debit_of_the_remittance("remittance-a-increase-increase").as_deref(),
+            Some("remittance-a-increase-decrease")
+        );
+        for other in [
+            "remittance--increase",
+            "remittance-r1-decrease",
+            "top-up-remittance-r1-increase",
+            "remittance-r1-increase-",
+        ] {
+            assert_eq!(debit_of_the_remittance(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_zero_is_left_out_of_an_entry() {
+        let payee = Payee {
+            merchant_id: "5".to_owned(),
+            fee: 0,
+        };
+
+        assert_eq!(
+            Entry::payment("p", "7", 1000, &payee).lines,
+            [
+                Line {
+                    account: Account::wallet("7"),
+                    amount: 1000
+                },
+                Line {
+                    account: Account::merchant_payables("5"),
+                    amount: -1000
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn an_entry_read_back_holds_two_lines_that_add_up_to_zero_on_accounts_named_as_their_kind_wants()
+     {
+        let line = |kind, owner: &str, amount| Line {
+            account: Account {
+                kind,
+                owner: owner.to_owned(),
+            },
+            amount,
+        };
+
+        assert!(
+            Entry::found(
+                "k",
+                vec![
+                    line(AccountType::Bank, "", 5),
+                    line(AccountType::Wallet, "7", -5)
+                ]
+            )
+            .is_some()
+        );
+        for lines in [
+            vec![line(AccountType::Bank, "", 5)],
+            vec![
+                line(AccountType::Bank, "", 5),
+                line(AccountType::Wallet, "7", -4),
+            ],
+            vec![
+                line(AccountType::Bank, "x", 5),
+                line(AccountType::Wallet, "7", -5),
+            ],
+            vec![
+                line(AccountType::Bank, "", 5),
+                line(AccountType::Wallet, " ", -5),
+            ],
+            vec![
+                line(AccountType::Bank, "", i64::MAX),
+                line(AccountType::Wallet, "7", i64::MAX),
+                line(AccountType::Wallet, "8", 2),
+            ],
+        ] {
+            assert_eq!(Entry::found("k", lines.clone()), None, "{lines:?}");
+        }
+    }
+
+    #[test]
+    fn confirming_an_entry_moves_only_what_it_sent_to_the_bank_transfer_clearing() {
+        let payout = Entry::payout("9", "5", 2910);
+
+        assert_eq!(
+            payout.confirmed_by_the_bank(),
+            Some(Entry {
+                key: "confirmed:payout:9".to_owned(),
+                lines: vec![
+                    Line {
+                        account: Account::bank_transfer_clearing("payout:9"),
+                        amount: 2910
+                    },
+                    Line {
+                        account: Account::bank(),
+                        amount: -2910
+                    },
+                ],
+            })
+        );
+        assert_eq!(
+            Entry::wallet_to_bank("d", "7", 10).confirmed_by_the_bank(),
+            None
+        );
+    }
+}

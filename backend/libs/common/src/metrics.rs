@@ -32,7 +32,7 @@ type Timings = Family<Exchange, Histogram, fn() -> Histogram>;
 
 #[derive(Clone)]
 pub struct Metrics {
-    registry: Arc<Registry>,
+    registry: Arc<Mutex<Registry>>,
     server: Timings,
     client: Timings,
     database: Arc<OnceLock<Database>>,
@@ -115,7 +115,7 @@ impl Default for Metrics {
             client.clone(),
         );
         Self {
-            registry: Arc::new(registry),
+            registry: Arc::new(Mutex::new(registry)),
             server,
             client,
             database,
@@ -127,7 +127,11 @@ impl Default for Metrics {
 impl Metrics {
     pub fn encode(&self) -> String {
         let mut text = String::new();
-        encode(&mut text, &self.registry).expect("writing to a String does not fail");
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        encode(&mut text, &registry).expect("writing to a String does not fail");
         text
     }
 
@@ -138,6 +142,13 @@ impl Metrics {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push((name, help, gauge.clone()));
         gauge
+    }
+
+    pub fn collect(&self, collector: impl Collector) {
+        self.registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .register_collector(Box::new(collector));
     }
 
     pub(crate) fn watch(&self, database: &Database) {
@@ -233,5 +244,34 @@ mod tests {
 
         gauge.set(0);
         assert!(metrics.encode().contains("\njaypay_things_stopped 0\n"));
+    }
+
+    #[derive(Debug)]
+    struct Ages;
+
+    impl Collector for Ages {
+        fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+            let mut family = encoder.encode_descriptor(
+                "jaypay_thing_age_seconds",
+                "Age of the oldest thing",
+                None,
+                prometheus_client::metrics::MetricType::Gauge,
+            )?;
+            ConstGauge::new(1.5).encode(family.encode_family(&[("kind", "old")])?)?;
+            ConstGauge::new(0.0).encode(family.encode_family(&[("kind", "new")])?)
+        }
+    }
+
+    #[test]
+    fn writes_what_a_collector_of_the_service_encodes_when_scraped() {
+        let metrics = Metrics::default();
+        assert!(!metrics.encode().contains("jaypay_thing_age_seconds"));
+
+        metrics.collect(Ages);
+
+        let text = metrics.encode();
+        assert!(text.contains("# TYPE jaypay_thing_age_seconds gauge\n"));
+        assert!(text.contains("\njaypay_thing_age_seconds{kind=\"old\"} 1.5\n"));
+        assert!(text.contains("\njaypay_thing_age_seconds{kind=\"new\"} 0.0\n"));
     }
 }
