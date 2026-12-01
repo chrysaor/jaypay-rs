@@ -10,7 +10,7 @@ JayPay is a study project for a wallet-based payment service: members sign up, r
 
 This repository rewrites the backend in Rust, one service at a time. Until a service moves, the stack runs the image that the Java version released as 0.9.0, pulled from `ghcr.io/chrysaor/jaypay-<service>` by digest. [infra/docker/service-images.yaml](infra/docker/service-images.yaml) names the image of every service, and it is the only place that changes when a service moves. The frontend, the Keycloak realms, the Compose stack, the Helm charts, the Terraform module and the smoke and end-to-end tests come from the Java version as they were, and the smoke and end-to-end tests are the bar that every Rust service has to pass. Axon Server stays in the stack while any service still runs its Java image. A Rust service with a database takes over the tables that the Java version left and leaves them so that the Java image still runs on them. The plan is in [chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325).
 
-money-aggregation-service and remittance-service run in Rust. Every other service runs its Java image.
+money-aggregation-service, remittance-service and event-flow-service run in Rust. Every other service runs its Java image.
 
 JayPay is not safe to run with real money or real users, see [Known limitations](#known-limitations).
 
@@ -163,7 +163,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds `services/money-aggregation-service`, `services/remittance-service` and the crate every service shares, `libs/common` |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds `services/money-aggregation-service`, `services/remittance-service`, `services/event-flow-service` and the crate every service shares, `libs/common` |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The AWS DynamoDB table of money-query-service. One file defines the table for DynamoDB Local and for AWS, see [infra/terraform/README.md](infra/terraform/README.md) |

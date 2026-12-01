@@ -3,8 +3,8 @@ services:
     image: ghcr.io/chrysaor/jaypay-banking-service:v0.9.0@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d
     pull_policy: missing
   event-flow-service:
-    image: ghcr.io/chrysaor/jaypay-event-flow-service:v0.9.0@sha256:32bf5913ad93de7f18e21768e2bdb0182792ab2b01f1e83f882c73f4e724a05a
-    pull_policy: missing
+    image: jaypay/event-flow-service
+    pull_policy: never
   membership-service:
     image: ghcr.io/chrysaor/jaypay-membership-service:v0.9.0@sha256:2b558402735de625e2a3104cc74b9b0190f7a05f04542cfb48d3be7d2dbc5aaf
     pull_policy: missing

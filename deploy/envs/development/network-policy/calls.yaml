@@ -13,7 +13,7 @@ gateway:
   remittance-service: [http]
 calls:
   axon-server:
-    grpc: [axon-server, banking-service, event-flow-service, membership-service, money-query-service, money-service, payment-service]
+    grpc: [axon-server, banking-service, membership-service, money-query-service, money-service, payment-service]
     http: [axon-server]
   banking-service:
     http: [money-service, payment-service, remittance-service]
