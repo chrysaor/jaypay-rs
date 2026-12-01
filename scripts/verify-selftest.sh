@@ -65,6 +65,7 @@ expect_run "make scan-images without the gateway" fail "< gateway" diff <(compos
 
 clean=$(copy_repo clean)
 expect changelog pass "$clean"
+expect migrations pass "$clean"
 expect docs pass "$clean"
 expect actionlint pass "$clean"
 expect english pass "$clean"
@@ -174,6 +175,49 @@ in_repo reset --quiet --hard base
 plant_unreleased_entry "$repo/CHANGELOG.md"
 changelog release "$repo/CHANGELOG.md" 9.0.0 2099-01-01 && in_repo commit --quiet -am "chore: release 9.0.0"
 expect_run "changelog entry of a back-merge" pass "" entry
+
+repo="$work/migrations"
+migrations="$repo/backend/services/planted-service/migrations"
+in_migrations() { git -C "$repo" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
+check_migrations() { python3 "$root/scripts/check-migrations.py" "$repo"; }
+undo_migrations() { in_migrations checkout --quiet -- . && in_migrations clean --quiet -fd; }
+git init --quiet --initial-branch develop "$repo"
+mkdir -p "$migrations"
+echo 'create table planted (id bigint primary key);' >"$migrations/0001_schema.sql"
+echo 'alter table planted add column name text;' >"$migrations/0003_name.sql"
+in_migrations add . && in_migrations commit --quiet -m "feat: planted migrations"
+expect_run "migrations before the first release" pass "no release yet" check_migrations
+echo 'alter table planted add column city text;' >"$migrations/0004_city.up.sql"
+expect_run "migrations before the first release with a misnamed one" fail "0004_city.up.sql is not named" check_migrations
+undo_migrations
+shallow="$work/migrations-shallow"
+git clone --quiet --depth 1 --no-tags "file://$repo" "$shallow"
+expect_run "migrations in a shallow clone without tags" fail "fetch the history and the tags" python3 "$root/scripts/check-migrations.py" "$shallow"
+in_migrations tag v9.0.0
+echo 'alter table planted add column city text;' >"$migrations/0004_city.sql"
+expect_run "migrations with a new one above the released" pass "" check_migrations
+undo_migrations
+echo '-- edited' >>"$migrations/0001_schema.sql"
+expect_run "migrations with a released one changed" fail "0001_schema.sql was released in v9.0.0 and changed" check_migrations
+undo_migrations
+rm "$migrations/0003_name.sql"
+expect_run "migrations with a released one removed" fail "0003_name.sql was released in v9.0.0 and is gone" check_migrations
+undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0002_city.sql"
+expect_run "migrations with a new one below a released" fail "0002_city.sql is numbered below or at 3" check_migrations
+undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0003_city.sql"
+expect_run "migrations with a new one at a released number" fail "0003_city.sql is numbered below or at 3" check_migrations
+undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0004-city.sql"
+expect_run "migrations with a misnamed new one" fail "0004-city.sql is not named" check_migrations
+undo_migrations
+
+dir=$(copy_repo migrations-edited)
+in_copy() { git -C "$dir" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
+in_copy init --quiet --initial-branch develop && in_copy add -A && in_copy commit --quiet -m "chore: copy" && in_copy tag v9.0.0
+echo '-- edited' >>"$dir/backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql"
+expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and changed"
 
 dir=$(copy_repo env-example)
 echo 'DOCKER_HOST_IP=127.0.0.1' >>"$dir/infra/docker/.env.example"

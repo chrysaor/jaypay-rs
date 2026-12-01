@@ -29,6 +29,9 @@ CALL_PURPOSES = {
 TOPIC_PURPOSES = {
     "jaypay.flow.events": "one record for each flow step",
 }
+RUST_PRODUCERS = {
+    "FlowEvents::start": "jaypay.flow.events",
+}
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site"}
 GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
@@ -42,7 +45,6 @@ JAVA_0_9_0 = {
     "money-query-service": {"produces": set(), "consumes": set(), "axon": "event handler", "batch": None},
     "money-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "aggregate, saga", "batch": None},
     "payment-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "", "batch": None},
-    "remittance-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "", "batch": None},
 }
 NO_FACTS = {"produces": set(), "consumes": set(), "axon": "", "batch": None}
 
@@ -212,8 +214,9 @@ def rust_facts(root, name):
     code = "".join(read(os.path.join(directory, file)) for directory, _, files in os.walk(os.path.join(root, source)) for file in sorted(files) if file.endswith(".rs"))
     if not code:
         return NO_FACTS, [f"scripts/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics, Axon roles and batch period from"]
-    return NO_FACTS, [f"scripts/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/check-docs.py whether it writes or reads it"
-                      for topic in sorted(TOPIC_PURPOSES) if topic in code]
+    facts = dict(NO_FACTS, produces={topic for call, topic in RUST_PRODUCERS.items() if call in code})
+    return facts, [f"scripts/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/check-docs.py whether it writes or reads it"
+                   for topic in sorted(TOPIC_PURPOSES) if topic in code]
 
 
 def model(root):
@@ -237,11 +240,11 @@ def model(root):
         entry = compose.get(name, {})
         ports = entry.get("ports") or []
         env = entry.get("environment") or {}
-        url = env.get("SPRING_DATASOURCE_URL", "")
+        url = env.get("SPRING_DATASOURCE_URL") or env.get("DATABASE_URL") or ""
         info[name] = {
             "port": ", ".join(port["published"] for port in ports) or None,
             "memory": entry.get("mem_limit"),
-            "database": url.rsplit("/", 1)[1] if url.startswith("jdbc:postgresql:") else None,
+            "database": url.rsplit("/", 1)[1] if url.startswith(("jdbc:postgresql:", "postgres:")) else None,
             "calls": sorted(b for a, b in http if a == name),
             "called_by": sorted(a for a, b in http if b == name),
             "stores": sorted(b for a, b, _ in calls if a == name and b in ("vault", "dynamodb")),

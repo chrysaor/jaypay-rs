@@ -1,0 +1,330 @@
+mod support;
+
+use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use reqwest::StatusCode;
+use serde_json::Value;
+use support::{Remittance, assert_default_error, error, id, request_id, to_member};
+use uuid::Uuid;
+
+const SITE: &str = "x-jaypay-customer-site";
+const MEMBER: &str = "x-jaypay-member-id";
+
+struct Stored<'a> {
+    from: &'a str,
+    to_member: Option<&'a str>,
+    status: &'a str,
+    requested_at: DateTime<Utc>,
+}
+
+async fn insert(remittance: &Remittance, stored: Stored<'_>) -> String {
+    let id = Uuid::new_v4();
+    let (kind, bank_name, account) = match stored.to_member {
+        Some(_) => ("MEMBER", None, None),
+        None => ("BANK_ACCOUNT", Some("Jay Bank"), Some("1002")),
+    };
+    sqlx::query(
+        "INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
+         to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, updated_at) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, 1000, $8, $9, $9)",
+    )
+    .bind(id)
+    .bind(format!("history-{id}"))
+    .bind(stored.from.parse::<i64>().unwrap())
+    .bind(kind)
+    .bind(stored.to_member.map(|member| member.parse::<i64>().unwrap()))
+    .bind(bank_name)
+    .bind(account)
+    .bind(stored.status)
+    .bind(stored.requested_at)
+    .execute(remittance.database.pool())
+    .await
+    .unwrap();
+    id.to_string()
+}
+
+async fn history_as(
+    remittance: &Remittance,
+    member: &str,
+    signed_in_as: &str,
+) -> (StatusCode, Value) {
+    remittance
+        .send(
+            remittance
+                .client()
+                .get(format!("{}/remittance/{member}", remittance.service))
+                .header(SITE, "true")
+                .header(MEMBER, signed_in_as),
+        )
+        .await
+}
+
+fn now() -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap()
+}
+
+#[tokio::test]
+async fn a_member_reads_what_they_sent_and_what_reached_them_newest_first() {
+    let remittance = Remittance::start().await;
+    let (member, other) = (
+        remittance.jaypay.new_member_id(),
+        remittance.jaypay.new_member_id(),
+    );
+    let now = now();
+    let ago = |seconds| now - TimeDelta::seconds(seconds);
+    let sent_to_member = insert(
+        &remittance,
+        Stored {
+            from: &member,
+            to_member: Some(&other),
+            status: "COMPLETED",
+            requested_at: ago(5),
+        },
+    )
+    .await;
+    let received = insert(
+        &remittance,
+        Stored {
+            from: &other,
+            to_member: Some(&member),
+            status: "COMPLETED",
+            requested_at: ago(4),
+        },
+    )
+    .await;
+    let sent_to_bank = insert(
+        &remittance,
+        Stored {
+            from: &member,
+            to_member: None,
+            status: "FAILED",
+            requested_at: ago(3),
+        },
+    )
+    .await;
+    insert(
+        &remittance,
+        Stored {
+            from: &other,
+            to_member: Some(&member),
+            status: "REFUNDED",
+            requested_at: ago(2),
+        },
+    )
+    .await;
+    insert(
+        &remittance,
+        Stored {
+            from: &other,
+            to_member: Some(&member),
+            status: "FAILED",
+            requested_at: ago(1),
+        },
+    )
+    .await;
+
+    let (status, history) = history_as(&remittance, &member, &member).await;
+
+    assert_eq!(status, StatusCode::OK, "{history}");
+    let ids: Vec<&str> = history.as_array().unwrap().iter().map(id).collect();
+    assert_eq!(
+        ids,
+        [
+            sent_to_bank.as_str(),
+            received.as_str(),
+            sent_to_member.as_str()
+        ]
+    );
+    assert_eq!(history[1]["fromMembershipId"], other.as_str());
+    assert_eq!(history[1]["toMembershipId"], member.as_str());
+    assert_eq!(history[1]["amount"], 1000);
+    assert_eq!(history[1]["remittanceStatus"], "COMPLETED");
+    assert_eq!(
+        history[1]["requestedAt"],
+        ago(4).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    );
+    assert_eq!(history[0]["toBankName"], "Jay Bank");
+    assert_eq!(history[0]["toMembershipId"], Value::Null);
+    assert_eq!(history[1]["toBankName"], Value::Null);
+}
+
+#[tokio::test]
+async fn writes_every_field_of_a_remittance_the_way_the_java_service_did() {
+    let remittance = Remittance::start().await;
+    let (member, other) = (
+        remittance.jaypay.new_member_id(),
+        remittance.jaypay.new_member_id(),
+    );
+    let requested_at = DateTime::parse_from_rfc3339("2026-05-28T20:26:40.120Z")
+        .unwrap()
+        .to_utc();
+    let stored = insert(
+        &remittance,
+        Stored {
+            from: &member,
+            to_member: Some(&other),
+            status: "COMPLETED",
+            requested_at,
+        },
+    )
+    .await;
+
+    let history = remittance
+        .client()
+        .get(format!("{}/remittance/{member}", remittance.service))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+
+    assert_eq!(
+        history,
+        format!(
+            r#"[{{"remittanceId":"{stored}","requestId":"history-{stored}","fromMembershipId":"{member}","remittanceType":0,"toMembershipId":"{other}","toBankName":null,"toBankAccountNumber":null,"amount":1000,"remittanceStatus":"COMPLETED","requestedAt":"2026-05-28T20:26:40.120Z"}}]"#
+        )
+    );
+}
+
+#[tokio::test]
+async fn lists_the_newest_fifty_remittances() {
+    let remittance = Remittance::start().await;
+    let (member, other) = (
+        remittance.jaypay.new_member_id(),
+        remittance.jaypay.new_member_id(),
+    );
+    let now = now();
+    let mut stored = Vec::new();
+    for seconds_ago in (1..=51).rev() {
+        stored.push(
+            insert(
+                &remittance,
+                Stored {
+                    from: &member,
+                    to_member: Some(&other),
+                    status: "COMPLETED",
+                    requested_at: now - TimeDelta::seconds(seconds_ago),
+                },
+            )
+            .await,
+        );
+    }
+
+    let history = remittance.history(&member).await;
+
+    let ids: Vec<&str> = history.as_array().unwrap().iter().map(id).collect();
+    assert_eq!(ids.len(), 50);
+    assert_eq!(ids[0], stored[50]);
+    assert!(!ids.contains(&stored[0].as_str()));
+}
+
+#[tokio::test]
+async fn a_member_does_not_read_the_remittances_of_another_member() {
+    let remittance = Remittance::start().await;
+    let (member, other) = (
+        remittance.jaypay.new_member_id(),
+        remittance.jaypay.new_member_id(),
+    );
+    insert(
+        &remittance,
+        Stored {
+            from: &member,
+            to_member: Some(&other),
+            status: "COMPLETED",
+            requested_at: now(),
+        },
+    )
+    .await;
+
+    let (status, refused) =
+        history_as(&remittance, &member, &remittance.jaypay.new_member_id()).await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(error(&refused), "NOT_YOUR_MEMBERSHIP");
+}
+
+#[tokio::test]
+async fn refuses_a_history_for_what_is_not_a_member_number() {
+    let remittance = Remittance::start().await;
+
+    let (status, refused) = remittance
+        .send(
+            remittance
+                .client()
+                .get(format!("{}/remittance/not-a-number", remittance.service)),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(error(&refused), "INVALID_MEMBERSHIP_ID");
+}
+
+#[tokio::test]
+async fn a_customer_does_not_send_the_money_of_another_member() {
+    let remittance = Remittance::start().await;
+    let sender = remittance.jaypay.member_with_balance(5000);
+    let signed_in = remittance.jaypay.member_with_balance(0);
+
+    let (status, refused) = remittance
+        .send(
+            remittance
+                .client()
+                .post(format!("{}/remittance/request", remittance.service))
+                .header("content-type", "application/json")
+                .header(SITE, "true")
+                .header(MEMBER, signed_in.as_str())
+                .body(to_member(&request_id(), &sender, &signed_in, "1000")),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(error(&refused), "NOT_YOUR_MEMBERSHIP");
+    assert!(remittance.jaypay.membership_calls().is_empty());
+    assert!(remittance.jaypay.money_calls().is_empty());
+    assert_eq!(remittance.jaypay.balance(&sender), 5000);
+}
+
+#[tokio::test]
+async fn a_customer_sends_their_own_money() {
+    let remittance = Remittance::start().await;
+    let sender = remittance.jaypay.member_with_balance(5000);
+    let receiver = remittance.jaypay.member_with_balance(0);
+
+    let (status, remitted) = remittance
+        .send(
+            remittance
+                .client()
+                .post(format!("{}/remittance/request", remittance.service))
+                .header("content-type", "application/json")
+                .header(SITE, "true")
+                .header(MEMBER, sender.as_str())
+                .body(to_member(&request_id(), &sender, &receiver, "1000")),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{remitted}");
+    assert_eq!(remittance.jaypay.balance(&receiver), 1000);
+}
+
+#[tokio::test]
+async fn answers_the_default_error_when_the_store_fails() {
+    let remittance = Remittance::start().await;
+    let member = remittance.jaypay.new_member_id();
+    remittance.postgres.container.stop().await.unwrap();
+
+    let (status, failed) = remittance
+        .send(
+            remittance
+                .client()
+                .get(format!("{}/remittance/{member}", remittance.service)),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_default_error(
+        &failed,
+        500,
+        "Internal Server Error",
+        &format!("/remittance/{member}"),
+    );
+}

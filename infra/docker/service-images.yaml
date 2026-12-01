@@ -21,5 +21,5 @@ services:
     image: ghcr.io/chrysaor/jaypay-payment-service:v0.9.0@sha256:59b8f90f59534bd28758330e3f5ae7fdf48fad7bf4fcfd91d047a3d4f3a27d1e
     pull_policy: missing
   remittance-service:
-    image: ghcr.io/chrysaor/jaypay-remittance-service:v0.9.0@sha256:b3b79be76b8751f4f5e646b72f1786a5273998c6b2af545ba6236f638d00ba27
-    pull_policy: missing
+    image: jaypay/remittance-service
+    pull_policy: never

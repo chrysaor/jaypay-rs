@@ -1,0 +1,360 @@
+use std::time::Duration;
+
+use tracing::{error, info};
+use uuid::Uuid;
+
+use crate::domain::{
+    BankAccount, MembershipId, NewRemittance, Outcome, Receiver, Refusal, Remittance, RequestId,
+    Status, Step,
+};
+
+pub const HISTORY_SIZE: i64 = 50;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoreFailed;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct MembershipNotConfirmed;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BankAccountNotConfirmed;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RemittanceRefused {
+    Refused(Refusal),
+    RequestIdReused,
+    NotConfirmed,
+    MembershipNotConfirmed,
+    BankAccountNotConfirmed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for RemittanceRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl From<MembershipNotConfirmed> for RemittanceRefused {
+    fn from(_: MembershipNotConfirmed) -> Self {
+        Self::MembershipNotConfirmed
+    }
+}
+
+impl From<BankAccountNotConfirmed> for RemittanceRefused {
+    fn from(_: BankAccountNotConfirmed) -> Self {
+        Self::BankAccountNotConfirmed
+    }
+}
+
+pub struct Swept {
+    pub remittance: Remittance,
+    pub attempt: i32,
+}
+
+pub trait Remittances {
+    fn find_by_request_id(
+        &self,
+        request_id: &RequestId,
+    ) -> impl Future<Output = Result<Option<Remittance>, StoreFailed>> + Send;
+
+    fn claim(
+        &self,
+        request: &NewRemittance,
+    ) -> impl Future<Output = Result<Remittance, StoreFailed>> + Send;
+
+    fn advance(
+        &self,
+        id: Uuid,
+        from: Status,
+        to: Status,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn find(&self, id: Uuid) -> impl Future<Output = Result<Remittance, StoreFailed>> + Send;
+
+    fn sent_or_received_by(
+        &self,
+        membership_id: &MembershipId,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+
+    fn sweep(
+        &self,
+        retry_after: Duration,
+        attempts: i32,
+    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+}
+
+pub trait Members {
+    fn is_valid(
+        &self,
+        membership_id: &MembershipId,
+    ) -> impl Future<Output = Result<bool, MembershipNotConfirmed>> + Send;
+}
+
+pub trait Bank {
+    fn is_valid(
+        &self,
+        account: &BankAccount,
+    ) -> impl Future<Output = Result<bool, BankAccountNotConfirmed>> + Send;
+
+    fn transfer(
+        &self,
+        request_id: &str,
+        account: &BankAccount,
+        amount: i64,
+    ) -> impl Future<Output = Outcome> + Send;
+}
+
+pub trait Wallet {
+    fn decrease(
+        &self,
+        request_id: &str,
+        membership_id: &MembershipId,
+        amount: i64,
+        to_bank_account: bool,
+    ) -> impl Future<Output = Outcome> + Send;
+
+    fn increase(
+        &self,
+        request_id: &str,
+        membership_id: &MembershipId,
+        amount: i64,
+    ) -> impl Future<Output = Outcome> + Send;
+
+    fn refund(
+        &self,
+        request_id: &str,
+        refunded_request_id: &str,
+    ) -> impl Future<Output = Outcome> + Send;
+
+    fn confirm_transfer(&self, debit_request_id: &str) -> impl Future<Output = bool> + Send;
+}
+
+pub trait FlowSteps {
+    fn requested(&self, remittance: &Remittance);
+
+    fn refused(&self, request: &NewRemittance, refusal: Refusal);
+
+    fn advanced(&self, remittance: &Remittance, to: Status);
+}
+
+pub trait RemittanceUseCases: Send + Sync + 'static {
+    fn request(
+        &self,
+        requested: NewRemittance,
+    ) -> impl Future<Output = Result<Remittance, RemittanceRefused>> + Send;
+
+    fn history(
+        &self,
+        membership_id: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SweepPolicy {
+    pub retry_after: Duration,
+    pub attempts: i32,
+}
+
+pub struct RemittanceService<R, M, W, B, F> {
+    remittances: R,
+    members: M,
+    wallet: W,
+    bank: B,
+    flow: F,
+    sweep: SweepPolicy,
+}
+
+impl<R, M, W, B, F> RemittanceService<R, M, W, B, F>
+where
+    R: Remittances + Sync,
+    M: Members + Sync,
+    W: Wallet + Sync,
+    B: Bank + Sync,
+    F: FlowSteps + Sync,
+{
+    pub fn new(
+        remittances: R,
+        members: M,
+        wallet: W,
+        bank: B,
+        flow: F,
+        sweep: SweepPolicy,
+    ) -> Self {
+        Self {
+            remittances,
+            members,
+            wallet,
+            bank,
+            flow,
+            sweep,
+        }
+    }
+
+    async fn request_once(
+        &self,
+        requested: NewRemittance,
+    ) -> Result<Remittance, RemittanceRefused> {
+        let remittance = match self
+            .remittances
+            .find_by_request_id(&requested.request_id)
+            .await?
+        {
+            Some(remittance) => remittance,
+            None => self.claim(&requested).await?,
+        };
+        if !remittance.same_request_as(&requested) {
+            return Err(RemittanceRefused::RequestIdReused);
+        }
+        let reached = self.drive(remittance).await?;
+        if !reached.status.finished() {
+            return Err(RemittanceRefused::NotConfirmed);
+        }
+        Ok(reached)
+    }
+
+    pub async fn sweep(&self) -> Result<(), StoreFailed> {
+        for swept in self
+            .remittances
+            .sweep(self.sweep.retry_after, self.sweep.attempts)
+            .await?
+        {
+            let reached = self.drive(swept.remittance).await?;
+            if reached.status.finished() {
+                info!(
+                    remittance_id = %reached.id,
+                    status = reached.status.as_str(),
+                    "The sweep finished remittance {} as {}",
+                    reached.id,
+                    reached.status.as_str()
+                );
+            } else if swept.attempt >= self.sweep.attempts {
+                error!(
+                    remittance_id = %reached.id,
+                    status = reached.status.as_str(),
+                    "Remittance {} stays {}: the call that moves it on was not confirmed after {} sweeps",
+                    reached.id,
+                    reached.status.as_str(),
+                    swept.attempt
+                );
+            }
+        }
+        Ok(())
+    }
+
+    async fn claim(&self, requested: &NewRemittance) -> Result<Remittance, RemittanceRefused> {
+        if let Some(refusal) = self.refusal(requested).await? {
+            self.flow.refused(requested, refusal);
+            return Err(RemittanceRefused::Refused(refusal));
+        }
+        let claimed = self.remittances.claim(requested).await?;
+        if claimed.same_request_as(requested) {
+            self.flow.requested(&claimed);
+        }
+        Ok(claimed)
+    }
+
+    async fn refusal(
+        &self,
+        requested: &NewRemittance,
+    ) -> Result<Option<Refusal>, RemittanceRefused> {
+        if !self.members.is_valid(&requested.from).await? {
+            return Ok(Some(Refusal::InvalidSender));
+        }
+        Ok(match &requested.receiver {
+            Receiver::Member(member) if !self.members.is_valid(member).await? => {
+                Some(Refusal::InvalidReceiver)
+            }
+            Receiver::BankAccount(account) if !self.bank.is_valid(account).await? => {
+                Some(Refusal::InvalidBankAccount)
+            }
+            _ => None,
+        })
+    }
+
+    async fn drive(&self, mut current: Remittance) -> Result<Remittance, StoreFailed> {
+        while let Some(step) = current.next_step() {
+            let Some(next) = self.take(step, &current).await else {
+                break;
+            };
+            if self
+                .remittances
+                .advance(current.id, current.status, next)
+                .await?
+            {
+                self.flow.advanced(&current, next);
+            }
+            current = self.remittances.find(current.id).await?;
+        }
+        Ok(current)
+    }
+
+    async fn take(&self, step: Step<'_>, remittance: &Remittance) -> Option<Status> {
+        let request = &remittance.request;
+        let outcome = match step {
+            Step::Debit => {
+                let to_bank_account = matches!(request.receiver, Receiver::BankAccount(_));
+                self.wallet
+                    .decrease(
+                        &remittance.debit_request_id(),
+                        &request.from,
+                        request.amount,
+                        to_bank_account,
+                    )
+                    .await
+            }
+            Step::Credit(member) => {
+                self.wallet
+                    .increase(&remittance.credit_request_id(), member, request.amount)
+                    .await
+            }
+            Step::StartTransfer => Outcome::Succeeded,
+            Step::Transfer(account) => {
+                match self
+                    .bank
+                    .transfer(&remittance.transfer_request_id(), account, request.amount)
+                    .await
+                {
+                    Outcome::Succeeded
+                        if !self
+                            .wallet
+                            .confirm_transfer(&remittance.debit_request_id())
+                            .await =>
+                    {
+                        Outcome::Unconfirmed
+                    }
+                    outcome => outcome,
+                }
+            }
+            Step::Refund => {
+                self.wallet
+                    .refund(
+                        &remittance.refund_request_id(),
+                        &remittance.debit_request_id(),
+                    )
+                    .await
+            }
+        };
+        step.after(outcome)
+    }
+}
+
+impl<R, M, W, B, F> RemittanceUseCases for RemittanceService<R, M, W, B, F>
+where
+    R: Remittances + Send + Sync + 'static,
+    M: Members + Send + Sync + 'static,
+    W: Wallet + Send + Sync + 'static,
+    B: Bank + Send + Sync + 'static,
+    F: FlowSteps + Send + Sync + 'static,
+{
+    async fn request(&self, requested: NewRemittance) -> Result<Remittance, RemittanceRefused> {
+        self.request_once(requested).await
+    }
+
+    async fn history(&self, membership_id: &MembershipId) -> Result<Vec<Remittance>, StoreFailed> {
+        self.remittances
+            .sent_or_received_by(membership_id, HISTORY_SIZE)
+            .await
+    }
+}

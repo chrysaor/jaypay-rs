@@ -14,11 +14,15 @@ ARGOCD_VERSION=v3.5.9
 ARGOCD_INSTALL_SHA256=6eb366a0a0719a82ea084e382ce09ac67be53da3c3190c2ede8f82e4102e87d6
 ENVOY_GATEWAY_VERSION=v1.10.0
 ENVOY_GATEWAY_INSTALL_SHA256=f87f4d59b983aa760da52a2a0002c612028106fe69beefdf3d30cfb03905944e
-ALL_STEPS=(changelog docs english env scripts terraform actionlint charts frontend backend)
+ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts frontend backend)
 
 step_changelog() {
   python3 scripts/changelog.py check CHANGELOG.md &&
     { [ -z "${CHANGELOG_BASE:-}" ] || python3 scripts/changelog.py entry CHANGELOG.md "$CHANGELOG_BASE"; }
+}
+
+step_migrations() {
+  python3 scripts/check-migrations.py .
 }
 
 step_docs() {
@@ -115,7 +119,13 @@ step_frontend() {
   (cd frontend && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build)
 }
 
+docker_host() {
+  [ -n "${DOCKER_HOST:-}" ] || DOCKER_HOST=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || true
+  [ -z "${DOCKER_HOST:-}" ] || export DOCKER_HOST
+}
+
 step_backend() {
+  docker_host
   (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace)
 }
 

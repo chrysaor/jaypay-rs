@@ -1,0 +1,335 @@
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestId(String);
+
+impl RequestId {
+    pub fn parse(value: &str) -> Option<Self> {
+        let usable = (1..=64).contains(&value.len())
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
+        usable.then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MembershipId(String);
+
+impl MembershipId {
+    pub fn parse(value: &str) -> Option<Self> {
+        let number =
+            (1..=18).contains(&value.len()) && value.bytes().all(|byte| byte.is_ascii_digit());
+        number.then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn number(&self) -> i64 {
+        self.0.parse().expect("1 to 18 digits fit in an i64")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankAccount {
+    pub bank_name: String,
+    pub account_number: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Receiver {
+    Member(MembershipId),
+    BankAccount(BankAccount),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewRemittance {
+    pub request_id: RequestId,
+    pub from: MembershipId,
+    pub receiver: Receiver,
+    pub amount: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Status {
+    Requested,
+    Debited,
+    Transferring,
+    Completed,
+    Failed,
+    Refunding,
+    Refunded,
+}
+
+impl Status {
+    pub const UNFINISHED: [Status; 4] = [
+        Status::Requested,
+        Status::Debited,
+        Status::Transferring,
+        Status::Refunding,
+    ];
+
+    pub fn finished(self) -> bool {
+        !Self::UNFINISHED.contains(&self)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Status::Requested => "REQUESTED",
+            Status::Debited => "DEBITED",
+            Status::Transferring => "TRANSFERRING",
+            Status::Completed => "COMPLETED",
+            Status::Failed => "FAILED",
+            Status::Refunding => "REFUNDING",
+            Status::Refunded => "REFUNDED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Status::Requested,
+            Status::Debited,
+            Status::Transferring,
+            Status::Completed,
+            Status::Failed,
+            Status::Refunding,
+            Status::Refunded,
+        ]
+        .into_iter()
+        .find(|status| status.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    Succeeded,
+    Failed,
+    Unconfirmed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step<'a> {
+    Debit,
+    Credit(&'a MembershipId),
+    StartTransfer,
+    Transfer(&'a BankAccount),
+    Refund,
+}
+
+impl Step<'_> {
+    pub fn after(self, outcome: Outcome) -> Option<Status> {
+        match (self, outcome) {
+            (Step::StartTransfer, _) => Some(Status::Transferring),
+            (_, Outcome::Unconfirmed) => None,
+            (Step::Debit, Outcome::Succeeded) => Some(Status::Debited),
+            (Step::Debit, Outcome::Failed) => Some(Status::Failed),
+            (Step::Credit(_) | Step::Transfer(_), Outcome::Succeeded) => Some(Status::Completed),
+            (Step::Credit(_) | Step::Transfer(_), Outcome::Failed) => Some(Status::Refunding),
+            (Step::Refund, Outcome::Succeeded) => Some(Status::Refunded),
+            (Step::Refund, Outcome::Failed) => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Remittance {
+    pub id: Uuid,
+    pub request: NewRemittance,
+    pub status: Status,
+    pub requested_at: DateTime<Utc>,
+}
+
+impl Remittance {
+    pub fn next_step(&self) -> Option<Step<'_>> {
+        match (self.status, &self.request.receiver) {
+            (Status::Requested, _) => Some(Step::Debit),
+            (Status::Debited, Receiver::Member(member)) => Some(Step::Credit(member)),
+            (Status::Debited, Receiver::BankAccount(_)) => Some(Step::StartTransfer),
+            (Status::Transferring, Receiver::BankAccount(account)) => Some(Step::Transfer(account)),
+            (Status::Transferring, Receiver::Member(_)) => None,
+            (Status::Refunding, _) => Some(Step::Refund),
+            (Status::Completed | Status::Failed | Status::Refunded, _) => None,
+        }
+    }
+
+    pub fn same_request_as(&self, request: &NewRemittance) -> bool {
+        self.request == *request
+    }
+
+    pub fn debit_request_id(&self) -> String {
+        self.money_request_id("decrease")
+    }
+
+    pub fn credit_request_id(&self) -> String {
+        self.money_request_id("increase")
+    }
+
+    pub fn refund_request_id(&self) -> String {
+        self.money_request_id("refund")
+    }
+
+    pub fn transfer_request_id(&self) -> String {
+        self.money_request_id("transfer")
+    }
+
+    fn money_request_id(&self, move_name: &str) -> String {
+        format!("remittance-{}-{move_name}", self.id)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    InvalidSender,
+    InvalidReceiver,
+    InvalidBankAccount,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn remittance(status: Status, receiver: Receiver) -> Remittance {
+        Remittance {
+            id: Uuid::nil(),
+            request: NewRemittance {
+                request_id: RequestId::parse("r-1").unwrap(),
+                from: MembershipId::parse("1").unwrap(),
+                receiver,
+                amount: 1000,
+            },
+            status,
+            requested_at: DateTime::UNIX_EPOCH,
+        }
+    }
+
+    fn member() -> Receiver {
+        Receiver::Member(MembershipId::parse("2").unwrap())
+    }
+
+    fn bank() -> Receiver {
+        Receiver::BankAccount(BankAccount {
+            bank_name: "Jay Bank".into(),
+            account_number: "1002".into(),
+        })
+    }
+
+    #[test]
+    fn a_request_id_is_1_to_64_letters_digits_dashes_or_underscores() {
+        assert!(RequestId::parse("a-Z_9").is_some());
+        assert!(RequestId::parse(&"x".repeat(64)).is_some());
+        for unusable in ["", "has spaces", "é", &"x".repeat(65)] {
+            assert_eq!(RequestId::parse(unusable), None, "{unusable}");
+        }
+    }
+
+    #[test]
+    fn a_membership_id_is_1_to_18_digits() {
+        assert_eq!(MembershipId::parse("007").unwrap().number(), 7);
+        assert_eq!(
+            MembershipId::parse("999999999999999999").unwrap().number(),
+            999_999_999_999_999_999
+        );
+        for not_a_number in ["", "-1", "1.0", "not-a-number", "1234567890123456789", "١"] {
+            assert_eq!(MembershipId::parse(not_a_number), None, "{not_a_number}");
+        }
+    }
+
+    #[test]
+    fn a_member_remittance_is_debited_then_credited_and_refunded_when_the_credit_fails() {
+        let debit = remittance(Status::Requested, member());
+        assert_eq!(debit.next_step(), Some(Step::Debit));
+        assert_eq!(Step::Debit.after(Outcome::Succeeded), Some(Status::Debited));
+        assert_eq!(Step::Debit.after(Outcome::Failed), Some(Status::Failed));
+
+        let credit = remittance(Status::Debited, member());
+        let receiver = MembershipId::parse("2").unwrap();
+        assert_eq!(credit.next_step(), Some(Step::Credit(&receiver)));
+        assert_eq!(
+            Step::Credit(&receiver).after(Outcome::Succeeded),
+            Some(Status::Completed)
+        );
+        assert_eq!(
+            Step::Credit(&receiver).after(Outcome::Failed),
+            Some(Status::Refunding)
+        );
+
+        assert_eq!(
+            remittance(Status::Refunding, member()).next_step(),
+            Some(Step::Refund)
+        );
+        assert_eq!(
+            Step::Refund.after(Outcome::Succeeded),
+            Some(Status::Refunded)
+        );
+    }
+
+    #[test]
+    fn a_bank_remittance_is_debited_then_transferred_and_refunded_when_the_bank_refuses() {
+        assert_eq!(
+            remittance(Status::Debited, bank()).next_step(),
+            Some(Step::StartTransfer)
+        );
+        assert_eq!(
+            Step::StartTransfer.after(Outcome::Succeeded),
+            Some(Status::Transferring)
+        );
+        let transferring = remittance(Status::Transferring, bank());
+        let Some(Step::Transfer(account)) = transferring.next_step() else {
+            panic!("a transferring bank remittance transfers");
+        };
+        assert_eq!(account.account_number, "1002");
+        assert_eq!(
+            Step::Transfer(account).after(Outcome::Succeeded),
+            Some(Status::Completed)
+        );
+        assert_eq!(
+            Step::Transfer(account).after(Outcome::Failed),
+            Some(Status::Refunding)
+        );
+    }
+
+    #[test]
+    fn nothing_moves_on_an_unconfirmed_call_or_a_refused_refund_or_a_finished_remittance() {
+        let receiver = MembershipId::parse("2").unwrap();
+        for step in [Step::Debit, Step::Credit(&receiver), Step::Refund] {
+            assert_eq!(step.after(Outcome::Unconfirmed), None, "{step:?}");
+        }
+        assert_eq!(Step::Refund.after(Outcome::Failed), None);
+        for finished in [Status::Completed, Status::Failed, Status::Refunded] {
+            assert!(finished.finished());
+            assert_eq!(remittance(finished, member()).next_step(), None);
+        }
+    }
+
+    #[test]
+    fn writes_and_reads_every_status_by_its_stored_name() {
+        for status in Status::UNFINISHED.into_iter().chain([
+            Status::Completed,
+            Status::Failed,
+            Status::Refunded,
+        ]) {
+            assert_eq!(Status::parse(status.as_str()), Some(status));
+        }
+        assert_eq!(Status::parse("ADDED_IN_A_LATER_VERSION"), None);
+    }
+
+    #[test]
+    fn names_every_money_move_after_the_remittance() {
+        let remittance = remittance(Status::Requested, member());
+
+        assert_eq!(
+            remittance.debit_request_id(),
+            "remittance-00000000-0000-0000-0000-000000000000-decrease"
+        );
+        assert!(remittance.credit_request_id().ends_with("-increase"));
+        assert!(remittance.refund_request_id().ends_with("-refund"));
+        assert!(remittance.transfer_request_id().ends_with("-transfer"));
+    }
+}
