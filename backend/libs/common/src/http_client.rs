@@ -6,8 +6,8 @@ use std::{
 
 use opentelemetry::global;
 use opentelemetry_http::HeaderInjector;
-pub use reqwest::Url;
-use reqwest::{Client, Method, StatusCode, header::HeaderMap};
+use reqwest::{Client, StatusCode, header::HeaderMap};
+pub use reqwest::{Method, RequestBuilder, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{Instrument, Span, field::Empty, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -21,6 +21,12 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
 pub struct Reply<T> {
     pub status: StatusCode,
     pub body: Option<T>,
+}
+
+#[derive(Debug)]
+pub struct RawReply {
+    pub status: StatusCode,
+    pub body: Vec<u8>,
 }
 
 #[derive(Debug)]
@@ -101,6 +107,31 @@ impl HttpClient {
         variables: &[&str],
         body: Option<&B>,
     ) -> Result<Reply<T>, Unanswered> {
+        let raw = self
+            .exchange(method, base, route, variables, |request| match body {
+                Some(body) => request.json(body),
+                None => request,
+            })
+            .await?;
+        let body = if raw.status.is_success() && !raw.body.trim_ascii().is_empty() {
+            Some(serde_json::from_slice(&raw.body).map_err(Unanswered::Unreadable)?)
+        } else {
+            None
+        };
+        Ok(Reply {
+            status: raw.status,
+            body,
+        })
+    }
+
+    pub async fn exchange(
+        &self,
+        method: Method,
+        base: &Url,
+        route: &'static str,
+        variables: &[&str],
+        prepare: impl FnOnce(RequestBuilder) -> RequestBuilder,
+    ) -> Result<RawReply, Unanswered> {
         let url = resolve(base, route, variables);
         let span = info_span!(
             "http client",
@@ -120,23 +151,15 @@ impl HttpClient {
                     &mut HeaderInjector(&mut headers),
                 )
             });
-            let mut request = self.client.request(method.clone(), url).headers(headers);
-            if let Some(body) = body {
-                request = request.json(body);
-            }
+            let request = prepare(self.client.request(method.clone(), url).headers(headers));
             let response = request.send().await.map_err(Unanswered::Transport)?;
             status = Some(response.status());
             Span::current().record("http.response.status_code", response.status().as_u16());
             let answered = response.status();
-            let bytes = response.bytes().await.map_err(Unanswered::Transport)?;
-            let body = if answered.is_success() && !bytes.trim_ascii().is_empty() {
-                Some(serde_json::from_slice(&bytes).map_err(Unanswered::Unreadable)?)
-            } else {
-                None
-            };
-            Ok(Reply {
+            let body = response.bytes().await.map_err(Unanswered::Transport)?;
+            Ok(RawReply {
                 status: answered,
-                body,
+                body: body.to_vec(),
             })
         }
         .instrument(span)

@@ -1,0 +1,149 @@
+use std::{error::Error, fmt};
+
+use aes_gcm::{
+    Aes128Gcm, Aes256Gcm, AesGcm, KeyInit, Nonce,
+    aead::{Aead, Generate},
+    aes::{Aes192, cipher::consts::U12},
+};
+use base64::{
+    Engine,
+    alphabet::STANDARD,
+    engine::{
+        DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig,
+        general_purpose::STANDARD as ENCODER,
+    },
+};
+use jaypay_common::http_client::{HttpClient, Method, Url};
+use serde_json::Value;
+
+use crate::application::Encryption;
+
+pub const SECRET_PATH: &str = "kv-v1/data/encrypt/dbkey";
+const NONCE_LENGTH: usize = 12;
+const TAG_LENGTH: usize = 16;
+const DECODER: GeneralPurpose = GeneralPurpose::new(
+    &STANDARD,
+    GeneralPurposeConfig::new()
+        .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+        .with_decode_allow_trailing_bits(true),
+);
+
+#[derive(Clone, Debug)]
+pub struct VaultSettings {
+    pub addr: Url,
+    pub token: String,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyNotRead {
+    Unanswered,
+    Missing,
+}
+
+impl fmt::Display for KeyNotRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Unanswered => write!(
+                f,
+                "Cannot read the encryption key from Vault at {SECRET_PATH}"
+            ),
+            Self::Missing => write!(f, "Vault has no field key in {SECRET_PATH}"),
+        }
+    }
+}
+
+impl Error for KeyNotRead {}
+
+pub async fn read_key(client: &HttpClient, vault: &VaultSettings) -> Result<String, KeyNotRead> {
+    let reply = client
+        .exchange(
+            Method::GET,
+            &vault.addr,
+            "/v1/kv-v1/data/encrypt/data/dbkey",
+            &[],
+            |request| request.header("X-Vault-Token", &vault.token),
+        )
+        .await
+        .map_err(|_| KeyNotRead::Unanswered)?;
+    if reply.status.as_u16() == 404 {
+        return Err(KeyNotRead::Missing);
+    }
+    if !reply.status.is_success() {
+        return Err(KeyNotRead::Unanswered);
+    }
+    let secret: Value = serde_json::from_slice(&reply.body).map_err(|_| KeyNotRead::Unanswered)?;
+    secret["data"]["data"]["key"]
+        .as_str()
+        .map(str::to_owned)
+        .ok_or(KeyNotRead::Missing)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct KeyRefused(usize);
+
+impl fmt::Display for KeyRefused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "AES key must be 16, 24 or 32 bytes, got {}", self.0)
+    }
+}
+
+impl Error for KeyRefused {}
+
+pub enum Aes {
+    Bits128(Aes128Gcm),
+    Bits192(AesGcm<Aes192, U12>),
+    Bits256(Aes256Gcm),
+}
+
+impl Aes {
+    pub fn new(key: &str) -> Result<Self, KeyRefused> {
+        let bytes = key.as_bytes();
+        let refused = || KeyRefused(bytes.len());
+        match bytes.len() {
+            16 => Aes128Gcm::new_from_slice(bytes)
+                .map(Self::Bits128)
+                .map_err(|_| refused()),
+            24 => AesGcm::new_from_slice(bytes)
+                .map(Self::Bits192)
+                .map_err(|_| refused()),
+            32 => Aes256Gcm::new_from_slice(bytes)
+                .map(Self::Bits256)
+                .map_err(|_| refused()),
+            _ => Err(refused()),
+        }
+    }
+
+    fn apply(&self, nonce: &Nonce<U12>, text: &[u8], seal: bool) -> Option<Vec<u8>> {
+        let done = match (self, seal) {
+            (Self::Bits128(cipher), true) => cipher.encrypt(nonce, text),
+            (Self::Bits128(cipher), false) => cipher.decrypt(nonce, text),
+            (Self::Bits192(cipher), true) => cipher.encrypt(nonce, text),
+            (Self::Bits192(cipher), false) => cipher.decrypt(nonce, text),
+            (Self::Bits256(cipher), true) => cipher.encrypt(nonce, text),
+            (Self::Bits256(cipher), false) => cipher.decrypt(nonce, text),
+        };
+        done.ok()
+    }
+}
+
+impl Encryption for Aes {
+    fn seal(&self, plain: &str) -> String {
+        let nonce = Nonce::<U12>::generate();
+        let sealed = self
+            .apply(&nonce, plain.as_bytes(), true)
+            .expect("AES-GCM seals any text a request can carry");
+        let mut bytes = nonce.to_vec();
+        bytes.extend_from_slice(&sealed);
+        ENCODER.encode(bytes)
+    }
+
+    fn open(&self, sealed: &str) -> Option<String> {
+        let bytes = DECODER.decode(sealed).ok()?;
+        if bytes.len() < NONCE_LENGTH + TAG_LENGTH {
+            return None;
+        }
+        let (nonce, text) = bytes.split_at(NONCE_LENGTH);
+        let nonce = Nonce::<U12>::try_from(nonce).ok()?;
+        Some(String::from_utf8_lossy(&self.apply(&nonce, text, false)?).into_owned())
+    }
+}
