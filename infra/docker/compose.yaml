@@ -470,6 +470,7 @@ services:
 
   remittance-service:
     <<: *service
+    mem_limit: 64m
     extends:
       file: service-images.yaml
       service: remittance-service

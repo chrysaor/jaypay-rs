@@ -225,7 +225,7 @@ Sends money from one member's wallet to another member or to a bank account.
 | | |
 | --- | --- |
 | Host port | none |
-| Memory limit | `512m` |
+| Memory limit | `64m`. The process held 3 MiB after the smoke test |
 | Database | PostgreSQL `remittance`, table `remittance` |
 | Calls | `membership-service`, `banking-service`, `money-service` |
 | Called by | `gateway` |

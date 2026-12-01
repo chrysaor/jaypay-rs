@@ -6,3 +6,9 @@ env:
   SERVICE_MONEY_URL: http://money-service:8080
 secretEnv:
   DATABASE_PASSWORD: POSTGRES_PASSWORD
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 64Mi
