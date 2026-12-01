@@ -362,6 +362,18 @@ dir=$(copy_repo charts-root-user)
 perl -0pi -e 's/(\n  prometheus:\n(?:    .*\n)*?    user: )"65534:65534"/$1"0:0"/' "$dir/infra/docker/compose.yaml"
 expect charts fail "$dir" "prometheus: compose.yaml runs it as 0:0"
 
+dir=$(copy_repo charts-collector-writes-docker-logs)
+perl -pi -e 's#- /var/lib/docker/containers:/var/lib/docker/containers:ro#- /var/lib/docker/containers:/var/lib/docker/containers#' "$dir/infra/docker/compose.yaml"
+expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
+
+dir=$(copy_repo charts-collector-reads-java)
+perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
+expect charts fail "$dir" "compose: the Collector read the stdout of"
+
+dir=$(copy_repo charts-collector-without-labels)
+perl -ni -e 'print unless /^    labels: jaypay\.logs/' "$dir/infra/docker/compose.yaml"
+expect charts fail "$dir" "compose: no log record"
+
 dir=$(copy_repo charts-dependency-user)
 perl -pi -e 's/^user: 65534$/user: 1/' "$dir/deploy/envs/platform/dependency/prometheus.yaml"
 expect charts fail "$dir" "prometheus: deploy/envs/development runs it as 1:65534, compose.yaml as 65534:65534"

@@ -100,7 +100,7 @@ pull_images() {
         log "the node could not pull $image, the kubelet will retry"
       fi
     ) &
-  done < <({ rendered_containers StatefulSet; rendered_containers Job; rendered_containers Deployment; } | awk '$3 != "Never"' | sort -u -k2,2)
+  done < <({ rendered_containers StatefulSet; rendered_containers DaemonSet; rendered_containers Job; rendered_containers Deployment; } | awk '$3 != "Never"' | sort -u -k2,2)
 }
 
 load_images() {

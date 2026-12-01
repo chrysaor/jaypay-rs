@@ -1,4 +1,4 @@
-# 0004. A Rust service reaches PostgreSQL through sqlx and applies its embedded migrations when it starts
+# 0005. A Rust service reaches PostgreSQL through sqlx and applies its embedded migrations when it starts
 
 ## Release
 

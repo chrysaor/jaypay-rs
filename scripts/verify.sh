@@ -104,6 +104,7 @@ step_charts() {
       -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
       -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
     python3 scripts/check-deploy.py . "$out" &&
+    python3 scripts/check-collector-logs.py . "$out" &&
     prometheus_rules
 }
 

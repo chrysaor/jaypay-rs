@@ -133,11 +133,11 @@ Inside Compose every service listens on port 8080 and is reached by its service 
 
 ## Observability
 
-Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. The Java images send their logs the same way. A Rust service writes its logs to stdout as JSON lines instead, which the Collector does not read yet, so they are in `docker compose logs` and `kubectl logs` and not in ClickHouse. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. The sources below are those of the Java images, and [docs/services.md](docs/services.md#logs-traces-and-metrics) describes those of money-aggregation-service.
+Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. The Java images send their logs the same way. A Rust service writes its logs to stdout as JSON lines instead, and the Collector reads them from the container log files with its `file_log` receiver and writes them to the same table, so the dashboards and queries show both alike. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. The sources below are those of the Java images, and [docs/services.md](docs/services.md#logs-traces-and-metrics) describes those of money-aggregation-service.
 
 | Signal | Source | Store | Where to look |
 | --- | --- | --- | --- |
-| Logs | Logback through the OpenTelemetry appender | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
+| Logs | Logback through the OpenTelemetry appender, and the stdout of a Rust service | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
 | Traces | Micrometer Tracing across HTTP, Kafka and Axon | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
 | Metrics | Micrometer, `/actuator/prometheus` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 

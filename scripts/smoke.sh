@@ -363,8 +363,9 @@ for pod in pods:
             print(pod["metadata"]["name"] + "/" + container["name"])
 '
   else
-    docker compose -f "$compose_file" ps --quiet | xargs docker inspect --format '{{.Name}} {{.Config.User}}' |
-      awk '{ split($2, id, ":"); if (id[1] == "" || id[1] == "0" || id[1] == "root") print substr($1, 2) }'
+    docker compose -f "$compose_file" ps --quiet |
+      xargs docker inspect --format '{{.Name}}|{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{range .Mounts}}{{.Source}}:{{.RW}},{{end}}' |
+      awk -F'|' '{ split($2, id, ":"); if ((id[1] == "" || id[1] == "0" || id[1] == "root") && $3 "|" $4 "|" $5 != "true|[\"ALL\"]|/var/lib/docker/containers:false,") print substr($1, 2) }'
   fi
 }
 

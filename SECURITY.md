@@ -14,7 +14,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, fails on HIGH or CRITICAL. The released Java images that `infra/docker/service-images.yaml` pulls were scanned when the Java version released them | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
-| Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once the required checks pass, major updates wait for a person |
+| Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
 Long-lived branches are `master`, `develop` and `release/**`.
@@ -37,7 +37,7 @@ What the gate does not cover:
 
 ## Local stacks
 
-Both local stacks run every container as a numeric non-root user with every capability dropped, no privilege escalation and, except Keycloak, a read-only root file system. Compose sets `no-new-privileges` and the cluster sets `seccompProfile: RuntimeDefault`. Every host port binds to `127.0.0.1`. `make verify` fails when Compose or the cluster loses one of these settings or when they differ, and `make smoke` and `make k8s-smoke` fail when a container runs as root or a port is reachable beyond the loopback address. [infra/docker/README.md](infra/docker/README.md#container-privileges) lists what each container may write.
+Both local stacks run every container as a numeric non-root user with every capability dropped, no privilege escalation and, except Keycloak, a read-only root file system. The one exception is the OpenTelemetry Collector in Compose, which runs as root with no capability, a read-only root file system and one read-only mount of `/var/lib/docker/containers`, because only root can list the Docker log files it reads. Compose sets `no-new-privileges` and the cluster sets `seccompProfile: RuntimeDefault`. Every host port binds to `127.0.0.1`. `make verify` fails when Compose or the cluster loses one of these settings or when they differ, and `make smoke` and `make k8s-smoke` fail when another container runs as root or a port is reachable beyond the loopback address. [infra/docker/README.md](infra/docker/README.md#container-privileges) lists what each container may write.
 
 - membership-service reads its encryption key from Vault at startup with `VAULT_MEMBERSHIP_TOKEN`, which may read that key and nothing else. It fails to start when Vault does not answer, refuses the token or holds no key, so it never encrypts with another key.
 - Anonymous Grafana visitors are viewers, and only `admin` with `GRAFANA_ADMIN_PASSWORD` may change dashboards, datasources or users. Grafana reads ClickHouse as `grafana`, which may only read the `otel` database. Kafka UI is read-only.
