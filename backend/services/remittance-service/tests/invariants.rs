@@ -1,10 +1,11 @@
 mod support;
 
 use std::{
+    cell::RefCell,
     collections::HashMap,
     io::Write,
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, Once,
         atomic::{AtomicUsize, Ordering},
     },
 };
@@ -1388,6 +1389,29 @@ async fn a_refund_that_a_money_service_without_the_refund_endpoint_did_not_take_
     assert_eq!(remittance.jaypay.balance(&sender), 10000);
 }
 
+thread_local! {
+    static CAPTURING: RefCell<Option<Captured>> = const { RefCell::new(None) };
+}
+
+static ONE_SUBSCRIBER: Once = Once::new();
+
+struct WriterOfThisThread;
+
+impl Write for WriterOfThisThread {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        CAPTURING.with(|capturing| {
+            if let Some(output) = capturing.borrow_mut().as_mut() {
+                output.write_all(bytes)?;
+            }
+            Ok(bytes.len())
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 struct Captured(Arc<Mutex<Vec<u8>>>);
 
@@ -1420,17 +1444,19 @@ async fn the_sweep_gives_up_after_its_attempts_with_one_error_and_a_repeat_still
     let remittance_id = remittance.stored_remittance_id(&request_id).await;
     let debit_id = format!("remittance-{remittance_id}-decrease");
     let output = Captured::default();
-    let writer = output.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .finish();
-
-    {
-        let _capturing = tracing::subscriber::set_default(subscriber);
-        for _ in 0..5 {
-            remittance.sweep().await;
-        }
+    ONE_SUBSCRIBER.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| WriterOfThisThread)
+                .finish(),
+        )
+        .unwrap();
+    });
+    CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
+    for _ in 0..5 {
+        remittance.sweep().await;
     }
+    CAPTURING.with(|capturing| capturing.take());
 
     let calls = remittance.jaypay.money_calls();
     assert_eq!(

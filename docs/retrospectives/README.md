@@ -7,3 +7,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | Date | Retrospective | Fixed in |
 | --- | --- | --- |
 | 2026-12-01 | [Three Dependabot PRs merged with failed checks](2026-12-01-dependabot-merged-with-failed-checks.md) | [#8](https://github.com/chrysaor/jaypay-rs/pull/8) |
+| 2026-12-01 | [A test lost the log line it asserted on](2026-12-01-log-line-lost-between-test-threads.md) | [#45](https://github.com/chrysaor/jaypay-rs/pull/45) |

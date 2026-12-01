@@ -1185,3 +1185,18 @@ async fn a_lift_reason_sent_as_a_number_is_kept_as_its_text_the_way_the_java_ser
     assert_eq!(lifted, StatusCode::OK, "{answer}");
     assert_eq!(answer["liftReason"], "7");
 }
+
+fn report() {
+    tracing::error!("reported by payment_service::application");
+}
+
+#[tokio::test]
+async fn logged_holds_a_line_that_a_thread_without_a_capture_reached_first() {
+    let ((), output) = logged(async {
+        std::thread::spawn(report).join().unwrap();
+        report();
+    })
+    .await;
+
+    assert_eq!(settlement_lines(&output).len(), 1);
+}

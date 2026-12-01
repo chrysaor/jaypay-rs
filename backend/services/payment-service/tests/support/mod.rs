@@ -3,10 +3,11 @@
 pub mod jaypay;
 
 use std::{
+    cell::RefCell,
     io::Write,
     net::SocketAddr,
     ops::RangeInclusive,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Once},
     time::Duration,
 };
 
@@ -425,13 +426,41 @@ impl Captured {
     }
 }
 
+thread_local! {
+    static CAPTURING: RefCell<Option<Captured>> = const { RefCell::new(None) };
+}
+
+static ONE_SUBSCRIBER: Once = Once::new();
+
+struct WriterOfThisThread;
+
+impl Write for WriterOfThisThread {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        CAPTURING.with(|capturing| {
+            if let Some(output) = capturing.borrow_mut().as_mut() {
+                output.write_all(bytes)?;
+            }
+            Ok(bytes.len())
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+    ONE_SUBSCRIBER.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| WriterOfThisThread)
+                .finish(),
+        )
+        .unwrap();
+    });
     let output = Captured::default();
-    let writer = output.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_writer(move || writer.clone())
-        .finish();
-    let _capturing = tracing::subscriber::set_default(subscriber);
+    CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
     let result = work.await;
+    CAPTURING.with(|capturing| capturing.take());
     (result, output)
 }
