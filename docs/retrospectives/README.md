@@ -9,3 +9,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-01 | [Three Dependabot PRs merged with failed checks](2026-12-01-dependabot-merged-with-failed-checks.md) | [#8](https://github.com/chrysaor/jaypay-rs/pull/8) |
 | 2026-12-01 | [A test lost the log line it asserted on](2026-12-01-log-line-lost-between-test-threads.md) | [#45](https://github.com/chrysaor/jaypay-rs/pull/45) |
 | 2026-12-01 | [A self-test case assumed that banking-service has no Rust code](2026-12-01-selftest-case-assumed-a-service-without-rust-code.md) | [#52](https://github.com/chrysaor/jaypay-rs/pull/52) |
+| 2026-12-01 | [The saga tests failed when the clock of the Docker VM stepped back](2026-12-01-saga-tests-failed-when-the-vm-clock-stepped-back.md) | [#53](https://github.com/chrysaor/jaypay-rs/issues/53) |
