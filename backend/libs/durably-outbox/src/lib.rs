@@ -1,0 +1,242 @@
+#![doc = include_str!("../README.md")]
+#![warn(missing_docs)]
+
+use std::future::Future;
+use std::time::Duration;
+
+pub use durably_core::{Backoff, BoxError};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use serde_json::Value;
+use sqlx::types::Json;
+use sqlx::{PgExecutor, PgPool};
+use uuid::Uuid;
+
+/// The SQL that creates the tables of this crate, oldest first. Apply each
+/// once, in order, with the migration tool of the application. The tables
+/// are created in the first schema of the connection's `search_path`.
+pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_create_durably_outbox.sql")];
+
+/// Stores a message of `kind` for `key` and returns its message id.
+///
+/// Pass the caller's transaction as `executor` so that the message commits
+/// or rolls back with the rest of the caller's work. Publishing takes a
+/// transaction-scoped lock on `key`, so two transactions publishing for the
+/// same key commit one after the other, and the order of their messages is
+/// the order of their commits.
+pub async fn publish<'c, P>(
+    executor: impl PgExecutor<'c>,
+    key: &str,
+    kind: &str,
+    payload: &P,
+) -> Result<Uuid, sqlx::Error>
+where
+    P: Serialize + ?Sized,
+{
+    let message_id = Uuid::new_v4();
+    sqlx::query(
+        "WITH key_lock AS (SELECT pg_advisory_xact_lock(hashtextextended('durably_outbox:' || $1, 0))) \
+         INSERT INTO durably_outbox (message_id, key, kind, payload) \
+         SELECT $2, $1, $3, $4 FROM key_lock",
+    )
+    .bind(key)
+    .bind(message_id)
+    .bind(kind)
+    .bind(Json(payload))
+    .execute(executor)
+    .await?;
+    Ok(message_id)
+}
+
+/// A stored message, as a transport receives it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Message {
+    /// The id [`publish`] returned. A message delivered twice carries the
+    /// same id both times, so a consumer can drop the repeat.
+    pub id: Uuid,
+    /// The key it was published for.
+    pub key: String,
+    /// The kind it was published with.
+    pub kind: String,
+    /// The payload it was published with.
+    pub payload: Value,
+    /// This attempt, counted from 1 across every dispatcher and restart.
+    pub attempt: u32,
+}
+
+impl Message {
+    /// Deserializes the payload.
+    pub fn payload<T: DeserializeOwned>(&self) -> Result<T, serde_json::Error> {
+        T::deserialize(&self.payload)
+    }
+}
+
+/// Sends messages of the kinds it names to the outside world.
+pub trait Transport: Send + Sync {
+    /// The kinds this transport sends. A dispatcher never takes a message of
+    /// another kind, so a message published by a newer version of the
+    /// application waits for a dispatcher that knows it, and so do the later
+    /// messages of its key.
+    fn kinds(&self) -> Vec<String>;
+
+    /// Sends one message. An error schedules another attempt after a delay,
+    /// and the later messages of its key wait for it.
+    fn send(&self, message: &Message) -> impl Future<Output = Result<(), BoxError>> + Send;
+}
+
+/// How a [`Dispatcher`] takes and retries messages.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DispatcherConfig {
+    /// How long a dispatcher owns a message it took. After that another
+    /// dispatcher may take it, and the first dispatcher's result is rejected.
+    pub lease: Duration,
+    /// How long [`Dispatcher::run`] waits when nothing can be sent.
+    pub poll_interval: Duration,
+    /// The delay before each retry. A message is retried until it is sent.
+    pub backoff: Backoff,
+}
+
+impl Default for DispatcherConfig {
+    fn default() -> Self {
+        DispatcherConfig {
+            lease: Duration::from_secs(60),
+            poll_interval: Duration::from_millis(500),
+            backoff: Backoff {
+                first: Duration::from_secs(1),
+                max: Duration::from_secs(60),
+            },
+        }
+    }
+}
+
+/// What [`Dispatcher::run_once`] did with the message it took.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Outcome {
+    /// The transport sent the message and it is gone from the outbox.
+    Delivered(Uuid),
+    /// The transport failed and the message is retried after `retry_in`.
+    Retrying {
+        /// The message.
+        id: Uuid,
+        /// The attempt that failed.
+        attempt: u32,
+        /// The delay before the next attempt.
+        retry_in: Duration,
+    },
+    /// The lease ended and another dispatcher took the message before this
+    /// one finished. The message may have been sent by both.
+    Fenced(Uuid),
+}
+
+/// Takes the oldest message of a key, one at a time, and sends it.
+///
+/// Any number of dispatchers, in any number of processes, can share one
+/// table. At most one message per key is in flight.
+pub struct Dispatcher<T> {
+    pool: PgPool,
+    transport: T,
+    kinds: Vec<String>,
+    config: DispatcherConfig,
+}
+
+struct Claim {
+    row: i64,
+    message: Message,
+    lease_token: Uuid,
+}
+
+impl<T: Transport> Dispatcher<T> {
+    /// A dispatcher that takes messages from `pool`.
+    pub fn new(pool: PgPool, transport: T, config: DispatcherConfig) -> Self {
+        let kinds = transport.kinds();
+        Dispatcher {
+            pool,
+            transport,
+            kinds,
+            config,
+        }
+    }
+
+    /// Takes one message that can be sent, if there is one, and sends it.
+    pub async fn run_once(&self) -> Result<Option<Outcome>, sqlx::Error> {
+        let Some(claim) = self.claim().await? else {
+            return Ok(None);
+        };
+        let id = claim.message.id;
+        let outcome = match self.transport.send(&claim.message).await {
+            Ok(()) => {
+                let deleted =
+                    sqlx::query("DELETE FROM durably_outbox WHERE id = $1 AND lease_token = $2")
+                        .bind(claim.row)
+                        .bind(claim.lease_token)
+                        .execute(&self.pool)
+                        .await?;
+                (deleted.rows_affected() == 1).then_some(Outcome::Delivered(id))
+            }
+            Err(error) => {
+                let attempt = claim.message.attempt;
+                tracing::warn!(message = %id, attempt, %error, "outbox transport failed");
+                let retry_in = self.config.backoff.delay(attempt);
+                let updated = sqlx::query(
+                    "UPDATE durably_outbox \
+                     SET available_at = now() + make_interval(secs => $3), last_error = $4, \
+                         lease_token = NULL, lease_until = NULL \
+                     WHERE id = $1 AND lease_token = $2",
+                )
+                .bind(claim.row)
+                .bind(claim.lease_token)
+                .bind(retry_in.as_secs_f64())
+                .bind(error.to_string())
+                .execute(&self.pool)
+                .await?;
+                (updated.rows_affected() == 1).then_some(Outcome::Retrying {
+                    id,
+                    attempt,
+                    retry_in,
+                })
+            }
+        };
+        Ok(Some(outcome.unwrap_or_else(|| {
+            tracing::warn!(message = %id, "outbox message was taken over while it was sent");
+            Outcome::Fenced(id)
+        })))
+    }
+
+    /// Sends messages until `shutdown` completes.
+    pub async fn run(&self, shutdown: impl Future<Output = ()>) {
+        durably_core::run_until(self.config.poll_interval, shutdown, || self.run_once()).await;
+    }
+
+    async fn claim(&self) -> Result<Option<Claim>, sqlx::Error> {
+        let lease_token = Uuid::new_v4();
+        let row: Option<(i64, Uuid, String, String, Value, i32)> = sqlx::query_as(
+            "UPDATE durably_outbox o \
+             SET lease_token = $1, lease_until = now() + make_interval(secs => $2), \
+                 attempts = o.attempts + 1 \
+             WHERE o.id = ( \
+                 SELECT h.id FROM durably_outbox h \
+                 WHERE h.kind = ANY($3) AND h.available_at <= now() \
+                   AND (h.lease_until IS NULL OR h.lease_until <= now()) \
+                   AND NOT EXISTS ( \
+                       SELECT 1 FROM durably_outbox e WHERE e.key = h.key AND e.id < h.id) \
+                 ORDER BY h.id LIMIT 1 FOR UPDATE SKIP LOCKED) \
+             RETURNING o.id, o.message_id, o.key, o.kind, o.payload, o.attempts",
+        )
+        .bind(lease_token)
+        .bind(self.config.lease.as_secs_f64())
+        .bind(&self.kinds)
+        .fetch_optional(&self.pool)
+        .await?;
+        Ok(row.map(|(row, id, key, kind, payload, attempts)| Claim {
+            row,
+            message: Message {
+                id,
+                key,
+                kind,
+                payload,
+                attempt: attempts.unsigned_abs(),
+            },
+            lease_token,
+        }))
+    }
+}

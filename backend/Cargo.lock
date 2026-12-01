@@ -602,6 +602,88 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
 
 [[package]]
+name = "durably"
+version = "0.1.0"
+dependencies = [
+ "durably-core",
+ "durably-deadline",
+ "durably-inbox",
+ "durably-outbox",
+ "durably-saga",
+]
+
+[[package]]
+name = "durably-core"
+version = "0.1.0"
+dependencies = [
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "durably-deadline"
+version = "0.1.0"
+dependencies = [
+ "durably-core",
+ "durably-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "durably-inbox"
+version = "0.1.0"
+dependencies = [
+ "durably-testkit",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "durably-outbox"
+version = "0.1.0"
+dependencies = [
+ "durably-core",
+ "durably-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "durably-saga"
+version = "0.1.0"
+dependencies = [
+ "durably-core",
+ "durably-deadline",
+ "durably-inbox",
+ "durably-outbox",
+ "durably-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
+name = "durably-testkit"
+version = "0.1.0"
+dependencies = [
+ "sqlx",
+ "testcontainers",
+ "tokio",
+]
+
+[[package]]
 name = "dyn-clone"
 version = "1.0.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2109,6 +2191,22 @@ name = "rand_core"
 version = "0.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+
+[[package]]
+name = "recharge-saga"
+version = "0.0.0"
+dependencies = [
+ "durably-deadline",
+ "durably-inbox",
+ "durably-outbox",
+ "durably-saga",
+ "durably-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "tokio",
+ "uuid",
+]
 
 [[package]]
 name = "redox_syscall"
