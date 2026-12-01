@@ -8,7 +8,7 @@ use reqwest::StatusCode;
 use serde_json::json;
 use support::{
     Keycloak, Membership, Reply, TEST_TIMEOUT, assert_default_error, assert_refused, id, listener,
-    sign_up, url,
+    password, sign_up, url,
 };
 
 const NOT_AVAILABLE: &str =
@@ -107,6 +107,7 @@ async fn a_sign_up_is_checked_field_by_field_in_the_order_java_checks_it_and_sto
  {
     let service = Membership::start().await;
     let long = "x".repeat(256);
+    let blank = " ";
     let fits = "\u{e9}".repeat(255);
     let cases = [
         (json!({}), "NAME_REQUIRED", "Send a name that is not blank."),
@@ -141,17 +142,17 @@ async fn a_sign_up_is_checked_field_by_field_in_the_order_java_checks_it_and_sto
             "Send an email address of the form name@example.com.",
         ),
         (
-            json!({ "name": "Kim", "email": "kim@example.com", "password": " " }),
+            json!({ "name": "Kim", "email": "kim@example.com", "password": blank }),
             "PASSWORD_REQUIRED",
             "Send a password.",
         ),
         (
-            json!({ "name": "Kim", "email": "kim@example.com", "password": "pw", "address": "" }),
+            json!({ "name": "Kim", "email": "kim@example.com", "password": password(), "address": "" }),
             "ADDRESS_REQUIRED",
             "Send an address that is not blank.",
         ),
         (
-            json!({ "name": "Kim", "email": "kim@example.com", "password": "pw", "address": long }),
+            json!({ "name": "Kim", "email": "kim@example.com", "password": password(), "address": long }),
             "ADDRESS_TOO_LONG",
             "Send an address of at most 255 characters.",
         ),

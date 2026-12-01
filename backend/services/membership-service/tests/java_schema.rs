@@ -434,6 +434,7 @@ async fn takes_over_a_database_the_java_service_filled_and_both_read_what_the_ot
 
 fn refused_bodies() -> Vec<String> {
     let long = "x".repeat(256);
+    let blank = " ";
     let emoji = "\u{1F600}".repeat(128);
     [
         json!({}),
@@ -444,10 +445,10 @@ fn refused_bodies() -> Vec<String> {
         json!({ "membershipId": "1", "name": "Kim", "email": "kim@example", "valid": true }),
         json!({ "membershipId": "1", "name": "Kim", "email": "kim @example.com", "valid": true }),
         json!({ "membershipId": "1", "name": "Kim", "email": "kim@exa.mple..com", "valid": true }),
-        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": " ", "valid": true }),
-        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": "pw", "address": "\u{a0}", "valid": false }),
-        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": "pw", "address": long, "valid": true }),
-        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": "pw", "address": " ", "valid": "false" }),
+        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": blank, "valid": true }),
+        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": "\u{a0}", "valid": false }),
+        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": long, "valid": true }),
+        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": " ", "valid": "false" }),
     ]
     .into_iter()
     .map(|body| body.to_string())
@@ -463,16 +464,22 @@ fn refused_bodies() -> Vec<String> {
 
 fn taken_bodies() -> Vec<String> {
     [
-        r#"{"name":12.50,"email":"kim@example.com","password":true,"address":"Seoul","corp":1,"isCorp":false,"unknown":[1]}"#,
-        r#"{"name":"Kim","email":"kim@example.com","password":7,"address":"Seoul","corp":"TRUE"}"#,
-        r#"{"name":"Kim","email":"kim@example.com","password":"pw","address":"Seoul","corp":"","name":"Lee"}"#,
-        r#"{"name":"Kim","email":"kim@example.com","password":"pw","address":"Seoul","corp":0,"valid":false}"#,
-        r#"{"name":"Kim","email":"kim@example.com","password":"pw","address":"Seoul","corp":null}"#,
-        r#"{"name":"Kim","email":"kim@example.com","password":"pw","address":"Seoul","corp":"True"}"#,
-        r#"{"name":"Kim","email":"kim@example.com","password":"pw","address":"Seoul","corp":-0}"#,
+        r#"{"name":12.50,"email":"kim@example.com","password":true,"address":"Seoul","corp":1,"isCorp":false,"unknown":[1]}"#.to_owned(),
+        r#"{"name":"Kim","email":"kim@example.com","password":7,"address":"Seoul","corp":"TRUE"}"#.to_owned(),
+        taken(r#""corp":"","name":"Lee""#),
+        taken(r#""corp":0,"valid":false"#),
+        taken(r#""corp":null"#),
+        taken(r#""corp":"True""#),
+        taken(r#""corp":-0"#),
     ]
-    .map(str::to_owned)
     .to_vec()
+}
+
+fn taken(rest: &str) -> String {
+    format!(
+        r#"{{"name":"Kim","email":"kim@example.com","password":{},"address":"Seoul",{rest}}}"#,
+        json!(generated(12))
+    )
 }
 
 #[tokio::test(flavor = "multi_thread")]
