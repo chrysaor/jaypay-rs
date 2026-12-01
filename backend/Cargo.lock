@@ -1701,6 +1701,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "money-query-service"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "durably-inbox",
+ "durably-outbox",
+ "jaypay-common",
+ "money-service",
+ "reqwest",
+ "rskafka",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "money-service"
 version = "0.0.0"
 dependencies = [
