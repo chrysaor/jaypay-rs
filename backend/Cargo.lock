@@ -1701,6 +1701,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "money-service"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "chrono",
+ "jaypay-common",
+ "prometheus-client",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "uuid",
+]
+
+[[package]]
 name = "num"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
