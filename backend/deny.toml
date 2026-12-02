@@ -1,0 +1,22 @@
+[advisories]
+unmaintained = "all"
+yanked = "deny"
+ignore = [
+    { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar comes with testcontainers 0.28.0, the newest release, and only tests build it" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono has no fixed release, and its replacement is https://github.com/chrysaor/jaypay-rs/issues/101" },
+]
+
+[licenses]
+allow = ["Apache-2.0", "BSD-3-Clause", "ISC", "MIT", "Unicode-3.0", "Zlib"]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

@@ -163,7 +163,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | Command | What it does |
 | --- | --- |
 | `make build`, `make test` | Builds and tests the Cargo workspace in `backend/` and the frontend |
-| `make verify` | Runs the gate that CI runs: `changelog docs english env scripts terraform actionlint charts frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
+| `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Drives the three sites of the running stack in a browser |
 | `make coverage` | Prints the line coverage of the frontend tests |
@@ -172,7 +172,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | `make diagrams` | Regenerates `docs/diagrams/*.svg` after a change to the calls, `compose.yaml` or `service-images.yaml` |
 | `make release-branch VERSION=X.Y.Z` | Cuts `release/X.Y.Z` from `origin/develop` |
 
-Docker must be running for `make verify`. The terraform, actionlint, Helm, kubeconform, Trivy and gitleaks checks run from images pinned by digest, so you install none of them.
+Docker must be running for `make verify`. The terraform, actionlint, Helm, kubeconform, Trivy and gitleaks checks run from images pinned by digest, and cargo-deny from a release archive pinned by SHA-256 in a pinned Rust image, so you install none of them.
 
 | Path | What it holds |
 | --- | --- |

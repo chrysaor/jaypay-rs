@@ -51,7 +51,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - run: make verify STEPS="changelog migrations docs english env scripts terraform actionlint charts"
+      - run: make verify STEPS="changelog migrations docs english env scripts terraform actionlint charts dependencies"
       - run: make verify-selftest
 
   backend:
