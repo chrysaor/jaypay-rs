@@ -9,6 +9,7 @@ use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric, text::encode},
     metrics::{
+        counter::Counter,
         family::Family,
         gauge::ConstGauge,
         histogram::{Histogram, exponential_buckets},
@@ -30,11 +31,26 @@ struct Exchange {
 
 type Timings = Family<Exchange, Histogram, fn() -> Histogram>;
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Partition {
+    group: String,
+    topic: String,
+    partition: i32,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Topic {
+    topic: String,
+}
+
 #[derive(Clone)]
 pub struct Metrics {
     registry: Arc<Mutex<Registry>>,
     server: Timings,
     client: Timings,
+    handled: Family<Partition, Counter>,
+    behind: Family<Partition, Gauge>,
+    produced: Family<Topic, Counter>,
     database: Arc<OnceLock<Database>>,
     gauges: Gauges,
 }
@@ -99,6 +115,9 @@ impl Default for Metrics {
     fn default() -> Self {
         let server = Timings::new_with_constructor(timing as fn() -> Histogram);
         let client = Timings::new_with_constructor(timing as fn() -> Histogram);
+        let handled = Family::<Partition, Counter>::default();
+        let behind = Family::<Partition, Gauge>::default();
+        let produced = Family::<Topic, Counter>::default();
         let database = Arc::new(OnceLock::new());
         let gauges = Gauges::default();
         let mut registry = Registry::default();
@@ -114,10 +133,28 @@ impl Default for Metrics {
             "Requests this service sent to another service",
             client.clone(),
         );
+        registry.register(
+            "kafka_consumer_records_handled",
+            "Records of a Kafka partition this service handled",
+            handled.clone(),
+        );
+        registry.register(
+            "kafka_consumer_records_behind",
+            "Records of a Kafka partition this service has not handled yet",
+            behind.clone(),
+        );
+        registry.register(
+            "kafka_producer_records_sent",
+            "Records Kafka took from this service",
+            produced.clone(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
             client,
+            handled,
+            behind,
+            produced,
             database,
             gauges,
         }
@@ -155,6 +192,26 @@ impl Metrics {
         let _ = self.database.set(database.clone());
     }
 
+    pub(crate) fn handled(&self, group: &str, topic: &str, partition: i32) {
+        self.handled
+            .get_or_create(&of(group, topic, partition))
+            .inc();
+    }
+
+    pub(crate) fn behind(&self, group: &str, topic: &str, partition: i32, records: i64) {
+        self.behind
+            .get_or_create(&of(group, topic, partition))
+            .set(records.max(0));
+    }
+
+    pub(crate) fn produced(&self, topic: &str) {
+        self.produced
+            .get_or_create(&Topic {
+                topic: topic.to_owned(),
+            })
+            .inc();
+    }
+
     pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {
         observe(&self.server, method, uri, Some(status), took);
     }
@@ -167,6 +224,14 @@ impl Metrics {
         took: Duration,
     ) {
         observe(&self.client, method, uri, status, took);
+    }
+}
+
+fn of(group: &str, topic: &str, partition: i32) -> Partition {
+    Partition {
+        group: group.to_owned(),
+        topic: topic.to_owned(),
+        partition,
     }
 }
 

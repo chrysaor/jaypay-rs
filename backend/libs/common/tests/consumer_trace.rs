@@ -6,6 +6,7 @@ use std::{
 };
 
 use jaypay_common::consumer::{Consumer, Handler, Retry, Subscription};
+use jaypay_common::metrics::Metrics;
 use opentelemetry::{
     global,
     trace::{TraceContextExt, TracerProvider},
@@ -52,6 +53,7 @@ async fn handles_a_record_in_the_trace_its_producer_wrote_into_the_headers() {
     let consumer = Consumer::start(
         Subscription::new("traced", "traced.events", &broker),
         database,
+        &Metrics::default(),
         traces.clone(),
     );
     eventually("the record was handled", || {

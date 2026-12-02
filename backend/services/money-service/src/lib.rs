@@ -67,7 +67,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let kafka = config::required("KAFKA_BOOTSTRAP_SERVERS")?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
-    let flow = FlowEvents::start(&kafka);
+    let flow = FlowEvents::start(&kafka, &metrics);
     let money = Arc::new(money(
         database.clone(),
         &settings,
@@ -85,7 +85,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )?;
         tokio::spawn(async move { steps.run(pending()).await });
     }
-    let relay = wallet_recharges(pool.clone(), &kafka);
+    let relay = wallet_recharges(pool.clone(), &kafka, &metrics);
     tokio::spawn(async move { relay.run(pending()).await });
     let deadlines = recharge_deadlines(pool, &settings, flow);
     tokio::spawn(async move { deadlines.run(pending()).await });
@@ -154,10 +154,14 @@ pub fn recharge_deadlines(
     )
 }
 
-pub fn wallet_recharges(pool: PgPool, bootstrap_servers: &str) -> Dispatcher<WalletRecharges> {
+pub fn wallet_recharges(
+    pool: PgPool,
+    bootstrap_servers: &str,
+    metrics: &Metrics,
+) -> Dispatcher<WalletRecharges> {
     Dispatcher::new(
         pool,
-        WalletRecharges::new(bootstrap_servers),
+        WalletRecharges::new(bootstrap_servers, metrics),
         DispatcherConfig::default(),
     )
 }

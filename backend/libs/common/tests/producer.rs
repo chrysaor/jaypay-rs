@@ -3,6 +3,7 @@ mod support;
 use std::{collections::HashMap, time::Duration};
 
 use chrono::Utc;
+use jaypay_common::metrics::Metrics;
 use jaypay_common::producer::Producer;
 use rskafka::client::partition::{OffsetAt, UnknownTopicHandling};
 use support::{client, create_topic, kafka};
@@ -13,7 +14,8 @@ const TOPIC: &str = "jaypay.producer.test";
 async fn returns_once_kafka_holds_the_record_in_the_partition_the_java_producer_picks() {
     let (_kafka, broker) = kafka().await;
     create_topic(&broker, TOPIC, 3).await;
-    let producer = Producer::new(&broker, TOPIC);
+    let metrics = Metrics::default();
+    let producer = Producer::new(&broker, TOPIC, &metrics);
 
     tokio::time::timeout(
         Duration::from_secs(30),
@@ -51,11 +53,15 @@ async fn returns_once_kafka_holds_the_record_in_the_partition_the_java_producer_
             .map(Vec::as_slice),
         Some(&b"00-a-b-01"[..])
     );
+    assert!(metrics.encode().contains(&format!(
+        "kafka_producer_records_sent_total{{topic=\"{TOPIC}\"}} 1\n"
+    )));
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn fails_when_no_broker_answers() {
-    let producer = Producer::new("127.0.0.1:9", TOPIC);
+    let metrics = Metrics::default();
+    let producer = Producer::new("127.0.0.1:9", TOPIC, &metrics);
 
     let sent = tokio::time::timeout(
         Duration::from_secs(30),
@@ -65,4 +71,9 @@ async fn fails_when_no_broker_answers() {
     .expect("the send gave up within 30 seconds");
 
     assert!(sent.is_err());
+    assert!(
+        !metrics
+            .encode()
+            .contains("kafka_producer_records_sent_total{")
+    );
 }

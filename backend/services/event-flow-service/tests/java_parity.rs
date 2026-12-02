@@ -5,6 +5,7 @@ use std::time::Duration;
 use chrono::Utc;
 use event_flow_service::GROUP;
 use jaypay_common::consumer::Consumer;
+use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
 use rskafka::{
     client::{
@@ -697,6 +698,7 @@ fn consume(flows: &EventFlow, kafka: &Kafka) -> Consumer {
     event_flow_service::consume(
         &kafka.from_host,
         flows.database.clone(),
+        &Metrics::default(),
         flows.flows.clone(),
     )
 }

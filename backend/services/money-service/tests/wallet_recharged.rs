@@ -1,5 +1,6 @@
 mod support;
 
+use jaypay_common::metrics::Metrics;
 use std::{sync::Arc, time::Duration};
 
 use durably_outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
@@ -63,7 +64,12 @@ async fn a_credited_recharge_is_told_on_kafka_keyed_by_its_member_with_the_id_of
 
     let sent = timeout(
         KAFKA_ANSWERS_WITHIN,
-        money_service::wallet_recharges(credited.money.database.pool().clone(), &broker).run_once(),
+        money_service::wallet_recharges(
+            credited.money.database.pool().clone(),
+            &broker,
+            &Metrics::default(),
+        )
+        .run_once(),
     )
     .await
     .unwrap()
@@ -92,8 +98,12 @@ async fn a_credited_recharge_waits_while_kafka_is_unreachable_and_is_told_once_i
 
     let unreachable = timeout(
         KAFKA_ANSWERS_WITHIN,
-        money_service::wallet_recharges(credited.money.database.pool().clone(), "127.0.0.1:9")
-            .run_once(),
+        money_service::wallet_recharges(
+            credited.money.database.pool().clone(),
+            "127.0.0.1:9",
+            &Metrics::default(),
+        )
+        .run_once(),
     )
     .await
     .unwrap()
@@ -105,7 +115,12 @@ async fn a_credited_recharge_waits_while_kafka_is_unreachable_and_is_told_once_i
         .await;
     timeout(
         KAFKA_ANSWERS_WITHIN,
-        money_service::wallet_recharges(credited.money.database.pool().clone(), &broker).run_once(),
+        money_service::wallet_recharges(
+            credited.money.database.pool().clone(),
+            &broker,
+            &Metrics::default(),
+        )
+        .run_once(),
     )
     .await
     .unwrap()
@@ -152,7 +167,7 @@ async fn a_wallet_recharged_message_a_process_sent_before_it_stopped_is_sent_aga
     let stopping = relay(
         &credited.money,
         DiesAfterKafkaHasIt {
-            sent: WalletRecharges::new(&broker),
+            sent: WalletRecharges::new(&broker, &Metrics::default()),
             held: held.clone(),
             on_kafka: on_kafka.clone(),
         },
@@ -168,8 +183,12 @@ async fn a_wallet_recharged_message_a_process_sent_before_it_stopped_is_sent_aga
             .await;
         let again = timeout(
             KAFKA_ANSWERS_WITHIN,
-            money_service::wallet_recharges(credited.money.database.pool().clone(), &broker)
-                .run_once(),
+            money_service::wallet_recharges(
+                credited.money.database.pool().clone(),
+                &broker,
+                &Metrics::default(),
+            )
+            .run_once(),
         )
         .await
         .unwrap()

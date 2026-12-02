@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use chrono::Utc;
 use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
+use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
 use rskafka::{
     client::{
@@ -81,7 +82,7 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
  {
     let (kafka, postgres) = tokio::join!(Kafka::start(), Postgres::start());
     let flows = EventFlow::start_on(postgres).await;
-    let events = FlowEvents::start(&kafka.from_host);
+    let events = FlowEvents::start(&kafka.from_host, &Metrics::default());
     let ids: Vec<String> = (0..6).map(|_| flow_id()).collect();
     for id in &ids {
         events.publish(step(id, "REMITTANCE_REQUESTED"));
@@ -91,6 +92,7 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     let consumer = event_flow_service::consume(
         &kafka.from_host,
         flows.database.clone(),
+        &Metrics::default(),
         flows.flows.clone(),
     );
     produce_raw(&kafka.from_host, "not a flow step").await;
@@ -108,6 +110,7 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     let again = event_flow_service::consume(
         &kafka.from_host,
         flows.database.clone(),
+        &Metrics::default(),
         flows.flows.clone(),
     );
     events.publish(step(&ids[0], "RECEIVER_CREDITED"));

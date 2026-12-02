@@ -40,7 +40,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
             banking: knows_nobody.clone(),
             money: knows_nobody,
         },
-        FlowEvents::start(&kafka_that_never_answers().await),
+        FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default()),
         metrics,
         Policy::default(),
     )

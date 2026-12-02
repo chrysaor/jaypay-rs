@@ -4,6 +4,7 @@ use chrono::{SecondsFormat, Utc};
 use durably_outbox::{BoxError, Message, Transport};
 use durably_saga::{Delivery, Saga, Step, deliver};
 use jaypay_common::{
+    metrics::Metrics,
     producer::Producer,
     trace_context::{carried, continued},
 };
@@ -464,9 +465,9 @@ pub struct WalletRecharges {
 }
 
 impl WalletRecharges {
-    pub fn new(bootstrap_servers: &str) -> Self {
+    pub fn new(bootstrap_servers: &str, metrics: &Metrics) -> Self {
         Self {
-            producer: Producer::new(bootstrap_servers, TOPIC),
+            producer: Producer::new(bootstrap_servers, TOPIC, metrics),
         }
     }
 }
