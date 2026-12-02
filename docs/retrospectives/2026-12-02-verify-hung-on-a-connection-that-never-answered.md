@@ -2,7 +2,7 @@
 
 ## What happened
 
-On 2026-12-01 a run of `make verify` on the developer machine stopped printing at `test the_java_service_starts_on_a_database_rust_migrated_and_rust_starts_again_on_what_java_left has been running for over 60 seconds` in `money-query-service/tests/java_schema.rs`, and was found still waiting ten hours later. A second test process, `money-service/tests/wallets.rs`, had been waiting for thirteen hours beside it. Nothing reached `develop`, but the agent that ran the gate waited on it until it was stopped.
+On 2026-12-01 a run of `make verify` on the developer machine stopped printing at `test the_java_service_starts_on_a_database_rust_migrated_and_rust_starts_again_on_what_java_left has been running for over 60 seconds` in `money-query-service/tests/java_schema.rs`, and was found still waiting ten hours later. A second test process, of `money-service/tests/wallets.rs`, had been waiting for thirteen hours beside it. Nothing reached `develop`, but the agent that ran the gate waited on it until it was stopped.
 
 ## Cause
 
@@ -12,7 +12,11 @@ The process of the hung test held one established TCP connection to the publishe
 
 A listener that accepts and never answers reproduces it: `PgConnection::connect` was still waiting when it was cut off after 20 seconds.
 
-Why the port of the VM accepted a connection that it did not pass on is not known. The second process was at another point: its database held its tables and had counted three abandoned sessions, and the process held no connection any more. What it waited on was not found before it was stopped.
+Why the port of the VM accepted a connection that it did not pass on is not known.
+
+The second process was not a new fault. The session that wrote the wallets of money-service had started it on purpose, with the balance check taken out of the statement and its output in a file named `hang.log`, to reproduce a hang that was fixed the same evening in `concurrently` of the test support: the command is in the record of that session eight seconds before the container of the process started, and the log of that PostgreSQL held the violations of `wallet_balance_not_negative` that only the removed check allows. The process was never stopped. It had ended before its threads could be sampled, so this rests on the record and the times.
+
+A third hang showed while the gate of this fix ran: a test of durably-outbox waited on a `Notify` because the clock of the VM had stepped back between its publish and its claim. That one is [#61](https://github.com/chrysaor/jaypay-rs/issues/61).
 
 ## Why the checks missed it
 
@@ -25,5 +29,6 @@ A test that waits is not a test that fails. `cargo test` has no time limit of it
 
 ## What changed so it is caught next time
 
-- A test that hangs for any reason, the one of the second process among them, now ends in `FAILED: backend` with the name of the test in the lines above it, instead of a gate that never ends.
+- A test that hangs for any reason now ends in `FAILED: backend` with the name of the test in the lines above it, instead of a gate that never ends.
 - The containers of a stopped test stay, because Testcontainers removes them when the test ends. `docker ps` shows them, and they are removed by name.
+- A session that starts a process in the background to reproduce a fault stops it, and removes its containers by name, before it ends.
