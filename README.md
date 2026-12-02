@@ -4,7 +4,7 @@
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay.
+This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay. [From Java to Rust](docs/java-to-rust.md) says why the backend moved and compares the images, the memory and the start time of both.
 
 JayPay is a study project for a wallet-based payment service: members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments. Around the services it ships two React sites and a partner test site behind one gateway, a Docker Compose stack and a local Kubernetes cluster that run the same workloads, logs, traces and metrics for every service, and one `make` gate that CI runs.
 
