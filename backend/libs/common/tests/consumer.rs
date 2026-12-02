@@ -6,6 +6,7 @@ use std::{
     time::Duration,
 };
 
+use jaypay_common::metrics::Metrics;
 use jaypay_common::{
     consumer::{Consumer, Handler, Retry, Subscription},
     database::Database,
@@ -89,9 +90,19 @@ impl Handler for Collected {
 }
 
 fn start(broker: &str, database: &Database, collected: &Collected) -> Consumer {
+    counted(broker, database, &Metrics::default(), collected)
+}
+
+fn counted(
+    broker: &str,
+    database: &Database,
+    metrics: &Metrics,
+    collected: &Collected,
+) -> Consumer {
     Consumer::start(
         Subscription::new(GROUP, TOPIC, broker),
         database.clone(),
+        metrics,
         collected.clone(),
     )
 }
@@ -241,4 +252,37 @@ async fn starts_again_at_the_earliest_record_when_kafka_no_longer_holds_the_stor
 
     assert_eq!(collected.values(), ["a0", "a1"]);
     assert_eq!(stored(&database).await, [(0, 2)]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_the_records_it_handled_and_the_records_it_is_behind_for_each_partition() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 2).await;
+    produce(&broker, TOPIC, 0, &["a0", "stuck", "a2"]).await;
+    produce(&broker, TOPIC, 1, &["b0"]).await;
+    let collected = Collected::default().failing("stuck", 4);
+    let metrics = Metrics::default();
+    let of = |name: &str, partition: i32, value: i64| {
+        format!("{name}{{group=\"{GROUP}\",topic=\"{TOPIC}\",partition=\"{partition}\"}} {value}\n")
+    };
+
+    let consumer = counted(&broker, &database, &metrics, &collected);
+
+    eventually("one record of partition 0 is handled and two wait", || {
+        let text = metrics.encode();
+        text.contains(&of("kafka_consumer_records_handled_total", 0, 1))
+            && text.contains(&of("kafka_consumer_records_behind", 0, 2))
+    })
+    .await;
+    eventually("every record is handled and none waits", || {
+        let text = metrics.encode();
+        text.contains(&of("kafka_consumer_records_handled_total", 0, 3))
+            && text.contains(&of("kafka_consumer_records_behind", 0, 0))
+            && text.contains(&of("kafka_consumer_records_handled_total", 1, 1))
+            && text.contains(&of("kafka_consumer_records_behind", 1, 0))
+    })
+    .await;
+    consumer.stop();
+    assert_eq!(collected.attempts("stuck"), 5);
 }

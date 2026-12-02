@@ -77,7 +77,7 @@ impl Default for Policy {
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
-    let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?);
+    let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
     let payments = Arc::new(payments(

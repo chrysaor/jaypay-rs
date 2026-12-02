@@ -283,7 +283,7 @@ The tests in `backend/services/remittance-service/tests` run against PostgreSQL 
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds` and `http_client_requests_seconds` the way money-aggregation-service does. It also serves `db_pool_connections_active`, `db_pool_connections_idle`, `db_pool_connections_pending` and `db_pool_connections_max` for its pool, so the pool panels of the dashboard Service overview show it. The Kafka panels show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds` and `http_client_requests_seconds` the way money-aggregation-service does. It also serves `db_pool_connections_active`, `db_pool_connections_idle`, `db_pool_connections_pending` and `db_pool_connections_max` for its pool, so the pool panels of the dashboard Service overview show it. It serves `kafka_producer_records_sent_total`, with the label `topic`, for the flow steps Kafka took from it, which the panel Kafka records sent per second reads.
 
 ### Endpoints
 
@@ -375,7 +375,7 @@ The tests in `backend/services/payment-service/tests` run against PostgreSQL in 
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds`, `http_client_requests_seconds` and the `db_pool_connections_*` gauges the way remittance-service does, and `jaypay_settlement_payouts_stopped` as above. The Kafka panels show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds`, `http_client_requests_seconds` and the `db_pool_connections_*` gauges the way remittance-service does, and `jaypay_settlement_payouts_stopped` as above. It serves `kafka_producer_records_sent_total`, with the label `topic`, for the flow steps Kafka took from it, which the panel Kafka records sent per second reads.
 
 ### Endpoints
 
@@ -558,13 +558,13 @@ The service stores each step once per flow and step. A record that Kafka deliver
 
 The steps of a flow are in the order their flow type defines, the order `FlowStep` in `backend/services/event-flow-service/src/domain.rs` declares them, and not in the order of `occurredAt`. Each `occurredAt` comes from the clock of the service that reported the step, and a clock can step back, so the times of two steps can run backwards. The last step and the first failed step follow the same order. The start time of a flow is its earliest `occurredAt` and its last time the latest. Times are kept to the microsecond, rounded half up, and answered like `Instant.toString` of Java, so a time with milliseconds shows three digits.
 
-The consumer in `backend/libs/common/src/consumer.rs` keeps the next offset of each partition in the table `kafka_consumer_offset` of the service's own database, and not in a Kafka consumer group. It reads every partition of the topic, finds a partition that appears later within 5 seconds, and starts a partition without a stored offset, or with an offset Kafka no longer holds, at its earliest record. It stores the offsets after it handled a batch, so a restart can hand the last records again, and the step table keeps their first copy. While PostgreSQL does not answer, it hands the same record again, after half a second and then twice as long each time up to 30 seconds, and the records behind it on that partition wait, so no step is lost or reordered. A partition whose reading stopped because a handler panicked starts again at its stored offset within 5 seconds. Each record is handled in a span whose parent is the `traceparent` header of the producer, so a trace runs from the request to the step.
+The consumer in `backend/libs/common/src/consumer.rs` keeps the next offset of each partition in the table `kafka_consumer_offset` of the service's own database, and not in a Kafka consumer group. It reads every partition of the topic, finds a partition that appears later within 5 seconds, and starts a partition without a stored offset, or with an offset Kafka no longer holds, at its earliest record. It stores the offsets after it handled a batch, so a restart can hand the last records again, and the step table keeps their first copy. While PostgreSQL does not answer, it hands the same record again, after half a second and then twice as long each time up to 30 seconds, and the records behind it on that partition wait, so no step is lost or reordered. A partition whose reading stopped because a handler panicked starts again at its stored offset within 5 seconds. Each record is handled in a span whose parent is the `traceparent` header of the producer, so a trace runs from the request to the step. A service that reads a topic with it serves `kafka_consumer_records_handled_total`, the records it handled, and `kafka_consumer_records_behind`, the records between the one it handles next and the end of the partition as of its last fetch, both with the labels `group`, `topic` and `partition`. A service that writes to a topic serves `kafka_producer_records_sent_total` with the label `topic`. money-service and money-query-service serve them for `jaypay.wallet.recharged`.
 
 Every hour, starting when it starts, it deletes each flow, with its steps, whose newest step is older than 30 days.
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. The Kafka panels of the dashboard Service overview show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. It serves the consumer metrics below, which the Kafka panels of the dashboard Service overview read.
 
 ### Endpoints
 
