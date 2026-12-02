@@ -13,6 +13,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The chart of the eight services is `deploy/charts/service` instead of `spring-service`, and so are `deploy/envs/<env>/service.yaml` and `deploy/envs/<env>/service/`. An environment repository renames its `spring-service.yaml` and `spring-service/` in the pull request that moves `chartRevision` to 0.11.0, and the label `helm.sh/chart` of the service pods changes, which replaces them once ([#65](https://github.com/chrysaor/jaypay-rs/issues/65))
 - money-service deletes the `durably_saga` row of a top-up 30 days after it ended and a `durably_inbox` row 30 days after its message arrived, and money-query-service its `durably_inbox` rows after 30 days, so these tables stop growing without bound. Each service gets a migration that adds the index the deletion reads ([#68](https://github.com/chrysaor/jaypay-rs/issues/68))
 - Each service with a database drops the Axon tables, their two sequences and `flyway_schema_history` in a new migration, which only the Java version read. The Java version 0.9.0 no longer starts on a database this release migrated, and a failed upgrade is answered with 0.10.0 ([#67](https://github.com/chrysaor/jaypay-rs/issues/67))
 - `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))

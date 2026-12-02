@@ -7,7 +7,7 @@ This directory packages every workload as Helm charts: the eight services and th
 ```
 deploy/
   charts/
-    spring-service/          one chart for all eight services
+    service/                 one chart for all eight services
     frontend/                one chart for frontend-web and frontend-admin
     dependency/              one chart for the dependencies of the local cluster
       files/                 links to the Compose and Terraform files that configure them
@@ -21,12 +21,12 @@ deploy/
   envs/
     development/             the namespace development
       gitops.yaml            where Argo CD reads the environment from, and the namespace it deploys to
-      spring-service.yaml    shared by every spring-service workload in the environment
+      service.yaml           shared by every service workload in the environment
       frontend.yaml          shared by every frontend workload in the environment
       dependency.yaml        shared by every dependency in the environment
       network-policy.yaml    the gateway proxies that may reach the sites and the services
       gateway.yaml           the GatewayClass that every Gateway in the environment uses
-      spring-service/
+      service/
         <workload>.yaml      one file per service, named after its Compose service
       frontend/
         <workload>.yaml      frontend-web.yaml and frontend-admin.yaml
@@ -70,9 +70,9 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 | `image.digests` | both | The digest of the image list of each workload, by release name, such as `membership-service: sha256:...`. Required for every image a node pulls, because a tag can later name another image, and refused with `pullPolicy: Never`. Decision [0068](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0068-promotion-pins-digests-and-records-their-checks.md). |
 | `image.pullPolicy` | both | `IfNotPresent` by default. `Never` means the image is already on the node and no registry serves it. The gate allows `Never` only in an environment that Argo CD reads from the local mirror, and `make k8s-up` refuses it in the [environment repository](#the-environment-repository). |
 | `replicas` | both | 1 by default. |
-| `env` | spring-service | Plain environment variables, by name. |
-| `secretEnv` | spring-service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
-| `secretName` | spring-service | The Secret that `secretEnv` reads. `jaypay` by default. |
+| `env` | service | Plain environment variables, by name. |
+| `secretEnv` | service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
+| `secretName` | service | The Secret that `secretEnv` reads. `jaypay` by default. |
 | `resources` | both | Requests and limits. The memory limit equals the `mem_limit` of the workload in `compose.yaml`. |
 
 
@@ -87,7 +87,7 @@ Each file in `deploy/envs/<env>/dependency/` is one release, and the release nam
 | Key | Meaning |
 | --- | --- |
 | `image` | The image with its digest, the same reference as in `compose.yaml`. For a service that Compose builds, such as `otel-collector`, the image of the last `FROM` in its Dockerfile. |
-| `env`, `secretEnv`, `secretName` | As in the spring-service chart. |
+| `env`, `secretEnv`, `secretName` | As in the service chart. |
 | `storage` | The size of the `data` volume claim, `1Gi` by default. |
 | `resources` | The memory limit equals `mem_limit` in `compose.yaml`. |
 
@@ -117,7 +117,7 @@ Grafana shows `development`, `staging` and `production` together. The variable E
 
 ## Secrets
 
-The charts never create a Secret. Each spring-service workload reads its secret values from the Secret named by `secretName`, and `secretEnv` maps an environment variable to a key in that Secret.
+The charts never create a Secret. Each service workload reads its secret values from the Secret named by `secretName`, and `secretEnv` maps an environment variable to a key in that Secret.
 
 The keys are the keys of `infra/docker/.env.example`, the same names that Compose interpolates. The gate fails when a workload reads a key that `.env.example` does not have. A local cluster can create the Secret from the file that `scripts/init-env.py` writes:
 
@@ -296,15 +296,17 @@ The repository has a directory per environment with the files of `deploy/envs/<e
 ```
 staging/
   charts.yaml              chartRevision: the full commit of this repository whose charts staging runs
-  spring-service.yaml      image.tag and image.digests of the eight services
+  service.yaml             image.tag and image.digests of the eight services
   frontend.yaml            image.tag and image.digests of the three sites
   dependency.yaml, gateway.yaml, network-policy.yaml
-  spring-service/, frontend/, dependency/, gateway/, network-policy/
+  service/, frontend/, dependency/, gateway/, network-policy/
 production/
   the same files
 ```
 
-The version of an environment is `chartRevision` in `charts.yaml` and the `image` map of `spring-service.yaml` and `frontend.yaml`:
+Each directory is named after the chart in `deploy/charts` that renders its files at `chartRevision`. Until 0.11.0 the chart of the services was `spring-service`. An environment repository that still has `spring-service/` and `spring-service.yaml` keeps running the charts of its `chartRevision`, and renames both to `service` in the pull request that sets `chartRevision` to a commit of 0.11.0 or later. `make deploy-staging` and `make promote-production` of this repository write only `service.yaml`.
+
+The version of an environment is `chartRevision` in `charts.yaml` and the `image` map of `service.yaml` and `frontend.yaml`:
 
 ```yaml
 image:
@@ -324,7 +326,7 @@ export K8S_ENV_REPO_KEY=<path of the private key of its read-only deploy key>
 make k8s-up
 ```
 
-- It clones `environmentRevision` of the repository into `build/k8s/environments/<env>` with that key. An environment whose directory the repository lacks keeps reading the local mirror. It fails when `charts.yaml` sets no full commit, when a file sets `pullPolicy: Never` or the tag `working-tree`, or when `spring-service.yaml` or `frontend.yaml` has no digest for a workload of the environment.
+- It clones `environmentRevision` of the repository into `build/k8s/environments/<env>` with that key. An environment whose directory the repository lacks keeps reading the local mirror. It fails when `charts.yaml` sets no full commit, when a file sets `pullPolicy: Never` or the tag `working-tree`, or when `service.yaml` or `frontend.yaml` has no digest for a workload of the environment.
 - It creates the Argo CD repository Secret `environment-repository` in the namespace `argocd` with `kubectl create secret --from-file`, so the key goes from its file to the cluster and is never printed. Without the variables it deletes that Secret. The `argocd-ssh-known-hosts-cm` of the pinned install already holds the host keys of `github.com`, the same three that `https://api.github.com/meta` lists.
 - It renders the `gitops` chart of the environment with `environmentRepoURL`. The ApplicationSet then combines `<env>/charts.yaml` with every `<env>/*/*.yaml` of the repository in a matrix generator. Each Application has two sources: the chart of `chartRepoURL` at `chartRevision`, and the environment repository as `$values`, which gives the two values files. The AppProject allows those two repositories only.
 - It waits until every Application of the environment is synced to `chartRevision` and to the head of the branch, and healthy.
@@ -348,7 +350,7 @@ git -C ../environments push -u origin HEAD
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
-`make deploy-staging` reads the digest of the image list of every workload of `staging` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `staging/spring-service.yaml` and `staging/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It then writes `build/promotion/staging.md`, which lists each image with its digest and platforms and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e` or `make push-manifest`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
+`make deploy-staging` reads the digest of the image list of every workload of `staging` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `staging/service.yaml` and `staging/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It then writes `build/promotion/staging.md`, which lists each image with its digest and platforms and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e` or `make push-manifest`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
 
 After the merge, in this repository with the two variables set, wait until `staging` runs it and test it:
 

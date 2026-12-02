@@ -266,7 +266,7 @@ printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.g
 expect actionlint fail "$dir" broken.yml
 
 dir=$(copy_repo charts-schema)
-perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/spring-service/templates/deployment.yaml"
+perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
 expect charts fail "$dir" containerPorts
 
 dir=$(copy_repo charts-tag)
@@ -299,11 +299,11 @@ rm "$dir/infra/docker/vault/encryption-key.sh"
 expect charts fail "$dir" "files/vault/encryption-key.sh is empty or missing"
 
 dir=$(copy_repo charts-workload)
-rm "$dir/deploy/envs/development/spring-service/event-flow-service.yaml"
+rm "$dir/deploy/envs/development/service/event-flow-service.yaml"
 expect charts fail "$dir" "no workload event-flow-service"
 
 dir=$(copy_repo charts-env)
-perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/development/spring-service/payment-service.yaml"
+perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/development/service/payment-service.yaml"
 expect charts fail "$dir" "passes SERVICE_BANKING_URL but deploy/envs/development does not"
 
 dir=$(copy_repo charts-job-env)
@@ -369,7 +369,7 @@ perl -pi -e 's/^  podSelector: \{\}$/  podSelector: {matchLabels: {app.kubernete
 expect charts fail "$dir" "no NetworkPolicy denies ingress to every pod by default"
 
 dir=$(copy_repo charts-policy-port)
-perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/development/spring-service/banking-service.yaml"
+perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/development/service/banking-service.yaml"
 expect charts fail "$dir" "points at membership-service:9999, a port that the Service membership-service does not expose"
 
 dir=$(copy_repo charts-port-address)

@@ -3,16 +3,16 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- include "spring-service.labels" . | nindent 4 }}
+    {{- include "service.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicas }}
   selector:
     matchLabels:
-      {{- include "spring-service.selectorLabels" . | nindent 6 }}
+      {{- include "service.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "spring-service.labels" . | nindent 8 }}
+        {{- include "service.labels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false
