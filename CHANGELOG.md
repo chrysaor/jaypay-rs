@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-02
+
 ### Added
 
 - membership-service has a Rust version in `backend/services/membership-service` that answers every endpoint of the Java 0.9.0 image, takes over the `membership` database the Java image filled, reads the emails it encrypted with the Vault key, and leaves a database the Java image still starts on. The stack keeps running the Java image until the other services of the top-up saga exist in Rust ([#49](https://github.com/chrysaor/jaypay-rs/issues/49))
