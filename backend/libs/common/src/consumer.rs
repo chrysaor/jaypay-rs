@@ -21,7 +21,7 @@ use tokio::{
 use tracing::{Instrument, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::database::Database;
+use crate::{database::Database, metrics::Metrics};
 
 pub const FETCH_BYTES: i32 = 1_048_576;
 pub const FETCH_WAIT_MS: i32 = 500;
@@ -63,7 +63,12 @@ pub struct Consumer {
 }
 
 impl Consumer {
-    pub fn start<H: Handler>(subscription: Subscription, database: Database, handler: H) -> Self {
+    pub fn start<H: Handler>(
+        subscription: Subscription,
+        database: Database,
+        metrics: &Metrics,
+        handler: H,
+    ) -> Self {
         let offsets = Offsets {
             database,
             group: subscription.group,
@@ -72,6 +77,7 @@ impl Consumer {
         let reading = tokio::spawn(read_every_partition(
             subscription,
             offsets,
+            metrics.clone(),
             Arc::new(handler),
         ));
         Self {
@@ -133,6 +139,7 @@ fn backoff() -> BackoffConfig {
 async fn read_every_partition<H: Handler>(
     subscription: Subscription,
     offsets: Offsets,
+    metrics: Metrics,
     handler: Arc<H>,
 ) {
     let mut partitions = JoinSet::new();
@@ -182,6 +189,7 @@ async fn read_every_partition<H: Handler>(
                                     partition_client,
                                     subscription.group,
                                     offsets.clone(),
+                                    metrics.clone(),
                                     handler.clone(),
                                 ));
                                 reading.insert(started.id(), partition);
@@ -219,6 +227,7 @@ async fn read_partition<H: Handler>(
     client: PartitionClient,
     group: &'static str,
     offsets: Offsets,
+    metrics: Metrics,
     handler: Arc<H>,
 ) {
     let partition = client.partition();
@@ -236,11 +245,11 @@ async fn read_partition<H: Handler>(
                 }
             },
         };
-        let records = match client
+        let (records, end) = match client
             .fetch_records(offset, 1..FETCH_BYTES, FETCH_WAIT_MS)
             .await
         {
-            Ok((records, _)) => records,
+            Ok(fetched) => fetched,
             Err(KafkaError::ServerError {
                 protocol_error: ProtocolError::OffsetOutOfRange,
                 ..
@@ -261,6 +270,7 @@ async fn read_partition<H: Handler>(
                 continue;
             }
         };
+        metrics.behind(group, topic, partition, end - offset);
         let mut handled = None;
         for record in records.iter().filter(|record| record.offset >= offset) {
             let span = info_span!(
@@ -280,6 +290,8 @@ async fn read_partition<H: Handler>(
             handle_until_done(handler.as_ref(), record)
                 .instrument(span)
                 .await;
+            metrics.handled(group, topic, partition);
+            metrics.behind(group, topic, partition, end - record.offset - 1);
             handled = Some(record.offset + 1);
         }
         if let Some(after) = handled {

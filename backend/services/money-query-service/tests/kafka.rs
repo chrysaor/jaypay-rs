@@ -1,5 +1,6 @@
 mod support;
 
+use jaypay_common::metrics::Metrics;
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
@@ -54,7 +55,7 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
     let (kafka, postgres) = tokio::join!(Kafka::start(), Postgres::start());
     let query = MoneyQuery::start_on(postgres).await;
     kafka.topic(TOPIC, 3).await;
-    let money = WalletRecharges::new(&kafka.broker);
+    let money = WalletRecharges::new(&kafka.broker, &Metrics::default());
     let (seocho, mapo) = (member(), member());
     let repeated = credited(&seocho, 3000);
     for message in [
@@ -69,6 +70,7 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
     let consumer = money_query_service::consume_wallet_recharges(
         &kafka.broker,
         query.database.clone(),
+        &Metrics::default(),
         query.totals.clone(),
     );
     read_through(&query, 4).await;
@@ -82,6 +84,7 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
     let again = money_query_service::consume_wallet_recharges(
         &kafka.broker,
         query.database.clone(),
+        &Metrics::default(),
         query.totals.clone(),
     );
     send(&money, &credited(&mapo, 50)).await;

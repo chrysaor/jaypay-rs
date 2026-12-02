@@ -14,11 +14,14 @@ use rskafka::{
 };
 use tokio::{sync::Mutex, time::timeout};
 
+use crate::metrics::Metrics;
+
 pub const SEND_TIMEOUT: Duration = Duration::from_secs(2);
 
 pub struct Producer {
     brokers: Vec<String>,
     topic: &'static str,
+    metrics: Metrics,
     connected: Mutex<Option<Connected>>,
 }
 
@@ -39,7 +42,7 @@ impl fmt::Display for NotSent {
 impl std::error::Error for NotSent {}
 
 impl Producer {
-    pub fn new(bootstrap_servers: &str, topic: &'static str) -> Self {
+    pub fn new(bootstrap_servers: &str, topic: &'static str, metrics: &Metrics) -> Self {
         Self {
             brokers: bootstrap_servers
                 .split(',')
@@ -48,6 +51,7 @@ impl Producer {
                 .map(str::to_owned)
                 .collect(),
             topic,
+            metrics: metrics.clone(),
             connected: Mutex::new(None),
         }
     }
@@ -66,7 +70,10 @@ impl Producer {
         )
         .await;
         let failure = match sent {
-            Ok(Ok(())) => return Ok(()),
+            Ok(Ok(())) => {
+                self.metrics.produced(self.topic);
+                return Ok(());
+            }
             Ok(Err(failure)) => failure.to_string(),
             Err(_) => format!("Kafka did not answer within {SEND_TIMEOUT:?}"),
         };
