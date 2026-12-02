@@ -70,6 +70,7 @@ impl Stack {
 
     async fn send_until_the_charge_is_next(&self) {
         loop {
+            self.money.new_steps_are_due().await;
             let next: Option<String> =
                 sqlx::query_scalar("SELECT kind FROM durably_outbox ORDER BY id LIMIT 1")
                     .fetch_optional(self.money.database.pool())
@@ -78,7 +79,6 @@ impl Stack {
             if next.as_deref() == Some("request-firm-banking") {
                 return;
             }
-            self.money.new_steps_are_due().await;
             assert!(
                 self.process.steps.run_once().await.unwrap().is_some(),
                 "the charge was never sent, the next step was {next:?}"
