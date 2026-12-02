@@ -73,9 +73,6 @@ spec:
             - name: pod-logs
               mountPath: /var/log/pods
               readOnly: true
-            - name: docker-logs
-              mountPath: /var/lib/docker/containers
-              readOnly: true
       volumes:
         {{- include "dependency.scratchVolumes" . | nindent 8 }}
         - name: files
@@ -84,9 +81,5 @@ spec:
         - name: pod-logs
           hostPath:
             path: /var/log/pods
-            type: Directory
-        - name: docker-logs
-          hostPath:
-            path: /var/lib/docker/containers
             type: Directory
 {{- end }}

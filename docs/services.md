@@ -450,7 +450,7 @@ The receiver reads only the services that this repository builds, the ones with 
 
 | | Compose | Cluster |
 | --- | --- | --- |
-| Files | every `/var/lib/docker/containers/*/*-json.log`, mounted read-only | `/var/log/pods/*/<service>/*.log` of each built service, rendered from `service-images.yaml`, and `/var/lib/docker/containers` read-only, where the pod logs of the Docker runtime of minikube point |
+| Files | every `/var/lib/docker/containers/*/*-json.log`, mounted read-only | `/var/log/pods/*/<service>/*.log` of each built service, rendered from `service-images.yaml` |
 | Which lines are kept | lines whose container has the label `jaypay.logs=stdout`, which `backend/Dockerfile` sets on every Rust image and the `labels` option of the `json-file` driver writes into each line | every line of the files above |
 | `service.name` | the label `com.docker.compose.service` | the container name |
 | `deployment.environment.name` | `compose` | the namespace |
