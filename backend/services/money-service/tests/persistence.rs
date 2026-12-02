@@ -5,15 +5,6 @@ use support::{Money, Postgres};
 
 const SCHEMA_OF_0_7_0: &str = include_str!("fixtures/schema-0.7.0.sql");
 
-async fn baseline(postgres: &Postgres) -> Vec<(i32, String, String)> {
-    sqlx::query_as(
-        "SELECT installed_rank, version, type FROM flyway_schema_history ORDER BY installed_rank",
-    )
-    .fetch_all(postgres.database().await.pool())
-    .await
-    .unwrap()
-}
-
 #[tokio::test]
 async fn a_member_has_one_wallet_whose_balance_never_goes_below_zero() {
     let money = Money::start().await;
@@ -61,17 +52,13 @@ async fn a_member_has_one_wallet_whose_balance_never_goes_below_zero() {
 }
 
 #[tokio::test]
-async fn an_empty_database_gets_the_schema_of_java_0_9_0_and_a_flyway_baseline_at_version_3() {
+async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_java_read() {
     let postgres = Postgres::start().await;
     let database = postgres.database().await;
 
     database.migrate(migrations()).await.unwrap();
     database.migrate(migrations()).await.unwrap();
 
-    assert_eq!(
-        baseline(&postgres).await,
-        [(1, "3".to_owned(), "BASELINE".to_owned())]
-    );
     let tables: Vec<String> = sqlx::query_scalar(
         "SELECT table_name::text FROM information_schema.tables WHERE table_schema = 'public' ORDER BY 1",
     )
@@ -82,19 +69,12 @@ async fn an_empty_database_gets_the_schema_of_java_0_9_0_and_a_flyway_baseline_a
         tables,
         [
             "_sqlx_migrations",
-            "association_value_entry",
-            "dead_letter_entry",
-            "domain_event_entry",
             "durably_deadline",
             "durably_inbox",
             "durably_outbox",
             "durably_saga",
-            "flyway_schema_history",
             "ledger_entry",
             "ledger_line",
-            "saga_entry",
-            "snapshot_event_entry",
-            "token_entry",
             "wallet",
             "wallet_change",
         ]
@@ -123,10 +103,6 @@ async fn the_schema_of_0_7_0_is_taken_over_and_its_balances_open_the_ledger() {
         assert_eq!(reconciliation[account], value, "{account} {reconciliation}");
     }
     assert_eq!(money.balance_of("1").await, 1000);
-    assert_eq!(
-        baseline(&money.postgres).await,
-        [(1, "3".to_owned(), "BASELINE".to_owned())]
-    );
     let (status, repeated) = money
         .post_json(
             "/money/increase",
@@ -145,7 +121,7 @@ async fn the_schema_of_0_7_0_is_taken_over_and_its_balances_open_the_ledger() {
 }
 
 #[tokio::test]
-async fn a_ledger_that_is_already_open_is_not_opened_again_and_flyway_keeps_its_rows() {
+async fn a_ledger_that_is_already_open_is_not_opened_again() {
     let postgres = Postgres::start().await;
     let database = postgres.database().await;
     sqlx::raw_sql(SCHEMA_OF_0_7_0)
@@ -153,15 +129,10 @@ async fn a_ledger_that_is_already_open_is_not_opened_again_and_flyway_keeps_its_
         .await
         .unwrap();
     database.migrate(migrations()).await.unwrap();
-    sqlx::raw_sql(
-        "UPDATE flyway_schema_history SET version = '1'; \
-         INSERT INTO flyway_schema_history (installed_rank, version, description, type, script, checksum, installed_by, execution_time, success) \
-         VALUES (2, '2', 'ledger', 'SQL', 'V2__ledger.sql', 1, 'jaypay', 1, true); \
-         DELETE FROM _sqlx_migrations WHERE version = 1",
-    )
-    .execute(database.pool())
-    .await
-    .unwrap();
+    sqlx::raw_sql("DELETE FROM _sqlx_migrations WHERE version = 1")
+        .execute(database.pool())
+        .await
+        .unwrap();
 
     database.migrate(migrations()).await.unwrap();
 
@@ -171,11 +142,4 @@ async fn a_ledger_that_is_already_open_is_not_opened_again_and_flyway_keeps_its_
             .await
             .unwrap();
     assert_eq!(openings, 1);
-    assert_eq!(
-        baseline(&postgres).await,
-        [
-            (1, "1".to_owned(), "BASELINE".to_owned()),
-            (2, "2".to_owned(), "SQL".to_owned())
-        ]
-    );
 }

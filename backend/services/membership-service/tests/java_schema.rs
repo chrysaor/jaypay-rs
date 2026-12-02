@@ -14,6 +14,10 @@ use testcontainers::{
 use tokio::time::sleep;
 use uuid::Uuid;
 
+const LEFT_OF_JAVA: &str = "select relname::text from pg_class where relname in \
+    ('association_value_entry', 'dead_letter_entry', 'domain_event_entry', 'saga_entry', \
+     'snapshot_event_entry', 'token_entry', 'flyway_schema_history', \
+     'association_value_entry_seq', 'domain_event_entry_seq')";
 const JAVA: &str = "ghcr.io/chrysaor/jaypay-membership-service";
 const JAVA_0_9_0: &str =
     "v0.9.0@sha256:2b558402735de625e2a3104cc74b9b0190f7a05f04542cfb48d3be7d2dbc5aaf";
@@ -41,7 +45,9 @@ impl Stack {
         let postgres_name = format!("postgres-{}", Uuid::new_v4());
         let vault_name = format!("vault-{}", Uuid::new_v4());
         let keycloak_name = format!("keycloak-{}", Uuid::new_v4());
-        let postgres = Postgres::start_in(Some((&network, &postgres_name))).await;
+        let postgres = Postgres::start_in(Some((&network, &postgres_name)))
+            .await
+            .beside_java();
         let vault = Vault::holding(generated(32));
         let vault_container = GenericImage::new(VAULT, VAULT_TAG)
             .with_wait_for(WaitFor::message_on_stdout("Vault server started!"))
@@ -483,7 +489,7 @@ fn taken(rest: &str) -> String {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_java_service_starts_on_a_database_rust_migrated_and_reads_its_members() {
+async fn the_java_service_starts_on_the_schema_rust_0_10_0_left_and_reads_its_members() {
     let (stack, postgres) = Stack::start().await;
     let rust = stack.rust(postgres).await;
     let client = reqwest::Client::new();
@@ -524,7 +530,7 @@ async fn the_java_service_starts_on_a_database_rust_migrated_and_reads_its_membe
 }
 
 #[tokio::test]
-async fn migrates_the_schema_java_0_7_0_left_and_keeps_its_rows() {
+async fn migrates_the_schema_java_0_7_0_left_keeps_its_rows_and_drops_what_only_java_read() {
     let postgres = Postgres::start().await;
     sqlx::raw_sql(include_str!("fixtures/schema-0.7.0.sql"))
         .execute(postgres.database().await.pool())
@@ -544,4 +550,5 @@ async fn migrates_the_schema_java_0_7_0_left_and_keeps_its_rows() {
             json!({ "membershipId": "1", "name": "upgrade-name", "corp": false })
         )
     );
+    assert_eq!(texts(&rust, LEFT_OF_JAVA).await, Vec::<String>::new());
 }
