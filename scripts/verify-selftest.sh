@@ -456,5 +456,14 @@ dir=$(copy_repo charts-gateway-field)
 perl -pi -e 's/^(\s*)protocol: HTTP/$1protocol: HTTP\n$1planted: true/' "$dir/deploy/charts/gateway/templates/gateway.yaml"
 expect charts fail "$dir" "additional properties 'planted' not allowed"
 
+dir=$(copy_repo dependencies)
+expect dependencies pass "$dir"
+perl -pi -e 's/^license = "MIT"$/license = "GPL-3.0-only"/' "$dir/backend/Cargo.toml"
+expect dependencies fail "$dir" "GPL-3.0-only"
+
+dir=$(copy_repo dependencies-archive)
+perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify.sh"
+expect dependencies fail "$dir" "does not match its pinned SHA-256"
+
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }
 echo "verify.sh catches every planted failure"

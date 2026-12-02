@@ -7,10 +7,12 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - CodeQL analyses the Rust code under `backend/` on every PR, on a push to a long-lived branch and weekly, next to the frontend ([#97](https://github.com/chrysaor/jaypay-rs/issues/97))
+- `make verify` has the step `dependencies`: cargo-deny fails the gate on a Rust dependency with a RustSec advisory, on a yanked or unmaintained crate, on a licence outside the six that `backend/deny.toml` allows and on a source other than crates.io ([#98](https://github.com/chrysaor/jaypay-rs/issues/98))
 - The README lists the components the stack runs and does not build, Keycloak, PostgreSQL, Kafka, Vault, ClickHouse and the others, with the role of each and what uses it, and says how the sign-in is split between Keycloak and membership-service ([#83](https://github.com/chrysaor/jaypay-rs/issues/83))
 
 ### Changed
 
+- money-service deletes the `durably_saga` row of a top-up 30 days after it ended and a `durably_inbox` row 30 days after its message arrived, and money-query-service its `durably_inbox` rows after 30 days, so these tables stop growing without bound. Each service gets a migration that adds the index the deletion reads ([#68](https://github.com/chrysaor/jaypay-rs/issues/68))
 - Each service with a database drops the Axon tables, their two sequences and `flyway_schema_history` in a new migration, which only the Java version read. The Java version 0.9.0 no longer starts on a database this release migrated, and a failed upgrade is answered with 0.10.0 ([#67](https://github.com/chrysaor/jaypay-rs/issues/67))
 - `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
 - `make k8s-up` stops before it creates the cluster when Docker has less than 12 GiB of disk left, and says how much is left. A cluster takes about 10, and on a fuller disk Argo CD failed to start without naming the disk ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
