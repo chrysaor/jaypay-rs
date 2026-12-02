@@ -217,12 +217,10 @@ environment_git() {
 }
 
 unpinned_workloads() {
-  local file name pulled
-  pulled=" $(python3 scripts/service_images.py pulled) "
+  local file name
   for file in "$1/$2"/*.yaml; do
     [ -e "$file" ] || continue
     name=$(basename "$file" .yaml)
-    [[ "$pulled" == *" $name "* ]] && continue
     grep -Eqx "    $name: sha256:[0-9a-f]{64}" "$1/$2.yaml" 2>/dev/null || printf '%s ' "$name"
   done
 }

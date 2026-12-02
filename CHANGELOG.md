@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

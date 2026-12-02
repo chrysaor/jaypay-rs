@@ -20,10 +20,6 @@ RUST_LINES = [
 ]
 RUST_TIMES = ["2026-11-30T18:44:13.807792357Z", "2026-11-30T18:44:13.886963401Z", "2026-11-30T18:44:13.924986209Z", "2026-11-30T18:44:13.949382852Z"]
 PANIC = ("thread 'tokio-runtime-worker' panicked at services/money-aggregation-service/src/main.rs:12:5:", "2026-11-30T18:44:14.000000001Z")
-JAVA_LINE = ('{"@timestamp":"2026-11-30T18:34:29.775797290Z","log":{"level":"INFO","logger":"com.jaypay.membership.adapter.in.axon.CheckMembershipHandler"},'
-             '"process":{"pid":1,"thread":{"name":"CommandProcessor-0"}},"service":{"name":"membership-service","version":"0.9.0"},'
-             '"message":"Member 1352 of recharge smoke-saga-1796063667 is valid","traceId":"752ae6a30545770c5c1e688187f130b0","spanId":"497e407bb74e93cf","ecs":{"version":"8.11"}}')
-JAVA_TIME = "2026-11-30T18:34:29.776200396Z"
 SEVERITY = {"TRACE": 1, "DEBUG": 5, "INFO": 9, "WARN": 13, "ERROR": 17}
 FILE_ATTRIBUTES = {"log.iostream", "log.file.path", "logtag"}
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
@@ -117,7 +113,7 @@ def matches(want, got):
     return all(got[key] == value for key, value in want.items() if not (key == "scope" and value is None))
 
 
-def compose_inputs(work, root, built, pulled):
+def compose_inputs(work, root, built):
     label = re.search(r"^LABEL (\S+)=(\S+)$", read(os.path.join(root, "backend", "Dockerfile")), re.MULTILINE)
     if not label:
         sys.exit("check-collector-logs: FAILED: backend/Dockerfile sets no LABEL that marks the logs of a Rust service")
@@ -126,31 +122,29 @@ def compose_inputs(work, root, built, pulled):
     if result.returncode != 0:
         sys.exit(f"check-collector-logs: FAILED: docker compose config: {result.stderr.strip()}")
     services = json.loads(result.stdout)["services"]
-    for service in built + pulled:
-        image_labels = {label.group(1): label.group(2)} if service in built else {}
-        container_labels = {**image_labels, COMPOSE_SERVICE_LABEL: service}
+    for service in built:
+        container_labels = {label.group(1): label.group(2), COMPOSE_SERVICE_LABEL: service}
         logged = (services[service].get("logging") or {}).get("options", {}).get("labels", "")
         attrs = {key: container_labels[key] for key in logged.split(",") if key in container_labels}
-        lines = rust_lines() if service in built else [(JAVA_LINE, "stdout", JAVA_TIME)]
         container = hashlib.sha256(service.encode()).hexdigest()
         write(os.path.join(work, "docker", container, f"{container}-json.log"),
-              "".join(docker_line(text, stream, stamp, attrs) for text, stream, stamp in lines))
+              "".join(docker_line(text, stream, stamp, attrs) for text, stream, stamp in rust_lines()))
+    unlabelled = hashlib.sha256(b"kafka").hexdigest()
+    write(os.path.join(work, "docker", unlabelled, f"{unlabelled}-json.log"),
+          "".join(docker_line(text, stream, stamp, {}) for text, stream, stamp in rust_lines()))
     return [record for service in built for record in expected(service, "compose")]
 
 
-def cluster_inputs(work, built, pulled):
+def cluster_inputs(work, built):
     records = []
-    for number, service in enumerate(built + pulled):
+    for number, service in enumerate(built):
         for environment, pod in POD_NAMES.items():
             directory = os.path.join(work, "pods", f"{environment}_{service}-{pod}_00000000-0000-4000-8000-{number:06d}{len(environment):06d}", service)
-            if service in pulled:
-                write(os.path.join(directory, "0.log"), docker_line(JAVA_LINE, "stdout", JAVA_TIME, {}))
-            elif environment == "staging":
+            if environment == "staging":
                 write(os.path.join(directory, "0.log"), "".join(docker_line(text, stream, stamp, {}) for text, stream, stamp in rust_lines(number)))
             else:
                 write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in rust_lines(number)))
-            if service in built:
-                records += expected(service, environment, number)
+            records += expected(service, environment, number)
     return records
 
 
@@ -192,7 +186,7 @@ def collect(work, image, config, want):
         subprocess.run(["docker", "rm", "--force", name], capture_output=True)
 
 
-def judge(stack, want, got, collector_log, built, pulled):
+def judge(stack, want, got, collector_log, built):
     problems = [f"{stack}: the Collector logged {line.strip()}" for line in collector_log.splitlines() if re.search(r"\t(warn|error)\t", line)]
     unmatched = list(got)
     for record in want:
@@ -203,19 +197,16 @@ def judge(stack, want, got, collector_log, built, pulled):
             unmatched.remove(found)
     for record in unmatched:
         problems.append(f"{stack}: an unexpected log record {json.dumps(record)}")
-    stored_twice = sorted({record["service"] for record in got if record["service"] in pulled})
-    if stored_twice:
-        problems.append(f"{stack}: the Collector read the stdout of {', '.join(stored_twice)}, which send their logs over OTLP")
     if not problems:
         print(f"check-collector-logs: {stack}: {len(got)} log records of {', '.join(built)} with the service, environment, level, time, "
-              f"scope, trace and span ids of each line, and none of {len(pulled)} services that send their logs over OTLP")
+              "scope, trace and span ids of each line")
     return problems
 
 
 def main():
     root, rendered_dir = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     image = re.findall(r"^FROM\s+(\S+)", read(os.path.join(root, "infra", "docker", "otel-collector", "Dockerfile")), re.MULTILINE)[-1]
-    built, pulled = service_images.built(root), service_images.pulled(root)
+    built = service_images.built(root)
     base = os.path.join(root, "build", "collector-logs")
     shutil.rmtree(base, ignore_errors=True)
     problems = []
@@ -223,13 +214,13 @@ def main():
         work = os.path.join(base, stack)
         os.makedirs(work)
         if stack == "compose":
-            want = compose_inputs(work, root, built, pulled)
+            want = compose_inputs(work, root, built)
             config = read(os.path.join(root, "infra", "docker", "otel-collector", "config.yaml"))
         else:
-            want = cluster_inputs(work, built, pulled)
+            want = cluster_inputs(work, built)
             config = cluster_config(rendered_dir)
         got, collector_log = collect(work, image, config, want)
-        problems += judge(stack, want, got, collector_log, built, pulled)
+        problems += judge(stack, want, got, collector_log, built)
     for problem in problems:
         print(f"check-collector-logs: {problem}")
     if problems:
