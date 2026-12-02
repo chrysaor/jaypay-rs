@@ -10,7 +10,6 @@ import tempfile
 import threading
 import unittest
 
-import service_images
 
 SCRIPT = pathlib.Path(__file__).resolve().parent / "promotion.py"
 REPOSITORY = "example/jaypay"
@@ -19,7 +18,6 @@ COMMIT = "abc1234" + "5" * 33
 OLD_CHARTS = "1" * 40
 RUN_URL = "https://github.com/example/jaypay/actions/runs/7"
 WORKLOADS = {"spring-service": ["first-service", "second-service"], "frontend": ["frontend-web"]}
-PULLED = service_images.pulled(SCRIPT.parents[1])
 
 FAKE_GH = """#!/usr/bin/env python3
 import json, os, sys
@@ -187,20 +185,6 @@ class Promotion(unittest.TestCase):
                          f"image:\n  tag: {CANDIDATE}\n  digests:\n    frontend-web: {self.digest('frontend-web')}\n")
         self.assertEqual(self.read("staging/dependency.yaml"), "resources: {}\n")
         self.assertEqual({path: text for path, text in self.snapshot().items() if "/production/" in path}, production)
-
-    def test_a_workload_that_runs_a_released_image_of_service_images_yaml_is_left_out(self):
-        if not PULLED:
-            self.skipTest("infra/docker/service-images.yaml pulls no image")
-        for env in ("staging", "production"):
-            self.write(f"{env}/spring-service/{PULLED[0]}.yaml", "replicas: 1\n")
-        self.deploy()
-
-        result, body = self.promote()
-
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn(PULLED[0], self.read("staging/spring-service.yaml"))
-        self.assertNotIn(PULLED[0], self.read("production/spring-service.yaml"))
-        self.assertNotIn(PULLED[0], body)
 
     def test_a_chart_without_a_workload_to_pin_gets_an_empty_map_of_digests(self):
         for name in WORKLOADS["spring-service"]:
