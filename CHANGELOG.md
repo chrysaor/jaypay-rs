@@ -9,6 +9,11 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `make verify` has the step `dependencies`: cargo-deny fails the gate on a Rust dependency with a RustSec advisory, on a yanked or unmaintained crate, on a licence outside the six that `backend/deny.toml` allows and on a source other than crates.io ([#98](https://github.com/chrysaor/jaypay-rs/issues/98))
 - The README lists the components the stack runs and does not build, Keycloak, PostgreSQL, Kafka, Vault, ClickHouse and the others, with the role of each and what uses it, and says how the sign-in is split between Keycloak and membership-service ([#83](https://github.com/chrysaor/jaypay-rs/issues/83))
 
+### Changed
+
+- `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
+- `make k8s-up` stops before it creates the cluster when Docker has less than 12 GiB of disk left, and says how much is left. A cluster takes about 10, and on a fuller disk Argo CD failed to start without naming the disk ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

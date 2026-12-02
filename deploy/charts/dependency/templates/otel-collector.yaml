@@ -2,11 +2,9 @@
 {{- $config := .Files.Get "files/otel-collector/config.yaml" | fromYaml }}
 {{- $podLogs := list }}
 {{- range $service, $source := (.Files.Get "files/service-images.yaml" | fromYaml).services }}
-{{- if eq $source.pull_policy "never" }}
 {{- $podLogs = append $podLogs (printf "/var/log/pods/*/%s/*.log" $service) }}
 {{- end }}
-{{- end }}
-{{- $_ := set $config.receivers.file_log "include" ($podLogs | required "infra/docker/service-images.yaml names no service this repository builds") }}
+{{- $_ := set $config.receivers.file_log "include" ($podLogs | required "infra/docker/service-images.yaml names no service") }}
 {{- $configYaml := toYaml $config }}
 apiVersion: v1
 kind: ConfigMap

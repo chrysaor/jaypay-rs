@@ -97,9 +97,9 @@ dir=$(copy_repo docs-memory)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    mem_limit:) 64m/$1 48m/' "$dir/infra/docker/compose.yaml"
 expect docs fail "$dir" "frontend-web: Memory limit says"
 
-dir=$(copy_repo images-digest)
-perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
-expect docs fail "$dir" "banking-service must pull a released image by digest"
+dir=$(copy_repo images-released)
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-rs-banking-service:v0.10.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
+expect docs fail "$dir" "every entry must be"
 
 dir=$(copy_repo images-built)
 rm -rf "$dir/backend/services/money-query-service"
@@ -384,10 +384,9 @@ dir=$(copy_repo charts-collector-writes-docker-logs)
 perl -pi -e 's#- /var/lib/docker/containers:/var/lib/docker/containers:ro#- /var/lib/docker/containers:/var/lib/docker/containers#' "$dir/infra/docker/compose.yaml"
 expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
-dir=$(copy_repo charts-collector-reads-java)
+dir=$(copy_repo charts-collector-reads-other-containers)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
-perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
-expect charts fail "$dir" "compose: the Collector read the stdout of"
+expect charts fail "$dir" "compose: an unexpected log record"
 
 dir=$(copy_repo charts-collector-without-labels)
 perl -ni -e 'print unless /^    labels: jaypay\.logs/' "$dir/infra/docker/compose.yaml"

@@ -9,7 +9,7 @@ This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https
 | Area | Path | Commands |
 | --- | --- | --- |
 | Backend, Rust, one Cargo workspace, one `Dockerfile` for every service | `backend/` | `make build`, `make test`, `make images`, `make lock` |
-| Which image each service runs | `infra/docker/service-images.yaml` | read by Compose, the `spring-service` chart and `scripts/service_images.py` |
+| Which image each service runs | `infra/docker/service-images.yaml` | read by Compose, the `dependency` chart and `scripts/service_images.py` |
 | Frontend, React, Vite, npm workspaces `apps/web`, `apps/admin`, `packages/*` | `frontend/` | `make build`, `make test`, `make images` |
 | Local stack, Docker Compose | `infra/docker/` | `make images`, `make up`, `make smoke`, `make down` |
 | AWS, Terraform | `infra/terraform/` | `make verify STEPS=terraform`, see `infra/terraform/README.md` |
@@ -19,7 +19,7 @@ Docker must be running. terraform, actionlint, helm, kubeconform, trivy and gitl
 
 ## Service images
 
-Every service runs the image this repository builds from `backend/services`. `infra/docker/service-images.yaml` is the one place that says which image a service runs: `pull_policy: never` with `image: jaypay/<service>` runs the image this repository builds, and `pull_policy: missing` with a `ghcr.io/chrysaor/jaypay-<service>:v<version>@sha256:<digest>` image would run a released Java image. Compose extends that file, the `spring-service` chart reads it through `deploy/charts/spring-service/files/service-images.yaml`, and `scripts/service_images.py` gives it to the Makefile and the checks. Changing the image of a service changes its entry and nothing else that decides the image.
+Every service runs the image this repository builds from `backend/services`. `infra/docker/service-images.yaml` lists the services, each as `image: jaypay/<service>` with `pull_policy: never`, and accepts nothing else, see decision 0019. Compose extends that file, the Collector template of the `dependency` chart reads it, and `scripts/service_images.py` gives it to the Makefile and the checks.
 
 The bar for a service is the smoke and end-to-end tests, `make smoke`, `make k8s-smoke` and `make e2e`, and the endpoints of `docs/api-contract.md`. The stack runs neither Axon Server nor DynamoDB Local and starts with empty data, see decision 0015.
 
