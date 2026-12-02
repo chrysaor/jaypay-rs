@@ -1,13 +1,18 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+use std::time::Duration;
+
 use sqlx::PgExecutor;
 use uuid::Uuid;
 
 /// The SQL that creates the tables of this crate, oldest first. Apply each
 /// once, in order, with the migration tool of the application. The tables
 /// are created in the first schema of the connection's `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_create_durably_inbox.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_create_durably_inbox.sql"),
+    include_str!("../migrations/0002_index_durably_inbox_received_at.sql"),
+];
 
 /// Whether a consumer saw a message before.
 #[must_use]
@@ -44,4 +49,34 @@ pub async fn receive<'c>(
     } else {
         Receipt::AlreadyProcessed
     })
+}
+
+/// Deletes the messages `consumer` received more than `older_than` ago,
+/// oldest first and at most `limit` of them, and returns how many it
+/// deleted. Call it again until it returns less than `limit`.
+///
+/// A deleted message is [`Receipt::First`] when it arrives again, so
+/// `older_than` must be longer than the time in which the sender or the
+/// broker can still deliver a message a second time.
+///
+/// Several callers can run at once: a call skips the rows another call is
+/// deleting and does not wait for it.
+pub async fn forget<'c>(
+    executor: impl PgExecutor<'c>,
+    consumer: &str,
+    older_than: Duration,
+    limit: u32,
+) -> Result<u64, sqlx::Error> {
+    let deleted = sqlx::query(
+        "DELETE FROM durably_inbox WHERE (consumer, message_id) IN ( \
+             SELECT consumer, message_id FROM durably_inbox \
+             WHERE consumer = $1 AND received_at < now() - make_interval(secs => $2) \
+             ORDER BY received_at LIMIT $3 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(consumer)
+    .bind(older_than.as_secs_f64())
+    .bind(i64::from(limit))
+    .execute(executor)
+    .await?;
+    Ok(deleted.rows_affected())
 }

@@ -11,7 +11,7 @@ Drops messages that a consumer already handled. You call `receive` in the transa
 
 ## What it does not guarantee
 
-- Records are never deleted. The table grows by one row for each message and consumer. Delete old rows yourself when the sender can no longer repeat them.
+- Nothing deletes a record on its own. The table grows by one row for each message and consumer until you call `forget`, which deletes the records a consumer received before an age you choose. A message deleted this way is `Receipt::First` when it arrives again, so choose an age longer than the time in which the sender or the broker can still repeat it.
 - It does not order messages. It only drops repeats.
 
 ## Use it

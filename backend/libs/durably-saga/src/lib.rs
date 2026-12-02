@@ -20,7 +20,10 @@ use uuid::Uuid;
 /// `MIGRATIONS` of `durably-outbox`, `durably-inbox` and `durably-deadline`.
 /// The table is created in the first schema of the connection's
 /// `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_create_durably_saga.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_create_durably_saga.sql"),
+    include_str!("../migrations/0002_index_durably_saga_ended_at.sql"),
+];
 
 /// A saga: a state machine whose instances are stored in `durably_saga`, one
 /// row per instance, and moved one step at a time by [`deliver`] and by
@@ -265,6 +268,41 @@ pub async fn deliver<S: Saga>(
             return Ok(Delivery::Started);
         }
     }
+}
+
+/// Deletes the instances of `S` that ended more than `older_than` ago and
+/// the messages its inbox received more than `older_than` ago, oldest first
+/// and at most `limit` of each, and returns how many rows it deleted. Call
+/// it again until it returns 0.
+///
+/// An instance that has not ended is kept however old it is, but its
+/// messages are not: `older_than` must be longer than the longest time an
+/// instance runs plus the time in which a message can still be delivered a
+/// second time. After that, a repeat of a message finds neither its record
+/// nor its instance, and [`deliver`] answers [`Delivery::NotStarted`]
+/// unless the message is one that starts an instance.
+///
+/// Several callers can run at once: a call skips the rows another call is
+/// deleting and does not wait for it.
+pub async fn forget_ended<S: Saga>(
+    conn: &mut PgConnection,
+    older_than: Duration,
+    limit: u32,
+) -> Result<u64, Error> {
+    let instances = sqlx::query(
+        "DELETE FROM durably_saga WHERE (kind, id) IN ( \
+             SELECT kind, id FROM durably_saga \
+             WHERE kind = $1 AND ended_at < now() - make_interval(secs => $2) \
+             ORDER BY ended_at LIMIT $3 FOR UPDATE SKIP LOCKED)",
+    )
+    .bind(S::KIND)
+    .bind(older_than.as_secs_f64())
+    .bind(i64::from(limit))
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    let messages = durably_inbox::forget(&mut *conn, &scoped::<S>(), older_than, limit).await?;
+    Ok(instances + messages)
 }
 
 /// The [`DeadlineHandler`] that delivers the due deadlines of a saga to
