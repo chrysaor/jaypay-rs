@@ -74,3 +74,7 @@ async fn run_dispatcher(pool: PgPool, shutdown: impl Future<Output = ()>) {
 | `attempts` | The attempts started so far. |
 | `lease_token`, `lease_until` | The dispatcher that holds the message, and until when. |
 | `last_error` | The error of the last failed attempt. |
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. A contribution you submit for inclusion in this crate is licensed under both, without additional terms.

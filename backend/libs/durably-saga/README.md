@@ -169,3 +169,7 @@ LEFT JOIN durably_deadline d ON d.id = s.deadline_id
 WHERE s.ended_at IS NULL AND (s.deadline_id IS NULL OR d.failed_at IS NOT NULL)
 ORDER BY s.updated_at;
 ```
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. A contribution you submit for inclusion in this crate is licensed under both, without additional terms.

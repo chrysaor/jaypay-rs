@@ -9,3 +9,7 @@ The pieces that `durably-outbox` and `durably-deadline` share. Most applications
 ## What it does not guarantee
 
 `run_until` does not stop a step in the middle. A step that hangs keeps the loop from seeing the shutdown.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. A contribution you submit for inclusion in this crate is licensed under both, without additional terms.

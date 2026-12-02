@@ -37,3 +37,7 @@ Each crate exposes its SQL as `MIGRATIONS`, a list to apply once, in order, with
 ## Run the tests
 
 The integration tests start PostgreSQL 18 with Testcontainers, so Docker must be running. `make test` at the root of the repository runs them with the rest of the backend, and `make verify STEPS=backend` adds `cargo fmt --check` and `cargo clippy` with every warning an error.
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. A contribution you submit for inclusion in this crate is licensed under both, without additional terms.
