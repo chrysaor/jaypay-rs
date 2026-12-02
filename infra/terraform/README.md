@@ -5,7 +5,7 @@ infra/terraform/
   envs/      one root module per environment, each with its own state
 ```
 
-`envs/dev` configures the AWS provider for the development account and holds no resource. The DynamoDB table that money-query-service of the Java version used is gone with it, because the Rust version keeps the region totals in PostgreSQL, see decision [0015](../../docs/decisions/0015-the-stack-runs-every-service-from-the-rust-images.md).
+`envs/dev` configures the AWS provider for the development account and holds no resource.
 
 ## Checks without credentials
 
