@@ -135,8 +135,8 @@ class RebuildingRegistry(FakeRegistry):
 
 class PromoteTest(unittest.TestCase):
     CANDIDATES = {
-        "ghcr.io/test/jaypay-money-service:1.2.3-rc.abcdef1": "sha256:money",
-        "ghcr.io/test/jaypay-frontend-web:1.2.3-rc.abcdef1": "sha256:web",
+        "ghcr.io/test/jaypay-rs-money-service:1.2.3-rc.abcdef1": "sha256:money",
+        "ghcr.io/test/jaypay-rs-frontend-web:1.2.3-rc.abcdef1": "sha256:web",
     }
 
     def promote(self, registry):
@@ -150,11 +150,11 @@ class PromoteTest(unittest.TestCase):
 
         self.promote(registry)
 
-        self.assertEqual(registry.tags["ghcr.io/test/jaypay-money-service:v1.2.3"], "sha256:money")
-        self.assertEqual(registry.tags["ghcr.io/test/jaypay-frontend-web:v1.2.3"], "sha256:web")
+        self.assertEqual(registry.tags["ghcr.io/test/jaypay-rs-money-service:v1.2.3"], "sha256:money")
+        self.assertEqual(registry.tags["ghcr.io/test/jaypay-rs-frontend-web:v1.2.3"], "sha256:web")
 
     def test_a_missing_candidate_fails_before_any_image_gets_the_tag(self):
-        registry = FakeRegistry({"ghcr.io/test/jaypay-money-service:1.2.3-rc.abcdef1": "sha256:money"})
+        registry = FakeRegistry({"ghcr.io/test/jaypay-rs-money-service:1.2.3-rc.abcdef1": "sha256:money"})
 
         with self.assertRaises(release_candidate.ReleaseError):
             self.promote(registry)

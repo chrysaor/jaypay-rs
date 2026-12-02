@@ -73,7 +73,7 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
                                                  f'service="test",scope="repository:{owner}/{repository}:pull"')
             self.end_headers()
             return
-        body = self.server.manifests.get((repository.removeprefix("jaypay-"), tag))
+        body = self.server.manifests.get((repository.removeprefix("jaypay-rs-"), tag))
         if body is None:
             return self.answer(404, b'{"errors":[{"code":"MANIFEST_UNKNOWN"}]}', "application/json")
         self.answer(200, body, "application/vnd.oci.image.index.v1+json", digest_of(body))
@@ -286,7 +286,7 @@ class Promotion(unittest.TestCase):
         result, body = self.deploy()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("jaypay-frontend-web", result.stderr)
+        self.assertIn("jaypay-rs-frontend-web", result.stderr)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(body, "")
 
@@ -315,7 +315,7 @@ class Promotion(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(self.digest("second-service"), self.read("production/spring-service.yaml"))
         problems = body[body.index("## Not checked"):body.index("## Images")]
-        self.assertIn("jaypay-second-service", problems)
+        self.assertIn("jaypay-rs-second-service", problems)
         self.assertIn(digest_of(image_list("second-service", "rebuilt")), problems)
 
     def test_promote_from_an_environment_pinned_by_tag_only_changes_no_file(self):

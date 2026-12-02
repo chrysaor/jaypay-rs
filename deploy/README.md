@@ -66,7 +66,7 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 
 | Key | Chart | Meaning |
 | --- | --- | --- |
-| `image.registry` | both | Registry and owner. The image is `<registry>/jaypay-<release>:<tag>@<digest>`, or `<registry>/jaypay-<release>:<tag>` with `pullPolicy: Never`. The default is `ghcr.io/chrysaor`. |
+| `image.registry` | both | Registry and owner. The image is `<registry>/jaypay-rs-<release>:<tag>@<digest>`, or `<registry>/jaypay-rs-<release>:<tag>` with `pullPolicy: Never`. The default is `ghcr.io/chrysaor`. |
 | `image.tag` | both | No default. The environment sets it. It must be a release tag such as `v0.2.0` or a release candidate tag such as `0.2.0-rc.1a2b3c4`, the two forms that `release.yml` publishes. The one exception is `working-tree`, which the schema accepts only together with `pullPolicy: Never`. |
 | `image.digests` | both | The digest of the image list of each workload, by release name, such as `membership-service: sha256:...`. Required for every image a node pulls, because a tag can later name another image, and refused with `pullPolicy: Never`. Decision [0068](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0068-promotion-pins-digests-and-records-their-checks.md). |
 | `image.pullPolicy` | both | `IfNotPresent` by default. `Never` means the image is already on the node and no registry serves it. The gate allows `Never` only in an environment that Argo CD reads from the local mirror, and `make k8s-up` refuses it in the [environment repository](#the-environment-repository). |
@@ -78,7 +78,7 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 
 A release of `spring-service` that `infra/docker/service-images.yaml` gives `pull_policy: missing` runs the image and digest written there with `IfNotPresent` in every environment, and its version label is that image's tag. The chart ignores `image.tag`, `image.digests` and `image.pullPolicy` for it, and `scripts/promotion.py` pins no digest for it. Every other workload follows the keys above.
 
-`deploy/envs/development` runs `localhost/jaypay-<release>:working-tree` with `pullPolicy: Never`, the images that `make images` builds from the working tree and `make k8s-up` loads into the node. The release images on ghcr.io up to 0.7.0 are `linux/amd64` only, later ones are also `linux/arm64`, and a tag that a rebuild moves is fine only where no registry is involved.
+`deploy/envs/development` runs `localhost/jaypay-rs-<release>:working-tree` with `pullPolicy: Never`, the images that `make images` builds from the working tree and `make k8s-up` loads into the node. The release images on ghcr.io up to 0.7.0 are `linux/amd64` only, later ones are also `linux/arm64`, and a tag that a rebuild moves is fine only where no registry is involved.
 
 `deploy/envs/development` gives every workload the environment that `infra/docker/compose.yaml` gives it. The addresses of the dependencies are the names of the Services that the dependency chart creates: `kafka:9092`, `postgres:5432`, `http://vault:8200` and `http://keycloak:8080`. The Collector is in another namespace, so the services name it `http://otel-collector.platform:4318`, where Compose names it `http://otel-collector:4318`.
 
@@ -316,7 +316,7 @@ image:
     membership-service: sha256:f4a27a88...
 ```
 
-The node pulls `ghcr.io/chrysaor/jaypay-<workload>:<tag>@<digest>` with `IfNotPresent`, which is the digest of the image list of `linux/amd64` and `linux/arm64`, so each node takes the image of its architecture. The tag is a release `vX.Y.Z` or a candidate `X.Y.Z-rc.<sha>` and only names the version for a person and for the promotion tool. The chart revision is a full commit, because a tag or a branch can move. It is the commit the images were built from, unless the charts of that commit no longer fit, as for the 0.8.0 candidates, whose charts predate the namespace `platform` and `image.digests`. The other values differ between the environments in their namespace only, such as the `jwksUri` of the gateway and `OTEL_RESOURCE_ATTRIBUTES`.
+The node pulls `ghcr.io/chrysaor/jaypay-rs-<workload>:<tag>@<digest>` with `IfNotPresent`, which is the digest of the image list of `linux/amd64` and `linux/arm64`, so each node takes the image of its architecture. The tag is a release `vX.Y.Z` or a candidate `X.Y.Z-rc.<sha>` and only names the version for a person and for the promotion tool. The chart revision is a full commit, because a tag or a branch can move. It is the commit the images were built from, unless the charts of that commit no longer fit, as for the 0.8.0 candidates, whose charts predate the namespace `platform` and `image.digests`. The other values differ between the environments in their namespace only, such as the `jwksUri` of the gateway and `OTEL_RESOURCE_ATTRIBUTES`.
 
 `make k8s-up` connects the cluster when both variables are set, and fails when only one is:
 
