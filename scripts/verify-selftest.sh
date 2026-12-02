@@ -118,7 +118,7 @@ printf 'text\0\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-nul.md"
 expect english fail "$dir" planted-nul.md
 
 plant_releases() {
-  printf '\n## [0.2.0] - 2099-02-01\n\n### Added\n\n- Planted second release ([#2](https://github.com/chrysaor/jaypay-rs/pull/2))\n\n## [0.1.0] - 2099-01-01\n\n### Added\n\n- Planted first release ([#1](https://github.com/chrysaor/jaypay-rs/pull/1))\n' >>"$1/CHANGELOG.md"
+  printf '\n## [0.2.0] - 2001-02-01\n\n### Added\n\n- Planted second release ([#2](https://github.com/chrysaor/jaypay-rs/pull/2))\n\n## [0.1.0] - 2001-01-01\n\n### Added\n\n- Planted first release ([#1](https://github.com/chrysaor/jaypay-rs/pull/1))\n' >>"$1/CHANGELOG.md"
 }
 
 dir=$(copy_repo changelog-releases)
