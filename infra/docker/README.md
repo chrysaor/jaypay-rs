@@ -24,7 +24,7 @@ Stop the stack with `docker compose -f infra/docker/compose.yaml down`. Add `-v`
 
 ## Container privileges
 
-Every container runs as a numeric non-root user, drops every Linux capability, sets `no-new-privileges` and, except Keycloak, has a read-only root file system. The one exception is `otel-collector`, which runs as `0:0` to read the Docker log files, with no capability, a read-only root file system and `/var/lib/docker/containers` mounted read-only, see [docs/services.md](../../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). A container writes only to its named volume and to the `tmpfs` mounts that `compose.yaml` lists for it, which the local cluster mirrors as `emptyDir` volumes. `make verify` fails when a published port binds to another address than `127.0.0.1`, when a container lacks one of these settings, or when the cluster runs a container with another user, root file system or set of scratch paths than Compose. The Collector is the one container whose user may differ.
+Every container runs as a numeric non-root user, drops every Linux capability, sets `no-new-privileges` and, except Keycloak, has a read-only root file system. The one exception is `otel-collector`, which runs as `0:0` to read the Docker log files, with no capability, a read-only root file system, `/var/lib/docker/containers` mounted read-only and its own volume, see [docs/services.md](../../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). A container writes only to its named volume and to the `tmpfs` mounts that `compose.yaml` lists for it, which the local cluster mirrors as `emptyDir` volumes. `make verify` fails when a published port binds to another address than `127.0.0.1`, when a container lacks one of these settings, or when the cluster runs a container with another user, root file system or set of scratch paths than Compose. The Collector is the one container whose user may differ.
 
 | Container | User | Read-only root | Written outside its volume |
 | --- | --- | --- | --- |
@@ -36,7 +36,7 @@ Every container runs as a numeric non-root user, drops every Linux capability, s
 | Kafka UI | 100 | yes | `/tmp` |
 | Vault | 100 (vault) | yes | `/vault/file`, `/vault/logs`, `/home/vault` for the token the CLI keeps |
 | ClickHouse | 101 (clickhouse) | yes | `/tmp`. The users come from `clickhouse/users.d/jaypay.xml`, so `CLICKHOUSE_SKIP_USER_SETUP` keeps the entrypoint from writing one |
-| OpenTelemetry Collector | 0 (root) in Compose, 10001 with the group 0 in the cluster | yes | `/var/lib/otelcol`, where the `file_log` receiver keeps its place in each log file |
+| OpenTelemetry Collector | 0 (root) in Compose, 10001 with the group 0 in the cluster | yes | nothing. Its volume `otel-collector-state` is `/var/lib/otelcol`, where the `file_log` receiver keeps its place in each log file, an `emptyDir` in the cluster |
 | Prometheus | 65534 (nobody) | yes | nothing |
 | Grafana | 472 (grafana) | yes | `/tmp` |
 | keycloak-config | 65534 (nobody) | yes | `/tmp`, for the JVM and the cache of the tool's script engine |

@@ -384,6 +384,10 @@ dir=$(copy_repo charts-collector-writes-docker-logs)
 perl -pi -e 's#- /var/lib/docker/containers:/var/lib/docker/containers:ro#- /var/lib/docker/containers:/var/lib/docker/containers#' "$dir/infra/docker/compose.yaml"
 expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
+dir=$(copy_repo charts-collector-writes-another-volume)
+perl -pi -e 's#- otel-collector-state:/var/lib/otelcol#- otel-collector-state:/var/lib/other#' "$dir/infra/docker/compose.yaml"
+expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
+
 dir=$(copy_repo charts-collector-reads-other-containers)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
 expect charts fail "$dir" "compose: an unexpected log record"
