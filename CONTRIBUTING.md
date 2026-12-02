@@ -54,13 +54,13 @@ Restoring a database to an earlier state is a matter of backup and recovery. The
 
 ### Migrations
 
-A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration.
+A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration. A durably crate keeps its SQL in `backend/libs/<crate>/migrations` under the same names, exposes it as `MIGRATIONS`, and follows the same rules.
 
 The rules per stage:
 
 - A feature branch may rewrite its own migrations until it is merged.
 - On `develop` a migration is corrected with a new migration. A later migration may drop what the same release added.
-- A migration file that a release contains is fixed for good, and a new migration takes a higher number than every released one of its service. The `migrations` step of `make verify` compares with the newest `vX.Y.Z` tag, fails in a shallow clone without tags, and before the first release checks only the names.
+- A migration file that a release contains is fixed for good, and a new migration takes a higher number than every released one of its service or crate. The `migrations` step of `make verify` compares with the newest `vX.Y.Z` tag, fails in a shallow clone without tags, and before the first release checks only the names.
 - A release branch only adds the migrations that a fix needs.
 - The release PR lists the schema changes and the oldest release it can go back to.
 
