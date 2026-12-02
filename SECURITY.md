@@ -8,7 +8,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 | Check | Workflow | Runs on |
 | --- | --- | --- |
-| CodeQL (`javascript-typescript`) | `security.yml` | PR, push to a long-lived branch, weekly |
+| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`) | `security.yml` | PR, push to a long-lived branch, weekly |
 | Dependency review | `security.yml` | PR |
 | Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning) | `security.yml` | PR, push to a long-lived branch, weekly |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
