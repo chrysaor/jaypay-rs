@@ -10,6 +10,7 @@ use testcontainers::runners::AsyncRunner;
 use testcontainers::{ContainerAsync, GenericImage, ImageExt};
 
 const READY: &str = "database system is ready to accept connections";
+const PATIENCE: Duration = Duration::from_secs(20);
 
 /// One PostgreSQL server with the given migrations applied, removed on drop.
 pub struct Postgres {
@@ -65,7 +66,7 @@ where
     F: FnMut() -> Fut,
     Fut: Future<Output = Option<T>>,
 {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let deadline = tokio::time::Instant::now() + PATIENCE;
     loop {
         if let Some(value) = probe().await {
             return value;
@@ -76,6 +77,13 @@ where
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Awaits `future`, and panics with `what` after 20 seconds.
+pub async fn within<F: Future>(what: &str, future: F) -> F::Output {
+    tokio::time::timeout(PATIENCE, future)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {what}"))
 }
 
 fn free_port() -> u16 {

@@ -6,7 +6,7 @@ use durably_outbox::{
     Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
     publish,
 };
-use durably_testkit::{Postgres, eventually};
+use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -158,6 +158,7 @@ async fn dispatchers_racing_for_the_same_messages_send_each_once_and_in_order_pe
                 .unwrap();
         }
     }
+    make_available(&pool).await;
     let wire = Wire::new("any");
     let mut dispatchers = JoinSet::new();
     for _ in 0..6 {
@@ -195,6 +196,7 @@ async fn a_message_whose_dispatcher_died_while_sending_it_is_sent_by_another_aft
     let db = database().await;
     let pool = db.pool().await;
     let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
     let never = Arc::new(Notify::new());
     let dying = Wire::new("dying").held_until(&never);
     let entered = dying.entered.clone();
@@ -203,7 +205,7 @@ async fn a_message_whose_dispatcher_died_while_sending_it_is_sent_by_another_aft
     let dispatcher_a = Dispatcher::new(db.pool().await, dying, config(lease));
     let dispatcher_b = Dispatcher::new(db.pool().await, heir.clone(), config(lease));
     let running = tokio::spawn(async move { dispatcher_a.run_once().await });
-    entered.notified().await;
+    within("the dispatcher to start sending", entered.notified()).await;
     running.abort();
     assert!(running.await.unwrap_err().is_cancelled());
 
@@ -225,6 +227,7 @@ async fn a_dispatcher_that_finishes_after_its_lease_was_taken_over_is_rejected()
     let db = database().await;
     let pool = db.pool().await;
     let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
     let release_a = Arc::new(Notify::new());
     let release_b = Arc::new(Notify::new());
     let slow = Wire::new("slow").held_until(&release_a);
@@ -234,9 +237,13 @@ async fn a_dispatcher_that_finishes_after_its_lease_was_taken_over_is_rejected()
     let dispatcher_a = Dispatcher::new(db.pool().await, slow, config(lease));
     let dispatcher_b = Dispatcher::new(db.pool().await, heir.clone(), config(lease));
     let running_a = tokio::spawn(async move { dispatcher_a.run_once().await });
-    entered_a.notified().await;
+    within(
+        "the first dispatcher to start sending",
+        entered_a.notified(),
+    )
+    .await;
     let running_b = tokio::spawn(async move { takes_over(&dispatcher_b).await });
-    entered_b.notified().await;
+    within("the heir to start sending", entered_b.notified()).await;
 
     release_a.notify_one();
     let late = running_a.await;
@@ -266,6 +273,7 @@ async fn a_failing_message_is_retried_with_growing_delays_and_holds_back_the_res
     publish(&pool, "a", "note", "a2").await.unwrap();
     let b1 = publish(&pool, "b", "note", "b1").await.unwrap();
     publish(&pool, "a", "note", "a3").await.unwrap();
+    make_available(&pool).await;
     let wire = Wire::new("wire").failing("a1", 2);
     let dispatcher = Dispatcher::new(
         db.pool().await,
@@ -336,6 +344,7 @@ async fn publishing_commits_and_rolls_back_with_the_callers_transaction() {
     let mut tx = pool.begin().await.unwrap();
     let kept = publish(&mut *tx, "wallet-1", "note", "kept").await.unwrap();
     tx.commit().await.unwrap();
+    make_available(&pool).await;
 
     assert_eq!(drain(&dispatcher).await, vec![Outcome::Delivered(kept)]);
     assert_eq!(wire.payloads(), vec!["kept"]);
@@ -379,6 +388,7 @@ async fn messages_of_one_key_from_concurrent_transactions_are_sent_in_commit_ord
     let published = second.await;
     committed.unwrap();
     published.unwrap();
+    make_available(&pool).await;
     let outcomes = drain(&dispatcher).await;
 
     assert_eq!(while_the_first_is_open.unwrap(), None);
@@ -397,6 +407,7 @@ async fn a_dispatcher_leaves_unknown_kinds_and_the_rest_of_their_key_to_a_newer_
         .await
         .unwrap();
     let other_key = publish(&pool, "wallet-2", "note", "charged").await.unwrap();
+    make_available(&pool).await;
     let old = Dispatcher::new(
         db.pool().await,
         Wire::new("old"),
