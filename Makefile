@@ -36,7 +36,7 @@ help:
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make e2e                       drive the three sites of the running stack in a browser, then delete its accounts"
-	@echo "make k8s-up | k8s-down         start or delete the local minikube cluster, profile jaypay"
+	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"

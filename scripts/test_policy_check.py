@@ -1,5 +1,8 @@
 import importlib.util
 import os
+import stat
+import subprocess
+import tempfile
 import unittest
 
 import network_policy
@@ -119,6 +122,35 @@ class JudgeTest(unittest.TestCase):
         failures, _, _ = policy_check.judge([probe], TARGETS, ALLOWED, {policy_check.PROBE})
 
         self.assertEqual([f"{policy_check.PROBE} cannot open its own listener on {policy_check.CONTROL}, so its refused connections prove nothing"], failures)
+
+    def test_a_tool_that_crashes_is_not_a_refused_connection(self):
+        results = [tested("frontend-web", "open"), tested(network_policy.GATEWAY, "open"), tested("money-service", "crashed")]
+
+        failures, _, _ = policy_check.judge(results, TARGETS, ALLOWED, REQUIRED)
+
+        self.assertEqual([f"money-service -> {TARGET}: crashed, expected closed"], failures)
+
+
+class Reach(unittest.TestCase):
+    def reach(self, nc):
+        with tempfile.TemporaryDirectory() as work:
+            tool = os.path.join(work, "nc")
+            with open(tool, "w", encoding="utf-8") as handle:
+                handle.write(f"#!/bin/sh\n{nc}\n")
+            os.chmod(tool, stat.S_IRWXU)
+            env = {"PATH": f"{work}:{os.environ['PATH']}"}
+            output = subprocess.run(["sh", "-c", policy_check.REACH, "reach", TARGET], capture_output=True, text=True, env=env, check=True).stdout
+        return policy_check.outcome_of(output)
+
+    def test_a_connection_that_opens_is_open(self):
+        self.assertEqual({TARGET: "open"}, self.reach("exit 0"))
+
+    def test_a_connection_that_is_refused_or_times_out_is_closed(self):
+        self.assertEqual({TARGET: "closed"}, self.reach("exit 1"))
+        self.assertEqual({TARGET: "closed"}, self.reach("kill -ALRM $$"))
+
+    def test_a_tool_killed_by_a_fault_is_crashed(self):
+        self.assertEqual({TARGET: "crashed"}, self.reach("kill -SEGV $$"))
 
 
 if __name__ == "__main__":

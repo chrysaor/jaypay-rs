@@ -24,7 +24,12 @@ for target in "$@"; do
     host=${target%:*} port=${target#*:}
     if [ "$tool" = nc ]; then nc -w 2 "$host" "$port" </dev/null >/dev/null 2>&1
     elif [ "$tool" = busybox ]; then /busybox nc -w 2 "$host" "$port" </dev/null >/dev/null 2>&1
-    else timeout 2 bash -c "exec 3<>/dev/tcp/$host/$port" 2>/dev/null; fi && echo "$target open" || echo "$target closed"
+    else timeout 2 bash -c "exec 3<>/dev/tcp/$host/$port" 2>/dev/null; fi
+    case $? in
+      0) echo "$target open" ;;
+      132 | 134 | 135 | 139) echo "$target crashed" ;;
+      *) echo "$target closed" ;;
+    esac
   ) &
 done
 wait

@@ -202,12 +202,12 @@ sys.exit(0 if flow["status"] == sys.argv[2] and (flow["failedStep"] or "") == sy
 PY
 }
 
-cluster() { kubectl --context jaypay --namespace "${SMOKE_NAMESPACE:?scripts/k8s.sh sets it}" "$@"; }
+cluster() { kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" --namespace "${SMOKE_NAMESPACE:?scripts/k8s.sh sets it}" "$@"; }
 
 every_namespace() {
   local each
   for each in ${SMOKE_NAMESPACES:-$SMOKE_NAMESPACE}; do
-    kubectl --context jaypay --namespace "$each" "$@" || return 1
+    kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" --namespace "$each" "$@" || return 1
   done
 }
 
@@ -438,10 +438,10 @@ PY
 
 gateway_stats() {
   local pods pod
-  pods=$(kubectl --context jaypay --namespace envoy-gateway-system get pods --field-selector status.phase=Running \
+  pods=$(kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" --namespace envoy-gateway-system get pods --field-selector status.phase=Running \
     --selector "gateway.envoyproxy.io/owning-gateway-namespace=$SMOKE_NAMESPACE,gateway.envoyproxy.io/owning-gateway-name=gateway" --output name) || return 1
   for pod in $pods; do
-    kubectl --context jaypay get --raw "/api/v1/namespaces/envoy-gateway-system/pods/${pod#pod/}:19001/proxy/stats/prometheus" || return 1
+    kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" get --raw "/api/v1/namespaces/envoy-gateway-system/pods/${pod#pod/}:19001/proxy/stats/prometheus" || return 1
   done
 }
 
