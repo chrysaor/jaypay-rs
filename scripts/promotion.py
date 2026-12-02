@@ -13,7 +13,7 @@ import urllib.request
 
 CANDIDATE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-rc\.([0-9a-f]{7,40})")
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
-CHARTS = ("spring-service", "frontend")
+CHARTS = ("service", "frontend")
 CHECKS = (
     ("The gate", "make verify"),
     ("The image scan", "make scan-images"),

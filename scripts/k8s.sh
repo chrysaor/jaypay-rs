@@ -258,7 +258,7 @@ read_environment_repository() {
       fail "$env/charts.yaml of $K8S_ENV_REPO must set chartRevision to the full commit of $(env_setting "$env" chartRepoURL) whose charts $env runs"
     unpulled=$(cd "$clone" && grep -rlE "^ *(pullPolicy: *Never|tag: *working-tree) *$" "$env" | tr '\n' ' ' || true)
     [ -z "$unpulled" ] || fail "${unpulled% } of $K8S_ENV_REPO name an image that only make k8s-up loads, set a released tag and leave pullPolicy out"
-    for chart in spring-service frontend; do
+    for chart in service frontend; do
       unpinned=$(unpinned_workloads "$clone/$env" "$chart")
       [ -z "$unpinned" ] || fail "$env/$chart.yaml of $K8S_ENV_REPO pins no digest of ${unpinned% }, which make deploy-staging and make promote-production write"
     done

@@ -53,9 +53,9 @@ class EnvironmentRepository(unittest.TestCase):
         self.environments.mkdir()
         git(self.environments, "init", "--quiet", "--initial-branch", "main")
         self.write("staging/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
-        self.write("staging/spring-service.yaml",
+        self.write("staging/service.yaml",
                    f"image:\n  tag: 0.8.0-rc.2c97a3a\n  digests:\n    first-service: {DIGEST}\n")
-        self.write("staging/spring-service/first-service.yaml", "env:\n  SPRING_CLOUD_VAULT_HOST: vault\n")
+        self.write("staging/service/first-service.yaml", "env:\n  SPRING_CLOUD_VAULT_HOST: vault\n")
 
     def write(self, path, content):
         target = self.environments / path
@@ -126,12 +126,12 @@ class EnvironmentRepository(unittest.TestCase):
         self.assertIn("staging/frontend.yaml", result.stderr)
 
     def test_a_workload_whose_image_has_no_digest_fails(self):
-        self.write("staging/spring-service/second-service.yaml", "replicas: 1\n")
+        self.write("staging/service/second-service.yaml", "replicas: 1\n")
 
         result, calls = self.connected()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/spring-service.yaml", result.stderr)
+        self.assertIn("staging/service.yaml", result.stderr)
         self.assertIn("second-service", result.stderr)
         self.assertNotIn("first-service", result.stderr)
         self.assertNotIn("docker", calls)

@@ -21,7 +21,7 @@ docker compose -f infra/docker/compose.yaml -f build/log-level.yaml up -d --no-d
 
 `cd infra/docker && docker compose up -d --no-deps money-service` puts the default back.
 
-On Kubernetes, add the variable to `env` in `deploy/envs/<env>/spring-service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
+On Kubernetes, add the variable to `env` in `deploy/envs/<env>/service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
 
 ## membership-service
 

@@ -3,10 +3,10 @@ kind: Service
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- include "spring-service.labels" . | nindent 4 }}
+    {{- include "service.labels" . | nindent 4 }}
 spec:
   selector:
-    {{- include "spring-service.selectorLabels" . | nindent 4 }}
+    {{- include "service.selectorLabels" . | nindent 4 }}
   ports:
     - name: http
       port: 8080
