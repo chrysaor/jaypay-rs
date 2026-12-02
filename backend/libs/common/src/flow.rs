@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Serialize, Serializer};
 use tokio::sync::mpsc;
@@ -7,10 +9,14 @@ use crate::{
     consumer::{Consumer, Handler, Subscription},
     database::Database,
     producer::Producer,
+    trace_context,
 };
 
 pub const TOPIC: &str = "jaypay.flow.events";
 const WAITING_STEPS: usize = 1024;
+
+pub type Trace = HashMap<String, String>;
+pub type WaitingSteps = mpsc::Receiver<(FlowStepEvent, Trace)>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -41,7 +47,7 @@ fn instant<S: Serializer>(at: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S:
 
 #[derive(Clone)]
 pub struct FlowEvents {
-    steps: mpsc::Sender<FlowStepEvent>,
+    steps: mpsc::Sender<(FlowStepEvent, Trace)>,
 }
 
 impl FlowEvents {
@@ -54,16 +60,17 @@ impl FlowEvents {
         events
     }
 
-    pub fn waiting() -> (Self, mpsc::Receiver<FlowStepEvent>) {
+    pub fn waiting() -> (Self, WaitingSteps) {
         let (steps, waiting) = mpsc::channel(WAITING_STEPS);
         (Self { steps }, waiting)
     }
 
     pub fn publish(&self, event: FlowStepEvent) {
-        if let Err(failure) = self.steps.try_send(event) {
-            let event = match failure {
-                mpsc::error::TrySendError::Full(event)
-                | mpsc::error::TrySendError::Closed(event) => event,
+        if let Err(failure) = self.steps.try_send((event, trace_context::carried())) {
+            let (event, _) = match failure {
+                mpsc::error::TrySendError::Full(step) | mpsc::error::TrySendError::Closed(step) => {
+                    step
+                }
             };
             warn!(
                 step = event.step,
@@ -87,11 +94,11 @@ pub fn consume_steps<H: Handler>(
     )
 }
 
-async fn send_in_order(producer: Producer, mut waiting: mpsc::Receiver<FlowStepEvent>) {
-    while let Some(event) = waiting.recv().await {
+async fn send_in_order(producer: Producer, mut waiting: mpsc::Receiver<(FlowStepEvent, Trace)>) {
+    while let Some((event, trace)) = waiting.recv().await {
         let value = serde_json::to_vec(&event).expect("a flow step is JSON");
         if let Err(failure) = producer
-            .send(event.flow_id.as_bytes(), value, event.occurred_at)
+            .send(event.flow_id.as_bytes(), value, event.occurred_at, &trace)
             .await
         {
             warn!(step = event.step, flow_id = %event.flow_id, error = %failure, "Could not publish a flow step");

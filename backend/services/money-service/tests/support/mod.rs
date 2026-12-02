@@ -25,7 +25,7 @@ use durably_outbox::{Backoff, Dispatcher, DispatcherConfig};
 use durably_saga::Timeouts;
 use jaypay_common::{
     database::Database,
-    flow::{FlowEvents, FlowStepEvent},
+    flow::{FlowEvents, FlowStepEvent, Trace},
     http_client::Url,
     metrics::Metrics,
     server::App,
@@ -263,7 +263,7 @@ pub struct Money {
     pub postgres: Postgres,
     pub settings: Settings,
     flow: FlowEvents,
-    waiting_steps: Mutex<mpsc::Receiver<FlowStepEvent>>,
+    waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
     client: reqwest::Client,
 }
@@ -378,7 +378,7 @@ impl Money {
     pub fn flow_steps(&self, flow_id: &str) -> Vec<FlowStepEvent> {
         let mut steps = self.steps.lock().unwrap();
         let mut waiting = self.waiting_steps.lock().unwrap();
-        while let Ok(step) = waiting.try_recv() {
+        while let Ok((step, _)) = waiting.try_recv() {
             steps.push(step);
         }
         steps
