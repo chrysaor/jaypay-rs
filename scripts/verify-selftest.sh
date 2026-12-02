@@ -98,12 +98,11 @@ perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    mem_limit:) 64m/$1 48m/' "
 expect docs fail "$dir" "frontend-web: Memory limit says"
 
 dir=$(copy_repo images-digest)
-perl -pi -e 's/^(    image: ghcr\.io\/chrysaor\/jaypay-banking-service:v[0-9.]+)\@sha256:[0-9a-f]+$/$1/' "$dir/infra/docker/service-images.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
 expect docs fail "$dir" "banking-service must pull a released image by digest"
 
 dir=$(copy_repo images-built)
 rm -rf "$dir/backend/services/money-query-service"
-perl -0pi -e 's/(\n  money-query-service:\n    image: )\S+\n    pull_policy: missing\n/$1jaypay\/money-query-service\n    pull_policy: never\n/' "$dir/infra/docker/service-images.yaml"
 expect docs fail "$dir" "money-query-service is built in this repository"
 
 dir=$(copy_repo english)
@@ -236,13 +235,14 @@ dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
 expect terraform fail "$dir" misaligned
 
-dir=$(copy_repo terraform-schema)
-perl -0pi -e 's/\n\}\s*\z/,\n  "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "NEW_IMAGE"}\n}\n/' "$dir/infra/terraform/modules/dynamodb-money-sum/table.json"
-expect terraform fail "$dir" StreamSpecification
+dir=$(copy_repo terraform-validate)
+printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
+expect terraform fail "$dir" "undeclared input variable"
 
-dir=$(copy_repo terraform-mapping)
-perl -pi -e 's/^(\s*range_key\s*=).*/$1 null/' "$dir/infra/terraform/modules/dynamodb-money-sum/main.tf"
-expect terraform fail "$dir" "differs from table.json"
+dir=$(copy_repo terraform-test)
+mkdir -p "$dir/infra/terraform/envs/dev/tests"
+printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/envs/dev/tests/planted.tftest.hcl"
+expect terraform fail "$dir" "the planted test fails"
 
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
@@ -312,8 +312,8 @@ perl -ni -e 'print unless /^  payment-service: \[http\]$/' "$dir/deploy/envs/dev
 expect charts fail "$dir" "the gateway calls payment-service on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-policy-gateway-extra)
-perl -pi -e 's/^(  payment-service: \[http\])$/$1\n  axon-server: [http]/' "$dir/deploy/envs/development/network-policy/calls.yaml"
-expect charts fail "$dir" "lets the gateway reach axon-server on port http, but nothing"
+perl -pi -e 's/^(  remittance-service: \[http\])$/$1\n  vault: [http]/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+expect charts fail "$dir" "lets the gateway reach vault on port http, but nothing"
 
 dir=$(copy_repo charts-gateway-config)
 perl -pi -e 's/^gatewayClassName: .*/$&\nconnectTimeout: 9s/' "$dir/infra/docker/gateway/values.yaml"
@@ -369,6 +369,7 @@ expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
 dir=$(copy_repo charts-collector-reads-java)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
 expect charts fail "$dir" "compose: the Collector read the stdout of"
 
 dir=$(copy_repo charts-collector-without-labels)

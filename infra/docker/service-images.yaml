@@ -1,22 +1,22 @@
 services:
   banking-service:
-    image: ghcr.io/chrysaor/jaypay-banking-service:v0.9.0@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d
-    pull_policy: missing
+    image: jaypay/banking-service
+    pull_policy: never
   event-flow-service:
     image: jaypay/event-flow-service
     pull_policy: never
   membership-service:
-    image: ghcr.io/chrysaor/jaypay-membership-service:v0.9.0@sha256:2b558402735de625e2a3104cc74b9b0190f7a05f04542cfb48d3be7d2dbc5aaf
-    pull_policy: missing
+    image: jaypay/membership-service
+    pull_policy: never
   money-aggregation-service:
     image: jaypay/money-aggregation-service
     pull_policy: never
   money-query-service:
-    image: ghcr.io/chrysaor/jaypay-money-query-service:v0.9.0@sha256:e763e4f44e515ad51177b01b685635b067ccd9c41a5986816ae19772cb612eae
-    pull_policy: missing
+    image: jaypay/money-query-service
+    pull_policy: never
   money-service:
-    image: ghcr.io/chrysaor/jaypay-money-service:v0.9.0@sha256:96f9490f1682ab8b54837b26926c60704794e64497b900ea226cf9d2c719f4f8
-    pull_policy: missing
+    image: jaypay/money-service
+    pull_policy: never
   payment-service:
     image: jaypay/payment-service
     pull_policy: never

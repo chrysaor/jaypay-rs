@@ -490,6 +490,7 @@ impl Transport for WalletRecharges {
                 recharged.membership_id.as_bytes(),
                 serde_json::to_vec(&value)?,
                 Utc::now(),
+                &carried(),
             )
             .await?;
         Ok(())

@@ -124,7 +124,7 @@ up: infra/docker/.env
 	cd infra/docker && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 
-SEED_VOLUMES := postgres-data axon-data axon-events axon-log axon-config kafka-data dynamodb-data clickhouse-data
+SEED_VOLUMES := postgres-data kafka-data clickhouse-data
 
 seed: infra/docker/.env
 	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --build --wait --remove-orphans

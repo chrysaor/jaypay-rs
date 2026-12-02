@@ -1,4 +1,8 @@
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, HashMap},
+    fmt,
+    time::Duration,
+};
 
 use chrono::{DateTime, Utc};
 use rskafka::{
@@ -48,9 +52,19 @@ impl Producer {
         }
     }
 
-    pub async fn send(&self, key: &[u8], value: Vec<u8>, at: DateTime<Utc>) -> Result<(), NotSent> {
+    pub async fn send(
+        &self,
+        key: &[u8],
+        value: Vec<u8>,
+        at: DateTime<Utc>,
+        trace: &HashMap<String, String>,
+    ) -> Result<(), NotSent> {
         let mut connected = self.connected.lock().await;
-        let sent = timeout(SEND_TIMEOUT, self.produce(&mut connected, key, value, at)).await;
+        let sent = timeout(
+            SEND_TIMEOUT,
+            self.produce(&mut connected, key, value, at, trace),
+        )
+        .await;
         let failure = match sent {
             Ok(Ok(())) => return Ok(()),
             Ok(Err(failure)) => failure.to_string(),
@@ -69,6 +83,7 @@ impl Producer {
         key: &[u8],
         value: Vec<u8>,
         at: DateTime<Utc>,
+        trace: &HashMap<String, String>,
     ) -> Result<(), rskafka::client::error::Error> {
         if connected.is_none() {
             *connected = Some(self.connect().await?);
@@ -80,7 +95,10 @@ impl Producer {
         let record = Record {
             key: Some(key.to_vec()),
             value: Some(value),
-            headers: BTreeMap::new(),
+            headers: trace
+                .iter()
+                .map(|(name, value)| (name.clone(), value.clone().into_bytes()))
+                .collect::<BTreeMap<_, _>>(),
             timestamp: at,
         };
         partition

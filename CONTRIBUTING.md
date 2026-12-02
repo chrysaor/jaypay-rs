@@ -86,7 +86,7 @@ Every service logs at `INFO` by default. [docs/services.md](docs/services.md#log
 
 ## Messages between releases
 
-A release must work in any order of the services, because a service of the release before keeps running next to it during the rollout. Every service ignores a field it does not know in an Axon event or command, so a field may be added. A reader of the release before still has to do the right thing without it, and a new meaning that it must not miss, such as a new outcome, goes in a new event type, which the release before skips. Never remove a field that a reader of the release before needs, nor rename a message type.
+A release must work in any order of the services, because a service of the release before keeps running next to it during the rollout. Every service ignores a field it does not know in a Kafka record or in the body of an HTTP call, so a field may be added. A reader of the release before still has to do the right thing without it, and a new meaning that it must not miss, such as a new outcome, goes in a new event type, which the release before skips. Never remove a field that a reader of the release before needs, nor rename a message type.
 
 ## Changelog
 

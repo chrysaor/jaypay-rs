@@ -14,7 +14,7 @@ use std::{
 use axum::Router;
 use jaypay_common::{
     database::Database,
-    flow::{FlowEvents, FlowStepEvent},
+    flow::{FlowEvents, WaitingSteps},
     http_client::Url,
     metrics::Metrics,
     server::App,
@@ -31,7 +31,7 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
-use tokio::{net::TcpListener, sync::mpsc::Receiver, time::sleep};
+use tokio::{net::TcpListener, time::sleep};
 use uuid::Uuid;
 
 pub use jaypay::JayPay;
@@ -141,7 +141,7 @@ pub struct Payment {
     pub jaypay: JayPay,
     pub postgres: Postgres,
     client: reqwest::Client,
-    steps: Mutex<(Receiver<FlowStepEvent>, Vec<Value>)>,
+    steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
 
 impl Payment {
@@ -345,7 +345,7 @@ impl Payment {
     fn seen(&self) -> Vec<Value> {
         let mut steps = self.steps.lock().unwrap();
         let (waiting, seen) = &mut *steps;
-        while let Ok(step) = waiting.try_recv() {
+        while let Ok((step, _)) = waiting.try_recv() {
             seen.push(serde_json::to_value(step).unwrap());
         }
         seen.clone()

@@ -12,18 +12,13 @@ gateway:
   payment-service: [http]
   remittance-service: [http]
 calls:
-  axon-server:
-    grpc: [axon-server, banking-service, membership-service, money-query-service, money-service]
-    http: [axon-server]
   banking-service:
     http: [money-service, payment-service, remittance-service]
     management: [platform/prometheus]
-  dynamodb:
-    http: [money-query-service]
   event-flow-service:
     management: [platform/prometheus]
   kafka:
-    kafka: [banking-service, event-flow-service, kafka, membership-service, money-query-service, money-service, payment-service, remittance-service]
+    kafka: [event-flow-service, kafka, money-query-service, money-service, payment-service, remittance-service]
   keycloak:
     http: [keycloak-config, membership-service]
   membership-service:

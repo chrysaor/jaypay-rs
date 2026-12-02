@@ -28,12 +28,15 @@ CALL_PURPOSES = {
 }
 TOPIC_PURPOSES = {
     "jaypay.flow.events": "one record for each flow step",
+    "jaypay.wallet.recharged": "one record for each credited top-up",
 }
-RUST_PRODUCERS = {
+PRODUCERS = {
     "FlowEvents::start": "jaypay.flow.events",
+    "WalletRecharges": "jaypay.wallet.recharged",
 }
-RUST_CONSUMERS = {
+CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
+    "consume_wallet_recharges": "jaypay.wallet.recharged",
 }
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site"}
 GATEWAY = "gateway"
@@ -41,13 +44,6 @@ GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite"}
 REQUEST_PATH = "request-path.svg"
 STORE_PURPOSES = {"vault": "email encryption key"}
-JAVA_0_9_0 = {
-    "banking-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "2 aggregates", "batch": None},
-    "membership-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "command handler", "batch": None},
-    "money-query-service": {"produces": set(), "consumes": set(), "axon": "event handler", "batch": None},
-    "money-service": {"produces": {"jaypay.flow.events"}, "consumes": set(), "axon": "aggregate, saga", "batch": None},
-}
-NO_FACTS = {"produces": set(), "consumes": set(), "axon": "", "batch": None}
 
 STYLE = """
 .bg{fill:#ffffff}
@@ -210,52 +206,46 @@ def gateway_sites(root):
     return sites
 
 
-def rust_facts(root, name):
+def kafka_facts(root, name):
     source = os.path.join("backend", "services", name, "src")
     code = "".join(read(os.path.join(directory, file)) for directory, _, files in os.walk(os.path.join(root, source)) for file in sorted(files) if file.endswith(".rs"))
     if not code:
-        return NO_FACTS, [f"scripts/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics, Axon roles and batch period from"]
-    facts = dict(NO_FACTS, produces={topic for call, topic in RUST_PRODUCERS.items() if call in code},
-                 consumes={topic for call, topic in RUST_CONSUMERS.items() if call in code})
+        return {"produces": set(), "consumes": set()}, [f"scripts/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics from"]
+    facts = {"produces": {topic for call, topic in PRODUCERS.items() if call in code},
+             "consumes": {topic for call, topic in CONSUMERS.items() if call in code}}
     return facts, [f"scripts/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/check-docs.py whether it writes or reads it"
-                   for topic in sorted(TOPIC_PURPOSES) if topic in code]
+                   for topic in sorted(TOPIC_PURPOSES) if topic in code and topic not in facts["produces"] | facts["consumes"]]
 
 
 def model(root):
     compose = compose_services(root)
     services = sorted(service_images.load(root))
-    pulled = service_images.pulled(root)
     sites = [f"frontend-{app}" for app in sorted(os.listdir(os.path.join(root, "frontend", "apps")))]
     workloads = services + sites + [GATEWAY]
     calls = read_calls(os.path.join(root, CALLS_FILE))
     http = {(a, b) for a, b, port in calls if port == "http" and a in workloads and b in workloads}
-    facts = {name: JAVA_0_9_0.get(name, NO_FACTS) for name in pulled}
-    problems = []
+    facts, problems = {}, []
     for name in services:
-        if name not in pulled:
-            facts[name], found = rust_facts(root, name)
-            problems += found
-    problems += [f"scripts/check-docs.py: JAVA_0_9_0 has no Kafka topics, Axon roles and batch period of {name}" for name in pulled if name not in JAVA_0_9_0]
-    problems += [f"scripts/check-docs.py: JAVA_0_9_0 describes {name}, which infra/docker/service-images.yaml does not pull" for name in JAVA_0_9_0 if name not in pulled]
+        facts[name], found = kafka_facts(root, name)
+        problems += found
     info = {}
     for name in workloads:
         entry = compose.get(name, {})
         ports = entry.get("ports") or []
         env = entry.get("environment") or {}
-        url = env.get("SPRING_DATASOURCE_URL") or env.get("DATABASE_URL") or ""
+        url = env.get("DATABASE_URL") or ""
         info[name] = {
             "port": ", ".join(port["published"] for port in ports) or None,
             "memory": entry.get("mem_limit"),
-            "database": url.rsplit("/", 1)[1] if url.startswith(("jdbc:postgresql:", "postgres:")) else None,
+            "database": url.rsplit("/", 1)[1] if url.startswith("postgres:") else None,
             "calls": sorted(b for a, b in http if a == name),
             "called_by": sorted(a for a, b in http if b == name),
-            "stores": sorted(b for a, b, _ in calls if a == name and b in ("vault", "dynamodb")),
+            "stores": sorted(b for a, b, _ in calls if a == name and b in STORE_PURPOSES),
         }
         if name in services:
             info[name].update(facts[name])
         if name not in compose:
             problems.append(f"{name}: compose.yaml has no service {name}")
-    table = compose.get("money-query-service", {}).get("environment", {}).get("DYNAMODB_TABLE_NAME")
     missing = sorted(http - set(CALL_PURPOSES) - {(a, b) for a, b in http if a in sites + [GATEWAY]})
     stale = sorted(set(CALL_PURPOSES) - http)
     problems += [f"scripts/check-docs.py: {a} calls {b} in {CALLS_FILE}, add its purpose to CALL_PURPOSES" for a, b in missing]
@@ -263,7 +253,7 @@ def model(root):
     keycloak = compose.get("keycloak", {}).get("ports") or []
     if not keycloak:
         problems.append("compose.yaml: keycloak publishes no port")
-    return {"services": services, "sites": sites, "edge": [GATEWAY], "gateway": gateway_sites(root), "info": info, "http": http, "dynamodb_table": table,
+    return {"services": services, "sites": sites, "edge": [GATEWAY], "gateway": gateway_sites(root), "info": info, "http": http,
             "keycloak_port": keycloak[0]["published"] if keycloak else None}, problems
 
 
@@ -276,7 +266,6 @@ def request_path(m):
     web, admin, partner = m["gateway"]["web"], m["gateway"]["admin"], m["gateway"]["partner"]
     web_targets, admin_targets = set(web["services"]), set(admin["services"])
     row = request_order(m)
-    batches = [s for s in m["services"] if info[s]["batch"] and not info[s]["called_by"]]
     box_w, gap, x0, side_w, right_w = 140, 12, 16, 150, 210
     row_width = x0 * 2 + len(row) * box_w + (len(row) - 1) * gap
     width, height = row_width + right_w + 60, 424
@@ -284,13 +273,12 @@ def request_path(m):
     lane, top, sy, sh, web_bus, admin_bus = 30, 48, 234, 48, 148, 180
     middle, bottom, sign_in_y = top + 26, top + 52, top + 72
     svg = Svg(width, height, "JayPay request path",
-              (f"The gateway serves the customer site from {web['site']} on port {web['port']}, passes the sign-in of the realm {web['realm']} to Keycloak, "
+              f"The gateway serves the customer site from {web['site']} on port {web['port']}, passes the sign-in of the realm {web['realm']} to Keycloak, "
               f"checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to "
               f"{', '.join(sorted(web_targets))}. On port {admin['port']} it serves the admin console from {admin['site']}, "
               f"passes the sign-in of the realm {admin['realm']} to Keycloak, checks the staff token and the role of every call against the realm keys, "
               f"and then forwards to {', '.join(sorted(admin_targets))}. On port {partner['port']} it serves the partner test site from "
-              f"{partner['site']} and passes the sign-in of the realm {partner['realm']} to Keycloak. "
-              + " ".join(f"{b} runs a batch against {' and '.join(info[b]['calls'])}." for b in batches)).rstrip())
+              f"{partner['site']} and passes the sign-in of the realm {partner['realm']} to Keycloak.")
 
     def site_center(targets):
         return cx[row[round(sum(row.index(t) for t in targets) / len(targets) - 0.01)]]
@@ -347,14 +335,6 @@ def request_path(m):
     svg.box(keycloak_c - side_w / 2, bus_y + 30, side_w, sh, partner["site"], "static files")
     svg.arrow([(keycloak_c, sy + sh), (keycloak_c, bus_y + 30)], "purple", "purplef")
     svg.label(keycloak_c + 8, (sy + sh + bus_y + 30) / 2 + 4, "site", "purplef")
-    for batch in batches:
-        targets = [cx[t] for t in info[batch]["calls"]]
-        center = cx[row[round(sum(row.index(t) for t in info[batch]["calls"]) / len(targets))]]
-        svg.box(center - 100, bus_y + 30, 200, sh, batch, f"batch every {info[batch]['batch']} s, port {info[batch]['port']}")
-        svg.path([(center, bus_y + 30), (center, bus_y)], "gray dashed")
-        svg.path([(min(targets), bus_y), (max(targets), bus_y)], "gray dashed")
-        for x in targets:
-            svg.arrow([(x, bus_y), (x, sy + sh)], "gray dashed", "grayf")
     return svg
 
 
@@ -427,7 +407,7 @@ def kafka(m):
         return top + row * pitch + box_h / 2
 
     svg = Svg(width, height, "JayPay Kafka topics", " ".join(
-        f"{', '.join(producers)} write {TOPIC_PURPOSES[topic]} to {topic}, which {reader} reads." for topic, producers, reader in sections))
+        f"{', '.join(producers)} {'write' if len(producers) > 1 else 'writes'} {TOPIC_PURPOSES[topic]} to {topic}, which {reader} reads." for topic, producers, reader in sections))
     bus = (left_x + left_w + topic_x) / 2
     first = 0
     for topic, producers, reader in sections:
@@ -452,68 +432,36 @@ def storage(m):
     info = m["info"]
     with_db = [s for s in m["services"] if info[s]["database"]]
     vault_users = [s for s in with_db if "vault" in info[s]["stores"]]
-    axon_users = [s for s in with_db if info[s]["axon"]]
-    dynamo_users = [s for s in axon_users if "dynamodb" in info[s]["stores"]]
-    vault_axon_users = [s for s in vault_users if s in axon_users]
-    axon_users = vault_axon_users + [s for s in axon_users if s not in dynamo_users + vault_axon_users] + dynamo_users
-    rest = [s for s in with_db if s not in vault_users + axon_users]
-    problems = []
-    if any("dynamodb" in info[s]["stores"] for s in with_db if s not in axon_users) or set(vault_users) & set(dynamo_users):
-        problems.append("scripts/check-docs.py: the storage diagram expects DynamoDB users to use Axon and not Vault")
-    order, spans = [], {}
-    for name in [s for s in vault_users if s not in axon_users] + axon_users + rest:
-        spans[name] = (len(order), 2 if name in dynamo_users + vault_axon_users else 1)
-        order += [name] * spans[name][1]
-
-    def axon_row(name):
-        return spans[name][0] + (name in vault_axon_users)
+    order = vault_users + [s for s in with_db if s not in vault_users]
     pitch, box_h, top = 48, 36, 24
-    store_x, store_w, service_x, service_w, pg_x, pg_w = 16, 196, 416, 210, 786, 170
+    store_x, store_w, service_x, service_w, pg_x, pg_w = 16, 160, 330, 210, 690, 170
     width, height = pg_x + pg_w + 16, top * 2 + pitch * (len(order) - 1) + box_h
 
     def y(row):
         return top + row * pitch + box_h / 2
 
-    svg = Svg(width, height, "JayPay Axon Server and data stores",
-              "; ".join(f"{s} uses Axon Server as {info[s]['axon']}" for s in axon_users) + ". "
-              + " ".join(f"{s} uses the PostgreSQL database {info[s]['database']}." for s in with_db)
-              + f" {', '.join(vault_users)} reads the {STORE_PURPOSES['vault']} from Vault."
-              + f" {', '.join(dynamo_users)} writes the DynamoDB table {m['dynamodb_table']}.")
-    for name, (row, size) in spans.items():
-        svg.box(service_x, top + row * pitch, service_w, pitch * (size - 1) + box_h, name)
-        center = top + row * pitch + (pitch * (size - 1) + box_h) / 2
-        svg.arrow([(service_x + service_w, center), (pg_x, center)], "gray", "grayf")
-        svg.label((service_x + service_w + pg_x) / 2, center - 6, info[name]["database"], "grayf", "middle")
+    svg = Svg(width, height, "JayPay data stores",
+              " ".join(f"{s} uses the PostgreSQL database {info[s]['database']}." for s in order)
+              + "".join(f" {s} reads the {STORE_PURPOSES['vault']} from Vault." for s in vault_users))
+    for row, name in enumerate(order):
+        svg.box(service_x, top + row * pitch, service_w, box_h, name)
+        svg.arrow([(service_x + service_w, y(row)), (pg_x, y(row))], "gray", "grayf")
+        svg.label((service_x + service_w + pg_x) / 2, y(row) - 6, info[name]["database"], "grayf", "middle")
     svg.box(pg_x, top, pg_w, height - top * 2, "PostgreSQL", "one database per service")
-    first, last = axon_row(axon_users[0]), axon_row(axon_users[-1])
-    kinds = "commands, events, queries" if any("query" in info[s]["axon"] for s in axon_users) else "commands and events"
-    svg.box(store_x, top + first * pitch, store_w, pitch * (last - first) + box_h, "Axon Server", kinds, "greenbox")
-    for name in axon_users:
-        row = axon_row(name)
-        svg.arrow([(store_x + store_w, y(row)), (service_x, y(row))], "green", "greenf", both=True)
-        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, info[name]["axon"], "greenf", "middle")
     for name in vault_users:
-        row = spans[name][0]
+        row = order.index(name)
         svg.box(store_x, top + row * pitch, store_w, box_h, "Vault")
         svg.arrow([(service_x, y(row)), (store_x + store_w, y(row))], "gray", "grayf")
         svg.label((store_x + store_w + service_x) / 2, y(row) - 6, STORE_PURPOSES["vault"], "grayf", "middle")
-    for name in dynamo_users:
-        row = spans[name][0] + 1
-        svg.box(store_x, top + row * pitch, store_w, box_h, "DynamoDB")
-        svg.arrow([(service_x, y(row)), (store_x + store_w, y(row))], "gray", "grayf")
-        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, m["dynamodb_table"], "grayf", "middle")
-    return svg, problems
+    return svg
 
 
 def diagrams(m):
-    problems = []
-    kafka_svg, kafka_problems = kafka(m)
-    storage_svg, storage_problems = storage(m)
-    problems += kafka_problems + storage_problems
+    kafka_svg, problems = kafka(m)
     result = {REQUEST_PATH: request_path(m), "service-calls.svg": service_calls(m)}
     if kafka_svg:
         result["kafka.svg"] = kafka_svg
-    result["axon-and-storage.svg"] = storage_svg
+    result["storage.svg"] = storage(m)
     rendered = {name: svg.render() for name, svg in result.items()}
     for svg in result.values():
         problems += svg.problems
