@@ -81,3 +81,7 @@ async fn run_worker(pool: PgPool, shutdown: impl Future<Output = ()>) {
 | `lease_token`, `lease_until` | The worker that holds the deadline, and until when. |
 | `last_error` | The error of the last failed attempt. |
 | `failed_at` | When the deadline used its last attempt. `NULL` while it can still run. |
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. A contribution you submit for inclusion in this crate is licensed under both, without additional terms.

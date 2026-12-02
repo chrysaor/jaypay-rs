@@ -44,3 +44,7 @@ async fn on_wallet_charged(pool: &PgPool, message_id: Uuid, amount: i64) -> Resu
 | `consumer` | The consumer name that `receive` received. |
 | `message_id` | The message id that `receive` received. |
 | `received_at` | When the record was written, by the database clock. |
+
+## License
+
+Licensed under either of the [Apache License, Version 2.0](LICENSE-APACHE) or the [MIT license](LICENSE-MIT), at your option. A contribution you submit for inclusion in this crate is licensed under both, without additional terms.

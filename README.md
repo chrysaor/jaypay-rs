@@ -232,4 +232,4 @@ JayPay is a study project and is not safe to run with real money or real users. 
 
 ## License
 
-JayPay is released under the [MIT License](LICENSE).
+JayPay is released under the [MIT License](LICENSE). The durably crates in `backend/libs` are licensed under either the MIT license or the Apache License 2.0, as the `LICENSE-MIT` and `LICENSE-APACHE` files in each crate say.
