@@ -40,10 +40,10 @@ impl App {
             .method_not_allowed_fallback(method_not_allowed)
             .layer(from_fn_with_state(metrics.clone(), observe));
         let management = Router::new()
-            .route("/actuator/health", get(health).with_state(database))
-            .route("/actuator/health/liveness", get(up))
-            .route("/actuator/health/readiness", get(up))
-            .route("/actuator/prometheus", get(prometheus))
+            .route("/health", get(health).with_state(database))
+            .route("/health/live", get(up))
+            .route("/health/ready", get(up))
+            .route("/metrics", get(prometheus))
             .fallback(not_found)
             .method_not_allowed_fallback(method_not_allowed)
             .with_state(metrics);

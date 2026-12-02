@@ -16,9 +16,9 @@ async fn the_management_port_answers_health_liveness_and_readiness() {
     let aggregation = aggregation().await;
 
     for path in [
-        "/actuator/health",
-        "/actuator/health/liveness",
-        "/actuator/health/readiness",
+        "/health",
+        "/health/live",
+        "/health/ready",
     ] {
         let (status, body) = aggregation
             .send(
@@ -45,7 +45,7 @@ async fn the_management_port_answers_the_request_timings_under_the_names_the_das
 
     let response = aggregation
         .client()
-        .get(format!("{}/actuator/prometheus", aggregation.management))
+        .get(format!("{}/metrics", aggregation.management))
         .send()
         .await
         .unwrap();
@@ -63,10 +63,10 @@ async fn the_management_port_answers_nothing_else() {
     let aggregation = aggregation().await;
 
     for path in [
-        "/actuator",
-        "/actuator/env",
-        "/actuator/beans",
-        "/actuator/info",
+        "/",
+        "/health/env",
+        "/metrics/info",
+        "/actuator/health",
         "/v3/api-docs",
         "/swagger-ui/index.html",
         "/unmapped",
@@ -88,10 +88,9 @@ async fn the_service_port_answers_no_management_endpoint() {
     let aggregation = aggregation().await;
 
     for path in [
-        "/actuator",
-        "/actuator/health",
-        "/actuator/prometheus",
-        "/actuator/env",
+        "/health",
+        "/health/live",
+        "/metrics",
         "/v3/api-docs",
         "/v3/api-docs/swagger-config",
         "/swagger-ui/index.html",

@@ -202,7 +202,7 @@ async fn reconciles_the_ledger_on_its_own_and_serves_the_gauges_that_the_alerts_
     let scrape = || async {
         service
             .client()
-            .get(format!("{}/actuator/prometheus", service.management))
+            .get(format!("{}/metrics", service.management))
             .send()
             .await
             .unwrap()
@@ -228,7 +228,7 @@ async fn a_failed_reconciliation_keeps_the_time_and_the_numbers_of_the_last_succ
     let scrape = || async {
         service
             .client()
-            .get(format!("{}/actuator/prometheus", service.management))
+            .get(format!("{}/metrics", service.management))
             .send()
             .await
             .unwrap()
@@ -284,9 +284,9 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
     };
 
     for path in [
-        "/actuator/health",
-        "/actuator/health/liveness",
-        "/actuator/health/readiness",
+        "/health",
+        "/health/live",
+        "/health/ready",
     ] {
         let (status, body) = health(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -295,7 +295,7 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
 
     service.postgres.container.stop().await.unwrap();
 
-    let (status, body) = health("/actuator/health").await;
+    let (status, body) = health("/health").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["status"], "DOWN");
 }

@@ -808,8 +808,8 @@ for refused in \
   "POST $web/api/payment/payment/finish-settlement" \
   "POST $web/api/banking/banking/firmbanking/request" \
   "POST $web/api/money/money/increase-eda" \
-  "GET $web/api/money/actuator/prometheus" \
-  "GET $web/api/membership/actuator/health" \
+  "GET $web/api/money/metrics" \
+  "GET $web/api/membership/health" \
   "GET $web/api/money/v3/api-docs" \
   "GET $web/api/payment/swagger-ui/index.html" \
   "PUT $web/api/membership/memberships/$membership_id" \
@@ -818,8 +818,8 @@ for refused in \
   expect "$method ${url#"$web"} through the customer site" 404 "$method" "$url" "$(hex 16)" '{}'
 done
 for climbing in \
-  "$web/api/membership/memberships/$membership_id/..%2F..%2Factuator/health" \
-  "$web/api/money/money/..%2Factuator/prometheus"; do
+  "$web/api/membership/memberships/$membership_id/..%2F..%2Fhealth" \
+  "$web/api/money/money/..%2Fmetrics"; do
   expect "GET ${climbing#"$web"}, which the gateway redirects to the path without the climb, a path refused above," 307 GET "$climbing" "$(hex 16)"
 done
 
@@ -1158,7 +1158,7 @@ if [ "$stack" = compose ]; then
   done < <(seq 8081 8087; echo 8093)
 fi
 
-log "no service port, and neither site, serves Actuator or the OpenAPI pages, and Prometheus scrapes the management port"
+log "no service port, and neither site, serves health, metrics or the OpenAPI pages, and Prometheus scrapes the management port"
 for service_url in "${service_urls[@]}"; do
   call GET "$service_url/no-such-path" "$(hex 16)"
   unmapped=$http_status
@@ -1166,12 +1166,12 @@ for service_url in "${service_urls[@]}"; do
     401 | 404) ;;
     *) fail "an unknown path on $service_url returned HTTP $unmapped: $(response)" ;;
   esac
-  for path in /actuator/health /actuator/prometheus /v3/api-docs /swagger-ui/index.html; do
+  for path in /health /metrics /v3/api-docs /swagger-ui/index.html; do
     expect "$path on $service_url" "$unmapped" GET "$service_url$path" "$(hex 16)"
   done
 done
-expect "the actuator of a service behind the console without a token" 404 GET "$admin/api/membership/actuator/health" "$(hex 16)"
-as_staff ADMIN expect "the actuator of a service behind the console" 404 GET "$admin/api/membership/actuator/health" "$(hex 16)"
+expect "the health of a service behind the console without a token" 404 GET "$admin/api/membership/health" "$(hex 16)"
+as_staff ADMIN expect "the health of a service behind the console" 404 GET "$admin/api/membership/health" "$(hex 16)"
 as_staff ADMIN expect "the API docs of a service behind the console" 404 GET "$admin/api/payment/v3/api-docs" "$(hex 16)"
 eventually 60 "Prometheus does not scrape every service on port $management_port" targets_up
 log "$(cat "$work/last")"

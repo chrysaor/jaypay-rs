@@ -28,9 +28,9 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
     let query = MoneyQuery::start().await;
 
     for path in [
-        "/actuator/health",
-        "/actuator/health/liveness",
-        "/actuator/health/readiness",
+        "/health",
+        "/health/live",
+        "/health/ready",
     ] {
         let (status, body) = get(&query.management, &query, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
@@ -39,10 +39,10 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
 
     query.postgres.container.stop().await.unwrap();
 
-    let (status, body) = get(&query.management, &query, "/actuator/health").await;
+    let (status, body) = get(&query.management, &query, "/health").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["status"], "DOWN");
-    for path in ["/actuator/health/liveness", "/actuator/health/readiness"] {
+    for path in ["/health/live", "/health/ready"] {
         let (status, body) = get(&query.management, &query, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body["status"], "UP", "{path}");
@@ -59,7 +59,7 @@ async fn the_management_port_answers_the_pool_and_the_timings_under_the_names_th
 
     let text = query
         .client()
-        .get(format!("{}/actuator/prometheus", query.management))
+        .get(format!("{}/metrics", query.management))
         .send()
         .await
         .unwrap()
@@ -68,10 +68,10 @@ async fn the_management_port_answers_the_pool_and_the_timings_under_the_names_th
         .unwrap();
 
     for name in [
-        "hikaricp_connections_active ",
-        "hikaricp_connections_idle ",
-        "hikaricp_connections_pending 0",
-        "hikaricp_connections_max 3",
+        "db_pool_connections_active ",
+        "db_pool_connections_idle ",
+        "db_pool_connections_pending 0",
+        "db_pool_connections_max 3",
     ] {
         assert!(
             text.lines().any(|line| line.starts_with(name)),
@@ -88,9 +88,9 @@ async fn the_service_port_answers_no_management_endpoint_and_the_management_port
     let query = MoneyQuery::start().await;
 
     for path in [
-        "/actuator",
-        "/actuator/health",
-        "/actuator/prometheus",
+        "/health",
+        "/health/live",
+        "/metrics",
         "/v3/api-docs",
         "/swagger-ui/index.html",
         "/money/query/get-money-sum-by-address/",
@@ -100,7 +100,7 @@ async fn the_service_port_answers_no_management_endpoint_and_the_management_port
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         assert_default_error(&body, 404, "Not Found", path);
     }
-    for path in ["/actuator", "/actuator/env", "/actuator/info", "/unmapped"] {
+    for path in ["/", "/health/env", "/actuator/health", "/unmapped"] {
         let (status, body) = get(&query.management, &query, path).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{path}");
         assert_default_error(&body, 404, "Not Found", path);
