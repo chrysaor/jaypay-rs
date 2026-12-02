@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- `make verify` has the step `dependencies`: cargo-deny fails the gate on a Rust dependency with a RustSec advisory, on a yanked or unmaintained crate, on a licence outside the six that `backend/deny.toml` allows and on a source other than crates.io ([#98](https://github.com/chrysaor/jaypay-rs/issues/98))
 - The README lists the components the stack runs and does not build, Keycloak, PostgreSQL, Kafka, Vault, ClickHouse and the others, with the role of each and what uses it, and says how the sign-in is split between Keycloak and membership-service ([#83](https://github.com/chrysaor/jaypay-rs/issues/83))
 
 ## [0.10.0] - 2026-12-02

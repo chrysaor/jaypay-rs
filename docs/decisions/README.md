@@ -52,3 +52,4 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0016](0016-the-local-cluster-runs-on-kind.md) | The local cluster runs on kind instead of minikube | 0.10.0 | accepted | [#57](https://github.com/chrysaor/jaypay-rs/issues/57) |
 | [0017](0017-durably-crates-under-mit-or-apache-2.md) | The durably crates are licensed under MIT or Apache-2.0, with both texts in each crate | 0.10.0 | accepted | [#74](https://github.com/chrysaor/jaypay-rs/issues/74) |
 | [0018](0018-rust-images-are-published-as-jaypay-rs.md) | The Rust images are published as jaypay-rs-<name>, and the Java images keep jaypay-<name> | 0.10.0 | accepted | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
+| [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 (unreleased) | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |
