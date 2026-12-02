@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::{collections::BTreeMap, net::TcpListener, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use chrono::Utc;
 use jaypay_common::{database::Database, metrics::Metrics};
@@ -22,6 +22,7 @@ use tokio::time::sleep;
 const KAFKA: &str = "apache/kafka";
 const KAFKA_TAG: &str =
     "4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f";
+const ATTEMPT: Duration = Duration::from_secs(2);
 const POSTGRES: &str = "postgres";
 const POSTGRES_TAG: &str =
     "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
@@ -30,11 +31,7 @@ pub const OFFSETS_TABLE: &str = "CREATE TABLE kafka_consumer_offset (consumer_gr
      PRIMARY KEY (consumer_group, topic, kafka_partition))";
 
 pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let container = GenericImage::new(KAFKA, KAFKA_TAG)
         .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
         .with_mapped_port(port, ContainerPort::Tcp(9092))
@@ -63,8 +60,8 @@ pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
 
 pub async fn postgres() -> (ContainerAsync<GenericImage>, Database) {
     let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
-        .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr("listening on IPv4 address"))
+        .with_mapped_port(free_port(), 5432.tcp())
         .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
         .with_env_var("POSTGRES_USER", "jaypay")
         .with_env_var("POSTGRES_DB", "consumer")
@@ -75,7 +72,10 @@ pub async fn postgres() -> (ContainerAsync<GenericImage>, Database) {
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let url = format!("postgres://jaypay@127.0.0.1:{port}/consumer");
     for _ in 0..120 {
-        if let Ok(connection) = PgConnection::connect(&url).await {
+        if let Ok(connection) = tokio::time::timeout(ATTEMPT, PgConnection::connect(&url))
+            .await
+            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        {
             connection.close().await.unwrap();
             break;
         }
@@ -148,3 +148,21 @@ pub async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
     }
     panic!("{what} did not happen within 60 seconds");
 }
+
+pub fn free_port() -> u16 {
+    static PICKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let turn = PICKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = std::process::id().wrapping_mul(7919).wrapping_add(turn) % PORTS;
+        let port = FIRST_PORT + u16::try_from(offset).unwrap();
+        if ["127.0.0.1", "0.0.0.0"]
+            .iter()
+            .all(|host| std::net::TcpListener::bind((*host, port)).is_ok())
+        {
+            return port;
+        }
+    }
+}
+
+const FIRST_PORT: u16 = 20000;
+const PORTS: u32 = 12768;

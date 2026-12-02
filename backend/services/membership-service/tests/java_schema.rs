@@ -44,8 +44,8 @@ impl Stack {
         let postgres = Postgres::start_in(Some((&network, &postgres_name))).await;
         let vault = Vault::holding(generated(32));
         let vault_container = GenericImage::new(VAULT, VAULT_TAG)
-            .with_exposed_port(8200.tcp())
             .with_wait_for(WaitFor::message_on_stdout("Vault server started!"))
+            .with_mapped_port(support::free_port(), 8200.tcp())
             .with_network(&network)
             .with_container_name(&vault_name)
             .with_env_var("VAULT_DEV_ROOT_TOKEN_ID", &vault.token)
@@ -86,8 +86,8 @@ impl Stack {
 
     async fn java(&self) -> Java {
         let container = GenericImage::new(JAVA, JAVA_0_9_0)
-            .with_exposed_port(8080.tcp())
             .with_wait_for(WaitFor::message_on_stdout("Started MembershipApplication"))
+            .with_mapped_port(support::free_port(), 8080.tcp())
             .with_network(&self.network)
             .with_env_var(
                 "SPRING_DATASOURCE_URL",

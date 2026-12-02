@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use durably_deadline::{Backoff, DeadlineWorker, Outcome, WorkerConfig};
 use durably_saga::{BoxError, Delivery, Error, Saga, Step, Timeouts, deliver};
-use durably_testkit::{Postgres, eventually};
+use durably_testkit::{Postgres, eventually, within};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::{PgConnection, PgPool};
@@ -403,7 +403,7 @@ async fn two_messages_for_one_saga_at_two_workers_at_once_apply_one_after_the_ot
     let entered = held.entered.clone();
     let (pod_a, pod_b) = (db.pool().await, db.pool().await);
     let first = tokio::spawn(async move { sent(&pod_a, &held, Note::Add("t1", 1)).await });
-    entered.notified().await;
+    within("the held worker to perform its effect", entered.notified()).await;
     let second =
         tokio::spawn(async move { sent(&pod_b, &Counter::new("b"), Note::Add("t1", 2)).await });
     someone_waits_for_a_lock(&pool).await;
@@ -433,7 +433,7 @@ async fn two_messages_that_start_one_saga_at_once_start_it_once() {
     let entered = held.entered.clone();
     let (pod_a, pod_b) = (db.pool().await, db.pool().await);
     let first = tokio::spawn(async move { sent(&pod_a, &held, Note::Open("t1")).await });
-    entered.notified().await;
+    within("the held worker to perform its effect", entered.notified()).await;
     let second =
         tokio::spawn(async move { sent(&pod_b, &Counter::new("b"), Note::Open("t1")).await });
     someone_waits_for_a_lock(&pool).await;
@@ -515,7 +515,7 @@ async fn a_repeat_that_arrives_while_the_first_is_handled_is_a_duplicate_once_th
     let (pod_a, pod_b) = (db.pool().await, db.pool().await);
     let first =
         tokio::spawn(async move { send(&pod_a, &held, message_id, Note::Add("t1", 5)).await });
-    entered.notified().await;
+    within("the held worker to perform its effect", entered.notified()).await;
     let repeat = tokio::spawn(async move {
         send(&pod_b, &Counter::new("b"), message_id, Note::Add("t1", 5)).await
     });
@@ -548,7 +548,7 @@ async fn a_worker_that_dies_before_its_commit_leaves_nothing_and_the_redelivery_
     let pod = dying_pod.clone();
     let running =
         tokio::spawn(async move { send(&pod, &dying, message_id, Note::Close("t1")).await });
-    entered.notified().await;
+    within("the held worker to perform its effect", entered.notified()).await;
     running.abort();
     assert!(running.await.unwrap_err().is_cancelled());
     dying_pod.close().await;
@@ -676,7 +676,7 @@ async fn a_message_that_arrives_while_the_deadline_runs_finds_the_saga_ended_by_
     let entered = held.entered.clone();
     let deadline_worker = worker(db.pool().await, held);
     let fired = tokio::spawn(async move { deadline_worker.run_once().await });
-    entered.notified().await;
+    within("the held worker to perform its effect", entered.notified()).await;
     let pod = db.pool().await;
     let message =
         tokio::spawn(async move { sent(&pod, &Counter::new("message"), Note::Close("t1")).await });
@@ -713,7 +713,7 @@ async fn a_deadline_that_fires_while_a_message_ends_the_saga_is_fenced_and_chang
     let entered = held.entered.clone();
     let pod = db.pool().await;
     let message = tokio::spawn(async move { sent(&pod, &held, Note::Close("t1")).await });
-    entered.notified().await;
+    within("the held worker to perform its effect", entered.notified()).await;
     let deadline_worker = worker(db.pool().await, Counter::new("deadline"));
     let fired = tokio::spawn(async move { deadline_worker.run_once().await });
     someone_waits_for_a_lock(&pool).await;

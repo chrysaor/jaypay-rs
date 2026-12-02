@@ -6,7 +6,7 @@ use durably_deadline::{
     Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, FailedDeadline,
     Leave, MIGRATIONS, Outcome, WorkerConfig, cancel, failed, schedule,
 };
-use durably_testkit::{Postgres, eventually};
+use durably_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -151,6 +151,7 @@ async fn workers_racing_for_the_same_due_deadlines_run_each_one_once() {
             .await
             .unwrap();
     }
+    make_due(&pool).await;
     let probe = Probe::new("any");
     let mut workers = JoinSet::new();
     for _ in 0..6 {
@@ -191,6 +192,7 @@ async fn a_deadline_whose_worker_died_while_running_it_is_taken_over_after_the_l
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let never = Arc::new(Notify::new());
     let dying = Probe::new("dying").held_until(&never);
     let entered = dying.entered.clone();
@@ -198,7 +200,7 @@ async fn a_deadline_whose_worker_died_while_running_it_is_taken_over_after_the_l
     let worker_a = DeadlineWorker::new(db.pool().await, dying, config(lease));
     let worker_b = DeadlineWorker::new(db.pool().await, Probe::new("heir"), config(lease));
     let running = tokio::spawn(async move { worker_a.run_once().await });
-    entered.notified().await;
+    within("the worker to enter the handler", entered.notified()).await;
     running.abort();
     assert!(running.await.unwrap_err().is_cancelled());
 
@@ -218,6 +220,7 @@ async fn a_worker_that_finishes_after_its_lease_was_taken_over_is_rejected_and_r
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let release_a = Arc::new(Notify::new());
     let release_b = Arc::new(Notify::new());
     let slow = Probe::new("slow").held_until(&release_a);
@@ -227,10 +230,14 @@ async fn a_worker_that_finishes_after_its_lease_was_taken_over_is_rejected_and_r
     let worker_a = DeadlineWorker::new(db.pool().await, slow, config(lease));
     let worker_b = DeadlineWorker::new(db.pool().await, heir, config(lease));
     let running_a = tokio::spawn(async move { worker_a.run_once().await });
-    entered_a.notified().await;
+    within(
+        "the first worker to enter the handler",
+        entered_a.notified(),
+    )
+    .await;
     end_leases(&pool).await;
     let running_b = tokio::spawn(async move { worker_b.run_once().await });
-    entered_b.notified().await;
+    within("the heir to enter the handler", entered_b.notified()).await;
 
     release_a.notify_one();
     let late = running_a.await;
@@ -313,6 +320,7 @@ async fn a_cancelled_deadline_never_runs() {
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
 
     let cancelled = cancel(&pool, id).await.unwrap();
     let outcome = worker.run_once().await.unwrap();
@@ -345,6 +353,7 @@ async fn scheduling_and_cancelling_commit_and_roll_back_with_the_callers_transac
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    make_due(&pool).await;
     let mut tx = pool.begin().await.unwrap();
     assert!(cancel(&mut *tx, kept).await.unwrap());
     tx.rollback().await.unwrap();
@@ -371,12 +380,13 @@ async fn a_deadline_cancelled_while_its_handler_runs_leaves_no_effect() {
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let release = Arc::new(Notify::new());
     let held = Probe::new("held").held_until(&release);
     let entered = held.entered.clone();
     let worker = DeadlineWorker::new(db.pool().await, held, config(Duration::from_secs(30)));
     let running = tokio::spawn(async move { worker.run_once().await });
-    entered.notified().await;
+    within("the worker to enter the handler", entered.notified()).await;
 
     let cancelled = cancel(&pool, id).await;
     release.notify_one();
@@ -395,6 +405,7 @@ async fn a_failing_deadline_is_retried_with_growing_delays_across_restarts_until
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let mut worker = DeadlineWorker::new(
         db.pool().await,
         probe.clone(),
@@ -454,6 +465,7 @@ async fn a_deadline_whose_last_attempt_died_is_failed_without_running_again() {
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let lease = Duration::from_millis(300);
     let short = WorkerConfig {
         max_attempts: 1,
@@ -466,7 +478,7 @@ async fn a_deadline_whose_last_attempt_died_is_failed_without_running_again() {
     let heir = Probe::new("heir");
     let worker_b = DeadlineWorker::new(db.pool().await, heir.clone(), short);
     let running = tokio::spawn(async move { worker_a.run_once().await });
-    entered.notified().await;
+    within("the worker to enter the handler", entered.notified()).await;
     running.abort();
     let _ = running.await;
 
@@ -524,6 +536,7 @@ async fn a_worker_leaves_deadlines_of_unknown_kinds_to_a_newer_worker() {
     let known = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let old = DeadlineWorker::new(
         db.pool().await,
         Probe::new("old"),
@@ -558,6 +571,7 @@ async fn a_deadline_its_handler_leaves_waits_for_another_worker_without_using_an
     let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
         .await
         .unwrap();
+    make_due(&pool).await;
     let old = DeadlineWorker::new(
         db.pool().await,
         Probe::new("old").leaving(),
