@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::{collections::BTreeMap, net::TcpListener, time::Duration};
+use std::{collections::BTreeMap, time::Duration};
 
 use chrono::Utc;
 use jaypay_common::{database::Database, metrics::Metrics};
@@ -31,11 +31,7 @@ pub const OFFSETS_TABLE: &str = "CREATE TABLE kafka_consumer_offset (consumer_gr
      PRIMARY KEY (consumer_group, topic, kafka_partition))";
 
 pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    let port = free_port();
     let container = GenericImage::new(KAFKA, KAFKA_TAG)
         .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
         .with_mapped_port(port, ContainerPort::Tcp(9092))
@@ -154,9 +150,19 @@ pub async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
 }
 
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static PICKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let turn = PICKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = std::process::id().wrapping_mul(7919).wrapping_add(turn) % PORTS;
+        let port = FIRST_PORT + u16::try_from(offset).unwrap();
+        if ["127.0.0.1", "0.0.0.0"]
+            .iter()
+            .all(|host| std::net::TcpListener::bind((*host, port)).is_ok())
+        {
+            return port;
+        }
+    }
 }
+
+const FIRST_PORT: u16 = 20000;
+const PORTS: u32 = 12768;

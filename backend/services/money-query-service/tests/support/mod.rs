@@ -104,11 +104,7 @@ pub struct Kafka {
 
 impl Kafka {
     pub async fn start() -> Self {
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
+        let port = free_port();
         let container = GenericImage::new(KAFKA, KAFKA_TAG)
             .with_wait_for(WaitFor::message_on_stdout("Kafka Server started"))
             .with_mapped_port(port, ContainerPort::Tcp(9092))
@@ -397,9 +393,19 @@ pub fn without(record: &str, field: &str) -> String {
 }
 
 pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static PICKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let turn = PICKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = std::process::id().wrapping_mul(7919).wrapping_add(turn) % PORTS;
+        let port = FIRST_PORT + u16::try_from(offset).unwrap();
+        if ["127.0.0.1", "0.0.0.0"]
+            .iter()
+            .all(|host| std::net::TcpListener::bind((*host, port)).is_ok())
+        {
+            return port;
+        }
+    }
 }
+
+const FIRST_PORT: u16 = 20000;
+const PORTS: u32 = 12768;

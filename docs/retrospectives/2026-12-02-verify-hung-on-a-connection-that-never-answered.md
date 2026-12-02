@@ -24,7 +24,7 @@ A test that waits is not a test that fails. `cargo test` has no time limit of it
 
 ## Fix
 
-- The tests no longer let Docker choose the published port. They ask the host for a free port and publish the container on it, as the Kafka containers of the tests already did, so the number is one that nothing on the host listens on.
+- The tests no longer let Docker choose the published port. They take one from 20000 to 32767, below the range of the VM and the range of macOS, after binding it on the host to see that nothing listens there, and a test process never takes the same number twice. A first version asked macOS for a free port instead, and a test failed with `address already in use`, because a number that is free on the host can be taken inside the VM.
 - Each attempt of the loop in the test support of the seven services and of `common` gives up after 2 seconds, and the loop tries again as it does after a refused connection, for a port that is taken between the choice and the start of the container.
 - The `backend` step of `make verify` runs `cargo test` through `scripts/deadline.py`, which stops it and everything it started after `VERIFY_TEST_DEADLINE` seconds, 1800 when unset, and fails the step.
 
