@@ -15,3 +15,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-02 | [The flow steps of the Rust services left the trace of their request](2026-12-02-flow-steps-left-the-trace-of-their-request.md) | [#59](https://github.com/chrysaor/jaypay-rs/issues/59) |
 | 2026-12-02 | [A self-test case failed on the first release branch](2026-12-02-selftest-case-failed-on-the-first-release-branch.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
 | 2026-12-02 | [The first release candidate could not push its images](2026-12-02-first-release-candidate-could-not-push-its-images.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
+| 2026-12-03 | [A banking-service test failed when a random id held the digits of its account number](2026-12-03-banking-test-failed-on-a-random-id-that-held-909.md) | [#100](https://github.com/chrysaor/jaypay-rs/issues/100) |
