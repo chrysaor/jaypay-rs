@@ -53,7 +53,7 @@ pub async fn receive<'c>(
 
 /// Deletes the messages `consumer` received more than `older_than` ago,
 /// oldest first and at most `limit` of them, and returns how many it
-/// deleted. Call it again until it returns less than `limit`.
+/// deleted. Call it again until it returns 0.
 ///
 /// A deleted message is [`Receipt::First`] when it arrives again, so
 /// `older_than` must be longer than the time in which the sender or the
