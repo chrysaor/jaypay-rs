@@ -119,13 +119,13 @@ Every member, account and transaction that the stack held before is gone, the Ke
 | --- | --- | --- |
 | Logs | JSON lines on stdout, the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, 72 hours |
 | Traces | `tracing` with OpenTelemetry across HTTP and Kafka, OTLP HTTP, Collector | ClickHouse `otel.otel_traces`, 72 hours |
-| Metrics | `/actuator/prometheus` on the management port 9080 | Prometheus, 3 days |
+| Metrics | `/metrics` on the management port 9080 | Prometheus, 3 days |
 
-The management port 9080 of each service container serves only health, with the liveness and readiness paths, and the Prometheus metrics. Compose publishes no host port for it: the image's `HEALTHCHECK` calls it from inside the container and Prometheus scrapes it over the Compose network. The service ports answer `/actuator/**` like any unknown path. Each log record carries the trace and span id of the request that wrote it. The Collector drops the spans of `/actuator` requests.
+The management port 9080 of each service container serves only health, with the liveness and readiness paths, and the Prometheus metrics. Compose publishes no host port for it: the image's `HEALTHCHECK` calls it from inside the container and Prometheus scrapes it over the Compose network. The service ports answer `/health` and `/metrics` like any unknown path. Each log record carries the trace and span id of the request that wrote it.
 
 Prometheus loads the alert rules of `prometheus/alerts.yml`. `GatewayRateLimitFailedOpen` watches the rate limit of the gateway, which runs in the cluster only, so it never fires in Compose. `SettlementPayoutsStopped` fires while payment-service pays no merchant until an admin lifts the payout stop. `LedgerDoesNotReconcile`, `LedgerEntryUnbalanced` and `LedgerNotReconciled` read the reconciliation that money-service runs every minute: the first fires while the ledger differs from the wallets, the second while an entry does not balance, and the third once no money-service has reconciled for 5 minutes. `BankTransferNotConfirmed` fires while a payout or a bank transfer has waited more than an hour in `BANK_TRANSFER_CLEARING` for the bank to confirm it. Grafana lists them under Alerting, Alert rules, as rules of the data source Prometheus. Prometheus reads `alerts.yml` when it starts, so restart the `prometheus` container after you change it.
 
-Grafana provisions both data sources and three dashboards in the JayPay folder: the service overview (availability, HTTP, Kafka, JVM and connection pools), logs (filter by service, text or trace id) and traces (recent traces, the waterfall of one trace and its logs). Each has the variable Environment, which in Compose offers `compose` for the logs and traces and only All for the metrics, see [deploy/README.md](../../deploy/README.md).
+Grafana provisions both data sources and three dashboards in the JayPay folder: the service overview (availability, HTTP, Kafka and connection pools), logs (filter by service, text or trace id) and traces (recent traces, the waterfall of one trace and its logs). Each has the variable Environment, which in Compose offers `compose` for the logs and traces and only All for the metrics, see [deploy/README.md](../../deploy/README.md).
 
 ## Environment
 

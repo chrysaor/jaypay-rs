@@ -16,3 +16,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-02 | [A self-test case failed on the first release branch](2026-12-02-selftest-case-failed-on-the-first-release-branch.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
 | 2026-12-02 | [The first release candidate could not push its images](2026-12-02-first-release-candidate-could-not-push-its-images.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
 | 2026-12-03 | [The local cluster check failed five times on a full disk and a busy host](2026-12-03-local-cluster-check-failed-on-a-full-disk-and-a-busy-host.md) | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
+| 2026-12-03 | [A banking-service test failed when a random id held the digits of its account number](2026-12-03-banking-test-failed-on-a-random-id-that-held-909.md) | [#100](https://github.com/chrysaor/jaypay-rs/issues/100) |

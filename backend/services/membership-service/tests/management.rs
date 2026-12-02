@@ -13,11 +13,7 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
         async { service.send(request).await }
     };
 
-    for path in [
-        "/actuator/health",
-        "/actuator/health/liveness",
-        "/actuator/health/readiness",
-    ] {
+    for path in ["/health", "/health/live", "/health/ready"] {
         let (status, body) = health(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body["status"], "UP", "{path}");
@@ -25,7 +21,7 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
 
     service.postgres.container.stop().await.unwrap();
 
-    let (status, body) = health("/actuator/health").await;
+    let (status, body) = health("/health").await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(body["status"], "DOWN");
 }
@@ -39,7 +35,7 @@ async fn the_management_port_answers_the_pool_and_the_request_timings_the_dashbo
 
     let text = service
         .client()
-        .get(format!("{}/actuator/prometheus", service.management))
+        .get(format!("{}/metrics", service.management))
         .send()
         .await
         .unwrap()
@@ -49,7 +45,7 @@ async fn the_management_port_answers_the_pool_and_the_request_timings_the_dashbo
 
     assert!(
         text.lines()
-            .any(|line| line.starts_with("hikaricp_connections_max 3")),
+            .any(|line| line.starts_with("db_pool_connections_max 3")),
         "{text}"
     );
     assert!(text.contains(r#"http_server_requests_seconds_count{method="POST",uri="/memberships",status="200",outcome="SUCCESS"} 1"#), "{text}");

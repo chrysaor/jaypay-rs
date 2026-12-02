@@ -68,22 +68,22 @@ impl Collector for PoolGauges {
         let usage = database.usage();
         for (name, help, value) in [
             (
-                "hikaricp_connections_active",
+                "db_pool_connections_active",
                 "Database connections in use",
                 usage.active,
             ),
             (
-                "hikaricp_connections_idle",
+                "db_pool_connections_idle",
                 "Database connections open and unused",
                 usage.idle,
             ),
             (
-                "hikaricp_connections_pending",
+                "db_pool_connections_pending",
                 "Callers waiting for a database connection",
                 usage.pending,
             ),
             (
-                "hikaricp_connections_max",
+                "db_pool_connections_max",
                 "Database connections the pool opens at most",
                 usage.max,
             ),

@@ -276,7 +276,7 @@ impl Payment {
 
     pub async fn metrics(&self) -> String {
         self.client
-            .get(format!("{}/actuator/prometheus", self.management))
+            .get(format!("{}/metrics", self.management))
             .send()
             .await
             .unwrap()

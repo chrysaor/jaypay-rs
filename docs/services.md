@@ -35,7 +35,6 @@ Members of the customer site: sign up, look-up, edits and the customer tokens.
 | Calls | none |
 | Called by | `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | Vault, KV version 2 mount `kv-v1/data/encrypt`, secret `dbkey`, field `key`, read once at startup |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `VAULT_ADDR`, `VAULT_TOKEN`, `CUSTOMER_ACCOUNTS_URL`, `CUSTOMER_ACCOUNTS_REALM`, `CUSTOMER_ACCOUNTS_CLIENT_ID`, `CUSTOMER_ACCOUNTS_CLIENT_SECRET`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets are `DATABASE_PASSWORD`, `VAULT_TOKEN`, which is `VAULT_MEMBERSHIP_TOKEN` and may only read `dbkey`, and `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. `CUSTOMER_ACCOUNTS_REALM` is `customer` and `CUSTOMER_ACCOUNTS_CLIENT_ID` is `jaypay-membership-service` unless set. |
 
@@ -89,7 +88,6 @@ Registered bank accounts and firm banking requests against a fake bank.
 | Calls | `membership-service` |
 | Called by | `money-service`, `payment-service`, `remittance-service`, `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -140,7 +138,6 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -236,7 +233,6 @@ Sends money from one member's wallet to another member or to a bank account.
 | Calls | `membership-service`, `banking-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a remittance |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -250,7 +246,7 @@ remittance-service calls `GET /memberships/{membershipId}` on membership-service
 - The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
 - `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id checks the sender and the receiver, then stores a `remittance` row with a new UUID as `remittanceId` and the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before any money moves.
 - A repeated request with the same id and the same sender, receiver and amount answers with the stored remittance, or carries an unfinished one on from where it stopped. A request that reuses an id for another remittance answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
-- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/actuator/health` on the management port answers 503 `DOWN` until it answers again.
+- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` on the management port answers 503 `DOWN` until it answers again.
 
 Every move of money goes through money-service with a request id made from the remittance, so money-service applies it once however often it is repeated:
 
@@ -287,7 +283,7 @@ The tests in `backend/services/remittance-service/tests` run against PostgreSQL 
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds` and `http_client_requests_seconds` the way money-aggregation-service does. It also serves `hikaricp_connections_active`, `hikaricp_connections_idle`, `hikaricp_connections_pending` and `hikaricp_connections_max` for its pool, so the Hikari panels of the dashboard Service overview show it. The JVM and Kafka panels show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds` and `http_client_requests_seconds` the way money-aggregation-service does. It also serves `db_pool_connections_active`, `db_pool_connections_idle`, `db_pool_connections_pending` and `db_pool_connections_max` for its pool, so the pool panels of the dashboard Service overview show it. The Kafka panels show nothing for it.
 
 ### Endpoints
 
@@ -318,7 +314,6 @@ Takes payments from member wallets to merchants and pays each merchant its payou
 | Calls | `banking-service`, `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a payment and of its settlement |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_BANKING_URL`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -336,7 +331,7 @@ payment-service calls `GET /memberships/{membershipId}` on membership-service to
 - A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
 - A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
 - When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
-- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/actuator/health` on the management port answers 503 `DOWN` until it answers again.
+- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` on the management port answers 503 `DOWN` until it answers again.
 - At start and every 30 seconds, payment-service sweeps the payments that are still `REQUESTED` 60 seconds after their request, and calls money-service again with the same debit id, the way a repeated request does. A payment is swept again each further 60 seconds, up to five sweeps. The sweep counts each one in `sweep_attempts` in the same `UPDATE ... FOR UPDATE SKIP LOCKED` that picks the payment, so instances that sweep at once do not pick it twice in one wait. A payment whose debit landed ends `PAID`, one whose debit was refused ends `FAILED`, and the sweep logs each at `INFO`. When money-service still gives no answer at the last sweep, payment-service logs an error with the payment id and the debit id, and the payment stays `REQUESTED` with `sweep_attempts` at the limit. The same request sent again still finishes it.
 
 The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` to `SETTLED`.
@@ -380,7 +375,7 @@ The tests in `backend/services/payment-service/tests` run against PostgreSQL in 
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds`, `http_client_requests_seconds` and the `hikaricp_connections_*` gauges the way remittance-service does, and `jaypay_settlement_payouts_stopped` as above. The JVM and Kafka panels show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds`, `http_client_requests_seconds` and the `db_pool_connections_*` gauges the way remittance-service does, and `jaypay_settlement_payouts_stopped` as above. The Kafka panels show nothing for it.
 
 ### Endpoints
 
@@ -426,7 +421,6 @@ Sums the wallet balances of the members at one address. It is the first service 
 | Calls | `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | none |
 | Configuration | `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. It has no secret. |
 
@@ -458,7 +452,7 @@ The receiver reads the services that `infra/docker/service-images.yaml` names, a
 
 In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster it opens only the files of the services. A new service gets an entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, a tmpfs in Compose and an emptyDir in the cluster, so a restarted Collector container in the cluster goes on where it stopped. A new pod, or the Collector in Compose after a restart, reads the files from their start again and stores the lines that are still there a second time. `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a container without the label is stored.
 
-The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome` that the Java images use, so the panels of the dashboard Service overview that read them show this service. The JVM, Hikari and Kafka panels show nothing for it.
+The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome`, so the panels of the dashboard Service overview that read them show this service. The pool and Kafka panels show nothing for it.
 
 ### Endpoints
 
@@ -482,7 +476,6 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | Calls | `membership-service` |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service` |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -521,7 +514,6 @@ Read model of the flows that move money: it collects the step records of each sa
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service` |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -572,7 +564,7 @@ Every hour, starting when it starts, it deletes each flow, with its steps, whose
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. The JVM and Kafka panels of the dashboard Service overview show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. The Kafka panels of the dashboard Service overview show nothing for it.
 
 ### Endpoints
 
@@ -610,13 +602,12 @@ The customer site, a React app that nginx serves as static files. The browser re
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | The session in the browser's `localStorage` under `jaypay.session` |
 | Configuration | none |
 
 ### What it does
 
-`frontend/site.conf.template`, which the three sites share, serves the single-page app and answers 404 under `/api/`, which is what a request gets when the gateway has no route for its method and path, internal endpoints, Actuator and the OpenAPI pages included. The routes are `customerSite.routes` of the gateway. `src/api/gateway-routes.test.ts` runs every API call of the screens and fails when one has no route, when more than one route matches it, or when a route is not used.
+`frontend/site.conf.template`, which the three sites share, serves the single-page app and answers 404 under `/api/`, which is what a request gets when the gateway has no route for its method and path, internal endpoints, health and metrics included. The routes are `customerSite.routes` of the gateway. `src/api/gateway-routes.test.ts` runs every API call of the screens and fails when one has no route, when more than one route matches it, or when a route is not used.
 
 The site has these pages:
 
@@ -647,7 +638,6 @@ The admin console, a React app that nginx serves as static files. The browser re
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | The staff tokens in memory only. The state, PKCE verifier and return path of a sign-in in progress in the tab's `sessionStorage` under `jaypay.admin.sign-in` |
 | Configuration | none |
 
@@ -682,7 +672,6 @@ A test site of a partner company, a React app that nginx serves as static files.
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | The tokens in memory only. The state, PKCE verifier and return path of a sign-in in progress in the tab's `sessionStorage` under `jaypay.partner.sign-in.oidc` and `jaypay.partner.sign-in.saml` |
 | Configuration | none |
 
@@ -706,7 +695,6 @@ Envoy Gateway, the one entry of the three sites. It holds the route tables, chec
 | Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
 | Called by | the browser, and in the cluster Prometheus, which scrapes the rate limit counters of every proxy on port 19001 |
 | Kafka | none |
-| Axon | none |
 | Other stores | Its own certificates in the volume `gateway-state`, written by `gateway-certificates` before it starts |
 | Configuration | `infra/docker/gateway/envoy-gateway.yaml` and the resources in `infra/docker/gateway/config/gateway.yaml`, both copied into the image `jaypay/gateway` |
 

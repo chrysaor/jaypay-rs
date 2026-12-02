@@ -34,7 +34,7 @@ Keep it to one page. Leave out secrets, account values and request examples that
 
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [0001](0001-management-contract-and-metrics-of-the-java-images.md) | A Rust service serves the management port, the health paths and the HTTP metrics of the Java images | 0.10.0 | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
+| [0001](0001-management-contract-and-metrics-of-the-java-images.md) | A Rust service serves the management port, the health paths and the HTTP metrics of the Java images | 0.10.0 | superseded by 0020 | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
 | [0002](0002-one-dockerfile-for-every-rust-service.md) | One Dockerfile builds every Rust service as a static binary on distroless, without BuildKit | 0.10.0 | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
 | [0003](0003-logs-on-stdout-traces-over-otlp.md) | A Rust service writes its logs to stdout as JSON lines and sends its traces over OTLP | 0.10.0 | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1), [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358) |
 | [0004](0004-collector-reads-the-stdout-of-rust-services.md) | The Collector reads the stdout of the Rust services from the container log files | 0.10.0 | accepted | [#9](https://github.com/chrysaor/jaypay-rs/issues/9), [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358) |
@@ -53,4 +53,5 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0017](0017-durably-crates-under-mit-or-apache-2.md) | The durably crates are licensed under MIT or Apache-2.0, with both texts in each crate | 0.10.0 | accepted | [#74](https://github.com/chrysaor/jaypay-rs/issues/74) |
 | [0018](0018-rust-images-are-published-as-jaypay-rs.md) | The Rust images are published as jaypay-rs-<name>, and the Java images keep jaypay-<name> | 0.10.0 | accepted | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
 | [0019](0019-a-service-runs-only-the-image-this-repository-builds.md) | A service runs only the image this repository builds | 0.11.0 (unreleased) | accepted | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
+| [0020](0020-the-management-port-answers-health-and-metrics.md) | The management port answers /health and /metrics, and the pool gauges are db_pool_connections | 0.11.0 (unreleased) | accepted | [#90](https://github.com/chrysaor/jaypay-rs/issues/90) |
 | [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 (unreleased) | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |

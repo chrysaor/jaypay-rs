@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- CodeQL analyses the Rust code under `backend/` on every PR, on a push to a long-lived branch and weekly, next to the frontend ([#97](https://github.com/chrysaor/jaypay-rs/issues/97))
 - `make verify` has the step `dependencies`: cargo-deny fails the gate on a Rust dependency with a RustSec advisory, on a yanked or unmaintained crate, on a licence outside the six that `backend/deny.toml` allows and on a source other than crates.io ([#98](https://github.com/chrysaor/jaypay-rs/issues/98))
 - The README lists the components the stack runs and does not build, Keycloak, PostgreSQL, Kafka, Vault, ClickHouse and the others, with the role of each and what uses it, and says how the sign-in is split between Keycloak and membership-service ([#83](https://github.com/chrysaor/jaypay-rs/issues/83))
 
@@ -13,6 +14,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
 - `make k8s-up` stops before it creates the cluster when Docker has less than 12 GiB of disk left, and says how much is left. A cluster takes about 10, and on a fuller disk Argo CD failed to start without naming the disk ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
+- The management port of a service answers `/health`, `/health/live`, `/health/ready` and `/metrics` in place of the `/actuator` paths, and the pool gauges are `db_pool_connections_*` in place of `hikaricp_connections_*`. A scrape of `/actuator/prometheus`, a probe of an `/actuator/health` path and an alert on `hikaricp_connections_*` outside this repository have to change with this release, because the old names answer 404 or are gone. The probes, the scrape of Prometheus and the dashboard follow. The dashboard loses its two JVM panels, and the Collector its filter for `/actuator` spans, which matched nothing ([#90](https://github.com/chrysaor/jaypay-rs/issues/90))
 
 ## [0.10.0] - 2026-12-02
 
