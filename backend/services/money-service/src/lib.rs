@@ -7,7 +7,7 @@ use std::{error::Error, future::pending, sync::Arc, time::Duration};
 use axum::Router;
 use durably_deadline::{Backoff, DeadlineWorker, WorkerConfig};
 use durably_outbox::{Dispatcher, DispatcherConfig};
-use durably_saga::Timeouts;
+use durably_saga::{Timeouts, forget_ended};
 use jaypay_common::{
     config,
     database::Database,
@@ -35,6 +35,9 @@ use crate::{
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
+const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const STEP_SENDERS: usize = 4;
 
@@ -90,6 +93,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         money.clone(),
         LedgerGauges::new(&metrics),
         RECONCILE_EVERY,
+    ));
+    tokio::spawn(forget_ended_recharges_every(
+        database.pool().clone(),
+        KEEP_ENDED_RECHARGES,
+        FORGET_EVERY,
     ));
     Ok(App::with_database(router(money), metrics, database))
 }
@@ -162,6 +170,39 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
     loop {
         if let Ok(reconciliation) = money.reconcile().await {
             gauges.reconciled(reconciliation);
+        }
+        sleep(every).await;
+    }
+}
+
+pub async fn forget_ended_recharges(
+    pool: &PgPool,
+    older_than: Duration,
+) -> Result<u64, durably_saga::Error> {
+    let mut conn = pool.acquire().await?;
+    let mut forgotten = 0;
+    loop {
+        let deleted = forget_ended::<Recharge>(&mut conn, older_than, FORGET_AT_ONCE).await?;
+        if deleted == 0 {
+            return Ok(forgotten);
+        }
+        forgotten += deleted;
+    }
+}
+
+pub async fn forget_ended_recharges_every(pool: PgPool, older_than: Duration, every: Duration) {
+    loop {
+        match forget_ended_recharges(&pool, older_than).await {
+            Ok(0) => {}
+            Ok(forgotten) => {
+                tracing::info!(
+                    forgotten,
+                    "Deleted the rows of recharges that ended long ago"
+                );
+            }
+            Err(error) => {
+                tracing::warn!(%error, "Could not delete the rows of recharges that ended long ago");
+            }
         }
         sleep(every).await;
     }

@@ -5,6 +5,7 @@ use std::time::Duration;
 use durably_deadline::Outcome;
 use durably_outbox::Outcome as Sent;
 use money_service::adapter::recharge::{RechargeOrder, RechargeState};
+use money_service::{KEEP_ENDED_RECHARGES, forget_ended_recharges};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -1040,16 +1041,87 @@ async fn a_charge_whose_process_dies_before_the_answer_is_taken_over_by_another_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
-    let migration = include_str!("../migrations/0002_durably_saga_deadline_outbox.sql");
-    let durably = [
-        durably_outbox::MIGRATIONS,
-        durably_inbox::MIGRATIONS,
-        durably_deadline::MIGRATIONS,
-        durably_saga::MIGRATIONS,
+    let tables = [
+        durably_outbox::MIGRATIONS[0],
+        durably_inbox::MIGRATIONS[0],
+        durably_deadline::MIGRATIONS[0],
+        durably_saga::MIGRATIONS[0],
     ]
-    .concat()
     .join("\n");
+    let indexes = [durably_inbox::MIGRATIONS[1], durably_saga::MIGRATIONS[1]].concat();
 
-    assert_eq!(migration, durably);
+    assert_eq!(
+        include_str!("../migrations/0002_durably_saga_deadline_outbox.sql"),
+        tables
+    );
+    assert_eq!(
+        include_str!("../migrations/0003_durably_inbox_and_saga_indexes.sql"),
+        indexes
+    );
+    assert_eq!(durably_outbox::MIGRATIONS.len(), 1);
+    assert_eq!(durably_deadline::MIGRATIONS.len(), 1);
+    assert_eq!(durably_inbox::MIGRATIONS.len(), 2);
+    assert_eq!(durably_saga::MIGRATIONS.len(), 2);
     let _ = account_of("1");
+}
+
+async fn rows(stack: &Stack, count: &'static str) -> i64 {
+    sqlx::query_scalar(count)
+        .fetch_one(stack.money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_of_a_recharge_that_ended_long_ago_are_deleted_and_its_repeat_is_not_charged_again()
+ {
+    let stack = Stack::start().await;
+    stack.recharge().await;
+    stack.settle().await;
+    stack
+        .money
+        .execute("UPDATE durably_saga SET ended_at = now() - interval '31 days'")
+        .await;
+    stack
+        .money
+        .execute("UPDATE durably_inbox SET received_at = now() - interval '31 days'")
+        .await;
+    let messages = rows(&stack, "SELECT count(*) FROM durably_inbox").await;
+
+    let forgotten = forget_ended_recharges(stack.money.database.pool(), KEEP_ENDED_RECHARGES)
+        .await
+        .unwrap();
+
+    assert!(messages > 0);
+    assert_eq!(i64::try_from(forgotten).unwrap(), 1 + messages);
+    assert_eq!(rows(&stack, "SELECT count(*) FROM durably_saga").await, 0);
+    assert_eq!(rows(&stack, "SELECT count(*) FROM durably_inbox").await, 0);
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+    assert_eq!(repeat, 1);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 700);
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_rows_of_a_recharge_that_ended_within_the_time_they_are_kept_stay() {
+    let stack = Stack::start().await;
+    stack.recharge().await;
+    stack.settle().await;
+    stack
+        .money
+        .execute("UPDATE durably_saga SET ended_at = now() - interval '29 days'")
+        .await;
+    stack
+        .money
+        .execute("UPDATE durably_inbox SET received_at = now() - interval '29 days'")
+        .await;
+
+    let forgotten = forget_ended_recharges(stack.money.database.pool(), KEEP_ENDED_RECHARGES)
+        .await
+        .unwrap();
+
+    assert_eq!(forgotten, 0);
+    assert!(stack.saga_ended().await);
 }
