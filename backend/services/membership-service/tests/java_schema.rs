@@ -45,7 +45,9 @@ impl Stack {
         let postgres_name = format!("postgres-{}", Uuid::new_v4());
         let vault_name = format!("vault-{}", Uuid::new_v4());
         let keycloak_name = format!("keycloak-{}", Uuid::new_v4());
-        let postgres = Postgres::start_in(Some((&network, &postgres_name))).await.beside_java();
+        let postgres = Postgres::start_in(Some((&network, &postgres_name)))
+            .await
+            .beside_java();
         let vault = Vault::holding(generated(32));
         let vault_container = GenericImage::new(VAULT, VAULT_TAG)
             .with_wait_for(WaitFor::message_on_stdout("Vault server started!"))

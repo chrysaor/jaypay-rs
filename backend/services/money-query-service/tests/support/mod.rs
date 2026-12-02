@@ -85,9 +85,11 @@ impl Postgres {
             {
                 Ok(connection) => {
                     connection.close().await.unwrap();
-                    return Self { container, url,
-            beside_java: false,
-        };
+                    return Self {
+                        container,
+                        url,
+                        beside_java: false,
+                    };
                 }
                 Err(failure) => last = Some(failure),
             }

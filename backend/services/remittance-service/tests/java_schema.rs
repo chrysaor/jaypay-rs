@@ -73,7 +73,8 @@ async fn scalar_text(remittance: &Remittance, sql: &'static str) -> Vec<String> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_checks_and_drops_what_only_java_read() {
+async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_checks_and_drops_what_only_java_read()
+ {
     let (postgres, network, name) = postgres_on_a_network().await;
     let java = java_0_9_0(&network, &name).await;
     drop(java);

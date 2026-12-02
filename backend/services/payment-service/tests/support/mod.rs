@@ -84,7 +84,9 @@ impl Postgres {
         let port = container.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://jaypay@127.0.0.1:{port}/payment");
         answers(&url).await;
-        Self { container, url,
+        Self {
+            container,
+            url,
             beside_java: false,
         }
     }

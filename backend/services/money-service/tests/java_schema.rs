@@ -38,7 +38,9 @@ impl Stack {
         let network = format!("money-{}", Uuid::new_v4());
         let postgres_name = format!("postgres-{}", Uuid::new_v4());
         let membership_name = format!("membership-{}", Uuid::new_v4());
-        let postgres = Postgres::start_in(Some((&network, &postgres_name))).await.beside_java();
+        let postgres = Postgres::start_in(Some((&network, &postgres_name)))
+            .await
+            .beside_java();
         let membership = GenericImage::new(NGINX, NGINX_TAG)
             .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
             .with_mapped_port(support::free_port(), 80.tcp())
