@@ -4,7 +4,8 @@ import re
 import subprocess
 import sys
 
-MIGRATIONS = re.compile(r"^backend/services/([^/]+)/migrations/([^/]+)$")
+OWNERS = ("backend/services", "backend/libs")
+MIGRATIONS = re.compile(rf"^((?:{'|'.join(map(re.escape, OWNERS))})/[^/]+)/migrations/([^/]+)$")
 RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 VERSIONED = re.compile(r"^(\d+)_\w+\.sql$")
 
@@ -28,17 +29,18 @@ def last_release(root):
 def released_migrations(root, tag):
     if tag is None:
         return []
-    paths = git(root, "ls-tree", "-r", "--name-only", tag, "--", "backend/services").decode().splitlines()
+    paths = git(root, "ls-tree", "-r", "--name-only", tag, "--", *OWNERS).decode().splitlines()
     return [path for path in paths if MIGRATIONS.match(path)]
 
 
 def current_migrations(root):
-    services = os.path.join(root, "backend", "services")
     found = []
-    for service in sorted(os.listdir(services)) if os.path.isdir(services) else []:
-        folder = os.path.join(services, service, "migrations")
-        if os.path.isdir(folder):
-            found += [f"backend/services/{service}/migrations/{name}" for name in sorted(os.listdir(folder))]
+    for base in OWNERS:
+        parent = os.path.join(root, base)
+        for owner in sorted(os.listdir(parent)) if os.path.isdir(parent) else []:
+            folder = os.path.join(parent, owner, "migrations")
+            if os.path.isdir(folder):
+                found += [f"{base}/{owner}/migrations/{name}" for name in sorted(os.listdir(folder))]
     return found
 
 
@@ -54,9 +56,9 @@ def check(root):
     errors = []
     highest = {}
     for path in released:
-        service, name = MIGRATIONS.match(path).groups()
+        owner, name = MIGRATIONS.match(path).groups()
         if version(name) is not None:
-            highest[service] = max(highest.get(service, 0), version(name))
+            highest[owner] = max(highest.get(owner, 0), version(name))
         local = os.path.join(root, path)
         if not os.path.isfile(local):
             errors.append(f"{path} was released in {tag} and is gone: a released migration is never removed")
@@ -65,12 +67,12 @@ def check(root):
     for path in current:
         if path in released:
             continue
-        service, name = MIGRATIONS.match(path).groups()
+        owner, name = MIGRATIONS.match(path).groups()
         number = version(name)
         if number is None:
             errors.append(f"{path} is not named <version>_<description>.sql, so sqlx would not apply it as a forward migration")
-        elif service in highest and number <= highest[service]:
-            errors.append(f"{path} is numbered below or at {highest[service]}, which {service} released in {tag}: "
+        elif owner in highest and number <= highest[owner]:
+            errors.append(f"{path} is numbered below or at {highest[owner]}, which {owner} released in {tag}: "
                           "a new migration takes a higher number")
     return tag, len(current), errors
 
