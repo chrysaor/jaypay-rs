@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- The README lists the components the stack runs and does not build, Keycloak, PostgreSQL, Kafka, Vault, ClickHouse and the others, with the role of each and what uses it, and says how the sign-in is split between Keycloak and membership-service ([#83](https://github.com/chrysaor/jaypay-rs/issues/83))
+
 ## [0.10.0] - 2026-12-02
 
 ### Added

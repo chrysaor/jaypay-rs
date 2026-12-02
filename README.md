@@ -122,6 +122,22 @@ Every service and site has a section in [docs/services.md](docs/services.md) wit
 
 Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service serves health and metrics on the management port 9080, which no host port publishes.
 
+The stack also runs components that this repository does not build. Keycloak holds the credentials and issues the tokens of customers, staff and partners. membership-service owns the member data and creates the customer account in Keycloak at sign-up, so it never signs anyone in.
+
+| Component | Role | Used by |
+| --- | --- | --- |
+| Keycloak | Sign-in, credentials and tokens for the realms `customer`, `staff` and `partner` | The gateway checks its tokens, the three sites send the browser to it, membership-service creates customer accounts in it |
+| keycloak-config | Applies the realm configuration at start and exits | Keycloak |
+| PostgreSQL | One database for each service that stores data, and one for Keycloak | Every service but money-aggregation-service, and Keycloak |
+| Kafka | The flow topic and `jaypay.wallet.recharged` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |
+| kafka-ui | Shows the topics and their records | People |
+| Vault | Holds the key that seals member emails | membership-service |
+| OpenTelemetry Collector | Receives the traces and reads the logs of every container | Every service |
+| ClickHouse | Stores logs and traces | The Collector writes, Grafana reads |
+| Prometheus | Scrapes and stores the metrics | Grafana reads |
+| Grafana | Dashboards for logs, traces and metrics | People |
+| gateway-certificates | Writes the certificates of the gateway at start and exits | The gateway |
+
 | Area | Versions | Pinned in |
 | --- | --- | --- |
 | Backend | Rust 1.100.0 | `backend/rust-toolchain.toml`, with the crate versions in `backend/Cargo.lock` |
