@@ -13,6 +13,10 @@ use testcontainers::{
 };
 use uuid::Uuid;
 
+const LEFT_OF_JAVA: &str = "select relname::text from pg_class where relname in \
+    ('association_value_entry', 'dead_letter_entry', 'domain_event_entry', 'saga_entry', \
+     'snapshot_event_entry', 'token_entry', 'flyway_schema_history', \
+     'association_value_entry_seq', 'domain_event_entry_seq')";
 const JAVA: &str = "ghcr.io/chrysaor/jaypay-remittance-service";
 const JAVA_0_9_0: &str =
     "v0.9.0@sha256:b3b79be76b8751f4f5e646b72f1786a5273998c6b2af545ba6236f638d00ba27";
@@ -69,7 +73,8 @@ async fn scalar_text(remittance: &Remittance, sql: &'static str) -> Vec<String> 
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn takes_over_a_database_the_java_service_created_and_keeps_its_rows_and_checks() {
+async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_checks_and_drops_what_only_java_read()
+ {
     let (postgres, network, name) = postgres_on_a_network().await;
     let java = java_0_9_0(&network, &name).await;
     drop(java);
@@ -86,12 +91,16 @@ async fn takes_over_a_database_the_java_service_created_and_keeps_its_rows_and_c
     let remittance = Remittance::start_on(postgres, SWEEP).await;
 
     assert_eq!(
-        scalar_text(&remittance, "select version::text from _sqlx_migrations").await,
-        ["1"]
+        scalar_text(
+            &remittance,
+            "select version::text from _sqlx_migrations order by version"
+        )
+        .await,
+        ["1", "2"]
     );
     assert_eq!(
-        scalar_text(&remittance, "select version from flyway_schema_history").await,
-        ["1"]
+        scalar_text(&remittance, LEFT_OF_JAVA).await,
+        Vec::<String>::new()
     );
     let history = remittance.history("1").await;
     assert_eq!(history[0]["requestId"], "upgrade-1");
@@ -130,8 +139,9 @@ async fn takes_over_a_database_the_java_service_created_and_keeps_its_rows_and_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_java_service_runs_on_a_database_rust_migrated_and_answers_like_rust() {
+async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_rust() {
     let (postgres, network, name) = postgres_on_a_network().await;
+    let postgres = postgres.beside_java();
     let remittance = Remittance::start_on(postgres, SWEEP).await;
     let sender = remittance.jaypay.member_with_balance(5000);
     let receiver = remittance.jaypay.member_with_balance(0);
@@ -200,6 +210,10 @@ async fn the_java_service_runs_on_a_database_rust_migrated_and_answers_like_rust
     drop(java.container);
 
     remittance.database.migrate(migrations()).await.unwrap();
+    assert_eq!(
+        scalar_text(&remittance, LEFT_OF_JAVA).await,
+        Vec::<String>::new()
+    );
     assert_eq!(
         remittance.history(&sender).await.as_array().unwrap().len(),
         2

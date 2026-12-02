@@ -3,6 +3,7 @@
 pub mod banking;
 pub mod kafka;
 
+use sqlx::migrate::Migrator;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -67,9 +68,12 @@ pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
     rollback_attempts: 2,
 };
 
+pub const DROPS_WHAT_JAVA_READS: i64 = 4;
+
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
     pub url: String,
+    pub beside_java: bool,
 }
 
 impl Postgres {
@@ -92,13 +96,35 @@ impl Postgres {
         let port = container.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://jaypay@127.0.0.1:{port}/money");
         answers(&url).await;
-        Self { container, url }
+        Self {
+            container,
+            url,
+            beside_java: false,
+        }
     }
 
     pub async fn database(&self) -> Database {
         Database::connect(&self.url, None, &Metrics::default())
             .await
             .unwrap()
+    }
+
+    pub fn beside_java(mut self) -> Self {
+        self.beside_java = true;
+        self
+    }
+
+    pub fn migrations(&self) -> Migrator {
+        let mut all = migrations();
+        if self.beside_java {
+            all.migrations = all
+                .migrations
+                .iter()
+                .filter(|migration| migration.version != DROPS_WHAT_JAVA_READS)
+                .cloned()
+                .collect();
+        }
+        all
     }
 }
 
@@ -310,7 +336,7 @@ impl Money {
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
-        database.migrate(migrations()).await.unwrap();
+        database.migrate(postgres.migrations()).await.unwrap();
         let (flow, waiting_steps) = FlowEvents::waiting();
         let money = Arc::new(
             money_service::money(database.clone(), &settings, flow.clone(), metrics.clone())

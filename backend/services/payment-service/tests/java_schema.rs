@@ -13,6 +13,10 @@ use testcontainers::{
 };
 use uuid::Uuid;
 
+const LEFT_OF_JAVA: &str = "select relname::text from pg_class where relname in \
+    ('association_value_entry', 'dead_letter_entry', 'domain_event_entry', 'saga_entry', \
+     'snapshot_event_entry', 'token_entry', 'flyway_schema_history', \
+     'association_value_entry_seq', 'domain_event_entry_seq')";
 const JAVA: &str = "ghcr.io/chrysaor/jaypay-payment-service";
 const JAVA_0_9_0: &str =
     "v0.9.0@sha256:59b8f90f59534bd28758330e3f5ae7fdf48fad7bf4fcfd91d047a3d4f3a27d1e";
@@ -78,7 +82,7 @@ fn without_timestamp(answer: &str) -> Value {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn takes_over_a_database_the_java_service_created_and_keeps_its_rows_its_history_and_its_checks()
+async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_checks_and_drops_what_only_java_read()
  {
     let (postgres, network, name) = postgres_on_a_network().await;
     let java = java_0_9_0(&network, &name).await;
@@ -99,17 +103,14 @@ async fn takes_over_a_database_the_java_service_created_and_keeps_its_rows_its_h
     let service = Payment::start_on(postgres).await;
 
     assert_eq!(
-        texts(&service, "select version::text from _sqlx_migrations").await,
-        ["1"]
-    );
-    assert_eq!(
         texts(
             &service,
-            "select version || ' ' || type from flyway_schema_history order by installed_rank"
+            "select version::text from _sqlx_migrations order by version"
         )
         .await,
-        ["1 SQL", "2 SQL", "3 SQL", "4 SQL"]
+        ["1", "2"]
     );
+    assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
     assert_eq!(
         texts(
             &service,
@@ -173,8 +174,9 @@ async fn takes_over_a_database_the_java_service_created_and_keeps_its_rows_its_h
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_java_service_runs_on_a_database_rust_migrated_and_answers_like_rust() {
+async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_rust() {
     let (postgres, network, name) = postgres_on_a_network().await;
+    let postgres = postgres.beside_java();
     let service = Payment::start_on(postgres).await;
     let payer = service.jaypay.member_with_balance(10000);
     let poor = service.jaypay.member_with_balance(0);
@@ -322,6 +324,7 @@ async fn the_java_service_runs_on_a_database_rust_migrated_and_answers_like_rust
     drop(java.container);
 
     service.database.migrate(migrations()).await.unwrap();
+    assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
     service.jaypay.reconciliation_answers(
         200,
         r#"{"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0}"#,

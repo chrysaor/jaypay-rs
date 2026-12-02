@@ -13,6 +13,10 @@ use testcontainers::{
 };
 use uuid::Uuid;
 
+const LEFT_OF_JAVA: &str = "select relname::text from pg_class where relname in \
+    ('association_value_entry', 'dead_letter_entry', 'domain_event_entry', 'saga_entry', \
+     'snapshot_event_entry', 'token_entry', 'flyway_schema_history', \
+     'association_value_entry_seq', 'domain_event_entry_seq')";
 const JAVA: &str = "ghcr.io/chrysaor/jaypay-money-service";
 const JAVA_0_9_0: &str =
     "v0.9.0@sha256:96f9490f1682ab8b54837b26926c60704794e64497b900ea226cf9d2c719f4f8";
@@ -34,7 +38,9 @@ impl Stack {
         let network = format!("money-{}", Uuid::new_v4());
         let postgres_name = format!("postgres-{}", Uuid::new_v4());
         let membership_name = format!("membership-{}", Uuid::new_v4());
-        let postgres = Postgres::start_in(Some((&network, &postgres_name))).await;
+        let postgres = Postgres::start_in(Some((&network, &postgres_name)))
+            .await
+            .beside_java();
         let membership = GenericImage::new(NGINX, NGINX_TAG)
             .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
             .with_mapped_port(support::free_port(), 80.tcp())
@@ -735,7 +741,7 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_java_service_starts_on_a_database_rust_migrated_and_reads_what_rust_wrote() {
+async fn the_java_service_starts_on_the_schema_rust_0_10_0_left_and_reads_what_rust_wrote() {
     let (stack, postgres) = Stack::start().await;
     let rust = stack.rust(postgres).await;
     let client = reqwest::Client::new();
@@ -790,6 +796,30 @@ async fn the_java_service_starts_on_the_schema_of_0_7_0_after_rust_took_it_over(
         ],
     )
     .await;
+    let reconciliation = rust.reconciliation().await;
+    assert_eq!(reconciliation["bank"], 1000, "{reconciliation}");
+    assert_eq!(reconciliation["difference"], 0, "{reconciliation}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn migrates_the_schema_java_0_7_0_left_keeps_its_rows_and_drops_what_only_java_read() {
+    let postgres = Postgres::start().await;
+    sqlx::raw_sql(include_str!("fixtures/schema-0.7.0.sql"))
+        .execute(postgres.database().await.pool())
+        .await
+        .unwrap();
+
+    let rust = Money::start_on(postgres).await;
+
+    assert_eq!(texts(&rust, LEFT_OF_JAVA).await, Vec::<String>::new());
+    assert_eq!(
+        texts(
+            &rust,
+            "SELECT balance::text FROM wallet WHERE membership_id = 1"
+        )
+        .await,
+        ["1000"]
+    );
     let reconciliation = rust.reconciliation().await;
     assert_eq!(reconciliation["bank"], 1000, "{reconciliation}");
     assert_eq!(reconciliation["difference"], 0, "{reconciliation}");

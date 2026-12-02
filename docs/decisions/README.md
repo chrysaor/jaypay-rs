@@ -56,3 +56,4 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0020](0020-the-management-port-answers-health-and-metrics.md) | The management port answers /health and /metrics, and the pool gauges are db_pool_connections | 0.11.0 (unreleased) | accepted | [#90](https://github.com/chrysaor/jaypay-rs/issues/90) |
 | [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 (unreleased) | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |
 | [0022](0022-ended-sagas-and-handled-messages-are-kept-30-days.md) | Ended sagas and handled messages are kept 30 days | 0.11.0 (unreleased) | accepted | [#68](https://github.com/chrysaor/jaypay-rs/issues/68) |
+| [0023](0023-0-11-0-drops-what-only-the-java-version-read.md) | 0.11.0 drops what only the Java version read | 0.11.0 (unreleased) | accepted | [#67](https://github.com/chrysaor/jaypay-rs/issues/67) |
