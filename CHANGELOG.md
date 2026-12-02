@@ -27,6 +27,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- The frontend images upgrade the Alpine packages of the nginx base image when they are built. The base image holds OpenSSL 3.5.9-r1 with CVE-2026-107494 and CVE-2026-124709 and BusyBox 1.37.0-r31 with CVE-2026-140044, and the image scan of the release failed on them ([#79](https://github.com/chrysaor/jaypay-rs/issues/79))
 - The flow steps that payment-service, remittance-service and money-service publish to Kafka carry the trace of the request that caused them, so a trace no longer ends before event-flow-service ([#59](https://github.com/chrysaor/jaypay-rs/issues/59))
 - `make verify` fails its `backend` step when `cargo test` is still running after `VERIFY_TEST_DEADLINE` seconds, 1800 when unset, instead of waiting for a test that hangs, and the tests publish their containers on a port between 20000 and 32767 that is free on the host, so that they no longer connect to another program of the host that listens on the port Docker chose ([#60](https://github.com/chrysaor/jaypay-rs/issues/60))
 - The `migrations` step of `make verify` also checks the SQL of the durably crates in `backend/libs`, so it fails when a crate's migration that the last release contains changed or was removed, or when a new one is numbered at or below it, as it does for the services ([#71](https://github.com/chrysaor/jaypay-rs/issues/71))

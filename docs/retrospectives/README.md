@@ -13,3 +13,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-02 | [The durably tests hung when the clock of the Docker VM stepped back](2026-12-02-durably-tests-hung-when-the-vm-clock-stepped-back.md) | [#61](https://github.com/chrysaor/jaypay-rs/issues/61) |
 | 2026-12-02 | [make verify hung for ten hours on a connection that never answered](2026-12-02-verify-hung-on-a-connection-that-never-answered.md) | [#60](https://github.com/chrysaor/jaypay-rs/issues/60) |
 | 2026-12-02 | [The flow steps of the Rust services left the trace of their request](2026-12-02-flow-steps-left-the-trace-of-their-request.md) | [#59](https://github.com/chrysaor/jaypay-rs/issues/59) |
+| 2026-12-02 | [A self-test case failed on the first release branch](2026-12-02-selftest-case-failed-on-the-first-release-branch.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
