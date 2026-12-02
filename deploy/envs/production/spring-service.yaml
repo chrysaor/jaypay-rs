@@ -8,4 +8,3 @@ env:
 resources:
   requests:
     cpu: 50m
-    memory: 384Mi
