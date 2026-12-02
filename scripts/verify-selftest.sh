@@ -369,6 +369,7 @@ expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
 dir=$(copy_repo charts-collector-reads-java)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
 expect charts fail "$dir" "compose: the Collector read the stdout of"
 
 dir=$(copy_repo charts-collector-without-labels)
