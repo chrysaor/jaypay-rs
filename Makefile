@@ -27,7 +27,7 @@ help:
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app> and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
 	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
-	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-<name>:<tag>"
+	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
 	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
 	@echo "make deploy-staging ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin staging in the environment repository to the digests of <rc>"
@@ -90,8 +90,8 @@ scan-images:
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
 	@for name in $(filter-out gateway,$(IMAGES)); do \
-	  docker tag jaypay/$$name $(REGISTRY)/jaypay-$$name:$(TAG) && \
-	  docker push $(REGISTRY)/jaypay-$$name:$(TAG) || exit 1; \
+	  docker tag jaypay/$$name $(REGISTRY)/jaypay-rs-$$name:$(TAG) && \
+	  docker push $(REGISTRY)/jaypay-rs-$$name:$(TAG) || exit 1; \
 	done
 
 ARCHITECTURES ?= amd64 arm64
@@ -99,8 +99,8 @@ ARCHITECTURES ?= amd64 arm64
 push-manifest:
 	@test -n "$(TAG)" || { echo "usage: make push-manifest TAG=<tag>"; exit 2; }
 	@for name in $(filter-out gateway,$(IMAGES)); do \
-	  docker buildx imagetools create --tag $(REGISTRY)/jaypay-$$name:$(TAG) \
-	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-$$name:$(TAG)-$(arch)) || exit 1; \
+	  docker buildx imagetools create --tag $(REGISTRY)/jaypay-rs-$$name:$(TAG) \
+	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-rs-$$name:$(TAG)-$(arch)) || exit 1; \
 	done
 
 promote:

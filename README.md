@@ -4,7 +4,7 @@
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay.
+This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay. [From Java to Rust](docs/java-to-rust.md) says why the backend moved and compares the images, the memory and the start time of both.
 
 JayPay is a study project for a wallet-based payment service: members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments. Around the services it ships two React sites and a partner test site behind one gateway, a Docker Compose stack and a local Kubernetes cluster that run the same workloads, logs, traces and metrics for every service, and one `make` gate that CI runs.
 
@@ -168,7 +168,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 | `scripts/` | The scripts behind the `make` targets and the checks that `make verify` runs |
 | `docs/` | The documents listed [below](#documents) |
 
-`master` holds released code and `develop` is the integration branch. A change goes from `feature/<issue>-<name>` through a pull request into `develop`, a release from `release/X.Y.Z` through a pull request into `master` and the tag `vX.Y.Z`, which publishes the images this repository builds to `ghcr.io/chrysaor/jaypay-<name>` and creates the GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch table, the steps for a change, the release steps and the hotfix flow.
+`master` holds released code and `develop` is the integration branch. A change goes from `feature/<issue>-<name>` through a pull request into `develop`, a release from `release/X.Y.Z` through a pull request into `master` and the tag `vX.Y.Z`, which publishes the images this repository builds to `ghcr.io/chrysaor/jaypay-rs-<name>` and creates the GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch table, the steps for a change, the release steps and the hotfix flow.
 
 ## How it is built
 

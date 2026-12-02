@@ -42,10 +42,10 @@ class Registry:
         self.scheme = "http" if local else "https"
 
     def repository(self, name):
-        return f"{self.host}/{self.owner}/jaypay-{name}"
+        return f"{self.host}/{self.owner}/jaypay-rs-{name}"
 
     def image_list(self, name, tag):
-        url = f"{self.scheme}://{self.host}/v2/{self.owner}/jaypay-{name}/manifests/{tag}"
+        url = f"{self.scheme}://{self.host}/v2/{self.owner}/jaypay-rs-{name}/manifests/{tag}"
         headers = {"Accept": MANIFEST_TYPES}
         try:
             try:

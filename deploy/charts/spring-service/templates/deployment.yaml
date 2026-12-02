@@ -29,7 +29,7 @@ spec:
           image: {{ . }}
           imagePullPolicy: IfNotPresent
           {{- else }}
-          image: {{ printf "%s/jaypay-%s:%s" .Values.image.registry .Release.Name .Values.image.tag }}{{ if ne .Values.image.pullPolicy "Never" }}@{{ required (printf "image.digests pins no digest of %s, which pulls from %s" .Release.Name .Values.image.registry) (get (.Values.image.digests | default dict) .Release.Name) }}{{ end }}
+          image: {{ printf "%s/jaypay-rs-%s:%s" .Values.image.registry .Release.Name .Values.image.tag }}{{ if ne .Values.image.pullPolicy "Never" }}@{{ required (printf "image.digests pins no digest of %s, which pulls from %s" .Release.Name .Values.image.registry) (get (.Values.image.digests | default dict) .Release.Name) }}{{ end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- end }}
           ports:
