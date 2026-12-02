@@ -15,11 +15,7 @@ async fn aggregation() -> Aggregation {
 async fn the_management_port_answers_health_liveness_and_readiness() {
     let aggregation = aggregation().await;
 
-    for path in [
-        "/health",
-        "/health/live",
-        "/health/ready",
-    ] {
+    for path in ["/health", "/health/live", "/health/ready"] {
         let (status, body) = aggregation
             .send(
                 aggregation

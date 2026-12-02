@@ -27,11 +27,7 @@ fn assert_default_error(body: &Value, status: u16, error: &str, path: &str) {
 async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
     let query = MoneyQuery::start().await;
 
-    for path in [
-        "/health",
-        "/health/live",
-        "/health/ready",
-    ] {
+    for path in ["/health", "/health/live", "/health/ready"] {
         let (status, body) = get(&query.management, &query, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body["status"], "UP", "{path}");

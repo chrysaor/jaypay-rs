@@ -283,11 +283,7 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
         async { service.send(request).await }
     };
 
-    for path in [
-        "/health",
-        "/health/live",
-        "/health/ready",
-    ] {
+    for path in ["/health", "/health/live", "/health/ready"] {
         let (status, body) = health(path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body["status"], "UP", "{path}");

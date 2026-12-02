@@ -18,11 +18,7 @@ async fn get(flows: &EventFlow, path: &str) -> (StatusCode, serde_json::Value) {
 async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
     let flows = EventFlow::start().await;
 
-    for path in [
-        "/health",
-        "/health/live",
-        "/health/ready",
-    ] {
+    for path in ["/health", "/health/live", "/health/ready"] {
         let (status, body) = get(&flows, path).await;
         assert_eq!(status, StatusCode::OK, "{path}");
         assert_eq!(body["status"], "UP", "{path}");
