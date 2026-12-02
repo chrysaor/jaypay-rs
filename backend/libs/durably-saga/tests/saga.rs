@@ -2,7 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use durably_deadline::{Backoff, DeadlineWorker, Outcome, WorkerConfig};
-use durably_saga::{BoxError, Delivery, Error, Saga, Step, Timeouts, deliver};
+use durably_saga::{BoxError, Delivery, Error, Saga, Step, Timeouts, deliver, forget_ended};
 use durably_testkit::{Postgres, eventually, within};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -831,4 +831,112 @@ async fn an_old_worker_leaves_sagas_and_deadlines_of_a_kind_it_does_not_know() {
 
     assert!(matches!(fired, Some(Outcome::Completed(_))));
     assert!(saga(&pool, "other", "t1").await.unwrap().ended);
+}
+
+const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+async fn ended_days_ago(pool: &PgPool, id: &str, days: i32) {
+    sqlx::query("UPDATE durably_saga SET ended_at = now() - make_interval(days => $1) WHERE id = $2 AND ended_at IS NOT NULL")
+        .bind(days)
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn received_days_ago(pool: &PgPool, message_id: Uuid, days: i32) {
+    sqlx::query("UPDATE durably_inbox SET received_at = now() - make_interval(days => $1) WHERE message_id = $2")
+        .bind(days)
+        .bind(message_id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn forgotten(pool: &PgPool) -> u64 {
+    let mut conn = pool.acquire().await.unwrap();
+    forget_ended::<Counter>(&mut conn, MONTH, 100)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forget_ended_deletes_the_instances_that_ended_before_the_age_with_their_messages() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("a");
+    let (opened, closed) = (Uuid::new_v4(), Uuid::new_v4());
+    assert_eq!(
+        send(&pool, &counter, opened, Note::Open("t1"))
+            .await
+            .unwrap(),
+        Delivery::Started
+    );
+    assert_eq!(
+        send(&pool, &counter, closed, Note::Close("t1"))
+            .await
+            .unwrap(),
+        Delivery::Handled
+    );
+    ended_days_ago(&pool, "t1", 31).await;
+    received_days_ago(&pool, opened, 32).await;
+    received_days_ago(&pool, closed, 31).await;
+    let still_open = Uuid::new_v4();
+    assert_eq!(
+        send(&pool, &counter, still_open, Note::Open("t2"))
+            .await
+            .unwrap(),
+        Delivery::Started
+    );
+    took(&pool, &counter, Note::Open("t3")).await;
+    took(&pool, &counter, Note::Close("t3")).await;
+    ended_days_ago(&pool, "t3", 29).await;
+
+    assert_eq!(forgotten(&pool).await, 3);
+
+    assert_eq!(saga(&pool, "tally", "t1").await, None);
+    assert!(!received(&pool, opened).await && !received(&pool, closed).await);
+    assert!(!saga(&pool, "tally", "t2").await.unwrap().ended);
+    assert!(received(&pool, still_open).await);
+    assert!(saga(&pool, "tally", "t3").await.unwrap().ended);
+    assert_eq!(forgotten(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn forget_ended_keeps_an_instance_that_still_runs_however_old_it_is() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("a");
+    took(&pool, &counter, Note::Open("t1")).await;
+    sqlx::query("UPDATE durably_saga SET started_at = now() - interval '90 days', updated_at = now() - interval '90 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    assert_eq!(forgotten(&pool).await, 0);
+
+    assert_eq!(
+        sent(&pool, &counter, Note::Add("t1", 2)).await,
+        Delivery::Handled
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_for_a_forgotten_instance_that_cannot_start_one_changes_nothing() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("a");
+    took(&pool, &counter, Note::Open("t1")).await;
+    took(&pool, &counter, Note::Close("t1")).await;
+    ended_days_ago(&pool, "t1", 31).await;
+    let before = notes(&pool).await;
+
+    assert_eq!(forgotten(&pool).await, 1);
+
+    assert_eq!(
+        sent(&pool, &counter, Note::Add("t1", 2)).await,
+        Delivery::NotStarted
+    );
+    assert_eq!(saga(&pool, "tally", "t1").await, None);
+    assert_eq!(notes(&pool).await, before);
 }

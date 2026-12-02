@@ -32,7 +32,7 @@ It builds on `durably-outbox`, `durably-inbox` and `durably-deadline`, and has n
 
 - Commands are sent at least once. Make their receivers idempotent, for example with `durably-inbox`.
 - A message whose instance is in an unknown state is not parked. The caller must not acknowledge it, and the message waits in its broker for a newer worker.
-- Ended instances and inbox records stay in their tables. Delete ended instances yourself when no message can reach them any more.
+- Nothing deletes an ended instance or an inbox record on its own. `forget_ended` deletes the instances of a saga that ended before an age you choose and the inbox records older than it. Choose an age longer than the longest time an instance runs plus the time in which a message can still be repeated, because a message that starts an instance starts it again once both are gone.
 - `deliver` takes row locks. If your transaction locks rows before it calls `deliver`, and another step of the same instance locks the same rows, the two transactions can deadlock, as with any two row locks. PostgreSQL then aborts one of them.
 
 ## Use it

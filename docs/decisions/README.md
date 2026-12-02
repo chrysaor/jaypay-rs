@@ -55,3 +55,4 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0019](0019-a-service-runs-only-the-image-this-repository-builds.md) | A service runs only the image this repository builds | 0.11.0 (unreleased) | accepted | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
 | [0020](0020-the-management-port-answers-health-and-metrics.md) | The management port answers /health and /metrics, and the pool gauges are db_pool_connections | 0.11.0 (unreleased) | accepted | [#90](https://github.com/chrysaor/jaypay-rs/issues/90) |
 | [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 (unreleased) | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |
+| [0022](0022-ended-sagas-and-handled-messages-are-kept-30-days.md) | Ended sagas and handled messages are kept 30 days | 0.11.0 (unreleased) | accepted | [#68](https://github.com/chrysaor/jaypay-rs/issues/68) |
