@@ -20,6 +20,7 @@ env_namespace() { env_setting "$1" namespace; }
 platform_namespace=$(env_namespace platform)
 kubernetes_version=v1.32.0
 open_files=1048576
+cluster_disk_gib=12
 timeout=${K8S_TIMEOUT:-1200}
 host_git=$root/build/k8s/git
 mirror=$host_git/$(basename "$repo_path")
@@ -129,6 +130,14 @@ load_images() {
   changed_images=("${names[@]}")
 }
 
+require_docker_disk() {
+  local free
+  free=$(docker run --rm --entrypoint df "kindest/node:$kubernetes_version" --output=avail --block-size=1G / | tail -n 1 | tr -d ' ')
+  [[ "$free" =~ ^[0-9]+$ ]] || fail "could not measure the disk Docker has left: $free"
+  [ "$free" -ge "$cluster_disk_gib" ] ||
+    fail "Docker has $free GiB of disk left and the cluster needs $cluster_disk_gib, free some, for example with docker image prune"
+}
+
 start_cluster() {
   local mounts
   mkdir -p "$host_git"
@@ -139,6 +148,7 @@ start_cluster() {
     log "the kind cluster $profile is already running"
     kind export kubeconfig --name "$profile" >/dev/null 2>&1
   else
+    require_docker_disk
     kind create cluster --name "$profile" --image "kindest/node:$kubernetes_version" --wait 300s --config - <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -513,7 +523,8 @@ case "${1:-}" in
   gitops-check) gitops_check ;;
   policy-check) policy_check ;;
   gateway-certificates) gateway_certificates ;;
+  docker-disk) require_docker_disk ;;
   environment-repository) read_environment_repository; render_repository_gitops; connect_environment_repository ;;
   down) down ;;
-  *) echo "usage: $0 up|smoke|gitops-check|policy-check|gateway-certificates|environment-repository|down" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|gitops-check|policy-check|gateway-certificates|docker-disk|environment-repository|down" >&2; exit 2 ;;
 esac

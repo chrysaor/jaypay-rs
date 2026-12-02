@@ -11,6 +11,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Changed
 
 - `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
+- `make k8s-up` stops before it creates the cluster when Docker has less than 12 GiB of disk left, and says how much is left. A cluster takes about 10, and on a fuller disk Argo CD failed to start without naming the disk ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
 
 ## [0.10.0] - 2026-12-02
 
