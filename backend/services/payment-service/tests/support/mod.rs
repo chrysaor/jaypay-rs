@@ -36,6 +36,7 @@ use uuid::Uuid;
 
 pub use jaypay::JayPay;
 
+const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
@@ -92,7 +93,10 @@ impl Postgres {
 async fn answers(url: &str) {
     let mut last = None;
     for _ in 0..120 {
-        match PgConnection::connect(url).await {
+        match tokio::time::timeout(ATTEMPT, PgConnection::connect(url))
+            .await
+            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        {
             Ok(connection) => {
                 connection.close().await.unwrap();
                 return;

@@ -22,6 +22,7 @@ use tokio::time::sleep;
 const KAFKA: &str = "apache/kafka";
 const KAFKA_TAG: &str =
     "4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f";
+const ATTEMPT: Duration = Duration::from_secs(2);
 const POSTGRES: &str = "postgres";
 const POSTGRES_TAG: &str =
     "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
@@ -75,7 +76,10 @@ pub async fn postgres() -> (ContainerAsync<GenericImage>, Database) {
     let port = container.get_host_port_ipv4(5432).await.unwrap();
     let url = format!("postgres://jaypay@127.0.0.1:{port}/consumer");
     for _ in 0..120 {
-        if let Ok(connection) = PgConnection::connect(&url).await {
+        if let Ok(connection) = tokio::time::timeout(ATTEMPT, PgConnection::connect(&url))
+            .await
+            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        {
             connection.close().await.unwrap();
             break;
         }

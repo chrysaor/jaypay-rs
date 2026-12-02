@@ -24,6 +24,7 @@ use testcontainers::{
 use tokio::{net::TcpListener, time::sleep};
 use uuid::Uuid;
 
+const ATTEMPT: Duration = Duration::from_secs(2);
 const POSTGRES: &str = "postgres";
 const POSTGRES_TAG: &str =
     "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
@@ -58,7 +59,10 @@ impl Postgres {
         let url = format!("postgres://jaypay@127.0.0.1:{port}/event_flow");
         let mut last = None;
         for _ in 0..120 {
-            match PgConnection::connect(&url).await {
+            match tokio::time::timeout(ATTEMPT, PgConnection::connect(&url))
+                .await
+                .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+            {
                 Ok(connection) => {
                     connection.close().await.unwrap();
                     return Self { container, url };
