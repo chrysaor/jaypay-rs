@@ -612,7 +612,8 @@ remit "smoke-self-$run" "$membership_id" "$membership_id" 1000
 wallet_balance_is "$membership_id" 12000 || fail "a refused remittance moved the sender's wallet: $(cat "$work/last")"
 
 log "the receiver sends 1000 to a bank account, and it leaves the receiver's wallet"
-as_member "$receiver" request "bank remittance" POST "$web/api/remittance/remittance/request" "$(hex 16)" \
+remittance_trace=$(hex 16)
+as_member "$receiver" request "bank remittance" POST "$web/api/remittance/remittance/request" "$remittance_trace" \
   '{"requestId":"smoke-bank-remit-'$run'","fromMembershipId":"'$receiver'","toBankName":"Jay Bank","toBankAccountNumber":"4002-'$run'","remittanceType":1,"amount":1000}'
 [ "$(json_field remittanceStatus)" = COMPLETED ] || fail "the bank remittance returned $(response)"
 first_bank_remittance=$(cat "$work/body")
@@ -1241,6 +1242,8 @@ for check in \
   "HTTP:$payment_trace:payment-service,membership-service,money-service" \
   "Gate:$gate_trace:membership-service" \
   "Kafka:$kafka_trace:money-service,event-flow-service" \
+  "payment flow:$payment_trace:payment-service,event-flow-service" \
+  "remittance flow:$remittance_trace:remittance-service,event-flow-service" \
   "Saga:$saga_trace:money-service,banking-service"; do
   IFS=: read -r boundary trace required <<<"$check"
   eventually 60 "the $boundary trace does not span $required" trace_spans "$trace" "$required"

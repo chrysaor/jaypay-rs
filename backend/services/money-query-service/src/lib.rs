@@ -46,7 +46,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     database.migrate(migrations()).await?;
     let client = HttpClient::new(metrics.clone(), REQUEST_TIMEOUT)?;
     let totals = Arc::new(totals(database.clone(), client, membership, PATIENCE));
-    consume_wallet_recharges(&bootstrap_servers, database.clone(), totals.clone());
+    consume_wallet_recharges(
+        &bootstrap_servers,
+        database.clone(),
+        &metrics,
+        totals.clone(),
+    );
     tokio::spawn(forget_handled_recharges_every(
         database.pool().clone(),
         KEEP_HANDLED_RECHARGES,
@@ -71,11 +76,13 @@ pub fn totals(
 pub fn consume_wallet_recharges<S: RegionTotalUseCases>(
     bootstrap_servers: &str,
     database: Database,
+    metrics: &Metrics,
     totals: Arc<S>,
 ) -> Consumer {
     Consumer::start(
         Subscription::new(GROUP, TOPIC, bootstrap_servers),
         database,
+        metrics,
         WalletRechargedRecords::new(totals),
     )
 }

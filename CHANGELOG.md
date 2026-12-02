@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- A service that reads a Kafka topic serves `kafka_consumer_records_handled_total` and `kafka_consumer_records_behind` by group, topic and partition, and a service that writes to one serves `kafka_producer_records_sent_total` by topic. The two Kafka panels of the dashboard Service overview, empty since the Rust services, read them, and a third shows how far each consumer is behind ([#44](https://github.com/chrysaor/jaypay-rs/issues/44))
 - CodeQL analyses the Rust code under `backend/` on every PR, on a push to a long-lived branch and weekly, next to the frontend ([#97](https://github.com/chrysaor/jaypay-rs/issues/97))
 - `make verify` has the step `dependencies`: cargo-deny fails the gate on a Rust dependency with a RustSec advisory, on a yanked or unmaintained crate, on a licence outside the six that `backend/deny.toml` allows and on a source other than crates.io ([#98](https://github.com/chrysaor/jaypay-rs/issues/98))
 - The README lists the components the stack runs and does not build, Keycloak, PostgreSQL, Kafka, Vault, ClickHouse and the others, with the role of each and what uses it, and says how the sign-in is split between Keycloak and membership-service ([#83](https://github.com/chrysaor/jaypay-rs/issues/83))
