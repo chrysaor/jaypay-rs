@@ -98,7 +98,7 @@ The memory of the stack now belongs to what the services depend on. After the sm
 
 The Java version was not run on the cluster again, because its cluster scripts use minikube and 0.10.0 uses kind. Decision 0064 of the Java version records what it needed there: a request of 384 MiB for each service and about 5.3 GiB for one environment.
 
-The services of 0.10.0 still carry the requests and limits of the Java version, 384 MiB requested for a service that uses under 11 MB. [#85](https://github.com/chrysaor/jaypay-rs/issues/85) lowers them.
+A service of 0.10.0 requests 64 MiB and is limited to 64 MiB, where a Java service requested 384 MiB. The eight services reserve 512 MiB of an environment, not about 3 GiB.
 
 ## Start
 
