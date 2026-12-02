@@ -152,9 +152,9 @@ Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, wh
 | --- | --- | --- | --- |
 | Logs | The stdout of each service, read by the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
 | Traces | `tracing` with OpenTelemetry across HTTP and Kafka | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
-| Metrics | `/actuator/prometheus` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
+| Metrics | `/metrics` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 
-Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs. The Collector drops the spans of `/actuator` requests.
+Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs.
 
 ## Development
 
@@ -210,7 +210,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 **Services trust the machine and the network**
 
 - Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. A service still checks no caller; the Rust version designs that check ([chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325)).
-- Actuator answers only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
+- Health and metrics answer only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
 
 **Staff sign-in**
 
