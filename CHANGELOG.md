@@ -12,6 +12,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- In Compose the Collector keeps its place in each log file in the volume `otel-collector-state`, so it no longer stores the log lines a second time after it restarts or after `make down` and `make up` ([#72](https://github.com/chrysaor/jaypay-rs/issues/72))
 - money-service deletes the `durably_saga` row of a top-up 30 days after it ended and a `durably_inbox` row 30 days after its message arrived, and money-query-service its `durably_inbox` rows after 30 days, so these tables stop growing without bound. Each service gets a migration that adds the index the deletion reads ([#68](https://github.com/chrysaor/jaypay-rs/issues/68))
 - `infra/docker/service-images.yaml` no longer accepts `pull_policy: missing` with a released image. Every service runs the image this repository builds, and the chart, the promotion and the local cluster no longer have a path for a pulled one ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
 - `make k8s-up` stops before it creates the cluster when Docker has less than 12 GiB of disk left, and says how much is left. A cluster takes about 10, and on a fuller disk Argo CD failed to start without naming the disk ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))

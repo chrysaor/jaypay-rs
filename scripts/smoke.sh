@@ -352,8 +352,9 @@ for pod in pods:
 '
   else
     docker compose -f "$compose_file" ps --quiet |
-      xargs docker inspect --format '{{.Name}}|{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{range .Mounts}}{{.Source}}:{{.RW}},{{end}}' |
-      awk -F'|' '{ split($2, id, ":"); if ((id[1] == "" || id[1] == "0" || id[1] == "root") && $3 "|" $4 "|" $5 != "true|[\"ALL\"]|/var/lib/docker/containers:false,") print substr($1, 2) }'
+      xargs docker inspect --format '{{.Name}}|{{.Config.User}}|{{.HostConfig.ReadonlyRootfs}}|{{json .HostConfig.CapDrop}}|{{range .Mounts}}{{.Destination}}:{{.RW}},{{end}}' |
+      awk -F'|' '{ split($2, id, ":"); logs = "/var/lib/docker/containers:false,"; place = "/var/lib/otelcol:true,"
+        if ((id[1] == "" || id[1] == "0" || id[1] == "root") && !($3 "|" $4 == "true|[\"ALL\"]" && ($5 == logs place || $5 == place logs))) print substr($1, 2) }'
   fi
 }
 

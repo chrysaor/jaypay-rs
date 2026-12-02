@@ -23,6 +23,7 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 COMPOSE_ENVS = ("development", "platform")
 DOCKER_LOGS = "/var/lib/docker/containers"
+COLLECTOR_PLACE = "/var/lib/otelcol"
 
 
 def read(path):
@@ -40,8 +41,13 @@ def compose_services(docker_dir):
     return json.loads(result.stdout)["services"]
 
 
+def kept_paths(service):
+    return {volume.get("target") for volume in service.get("volumes") or [] if volume.get("type") == "volume"}
+
+
 def reads_docker_logs(service):
-    return [(volume.get("source"), volume.get("read_only")) for volume in service.get("volumes") or []] == [(DOCKER_LOGS, True)]
+    binds = [(volume.get("source"), volume.get("read_only")) for volume in service.get("volumes") or [] if volume.get("type") != "volume"]
+    return binds == [(DOCKER_LOGS, True)] and kept_paths(service) == {COLLECTOR_PLACE}
 
 
 def to_bytes(quantity):
@@ -130,6 +136,8 @@ def compare_security(name, service, pod):
     empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume}
     scratch = {mount["mountPath"] for mount in container.get("volumeMounts") or [] if mount["name"] in empty_dirs}
     tmpfs = {entry.split(":", 1)[0] for entry in service.get("tmpfs") or []}
+    if reads_docker_logs(service):
+        tmpfs |= kept_paths(service)
     if scratch != tmpfs:
         problems.append(f"{name}: deploy/envs/development mounts emptyDir volumes at {sorted(scratch)}, compose.yaml tmpfs at {sorted(tmpfs)}")
     return problems
