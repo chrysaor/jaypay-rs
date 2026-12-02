@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use sqlx::migrate::Migrator;
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -43,9 +44,12 @@ pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
 pub const COMPANY_BANK_NAME: &str = "jaypay-company";
 pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 
+pub const DROPS_WHAT_JAVA_READS: i64 = 2;
+
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
     pub url: String,
+    pub beside_java: bool,
 }
 
 impl Postgres {
@@ -68,13 +72,33 @@ impl Postgres {
         let port = container.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://jaypay@127.0.0.1:{port}/banking");
         answers(&url).await;
-        Self { container, url }
+        Self { container, url,
+            beside_java: false,
+        }
     }
 
     pub async fn database(&self) -> Database {
         Database::connect(&self.url, None, &Metrics::default())
             .await
             .unwrap()
+    }
+
+    pub fn beside_java(mut self) -> Self {
+        self.beside_java = true;
+        self
+    }
+
+    pub fn migrations(&self) -> Migrator {
+        let mut all = migrations();
+        if self.beside_java {
+            all.migrations = all
+                .migrations
+                .iter()
+                .filter(|migration| migration.version != DROPS_WHAT_JAVA_READS)
+                .cloned()
+                .collect();
+        }
+        all
     }
 }
 
@@ -340,7 +364,7 @@ impl Banking {
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
-        database.migrate(migrations()).await.unwrap();
+        database.migrate(postgres.migrations()).await.unwrap();
         let bank = RecordingBank::default();
         let banking = banking_service::banking(
             database.clone(),
