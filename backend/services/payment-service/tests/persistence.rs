@@ -1,0 +1,449 @@
+mod support;
+
+use std::time::Duration;
+
+use jaypay_common::{database::Database, metrics::Gauge};
+use payment_service::{
+    adapter::persistence::{PgStore, migrations},
+    application::{Payments, PayoutStops, Payouts},
+    domain::{
+        BankAccount, Charge, FeeRate, MembershipId, NewPayment, PaymentStatus, PayoutAttempt,
+        PayoutStatus, Price, RequestId,
+    },
+};
+use sqlx::Error;
+use support::Postgres;
+
+const RETRY_AFTER: Duration = Duration::from_secs(60);
+const LAST_JAVA_RELEASE_BEFORE_FLYWAY: &str = include_str!("fixtures/schema-0.7.0.sql");
+
+async fn store(postgres: &Postgres) -> (Database, PgStore, Gauge) {
+    let database = postgres.database().await;
+    database.migrate(migrations()).await.unwrap();
+    let gauge = Gauge::default();
+    (
+        database.clone(),
+        PgStore::new(database, gauge.clone()),
+        gauge,
+    )
+}
+
+fn request(request_id: &str, price: i64) -> NewPayment {
+    NewPayment {
+        request_id: RequestId::parse(request_id).unwrap(),
+        payer: MembershipId::parse("1").unwrap(),
+        merchant: MembershipId::parse("2").unwrap(),
+        price: Price::new(price).unwrap(),
+    }
+}
+
+fn rate() -> FeeRate {
+    FeeRate::new(300).unwrap()
+}
+
+async fn claim(store: &PgStore, request_id: &str) -> i64 {
+    store
+        .claim(
+            &request(request_id, 1000),
+            rate(),
+            Charge {
+                fee: 30,
+                payout: 970,
+            },
+        )
+        .await
+        .unwrap()
+        .id
+}
+
+async fn insert(
+    database: &Database,
+    request_id: &str,
+    price: i64,
+    fee_rate: i32,
+    fee: i64,
+    payout: i64,
+) -> Result<(), Error> {
+    sqlx::query(
+        "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, fee, payout, \
+         payment_status, requested_at) VALUES ($1, 1, 2, $2, $3, $4, $5, 'REQUESTED', now())",
+    )
+    .bind(request_id)
+    .bind(price)
+    .bind(fee_rate)
+    .bind(fee)
+    .bind(payout)
+    .execute(database.pool())
+    .await
+    .map(|_| ())
+}
+
+fn violates(result: Result<(), Error>, constraint: &str) {
+    match result {
+        Err(Error::Database(failure)) => {
+            assert_eq!(failure.constraint(), Some(constraint), "{failure}")
+        }
+        other => panic!("expected the check {constraint} to refuse the row, got {other:?}"),
+    }
+}
+
+async fn requested_seconds_ago(database: &Database, request_id: &str, seconds: f64) {
+    sqlx::query(
+        "UPDATE payment SET requested_at = now() - make_interval(secs => $1) WHERE request_id = $2",
+    )
+    .bind(seconds)
+    .bind(request_id)
+    .execute(database.pool())
+    .await
+    .unwrap();
+}
+
+async fn swept(store: &PgStore) -> Vec<String> {
+    store
+        .sweep(RETRY_AFTER, 2)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|swept| swept.payment.request.request_id.as_str().to_owned())
+        .filter(|request_id| request_id.starts_with("sweep-"))
+        .collect()
+}
+
+async fn scalar<T>(database: &Database, sql: &'static str) -> T
+where
+    T: Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    sqlx::query_scalar(sql)
+        .fetch_one(database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn claims_a_request_id_once() {
+    let postgres = Postgres::start().await;
+    let (_, store, _) = store(&postgres).await;
+
+    let first = store
+        .claim(
+            &request("once", 1000),
+            rate(),
+            Charge {
+                fee: 30,
+                payout: 970,
+            },
+        )
+        .await
+        .unwrap();
+    let second = store
+        .claim(
+            &request("once", 2000),
+            rate(),
+            Charge {
+                fee: 60,
+                payout: 1940,
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(second, first);
+    assert_eq!(first.status, PaymentStatus::Requested);
+    assert_eq!(first.request, request("once", 1000));
+    assert_eq!(first.approved_at, None);
+}
+
+#[tokio::test]
+async fn refuses_rows_the_schema_does_not_allow() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+
+    violates(
+        insert(&database, "broken", 1000, 300, 30, 1000).await,
+        "payment_fee_and_payout_make_the_price",
+    );
+    violates(
+        insert(&database, "zero", 0, 300, 0, 0).await,
+        "payment_price_positive",
+    );
+    violates(
+        insert(&database, "rate", 1000, 10001, 1000, 0).await,
+        "payment_fee_rate_in_range",
+    );
+    assert!(
+        store
+            .claim(
+                &request("broken", 1000),
+                rate(),
+                Charge {
+                    fee: 30,
+                    payout: 1000
+                },
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        scalar::<i64>(&database, "SELECT count(*) FROM payment").await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn settles_only_a_paid_payment_and_only_once() {
+    let postgres = Postgres::start().await;
+    let (_, store, _) = store(&postgres).await;
+    let id = claim(&store, "settle").await;
+
+    assert!(!store.settle(id).await.unwrap());
+    assert!(store.conclude(id, PaymentStatus::Paid).await.unwrap());
+    assert!(!store.conclude(id, PaymentStatus::Failed).await.unwrap());
+    assert!(store.settle(id).await.unwrap());
+    assert!(!store.settle(id).await.unwrap());
+    let settled = store.find(id).await.unwrap().unwrap();
+    assert_eq!(settled.status, PaymentStatus::Settled);
+    assert!(settled.approved_at.is_some());
+}
+
+#[tokio::test]
+async fn a_failed_payment_has_no_approval_time() {
+    let postgres = Postgres::start().await;
+    let (_, store, _) = store(&postgres).await;
+    let id = claim(&store, "fail").await;
+
+    assert!(store.conclude(id, PaymentStatus::Failed).await.unwrap());
+    assert!(!store.conclude(id, PaymentStatus::Paid).await.unwrap());
+
+    let failed = store.find(id).await.unwrap().unwrap();
+    assert_eq!(failed.status, PaymentStatus::Failed);
+    assert_eq!(failed.approved_at, None);
+}
+
+#[tokio::test]
+async fn sweeps_a_requested_payment_once_for_each_retry_after_it_waited_up_to_its_attempts() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+    claim(&store, "sweep-fresh").await;
+    let paid = claim(&store, "sweep-paid").await;
+    claim(&store, "sweep-due").await;
+    store.conclude(paid, PaymentStatus::Paid).await.unwrap();
+    requested_seconds_ago(&database, "sweep-paid", 1000.0).await;
+
+    requested_seconds_ago(&database, "sweep-due", 90.0).await;
+    assert_eq!(swept(&store).await, ["sweep-due"]);
+    assert!(swept(&store).await.is_empty());
+
+    requested_seconds_ago(&database, "sweep-due", 150.0).await;
+    assert_eq!(swept(&store).await, ["sweep-due"]);
+
+    requested_seconds_ago(&database, "sweep-due", 1000.0).await;
+    assert!(swept(&store).await.is_empty());
+    assert_eq!(
+        scalar::<i32>(
+            &database,
+            "SELECT sweep_attempts FROM payment WHERE request_id = 'sweep-due'"
+        )
+        .await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claimed_with() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+    let id = claim(&store, "payout").await;
+    store.conclude(id, PaymentStatus::Paid).await.unwrap();
+    let merchant = MembershipId::parse("2").unwrap();
+    let account = |number: &str| BankAccount {
+        bank_name: "jaybank".to_owned(),
+        account_number: number.to_owned(),
+    };
+    let first = PayoutAttempt {
+        payment_id: id,
+        attempt: 1,
+        account: account("100-1"),
+    };
+
+    let claimed = store.attempt(&first, &merchant, 970).await.unwrap();
+    let again = store
+        .attempt(
+            &PayoutAttempt {
+                account: account("300-1"),
+                ..first.clone()
+            },
+            &merchant,
+            970,
+        )
+        .await
+        .unwrap();
+    store
+        .answered(&claimed, PayoutStatus::Refused)
+        .await
+        .unwrap();
+    store.answered(&claimed, PayoutStatus::Paid).await.unwrap();
+    let second = store
+        .attempt(
+            &PayoutAttempt {
+                payment_id: id,
+                attempt: 2,
+                account: account("300-1"),
+            },
+            &merchant,
+            970,
+        )
+        .await
+        .unwrap();
+    let current = store.attempt(&first, &merchant, 970).await.unwrap();
+
+    assert_eq!(claimed, first);
+    assert_eq!(again, first);
+    assert_eq!(second.attempt, 2);
+    assert_eq!(second.account, account("300-1"));
+    assert_eq!(current, second);
+    let payouts: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT request_id, bank_account_number, payout_status FROM payout ORDER BY payout_id",
+    )
+    .fetch_all(database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        payouts,
+        [
+            (
+                format!("settlement-{id}"),
+                "100-1".to_owned(),
+                "REFUSED".to_owned()
+            ),
+            (
+                format!("settlement-{id}-2"),
+                "300-1".to_owned(),
+                "UNCONFIRMED".to_owned()
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn keeps_one_stop_in_force_and_lifts_it_once() {
+    let postgres = Postgres::start().await;
+    let (database, store, gauge) = store(&postgres).await;
+
+    assert_eq!(store.latest().await.unwrap(), None);
+    assert_eq!(store.lift("jay", "nothing").await.unwrap(), None);
+    store.stop("first").await.unwrap();
+    store.stop("second").await.unwrap();
+
+    assert_eq!(gauge.get(), 1);
+    let latest = store.latest().await.unwrap().unwrap();
+    assert!(latest.active());
+    assert_eq!(latest.reason, "first");
+
+    let lifted = store.lift("jay", "corrected").await.unwrap().unwrap();
+    assert_eq!(gauge.get(), 0);
+    assert!(!lifted.active());
+    assert_eq!(lifted.reason, "first");
+    let lift = lifted.lift.as_ref().unwrap();
+    assert_eq!(
+        (lift.lifted_by.as_str(), lift.reason.as_str()),
+        ("jay", "corrected")
+    );
+    assert_eq!(store.lift("jay", "again").await.unwrap(), None);
+    assert_eq!(store.latest().await.unwrap(), Some(lifted));
+
+    store.stop("third").await.unwrap();
+    assert_eq!(store.latest().await.unwrap().unwrap().reason, "third");
+    assert_eq!(
+        scalar::<i64>(&database, "SELECT count(*) FROM payout_stop").await,
+        2
+    );
+}
+
+#[tokio::test]
+async fn migrating_again_or_from_several_instances_at_once_changes_nothing() {
+    let postgres = Postgres::start().await;
+    let first = postgres.database().await;
+    let second = postgres.database().await;
+
+    let (one, other) = tokio::join!(first.migrate(migrations()), second.migrate(migrations()));
+    one.unwrap();
+    other.unwrap();
+    first.migrate(migrations()).await.unwrap();
+
+    assert_eq!(
+        scalar::<i64>(&first, "SELECT count(*) FROM _sqlx_migrations").await,
+        i64::try_from(migrations().iter().count()).unwrap()
+    );
+    let history: Vec<(i32, String, String, bool)> = sqlx::query_as(
+        "SELECT installed_rank, version, type, success FROM flyway_schema_history ORDER BY installed_rank",
+    )
+    .fetch_all(first.pool())
+    .await
+    .unwrap();
+    assert_eq!(history, [(1, "4".to_owned(), "BASELINE".to_owned(), true)]);
+}
+
+#[tokio::test]
+async fn takes_over_a_database_of_the_last_release_before_flyway_and_keeps_its_rows() {
+    let postgres = Postgres::start().await;
+    let database = postgres.database().await;
+    sqlx::raw_sql(LAST_JAVA_RELEASE_BEFORE_FLYWAY)
+        .execute(database.pool())
+        .await
+        .unwrap();
+
+    database.migrate(migrations()).await.unwrap();
+    let store = PgStore::new(database.clone(), Gauge::default());
+
+    assert_eq!(
+        scalar::<i32>(
+            &database,
+            "SELECT sweep_attempts FROM payment WHERE request_id = 'upgrade-1'"
+        )
+        .await,
+        0
+    );
+    store.sweep(Duration::ZERO, 3).await.unwrap();
+    let merchant: (i32, String) = sqlx::query_as(
+        "SELECT fee_rate_basis_points, merchant_status FROM merchant WHERE merchant_id = 1",
+    )
+    .fetch_one(database.pool())
+    .await
+    .unwrap();
+    assert_eq!(merchant, (100, "ACTIVE".to_owned()));
+    let checks: Vec<String> =
+        sqlx::query_scalar("SELECT conname::text FROM pg_constraint WHERE contype = 'c'")
+            .fetch_all(database.pool())
+            .await
+            .unwrap();
+    for kept in [
+        "payment_price_positive",
+        "payment_fee_rate_in_range",
+        "payment_fee_and_payout_make_the_price",
+        "merchant_fee_rate_in_range",
+        "payout_amount_not_negative",
+        "payout_stop_lifted_by_someone_with_a_reason",
+    ] {
+        assert!(
+            checks.iter().any(|check| check == kept),
+            "{kept}: {checks:?}"
+        );
+    }
+    for column in [
+        "UPDATE payment SET payment_status = 'ADDED_IN_A_LATER_VERSION'",
+        "UPDATE merchant SET merchant_status = 'ADDED_IN_A_LATER_VERSION'",
+    ] {
+        let changed = sqlx::query(column)
+            .execute(database.pool())
+            .await
+            .unwrap()
+            .rows_affected();
+        assert!(changed > 0, "{column}");
+    }
+    let history: Vec<(String, String)> =
+        sqlx::query_as("SELECT version, type FROM flyway_schema_history ORDER BY installed_rank")
+            .fetch_all(database.pool())
+            .await
+            .unwrap();
+    assert_eq!(history, [("4".to_owned(), "BASELINE".to_owned())]);
+}

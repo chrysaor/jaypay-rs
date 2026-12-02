@@ -1,5 +1,21 @@
 {{- if eq .Release.Name "otel-collector" }}
-{{ include "dependency.files" (dict "root" . "files" (dict "config.yaml" "files/otel-collector/config.yaml")) }}
+{{- $config := .Files.Get "files/otel-collector/config.yaml" | fromYaml }}
+{{- $podLogs := list }}
+{{- range $service, $source := (.Files.Get "files/service-images.yaml" | fromYaml).services }}
+{{- if eq $source.pull_policy "never" }}
+{{- $podLogs = append $podLogs (printf "/var/log/pods/*/%s/*.log" $service) }}
+{{- end }}
+{{- end }}
+{{- $_ := set $config.receivers.file_log "include" ($podLogs | required "infra/docker/service-images.yaml names no service this repository builds") }}
+{{- $configYaml := toYaml $config }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: otel-collector-files
+  labels:
+    {{- include "dependency.labels" . | nindent 4 }}
+data:
+  config.yaml: {{ $configYaml | quote }}
 ---
 {{ include "dependency.service" . }}
     - name: otlp-grpc
@@ -8,8 +24,31 @@
     - name: otlp-http
       port: 4318
       targetPort: otlp-http
+  internalTrafficPolicy: Local
 ---
-{{ include "dependency.statefulSet" . }}
+apiVersion: apps/v1
+kind: DaemonSet
+{{ include "dependency.metadata" . }}
+spec:
+  selector:
+    matchLabels:
+      {{- include "dependency.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "dependency.labels" . | nindent 8 }}
+      annotations:
+        checksum/files: {{ $configYaml | sha256sum }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.user }}
+        runAsGroup: {{ .Values.group }}
+        supplementalGroups: [0]
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - {{- include "dependency.container" . | nindent 10 }}
           ports:
@@ -31,9 +70,16 @@
               mountPath: /etc/otelcol-contrib/config.yaml
               subPath: config.yaml
               readOnly: true
+            - name: pod-logs
+              mountPath: /var/log/pods
+              readOnly: true
       volumes:
         {{- include "dependency.scratchVolumes" . | nindent 8 }}
         - name: files
           configMap:
             name: otel-collector-files
+        - name: pod-logs
+          hostPath:
+            path: /var/log/pods
+            type: Directory
 {{- end }}

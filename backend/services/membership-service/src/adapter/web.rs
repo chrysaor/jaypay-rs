@@ -1,0 +1,495 @@
+use std::sync::Arc;
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use jaypay_common::{
+    customer::{NotYourMembership, SITE_HEADER, may_act_for},
+    error::default_error,
+    jackson::{Fields, Unreadable},
+    java,
+};
+use serde::Serialize;
+
+use crate::{
+    Memberships,
+    application::{AccountsFailed, Failed, StoreFailed},
+    domain::{
+        Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest, Search, SignUp,
+        well_formed_email,
+    },
+};
+
+const DEFAULT_PAGE: i32 = 0;
+const DEFAULT_SIZE: i32 = 20;
+
+type Service = State<Arc<Memberships>>;
+
+pub fn routes(memberships: Arc<Memberships>) -> Router {
+    Router::new()
+        .route("/memberships", get(list).post(register))
+        .route("/memberships/merchants", get(merchants).put(modify))
+        .route("/memberships/address/{address}", get(at_address))
+        .route("/memberships/{id}", get(find).put(modify))
+        .route("/memberships/{id}/name", get(public))
+        .with_state(memberships)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MembershipResponse<'a> {
+    membership_id: String,
+    name: Option<&'a str>,
+    email: Option<&'a str>,
+    address: Option<&'a str>,
+    valid: bool,
+    corp: bool,
+}
+
+impl<'a> From<&'a Membership> for MembershipResponse<'a> {
+    fn from(member: &'a Membership) -> Self {
+        Self {
+            membership_id: member.id.to_string(),
+            name: member.name.as_deref(),
+            email: member.email.as_deref(),
+            address: member.address.as_deref(),
+            valid: member.valid,
+            corp: member.corp,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicMembership<'a> {
+    membership_id: String,
+    name: Option<&'a str>,
+    corp: bool,
+}
+
+impl<'a> From<&'a Membership> for PublicMembership<'a> {
+    fn from(member: &'a Membership) -> Self {
+        Self {
+            membership_id: member.id.to_string(),
+            name: member.name.as_deref(),
+            corp: member.corp,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberRow<'a> {
+    membership_id: String,
+    name: Option<&'a str>,
+    corp: bool,
+    valid: bool,
+}
+
+#[derive(Serialize)]
+struct MemberList<'a> {
+    members: Vec<MemberRow<'a>>,
+    page: i32,
+    size: i32,
+    total: i64,
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Rejection {
+    error: &'static str,
+    message: String,
+}
+
+impl Rejection {
+    fn new(error: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            error,
+            message: message.into(),
+        }
+    }
+
+    fn answer(self, status: StatusCode) -> Response {
+        (status, Json(self)).into_response()
+    }
+}
+
+async fn register(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(path),
+    };
+    let Ok(request) = SignUpRequest::read(&fields) else {
+        return default_error(StatusCode::BAD_REQUEST, path);
+    };
+    let sign_up = match request.check() {
+        Ok(sign_up) => sign_up,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    match memberships.register(sign_up).await {
+        Ok(member) => Json(MembershipResponse::from(&member)).into_response(),
+        Err(failed) => failed_answer(failed, path),
+    }
+}
+
+async fn modify(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(path),
+    };
+    let Ok(request) = EditRequest::read(&fields) else {
+        return default_error(StatusCode::BAD_REQUEST, path);
+    };
+    let edit = match request.check() {
+        Ok(edit) => edit,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    match memberships.modify(edit).await {
+        Ok(edit) => Json(MembershipResponse {
+            membership_id: edit.membership_id.clone(),
+            name: Some(&edit.name),
+            email: Some(&edit.email),
+            address: Some(&edit.address),
+            valid: true,
+            corp: edit.corp,
+        })
+        .into_response(),
+        Err(failed) => failed_answer(failed, path),
+    }
+}
+
+async fn find(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if let Err(refused) = may_act_for(&headers, Some(&id)) {
+        return refused.into_response();
+    }
+    let Some(id) = MembershipId::parse(&id) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    match memberships.find(id).await {
+        Ok(Some(member)) => Json(MembershipResponse::from(&member)).into_response(),
+        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Err(failed) => failed_answer(failed, uri.path()),
+    }
+}
+
+async fn public(State(memberships): Service, uri: Uri, Path(id): Path<String>) -> Response {
+    let found = match MembershipId::parse(&id) {
+        Some(parsed) => memberships.public(parsed).await,
+        None => Ok(None),
+    };
+    match found {
+        Ok(Some(member)) => Json(PublicMembership::from(&member)).into_response(),
+        Ok(None) => Rejection::new(
+            "MEMBERSHIP_NOT_FOUND",
+            format!("No membership has the id {id}."),
+        )
+        .answer(StatusCode::NOT_FOUND),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn merchants(State(memberships): Service, uri: Uri) -> Response {
+    match memberships.merchants().await {
+        Ok(members) => Json(
+            members
+                .iter()
+                .map(PublicMembership::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn at_address(
+    State(memberships): Service,
+    uri: Uri,
+    Path(address): Path<String>,
+) -> Response {
+    match memberships.at_address(&address).await {
+        Ok(members) => Json(
+            members
+                .iter()
+                .map(MembershipResponse::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(failed) => failed_answer(failed, uri.path()),
+    }
+}
+
+async fn list(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let path = uri.path();
+    if headers.contains_key(SITE_HEADER) {
+        return NotYourMembership.into_response();
+    }
+    let values = |name: &str| -> Vec<&str> {
+        pairs
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str())
+            .collect()
+    };
+    let (Some(page), Some(size)) = (
+        spring_int(&values("page"), DEFAULT_PAGE),
+        spring_int(&values("size"), DEFAULT_SIZE),
+    ) else {
+        return default_error(StatusCode::BAD_REQUEST, path);
+    };
+    let search = Search::parse(java::strip(&values("search").join(",")));
+    match memberships.list(search, PageRequest::new(page, size)).await {
+        Ok(found) => Json(MemberList {
+            members: found
+                .members
+                .iter()
+                .map(|member| MemberRow {
+                    membership_id: member.id.to_string(),
+                    name: member.name.as_deref(),
+                    corp: member.corp,
+                    valid: member.valid,
+                })
+                .collect(),
+            page: found.page,
+            size: found.size,
+            total: found.total,
+        })
+        .into_response(),
+        Err(StoreFailed) => store_failed(path),
+    }
+}
+
+fn spring_int(values: &[&str], default: i32) -> Option<i32> {
+    let Some(first) = values.first() else {
+        return Some(default);
+    };
+    let trimmed: String = first
+        .chars()
+        .filter(|character| !java::is_whitespace(*character))
+        .collect();
+    if trimmed.is_empty() {
+        return Some(default);
+    }
+    let (negative, unsigned) = match trimmed.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, trimmed.as_str()),
+    };
+    let hex = ["0x", "0X", "#"]
+        .iter()
+        .find_map(|prefix| unsigned.strip_prefix(prefix));
+    let magnitude = match hex {
+        Some(digits) if !digits.starts_with(['-', '+']) => i64::from_str_radix(digits, 16).ok()?,
+        Some(_) => return None,
+        None => return trimmed.parse().ok(),
+    };
+    i32::try_from(if negative { -magnitude } else { magnitude }).ok()
+}
+
+fn failed_answer(failed: Failed, path: &str) -> Response {
+    match failed {
+        Failed::Accounts(failed) => accounts_failed(failed),
+        Failed::StoreFailed | Failed::EmailUnreadable | Failed::NothingToChange => {
+            store_failed(path)
+        }
+    }
+}
+
+fn store_failed(path: &str) -> Response {
+    default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+}
+
+fn accounts_failed(failed: AccountsFailed) -> Response {
+    match failed {
+        AccountsFailed::Refused { error, message } => {
+            let status = if error == "EMAIL_TAKEN" {
+                StatusCode::CONFLICT
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            Rejection::new(error, message).answer(status)
+        }
+        AccountsFailed::NotAvailable => Rejection::new(
+            "ACCOUNTS_NOT_AVAILABLE",
+            "The sign-in service could not be reached, so nothing changed. Send the same request again.",
+        )
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        AccountsFailed::OutcomeUnknown => Rejection::new(
+            "ACCOUNT_NOT_CONFIRMED",
+            "The sign-in service did not answer in time, so it is not known whether it took the request. Send the same request again.",
+        )
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        AccountsFailed::RefuseTheService => Rejection::new(
+            "ACCOUNTS_REFUSE_THE_SERVICE",
+            "The sign-in service refused membership-service, so nothing changed. An operator has to fix the client of membership-service in Keycloak first.",
+        )
+        .answer(StatusCode::INTERNAL_SERVER_ERROR),
+    }
+}
+
+struct SignUpRequest {
+    name: Option<String>,
+    email: Option<String>,
+    password: Option<String>,
+    address: Option<String>,
+    corp: bool,
+}
+
+impl SignUpRequest {
+    fn read(fields: &Fields) -> Result<Self, Unreadable> {
+        Ok(Self {
+            name: fields.text("name")?,
+            email: fields.text("email")?,
+            password: fields.text("password")?,
+            address: fields.text("address")?,
+            corp: fields.flag("corp")?,
+        })
+    }
+
+    fn check(self) -> Result<SignUp, Rejection> {
+        Ok(SignUp {
+            name: name(self.name)?,
+            email: email(self.email)?,
+            password: required(self.password, "PASSWORD_REQUIRED", "Send a password.")?,
+            address: address(self.address)?,
+            corp: self.corp,
+        })
+    }
+}
+
+struct EditRequest {
+    membership_id: Option<String>,
+    name: Option<String>,
+    email: Option<String>,
+    address: Option<String>,
+    valid: bool,
+    corp: bool,
+}
+
+impl EditRequest {
+    fn read(fields: &Fields) -> Result<Self, Unreadable> {
+        Ok(Self {
+            membership_id: fields.text("membershipId")?,
+            name: fields.text("name")?,
+            email: fields.text("email")?,
+            address: fields.text("address")?,
+            valid: fields.flag("valid")?,
+            corp: fields.flag("corp")?,
+        })
+    }
+
+    fn check(self) -> Result<Edit, Rejection> {
+        let edit = Edit {
+            membership_id: required(
+                self.membership_id,
+                "MEMBERSHIP_ID_REQUIRED",
+                "Send the id of the membership to change.",
+            )?,
+            name: name(self.name)?,
+            email: email(self.email)?,
+            address: address(self.address)?,
+            corp: self.corp,
+        };
+        if !self.valid {
+            return Err(Rejection::new(
+                "MEMBERSHIP_MUST_STAY_VALID",
+                "A membership cannot be made invalid, so nothing changed.",
+            ));
+        }
+        Ok(edit)
+    }
+}
+
+fn required(
+    value: Option<String>,
+    error: &'static str,
+    message: &str,
+) -> Result<String, Rejection> {
+    value
+        .filter(|value| !java::is_blank(value))
+        .ok_or_else(|| Rejection::new(error, message))
+}
+
+fn fitting(value: String, error: &'static str, field: &str) -> Result<String, Rejection> {
+    if java::length(&value) > LONGEST_TEXT {
+        return Err(Rejection::new(
+            error,
+            format!("Send {field} of at most {LONGEST_TEXT} characters."),
+        ));
+    }
+    Ok(value)
+}
+
+fn name(value: Option<String>) -> Result<String, Rejection> {
+    let name = required(value, "NAME_REQUIRED", "Send a name that is not blank.")?;
+    fitting(name, "NAME_TOO_LONG", "a name")
+}
+
+fn email(value: Option<String>) -> Result<String, Rejection> {
+    let email = required(
+        value,
+        "EMAIL_REQUIRED",
+        "Send an email address that is not blank.",
+    )?;
+    if !well_formed_email(&email) {
+        return Err(Rejection::new(
+            "EMAIL_MALFORMED",
+            "Send an email address of the form name@example.com.",
+        ));
+    }
+    Ok(email)
+}
+
+fn address(value: Option<String>) -> Result<String, Rejection> {
+    let address = required(
+        value,
+        "ADDRESS_REQUIRED",
+        "Send an address that is not blank.",
+    )?;
+    fitting(address, "ADDRESS_TOO_LONG", "an address")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_an_int_query_parameter_the_way_spring_reads_it() {
+        assert_eq!(spring_int(&[], 20), Some(20));
+        assert_eq!(spring_int(&[""], 20), Some(20));
+        assert_eq!(spring_int(&[" 3 "], 20), Some(3));
+        assert_eq!(spring_int(&["+3"], 20), Some(3));
+        assert_eq!(spring_int(&["-3", "7"], 20), Some(-3));
+        assert_eq!(spring_int(&["0x1F"], 20), Some(31));
+        assert_eq!(spring_int(&["-#10"], 20), Some(-16));
+        assert_eq!(spring_int(&["1 0"], 20), Some(10));
+        assert_eq!(spring_int(&["one"], 20), None);
+        assert_eq!(spring_int(&["2147483648"], 20), None);
+        assert_eq!(spring_int(&["+0x10"], 20), None);
+        assert_eq!(spring_int(&["1.5"], 20), None);
+    }
+}

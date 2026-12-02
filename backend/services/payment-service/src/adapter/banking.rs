@@ -1,0 +1,119 @@
+use jaypay_common::http_client::{HttpClient, Url};
+use reqwest::StatusCode;
+use serde::{Deserialize, Serialize};
+use tracing::{info, warn};
+
+use crate::{
+    application::{Bank, BankNotAnswered},
+    domain::{BankAccount, MembershipId, PayoutStatus},
+};
+
+pub struct BankingService {
+    client: HttpClient,
+    base: Url,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegisteredAccount {
+    #[serde(default)]
+    bank_name: Option<String>,
+    #[serde(default)]
+    bank_account_number: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferRequest<'a> {
+    request_id: &'a str,
+    to_bank_name: &'a str,
+    to_bank_account_number: &'a str,
+    money_amount: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferResult {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    transfer_status: Option<String>,
+}
+
+impl BankingService {
+    pub fn new(client: HttpClient, base: Url) -> Self {
+        Self { client, base }
+    }
+}
+
+fn java_blank(value: &str) -> bool {
+    value.chars().all(|character| {
+        matches!(character, '\t'..='\r' | '\u{1c}'..='\u{1f}')
+            || character.is_whitespace()
+                && !matches!(character, '\u{85}' | '\u{a0}' | '\u{2007}' | '\u{202f}')
+    })
+}
+
+impl Bank for BankingService {
+    async fn registered_account(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<Option<BankAccount>, BankNotAnswered> {
+        let reply = self
+            .client
+            .get::<RegisteredAccount>(&self.base, "/banking/account/{membershipId}", &[merchant.as_str()])
+            .await
+            .map_err(|unanswered| {
+                warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the account of a merchant");
+                BankNotAnswered
+            })?;
+        Ok(reply.body.and_then(|account| {
+            let account_number = account
+                .bank_account_number
+                .filter(|number| !java_blank(number))?;
+            Some(BankAccount {
+                bank_name: account.bank_name.unwrap_or_default(),
+                account_number,
+            })
+        }))
+    }
+
+    async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> PayoutStatus {
+        let request = TransferRequest {
+            request_id,
+            to_bank_name: &account.bank_name,
+            to_bank_account_number: &account.account_number,
+            money_amount: amount,
+        };
+        let reply = match self
+            .client
+            .post::<_, TransferResult>(&self.base, "/banking/firmbanking/request", &[], &request)
+            .await
+        {
+            Ok(reply) => reply,
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "banking-service did not answer the payout");
+                return PayoutStatus::Unconfirmed;
+            }
+        };
+        if let Some(result) = &reply.body
+            && result.request_id.as_deref() == Some(request_id)
+        {
+            match result.transfer_status.as_deref() {
+                Some("SUCCEEDED") => return PayoutStatus::Paid,
+                Some("FAILED") => return PayoutStatus::Refused,
+                _ => {}
+            }
+        }
+        if reply.status == StatusCode::BAD_REQUEST {
+            info!(request_id, "banking-service refused the payout as invalid");
+            return PayoutStatus::Refused;
+        }
+        warn!(
+            request_id,
+            status = reply.status.as_u16(),
+            "banking-service did not confirm the payout"
+        );
+        PayoutStatus::Unconfirmed
+    }
+}

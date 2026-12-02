@@ -5,6 +5,7 @@ x-logging: &logging
   options:
     max-size: 10m
     max-file: "3"
+    labels: jaypay.logs,com.docker.compose.service
 
 x-hardened: &hardened
   read_only: true
@@ -16,33 +17,23 @@ x-service: &service
   user: "10001:10001"
   tmpfs: [/tmp]
   restart: unless-stopped
-  mem_limit: 512m
+  mem_limit: 64m
   logging: *logging
-  depends_on: &service-depends-on
-    kafka:
-      condition: service_healthy
-    axon-server:
-      condition: service_healthy
-    otel-collector:
-      condition: service_healthy
 
-x-jpa-service-depends-on: &jpa-service-depends-on
-  <<: *service-depends-on
+x-database-depends-on: &database-depends-on
+  otel-collector:
+    condition: service_healthy
   postgres:
     condition: service_healthy
 
-x-dynamodb-table-name: &dynamodb-table-name MoneyIncreaseEventByRegion
+x-kafka-depends-on: &kafka-depends-on
+  <<: *database-depends-on
+  kafka:
+    condition: service_healthy
 
-x-service-env: &service-env
-  KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-  AXON_AXONSERVER_SERVERS: axon-server:8124
+x-telemetry-env: &telemetry-env
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
-  LOG_FORMAT: ecs
-
-x-jpa-service-env: &jpa-service-env
-  <<: *service-env
-  SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
 
 x-realm-env: &realm-env
   STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/init-env.py}
@@ -116,37 +107,6 @@ services:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/actuator/health"]
-      interval: 10s
-      timeout: 5s
-      start_period: 60s
-      retries: 10
-
-  axon-server:
-    image: axoniq/axonserver:2026.1.8-nonroot@sha256:9f7171b3b47b0310f897fe14fb803838c0fdd80b40f5293fab55e2356c76cf70
-    <<: *hardened
-    user: "1001:1001"
-    hostname: axon-server
-    restart: unless-stopped
-    mem_limit: 768m
-    logging: *logging
-    ports:
-      - "127.0.0.1:8024:8024"
-      - "127.0.0.1:8124:8124"
-    environment:
-      AXONIQ_AXONSERVER_STANDALONE: "true"
-      JAVA_TOOL_OPTIONS: -Xmx384m
-    volumes:
-      - axon-data:/axonserver/data
-      - axon-events:/axonserver/events
-      - axon-log:/axonserver/log
-      - axon-config:/axonserver/config
-    tmpfs:
-      - /axonserver/exts:mode=1777
-      - /axonserver/plugins:mode=1777
-      - /axonserver/transformation:mode=1777
-      - /tmp
-    healthcheck:
-      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8024/actuator/health"]
       interval: 10s
       timeout: 5s
       start_period: 60s
@@ -273,50 +233,8 @@ services:
       start_period: 10s
       retries: 12
 
-  dynamodb-data-owner:
-    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
-    <<: *hardened
-    user: "0:0"
-    cap_add: [CHOWN]
-    network_mode: none
-    restart: "no"
-    mem_limit: 32m
-    logging: *logging
-    entrypoint: ["chown", "-R", "1000:1000", "/data"]
-    volumes:
-      - dynamodb-data:/data
-
-  dynamodb:
-    image: amazon/dynamodb-local:3.3.2@sha256:6ada631ec7aa5fc83446855eb17233e3dad184fec47477e8140c6c569cfe0c86
-    <<: *hardened
-    user: "1000:1000"
-    tmpfs: ["/tmp:exec"]
-    restart: unless-stopped
-    mem_limit: 256m
-    logging: *logging
-    ports:
-      - "127.0.0.1:8000:8000"
-    command: ["-jar", "DynamoDBLocal.jar", "-sharedDb", "-dbPath", "/home/dynamodblocal/data"]
-    environment:
-      DYNAMODB_TABLE_NAME: *dynamodb-table-name
-    volumes:
-      - dynamodb-data:/home/dynamodblocal/data
-      - ./dynamodb:/scripts:ro
-      - ../terraform/modules/dynamodb-money-sum/table.json:/schema/table.json:ro
-    depends_on:
-      dynamodb-data-owner:
-        condition: service_completed_successfully
-    post_start:
-      - command: ["bash", "/scripts/table.sh", "create"]
-    healthcheck:
-      test: ["CMD", "bash", "/scripts/table.sh", "check"]
-      interval: 5s
-      timeout: 5s
-      start_period: 10s
-      retries: 12
-
   clickhouse:
-    image: clickhouse/clickhouse-server:26.10.12.13-alpine@sha256:f3b3c02741a77758052d300a167c75324ef4d53f1c0ee7270ac2c7829fe743cd
+    image: clickhouse/clickhouse-server:26.11.2.4-alpine@sha256:dd5871f7a5b6edfc0489cdfd772a6ce867bd5929b832745bb090f4e81e618f15
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -347,10 +265,13 @@ services:
   otel-collector:
     build: ./otel-collector
     <<: *hardened
-    user: "10001:10001"
+    user: "0:0"
+    tmpfs: [/var/lib/otelcol]
     restart: unless-stopped
     mem_limit: 256m
     logging: *logging
+    volumes:
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
     ports:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
@@ -426,15 +347,15 @@ services:
       file: service-images.yaml
       service: membership-service
     environment:
-      <<: *service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/membership
-      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
-      SPRING_CLOUD_VAULT_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/init-env.py}
-      SPRING_CLOUD_VAULT_HOST: vault
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/membership
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      VAULT_ADDR: http://vault:8200
+      VAULT_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/init-env.py}
       CUSTOMER_ACCOUNTS_URL: http://keycloak:8080
       CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
     depends_on:
-      <<: *jpa-service-depends-on
+      <<: *database-depends-on
       vault:
         condition: service_healthy
 
@@ -444,10 +365,11 @@ services:
       file: service-images.yaml
       service: banking-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/banking
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/banking
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on: *database-depends-on
 
   money-service:
     <<: *service
@@ -455,11 +377,13 @@ services:
       file: service-images.yaml
       service: money-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/money
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on: *kafka-depends-on
 
   remittance-service:
     <<: *service
@@ -467,12 +391,14 @@ services:
       file: service-images.yaml
       service: remittance-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/remittance
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/remittance
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on: *kafka-depends-on
 
   payment-service:
     <<: *service
@@ -480,12 +406,14 @@ services:
       file: service-images.yaml
       service: payment-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/payment
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/payment
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on: *kafka-depends-on
 
   money-aggregation-service:
     <<: *service
@@ -493,11 +421,12 @@ services:
       file: service-images.yaml
       service: money-aggregation-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money_aggregation
+      <<: *telemetry-env
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-    depends_on: *jpa-service-depends-on
+    depends_on:
+      otel-collector:
+        condition: service_healthy
 
   money-query-service:
     <<: *service
@@ -505,17 +434,12 @@ services:
       file: service-images.yaml
       service: money-query-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/money_query
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/money_query
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
-      AWS_ACCESS_KEY_ID: dynamodblocal
-      AWS_SECRET_ACCESS_KEY: dynamodblocal
-      AWS_ENDPOINT_URL_DYNAMODB: http://dynamodb:8000
-      DYNAMODB_TABLE_NAME: *dynamodb-table-name
-    depends_on:
-      <<: *jpa-service-depends-on
-      dynamodb:
-        condition: service_healthy
+    depends_on: *kafka-depends-on
 
   event-flow-service:
     <<: *service
@@ -523,9 +447,11 @@ services:
       file: service-images.yaml
       service: event-flow-service
     environment:
-      <<: *jpa-service-env
-      SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_flow
-    depends_on: *jpa-service-depends-on
+      <<: *telemetry-env
+      DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on: *kafka-depends-on
 
   frontend-web:
     image: jaypay/frontend-web
@@ -614,12 +540,7 @@ services:
 volumes:
   gateway-state:
   kafka-data:
-  axon-data:
-  axon-events:
-  axon-log:
-  axon-config:
   postgres-data:
-  dynamodb-data:
   clickhouse-data:
   prometheus-data:
   grafana-data:

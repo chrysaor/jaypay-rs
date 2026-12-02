@@ -1,0 +1,17 @@
+# Retrospectives
+
+One file for each bug that was worth learning from, in the format of [the Java version's retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md), which also holds the retrospectives up to 0.9.0.
+
+## List
+
+| Date | Retrospective | Fixed in |
+| --- | --- | --- |
+| 2026-12-01 | [Three Dependabot PRs merged with failed checks](2026-12-01-dependabot-merged-with-failed-checks.md) | [#8](https://github.com/chrysaor/jaypay-rs/pull/8) |
+| 2026-12-01 | [A test lost the log line it asserted on](2026-12-01-log-line-lost-between-test-threads.md) | [#45](https://github.com/chrysaor/jaypay-rs/pull/45) |
+| 2026-12-01 | [A self-test case assumed that banking-service has no Rust code](2026-12-01-selftest-case-assumed-a-service-without-rust-code.md) | [#52](https://github.com/chrysaor/jaypay-rs/pull/52) |
+| 2026-12-01 | [The saga tests failed when the clock of the Docker VM stepped back](2026-12-01-saga-tests-failed-when-the-vm-clock-stepped-back.md) | [#53](https://github.com/chrysaor/jaypay-rs/issues/53) |
+| 2026-12-02 | [The durably tests hung when the clock of the Docker VM stepped back](2026-12-02-durably-tests-hung-when-the-vm-clock-stepped-back.md) | [#61](https://github.com/chrysaor/jaypay-rs/issues/61) |
+| 2026-12-02 | [make verify hung for ten hours on a connection that never answered](2026-12-02-verify-hung-on-a-connection-that-never-answered.md) | [#60](https://github.com/chrysaor/jaypay-rs/issues/60) |
+| 2026-12-02 | [The flow steps of the Rust services left the trace of their request](2026-12-02-flow-steps-left-the-trace-of-their-request.md) | [#59](https://github.com/chrysaor/jaypay-rs/issues/59) |
+| 2026-12-02 | [A self-test case failed on the first release branch](2026-12-02-selftest-case-failed-on-the-first-release-branch.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
+| 2026-12-02 | [The first release candidate could not push its images](2026-12-02-first-release-candidate-could-not-push-its-images.md) | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |

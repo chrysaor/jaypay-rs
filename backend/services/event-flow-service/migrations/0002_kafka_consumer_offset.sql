@@ -1,0 +1,1 @@
+create table kafka_consumer_offset (consumer_group varchar(255) not null, topic varchar(255) not null, kafka_partition integer not null, next_offset bigint not null, primary key (consumer_group, topic, kafka_partition));

@@ -1,0 +1,1055 @@
+mod support;
+
+use std::time::Duration;
+
+use durably_deadline::Outcome;
+use durably_outbox::Outcome as Sent;
+use money_service::adapter::recharge::{RechargeOrder, RechargeState};
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    Money, Process, TEST_TIMEOUT, assert_refused,
+    banking::{Banking, Charge, Refund, account_of},
+    change_body, new_member, new_request_id,
+};
+use tokio::time::{Instant, sleep, timeout};
+
+const LONG_ENOUGH_TO_HOLD_A_CHARGE: Duration = Duration::from_secs(30);
+
+struct Stack {
+    money: Money,
+    banking: Banking,
+    process: Process,
+    member: String,
+    id: String,
+}
+
+impl Stack {
+    async fn start() -> Self {
+        Self::start_with(TEST_TIMEOUT).await
+    }
+
+    async fn start_with(request_timeout: Duration) -> Self {
+        let banking = Banking::default();
+        let money = Money::start_recharging(&banking, request_timeout).await;
+        let process = money.process().await;
+        let member = money.member_with_balance(0).await;
+        Self {
+            money,
+            banking,
+            process,
+            member,
+            id: new_request_id(),
+        }
+    }
+
+    async fn recharge(&self) -> Value {
+        let (status, body) = self.ask().await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn recharge_status(&self) -> u64 {
+        self.recharge().await["moneyChangingResultStatus"]
+            .as_u64()
+            .unwrap()
+    }
+
+    async fn ask(&self) -> (StatusCode, Value) {
+        self.money
+            .post_json(
+                "/money/increase-eda",
+                &change_body(&self.id, &self.member, "700"),
+            )
+            .await
+    }
+
+    async fn settle(&self) {
+        self.money.settle(&self.process).await;
+    }
+
+    async fn send_until_the_charge_is_next(&self) {
+        loop {
+            self.money.new_steps_are_due().await;
+            let next: Option<String> =
+                sqlx::query_scalar("SELECT kind FROM durably_outbox ORDER BY id LIMIT 1")
+                    .fetch_optional(self.money.database.pool())
+                    .await
+                    .unwrap();
+            if next.as_deref() == Some("request-firm-banking") {
+                return;
+            }
+            assert!(
+                self.process.steps.run_once().await.unwrap().is_some(),
+                "the charge was never sent, the next step was {next:?}"
+            );
+        }
+    }
+
+    async fn pass_time(&self) {
+        self.money
+            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .await;
+        while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
+            assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
+        }
+        self.settle().await;
+    }
+
+    async fn retry_failed_sends(&self) {
+        self.money
+            .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+            .await;
+        self.settle().await;
+    }
+
+    async fn restart(&mut self) {
+        self.process = self.money.process().await;
+    }
+
+    async fn status(&self) -> Option<String> {
+        sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
+            .bind(&self.id)
+            .fetch_optional(self.money.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn balance(&self) -> i64 {
+        self.money.balance_of(&self.member).await
+    }
+
+    async fn saga_ended(&self) -> bool {
+        sqlx::query_scalar(
+            "SELECT ended_at IS NOT NULL FROM durably_saga WHERE kind = 'recharge' AND id = $1",
+        )
+        .bind(&self.id)
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn seconds_until_the_deadline(&self) -> f64 {
+        sqlx::query_scalar(
+            "SELECT extract(epoch FROM d.due_at - now())::float8 \
+             FROM durably_saga s JOIN durably_deadline d ON d.id = s.deadline_id \
+             WHERE s.kind = 'recharge' AND s.id = $1",
+        )
+        .bind(&self.id)
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn wallet_recharged(&self) -> Vec<Value> {
+        sqlx::query_scalar(
+            "SELECT payload FROM durably_outbox WHERE kind = 'wallet-recharged' \
+             AND payload ->> 'rechargingRequestId' = $1",
+        )
+        .bind(&self.id)
+        .fetch_all(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+
+    fn flow(&self) -> Vec<String> {
+        self.money
+            .flow_steps(&self.id)
+            .into_iter()
+            .map(|step| {
+                assert_eq!(step.flow_type, "RECHARGE");
+                assert_eq!(step.service, "money-service");
+                assert_eq!(step.membership_id.as_deref(), Some(self.member.as_str()));
+                assert_eq!(step.amount, Some(700));
+                let outcome = serde_json::to_value(step.outcome).unwrap();
+                format!(
+                    "{} {} {}",
+                    step.step,
+                    outcome.as_str().unwrap(),
+                    step.reason.unwrap_or("null")
+                )
+            })
+            .collect()
+    }
+
+    fn membership_checks(&self) -> usize {
+        self.money.members.asked(&self.member)
+    }
+
+    async fn until(&self, what: &str, done: impl Fn(&Banking) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !done(&self.banking) {
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            sleep(Duration::from_millis(20)).await;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_confirms_credits_the_wallet_once() {
+    let stack = Stack::start().await;
+
+    let first = stack.recharge_status().await;
+    stack.settle().await;
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(first, 0);
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+    assert_eq!(stack.balance().await, 700);
+    assert_eq!(repeat, 1);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.membership_checks(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_confirms_tells_other_services_once_that_the_wallet_was_increased() {
+    let stack = Stack::start().await;
+
+    stack.recharge().await;
+    stack.settle().await;
+    stack.recharge().await;
+    stack.settle().await;
+
+    let recharged = stack.wallet_recharged().await;
+    assert_eq!(recharged.len(), 1, "{recharged:?}");
+    assert_eq!(recharged[0]["rechargingRequestId"], stack.id.as_str());
+    assert_eq!(recharged[0]["membershipId"], stack.member.as_str());
+    assert_eq!(recharged[0]["amount"], 700);
+    assert!(recharged[0]["rechargedAt"].is_string(), "{recharged:?}");
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_confirms_reports_each_step_to_the_flow_topic() {
+    let stack = Stack::start().await;
+
+    stack.recharge().await;
+    stack.settle().await;
+
+    assert_eq!(
+        stack.flow(),
+        [
+            "RECHARGE_REQUESTED SUCCEEDED null",
+            "MEMBERSHIP_CHECKED SUCCEEDED null",
+            "BANK_ACCOUNT_CHECKED SUCCEEDED null",
+            "BANK_CHARGED SUCCEEDED null",
+            "WALLET_INCREASED SUCCEEDED null",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_refuses_fails_and_leaves_the_balance() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Refused);
+
+    stack.recharge().await;
+    stack.settle().await;
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(repeat, 2);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.banking.rollbacks(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_refuses_reports_why_it_failed() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Refused);
+
+    stack.recharge().await;
+    stack.settle().await;
+
+    assert_eq!(
+        stack.flow(),
+        [
+            "RECHARGE_REQUESTED SUCCEEDED null",
+            "MEMBERSHIP_CHECKED SUCCEEDED null",
+            "BANK_ACCOUNT_CHECKED SUCCEEDED null",
+            "BANK_CHARGED FAILED The bank refused the charge",
+            "RECHARGE_FAILED FAILED The bank refused the charge",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_banking_service_rejects_as_a_request_fails_without_a_rollback() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Rejected);
+
+    stack.recharge().await;
+    stack.settle().await;
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.rollbacks(), 0);
+    assert_eq!(stack.balance().await, 0);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_of_a_member_membership_does_not_confirm_reports_why_it_failed() {
+    let stack = Stack::start().await;
+    stack.money.members.invalid(&stack.member);
+
+    stack.recharge().await;
+    stack.settle().await;
+
+    assert_eq!(
+        stack.flow(),
+        [
+            "RECHARGE_REQUESTED SUCCEEDED null",
+            "MEMBERSHIP_CHECKED FAILED The member does not exist or is not valid",
+            "RECHARGE_FAILED FAILED membership-service did not confirm the member",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_of_a_member_without_a_wallet_opens_a_wallet_with_its_aggregate() {
+    let mut stack = Stack::start().await;
+    stack.member = new_member();
+
+    stack.recharge().await;
+    stack.settle().await;
+
+    let (aggregate, balance): (String, i64) = sqlx::query_as(
+        "SELECT aggregate_identifier, balance FROM wallet WHERE membership_id = $1::bigint",
+    )
+    .bind(&stack.member)
+    .fetch_one(stack.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+    assert!(!aggregate.trim().is_empty());
+    assert_eq!(balance, 700);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_of_a_credited_recharge_after_the_member_and_the_account_change_answers_the_first_result_without_charging_again()
+ {
+    let stack = Stack::start().await;
+    stack.recharge().await;
+    stack.settle().await;
+    stack.money.members.invalid(&stack.member);
+    stack.banking.refuse_accounts(true);
+    stack.banking.charge(Charge::Refused);
+    stack.banking.without_account(&stack.member);
+
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(repeat, 1);
+    assert_eq!(stack.membership_checks(), 1);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 700);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_account_lookup_answer_is_lost_stores_nothing_and_the_repeat_credits_once()
+{
+    let stack = Stack::start().await;
+    stack.banking.lookup_silent(&stack.member, true);
+
+    let (status, body) = stack.ask().await;
+    let stored = stack.status().await;
+    let checks = stack.banking.account_checks();
+    stack.banking.lookup_silent(&stack.member, false);
+    stack.recharge().await;
+    stack.settle().await;
+    let repeat = stack.recharge_status().await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_refused(
+        &body,
+        "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+        "The registered bank account could not be checked, so nothing changed. Send the same request again.",
+    );
+    assert_eq!(stored, None);
+    assert_eq!(checks, 0);
+    assert_eq!(repeat, 1);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 700);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_account_lookup_fails_with_5xx_stores_nothing_and_the_repeat_credits_once()
+{
+    let stack = Stack::start().await;
+    stack.banking.lookup_failing(&stack.member, true);
+
+    let first = stack.ask().await;
+    let second = stack.ask().await;
+    let stored = stack.status().await;
+    let (checks, balance) = (stack.banking.account_checks(), stack.balance().await);
+    stack.banking.lookup_failing(&stack.member, false);
+    stack.recharge().await;
+    stack.settle().await;
+    let repeat = stack.recharge_status().await;
+
+    for (status, body) in [first, second] {
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(body["error"], "REGISTERED_ACCOUNT_NOT_CONFIRMED");
+    }
+    assert_eq!(stored, None);
+    assert_eq!((checks, balance), (0, 0));
+    assert_eq!(repeat, 1);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 700);
+}
+
+#[test]
+fn reads_a_state_and_a_command_with_a_field_this_release_does_not_know() {
+    let order = json!({
+        "recharge_id": "r",
+        "member": "1",
+        "amount": 700,
+        "bank_name": "jay-bank",
+        "bank_account": "1002-1",
+        "added_later": 7,
+    });
+    let state: RechargeState =
+        serde_json::from_value(json!({ "Charging": order.clone() })).unwrap();
+    let command: RechargeOrder = serde_json::from_value(order).unwrap();
+
+    let expected = RechargeOrder {
+        recharge_id: "r".to_owned(),
+        member: "1".to_owned(),
+        amount: 700,
+        bank_name: "jay-bank".to_owned(),
+        bank_account: "1002-1".to_owned(),
+        trace: Default::default(),
+    };
+    assert_eq!(state, RechargeState::Charging(expected.clone()));
+    assert_eq!(command, expected);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_charge_the_bank_confirms_after_the_deadline_is_rolled_back_without_telling_that_the_wallet_was_increased()
+ {
+    let stack = Stack::start_with(LONG_ENOUGH_TO_HOLD_A_CHARGE).await;
+    stack.banking.hold_charges();
+    stack.recharge().await;
+    stack.send_until_the_charge_is_next().await;
+
+    let (sent, status) = tokio::join!(stack.process.steps.run_once(), async {
+        stack.until("the charge", |bank| bank.charges() == 1).await;
+        stack.pass_time().await;
+        let status = stack.status().await;
+        stack.banking.release_charges();
+        status
+    });
+    stack.settle().await;
+
+    assert!(matches!(sent.unwrap(), Some(Sent::Delivered(_))));
+    assert_eq!(status.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert!(stack.wallet_recharged().await.is_empty());
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_of_a_member_that_membership_does_not_confirm_fails_before_the_bank() {
+    let stack = Stack::start().await;
+    stack.money.members.invalid(&stack.member);
+
+    stack.recharge().await;
+    stack.settle().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(stack.membership_checks(), 1);
+    assert_eq!(stack.banking.account_checks(), 0);
+    assert_eq!(stack.banking.charges(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_membership_never_answers_fails_at_the_deadline_before_the_bank() {
+    let stack = Stack::start().await;
+    stack.money.members.silent(&stack.member);
+    stack.recharge().await;
+    stack.settle().await;
+    let before = stack.status().await;
+
+    stack.pass_time().await;
+
+    assert_eq!(before.as_deref(), Some("PENDING"));
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(stack.banking.account_checks(), 0);
+    assert_eq!(stack.banking.charges(), 0);
+    assert_eq!(stack.banking.rollbacks(), 0);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_membership_check_cannot_be_delivered_fails_at_the_deadline_before_the_bank()
+ {
+    let stack = Stack::start().await;
+    stack.money.members.unanswered(&stack.member);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(stack.banking.account_checks(), 0);
+    assert_eq!(stack.banking.charges(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_from_an_account_that_fails_the_check_stops_before_the_bank_and_fails() {
+    let stack = Stack::start().await;
+    stack.banking.refuse_accounts(true);
+
+    stack.recharge().await;
+    stack.settle().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(stack.banking.charges(), 0);
+    assert_eq!(
+        stack.flow().last().map(String::as_str),
+        Some("RECHARGE_FAILED FAILED The bank did not confirm the account")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_never_confirms_fails_at_the_deadline_and_is_rolled_back() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert_eq!(stack.balance().await, 0);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_that_misses_its_deadline_reports_the_deadline() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+
+    assert_eq!(
+        stack.flow(),
+        [
+            "RECHARGE_REQUESTED SUCCEEDED null",
+            "MEMBERSHIP_CHECKED SUCCEEDED null",
+            "BANK_ACCOUNT_CHECKED SUCCEEDED null",
+            "BANK_CHARGED IN_PROGRESS The bank has not confirmed the charge yet",
+            "RECHARGE_FAILED FAILED The recharge did not finish before its deadline",
+            "CHARGE_ROLLED_BACK SUCCEEDED null",
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_of_a_recharge_the_member_check_refused_stays_failed_after_the_member_is_confirmed_again()
+ {
+    let stack = Stack::start().await;
+    stack.money.members.invalid(&stack.member);
+    stack.recharge().await;
+    stack.settle().await;
+    stack.money.members.recover(&stack.member);
+
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(repeat, 2);
+    assert_eq!(stack.membership_checks(), 1);
+    assert_eq!(stack.banking.charges(), 0);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_account_check_is_never_answered_fails_at_the_deadline_without_a_charge() {
+    let stack = Stack::start().await;
+    stack.banking.account_check_silent();
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.account_checks(), 1);
+    assert_eq!(stack.banking.charges(), 0);
+    assert_eq!(stack.balance().await, 0);
+    assert_eq!(repeat, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_account_check_cannot_be_delivered_fails_at_the_deadline_without_a_charge()
+{
+    let stack = Stack::start().await;
+    stack.banking.account_check_unanswered();
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.charges(), 0);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_of_a_recharge_the_account_check_refused_stays_failed_after_the_account_passes() {
+    let stack = Stack::start().await;
+    stack.banking.refuse_accounts(true);
+    stack.recharge().await;
+    stack.settle().await;
+    stack.banking.refuse_accounts(false);
+
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(repeat, 2);
+    assert_eq!(stack.banking.account_checks(), 1);
+    assert_eq!(stack.banking.charges(), 0);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_charge_cannot_be_delivered_fails_at_the_deadline_and_its_rollback_waits_for_the_charge()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unanswered);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    let status = stack.status().await;
+    let while_unanswered = (stack.banking.charges(), stack.banking.rollbacks());
+    stack.banking.charge(Charge::Confirmed);
+    stack.retry_failed_sends().await;
+
+    assert_eq!(status.as_deref(), Some("FAILED"));
+    assert_eq!(while_unanswered, (0, 0));
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert_eq!(stack.balance().await, 0);
+    assert!(stack.wallet_recharged().await.is_empty());
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_repeat_while_the_charge_is_unanswered_charges_nothing_again_and_the_deadline_rolls_the_charge_back_once()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+    let charged = stack.banking.charges();
+
+    let while_waiting = stack.recharge_status().await;
+    stack.settle().await;
+    stack.pass_time().await;
+    let after_the_deadline = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(charged, 1);
+    assert_eq!(while_waiting, 0);
+    assert_eq!(after_the_deadline, 2);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_rollback_answer_is_lost_is_rolled_back_again_and_is_not_charged_again() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(&[Refund::Silent], Refund::Finished);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    let status = stack.status().await;
+    stack.retry_failed_sends().await;
+    stack.banking.charge(Charge::Confirmed);
+    let repeat = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(status.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.rollbacks(), 2);
+    assert_eq!(repeat, 2);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 0);
+    assert!(stack.wallet_recharged().await.is_empty());
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_banking_service_refuses_is_sent_again_until_banking_service_takes_it() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack
+        .banking
+        .refunds(&[Refund::Unanswered], Refund::Finished);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    let refused = (
+        stack.banking.unanswered_rollbacks(),
+        stack.banking.rollbacks(),
+    );
+    stack.retry_failed_sends().await;
+
+    assert_eq!(refused, (1, 0));
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert_eq!(stack.banking.unanswered_rollbacks(), 1);
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.balance().await, 0);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_that_is_never_taken_stops_after_its_attempts_and_leaves_the_recharge_rollback_unconfirmed()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(&[], Refund::Unanswered);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    stack.pass_time().await;
+    let before_the_last_attempt = stack.status().await;
+    stack.pass_time().await;
+    let repeat = stack.recharge_status().await;
+
+    assert_eq!(before_the_last_attempt.as_deref(), Some("FAILED"));
+    assert_eq!(
+        stack.status().await.as_deref(),
+        Some("ROLLBACK_UNCONFIRMED")
+    );
+    assert_eq!(stack.banking.unanswered_rollbacks(), 1);
+    assert_eq!(repeat, 3);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 0);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_whose_refund_the_bank_has_not_confirmed_is_sent_again_until_the_refund_is_confirmed()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack
+        .banking
+        .refunds(&[Refund::Unconfirmed], Refund::Finished);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    let first_wait = stack.seconds_until_the_deadline().await;
+    let ended_after_one = stack.saga_ended().await;
+    stack.pass_time().await;
+
+    assert!((20.0..=40.0).contains(&first_wait), "{first_wait}");
+    assert!(!ended_after_one);
+    assert_eq!(stack.banking.rollbacks(), 2);
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_whose_refund_is_never_confirmed_stops_after_its_attempts_and_leaves_the_recharge_rollback_unconfirmed()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(&[], Refund::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    stack.pass_time().await;
+    let second_wait = stack.seconds_until_the_deadline().await;
+    stack.pass_time().await;
+
+    assert!((50.0..=70.0).contains(&second_wait), "{second_wait}");
+    assert_eq!(
+        stack.status().await.as_deref(),
+        Some("ROLLBACK_UNCONFIRMED")
+    );
+    assert_eq!(stack.banking.rollbacks(), 2);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_whose_refund_the_bank_refuses_leaves_the_recharge_rollback_unconfirmed_without_sending_it_again()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(&[], Refund::Refused);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    stack.pass_time().await;
+
+    assert_eq!(
+        stack.status().await.as_deref(),
+        Some("ROLLBACK_UNCONFIRMED")
+    );
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert_eq!(
+        stack.flow().last().map(String::as_str),
+        Some("CHARGE_ROLLED_BACK FAILED The bank refused the refund")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_waiting_for_the_bank_while_every_process_restarts_still_fails_and_is_rolled_back_once()
+ {
+    let mut stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.restart().await;
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.banking.rollbacks(), 1);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_deadline_several_processes_run_at_once_is_rolled_back_once() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+    let other = stack.money.process().await;
+    stack
+        .money
+        .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
+        .await;
+
+    let (first, second) = tokio::join!(
+        stack.process.deadlines.run_once(),
+        other.deadlines.run_once()
+    );
+    stack.settle().await;
+
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert_eq!(
+        outcomes
+            .iter()
+            .filter(|outcome| matches!(outcome, Some(Outcome::Completed(_))))
+            .count(),
+        1,
+        "{outcomes:?}"
+    );
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.banking.rollbacks(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_rollback_whose_processes_restart_between_its_retries_is_still_sent_up_to_its_attempts() {
+    let mut stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(&[], Refund::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+    stack.pass_time().await;
+
+    stack.restart().await;
+    stack.pass_time().await;
+    stack.restart().await;
+    stack.pass_time().await;
+
+    assert_eq!(
+        stack.status().await.as_deref(),
+        Some("ROLLBACK_UNCONFIRMED")
+    );
+    assert_eq!(stack.banking.rollbacks(), 2);
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_requested_before_any_process_sends_its_steps_is_still_processed() {
+    let mut stack = Stack::start().await;
+    stack.recharge().await;
+    let before = stack.membership_checks();
+
+    stack.restart().await;
+    stack.settle().await;
+
+    assert_eq!(before, 0);
+    assert_eq!(stack.membership_checks(), 1);
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_of_a_member_without_a_registered_account_fails_at_once() {
+    let stack = Stack::start().await;
+    stack.banking.without_account(&stack.member);
+
+    let status = stack.recharge_status().await;
+    stack.settle().await;
+
+    assert_eq!(status, 2);
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert_eq!(stack.membership_checks(), 0);
+    assert_eq!(stack.banking.account_checks(), 0);
+    assert_eq!(stack.banking.charges(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_of_a_member_without_a_registered_account_reports_that_its_request_failed() {
+    let stack = Stack::start().await;
+    stack.banking.without_account(&stack.member);
+
+    stack.recharge().await;
+
+    assert_eq!(
+        stack.flow(),
+        ["RECHARGE_REQUESTED FAILED The member has no registered bank account"]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn opening_a_wallet_twice_keeps_its_first_aggregate() {
+    let stack = Stack::start().await;
+    let aggregate = || async {
+        sqlx::query_scalar::<_, String>(
+            "SELECT aggregate_identifier FROM wallet WHERE membership_id = $1::bigint",
+        )
+        .bind(&stack.member)
+        .fetch_one(stack.money.database.pool())
+        .await
+        .unwrap()
+    };
+    let first = aggregate().await;
+
+    let (status, _) = stack
+        .money
+        .post_json(
+            "/money/create-member-money",
+            &json!({ "membershipId": stack.member }).to_string(),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert!(!first.is_empty());
+    assert_eq!(aggregate().await, first);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_two_processes_send_at_once_credits_the_wallet_once_and_tells_it_once() {
+    let stack = Stack::start_with(LONG_ENOUGH_TO_HOLD_A_CHARGE).await;
+    let other = stack.money.process().await;
+    stack.banking.hold_charges();
+    stack.recharge().await;
+    stack.send_until_the_charge_is_next().await;
+
+    let (first, second) = tokio::join!(stack.process.steps.run_once(), async {
+        stack
+            .until("the first charge", |bank| bank.charges() == 1)
+            .await;
+        stack
+            .money
+            .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+            .await;
+        let (second, ()) = tokio::join!(other.steps.run_once(), async {
+            stack
+                .until("the second charge", |bank| bank.charges() == 2)
+                .await;
+            stack.banking.release_charges();
+        });
+        second
+    });
+    stack.settle().await;
+
+    let outcomes = [first.unwrap(), second.unwrap()];
+    assert!(matches!(outcomes[0], Some(Sent::Fenced(_))), "{outcomes:?}");
+    assert!(
+        matches!(outcomes[1], Some(Sent::Delivered(_))),
+        "{outcomes:?}"
+    );
+    assert_eq!(stack.balance().await, 700);
+    assert_eq!(stack.wallet_recharged().await.len(), 1);
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+    assert_eq!(
+        stack
+            .money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = $1",
+                &stack.id
+            )
+            .await,
+        1
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_whose_process_dies_before_the_answer_is_taken_over_by_another_process_and_credited_once()
+ {
+    let stack = Stack::start_with(LONG_ENOUGH_TO_HOLD_A_CHARGE).await;
+    stack.banking.hold_charges();
+    stack.recharge().await;
+    stack.send_until_the_charge_is_next().await;
+
+    let died = timeout(Duration::from_secs(20), async {
+        tokio::select! {
+            sent = stack.process.steps.run_once() => panic!("the held charge was answered: {sent:?}"),
+            () = stack.until("the charge", |bank| bank.charges() == 1) => {}
+        }
+    })
+    .await;
+    stack
+        .money
+        .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+        .await;
+    stack.banking.release_charges();
+    let other = stack.money.process().await;
+    stack.money.settle(&other).await;
+
+    assert!(died.is_ok());
+    assert_eq!(stack.banking.charges(), 2);
+    assert_eq!(stack.balance().await, 700);
+    assert_eq!(stack.wallet_recharged().await.len(), 1);
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
+    let migration = include_str!("../migrations/0002_durably_saga_deadline_outbox.sql");
+    let durably = [
+        durably_outbox::MIGRATIONS,
+        durably_inbox::MIGRATIONS,
+        durably_deadline::MIGRATIONS,
+        durably_saga::MIGRATIONS,
+    ]
+    .concat()
+    .join("\n");
+
+    assert_eq!(migration, durably);
+    let _ = account_of("1");
+}

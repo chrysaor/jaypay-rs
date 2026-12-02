@@ -1,0 +1,476 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use durably_outbox::{
+    Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
+    publish,
+};
+use durably_testkit::{Postgres, eventually, within};
+use sqlx::PgPool;
+use tokio::sync::Notify;
+use tokio::task::JoinSet;
+
+async fn database() -> Postgres {
+    Postgres::start(MIGRATIONS).await
+}
+
+#[derive(Clone)]
+struct Wire {
+    label: &'static str,
+    kinds: Vec<String>,
+    sent: Arc<Mutex<Vec<(String, &'static str)>>>,
+    failures: Arc<Mutex<HashMap<String, u32>>>,
+    entered: Arc<Notify>,
+    release: Option<Arc<Notify>>,
+}
+
+impl Wire {
+    fn new(label: &'static str) -> Wire {
+        Wire {
+            label,
+            kinds: vec!["note".to_owned()],
+            sent: Arc::default(),
+            failures: Arc::default(),
+            entered: Arc::default(),
+            release: None,
+        }
+    }
+
+    fn sharing(&self, label: &'static str) -> Wire {
+        Wire {
+            label,
+            entered: Arc::default(),
+            release: None,
+            ..self.clone()
+        }
+    }
+
+    fn held_until(mut self, release: &Arc<Notify>) -> Wire {
+        self.release = Some(release.clone());
+        self
+    }
+
+    fn failing(self, payload: &str, times: u32) -> Wire {
+        self.failures
+            .lock()
+            .unwrap()
+            .insert(payload.to_owned(), times);
+        self
+    }
+
+    fn knowing(mut self, kinds: &[&str]) -> Wire {
+        self.kinds = kinds.iter().map(|k| (*k).to_owned()).collect();
+        self
+    }
+
+    fn payloads(&self) -> Vec<String> {
+        self.sent
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect()
+    }
+}
+
+impl Transport for Wire {
+    fn kinds(&self) -> Vec<String> {
+        self.kinds.clone()
+    }
+
+    async fn send(&self, message: &Message) -> Result<(), BoxError> {
+        let payload: String = message.payload()?;
+        self.entered.notify_one();
+        if let Some(release) = &self.release {
+            release.notified().await;
+        }
+        if let Some(left) = self
+            .failures
+            .lock()
+            .unwrap()
+            .get_mut(&payload)
+            .filter(|n| **n > 0)
+        {
+            *left -= 1;
+            return Err("the broker refused".into());
+        }
+        self.sent.lock().unwrap().push((payload, self.label));
+        Ok(())
+    }
+}
+
+fn config(lease: Duration) -> DispatcherConfig {
+    DispatcherConfig {
+        lease,
+        poll_interval: Duration::from_millis(20),
+        backoff: Backoff {
+            first: Duration::from_secs(10),
+            max: Duration::from_secs(60),
+        },
+    }
+}
+
+async fn drain<T: Transport>(dispatcher: &Dispatcher<T>) -> Vec<Outcome> {
+    let mut outcomes = Vec::new();
+    while let Some(outcome) = dispatcher.run_once().await.unwrap() {
+        outcomes.push(outcome);
+    }
+    outcomes
+}
+
+async fn end_leases(pool: &PgPool) {
+    sqlx::query("UPDATE durably_outbox SET lease_until = now() - interval '1 minute' WHERE lease_until IS NOT NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn takes_over<T: Transport>(dispatcher: &Dispatcher<T>) -> Outcome {
+    eventually("another dispatcher to take the message over", || async {
+        dispatcher.run_once().await.unwrap()
+    })
+    .await
+}
+
+async fn make_available(pool: &PgPool) {
+    sqlx::query("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+async fn left_in_outbox(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM durably_outbox")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn dispatchers_racing_for_the_same_messages_send_each_once_and_in_order_per_key() {
+    let db = database().await;
+    let pool = db.pool().await;
+    for n in 0..6 {
+        for key in 0..10 {
+            publish(&pool, &format!("key-{key}"), "note", &format!("{key}:{n}"))
+                .await
+                .unwrap();
+        }
+    }
+    make_available(&pool).await;
+    let wire = Wire::new("any");
+    let mut dispatchers = JoinSet::new();
+    for _ in 0..6 {
+        let dispatcher = Dispatcher::new(
+            db.pool().await,
+            wire.clone(),
+            config(Duration::from_secs(30)),
+        );
+        dispatchers.spawn(async move { drain(&dispatcher).await });
+    }
+
+    let mut joined = Vec::new();
+    while let Some(drained) = dispatchers.join_next().await {
+        joined.push(drained);
+    }
+    let outcomes: Vec<Outcome> = joined.into_iter().flat_map(Result::unwrap).collect();
+
+    assert_eq!(outcomes.len(), 60);
+    assert!(outcomes.iter().all(|o| matches!(o, Outcome::Delivered(_))));
+    let sent = wire.payloads();
+    assert_eq!(sent.len(), 60);
+    for key in 0..10 {
+        let of_key: Vec<&String> = sent
+            .iter()
+            .filter(|p| p.starts_with(&format!("{key}:")))
+            .collect();
+        let expected: Vec<String> = (0..6).map(|n| format!("{key}:{n}")).collect();
+        assert_eq!(of_key, expected.iter().collect::<Vec<_>>());
+    }
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_whose_dispatcher_died_while_sending_it_is_sent_by_another_after_the_lease() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
+    let never = Arc::new(Notify::new());
+    let dying = Wire::new("dying").held_until(&never);
+    let entered = dying.entered.clone();
+    let heir = Wire::new("heir");
+    let lease = Duration::from_secs(60);
+    let dispatcher_a = Dispatcher::new(db.pool().await, dying, config(lease));
+    let dispatcher_b = Dispatcher::new(db.pool().await, heir.clone(), config(lease));
+    let running = tokio::spawn(async move { dispatcher_a.run_once().await });
+    within("the dispatcher to start sending", entered.notified()).await;
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+
+    let before_the_lease_ends = dispatcher_b.run_once().await.unwrap();
+    assert_eq!(before_the_lease_ends, None);
+    end_leases(&pool).await;
+    let outcome = dispatcher_b.run_once().await.unwrap();
+
+    assert_eq!(outcome, Some(Outcome::Delivered(id)));
+    assert_eq!(
+        *heir.sent.lock().unwrap(),
+        vec![("charged".to_owned(), "heir")]
+    );
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_that_finishes_after_its_lease_was_taken_over_is_rejected() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    make_available(&pool).await;
+    let release_a = Arc::new(Notify::new());
+    let release_b = Arc::new(Notify::new());
+    let slow = Wire::new("slow").held_until(&release_a);
+    let heir = slow.sharing("heir").held_until(&release_b);
+    let (entered_a, entered_b) = (slow.entered.clone(), heir.entered.clone());
+    let lease = Duration::from_millis(300);
+    let dispatcher_a = Dispatcher::new(db.pool().await, slow, config(lease));
+    let dispatcher_b = Dispatcher::new(db.pool().await, heir.clone(), config(lease));
+    let running_a = tokio::spawn(async move { dispatcher_a.run_once().await });
+    within(
+        "the first dispatcher to start sending",
+        entered_a.notified(),
+    )
+    .await;
+    let running_b = tokio::spawn(async move { takes_over(&dispatcher_b).await });
+    within("the heir to start sending", entered_b.notified()).await;
+
+    release_a.notify_one();
+    let late = running_a.await;
+    let left_while_the_heir_sends = left_in_outbox(&pool).await;
+    release_b.notify_one();
+    let heir_outcome = running_b.await;
+
+    let (late, heir_outcome) = (late.unwrap().unwrap(), heir_outcome.unwrap());
+    assert_eq!(late, Some(Outcome::Fenced(id)));
+    assert_eq!(left_while_the_heir_sends, 1);
+    assert_eq!(heir_outcome, Outcome::Delivered(id));
+    assert_eq!(
+        *heir.sent.lock().unwrap(),
+        vec![
+            ("charged".to_owned(), "slow"),
+            ("charged".to_owned(), "heir")
+        ]
+    );
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failing_message_is_retried_with_growing_delays_and_holds_back_the_rest_of_its_key() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let a1 = publish(&pool, "a", "note", "a1").await.unwrap();
+    publish(&pool, "a", "note", "a2").await.unwrap();
+    let b1 = publish(&pool, "b", "note", "b1").await.unwrap();
+    publish(&pool, "a", "note", "a3").await.unwrap();
+    make_available(&pool).await;
+    let wire = Wire::new("wire").failing("a1", 2);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let other = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+
+    let first = dispatcher.run_once().await.unwrap();
+    let waits: f64 = sqlx::query_scalar(
+        "SELECT EXTRACT(EPOCH FROM available_at - now())::float8 FROM durably_outbox WHERE message_id = $1",
+    )
+    .bind(a1)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let unblocked = drain(&dispatcher).await;
+    let held_back_for_another = drain(&other).await;
+    make_available(&pool).await;
+    let second = dispatcher.run_once().await.unwrap();
+    let still_held_back = drain(&other).await;
+    make_available(&pool).await;
+    let rest = drain(&dispatcher).await;
+
+    assert_eq!(
+        first,
+        Some(Outcome::Retrying {
+            id: a1,
+            attempt: 1,
+            retry_in: Duration::from_secs(10)
+        })
+    );
+    assert!(
+        waits > 5.0 && waits <= 10.0,
+        "the first retry waits {waits}s"
+    );
+    assert_eq!(unblocked, vec![Outcome::Delivered(b1)]);
+    assert!(held_back_for_another.is_empty());
+    assert_eq!(
+        second,
+        Some(Outcome::Retrying {
+            id: a1,
+            attempt: 2,
+            retry_in: Duration::from_secs(20)
+        })
+    );
+    assert!(still_held_back.is_empty());
+    assert_eq!(rest.len(), 3);
+    assert_eq!(wire.payloads(), vec!["b1", "a1", "a2", "a3"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn publishing_commits_and_rolls_back_with_the_callers_transaction() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let wire = Wire::new("wire");
+    let dispatcher = Dispatcher::new(pool.clone(), wire.clone(), config(Duration::from_secs(30)));
+
+    let mut tx = pool.begin().await.unwrap();
+    publish(&mut *tx, "wallet-1", "note", "rolled back")
+        .await
+        .unwrap();
+    tx.rollback().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    let kept = publish(&mut *tx, "wallet-1", "note", "kept").await.unwrap();
+    tx.commit().await.unwrap();
+    make_available(&pool).await;
+
+    assert_eq!(drain(&dispatcher).await, vec![Outcome::Delivered(kept)]);
+    assert_eq!(wire.payloads(), vec!["kept"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn messages_of_one_key_from_concurrent_transactions_are_sent_in_commit_order() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let wire = Wire::new("wire");
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let mut first = pool.begin().await.unwrap();
+    publish(&mut *first, "wallet-1", "note", "first")
+        .await
+        .unwrap();
+    let publisher = pool.clone();
+    let second = tokio::spawn(async move {
+        let mut tx = publisher.begin().await.unwrap();
+        publish(&mut *tx, "wallet-1", "note", "second")
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    });
+    eventually("the second publisher to wait for the key", || async {
+        let waiting: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND NOT granted)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        waiting.then_some(())
+    })
+    .await;
+
+    let while_the_first_is_open = dispatcher.run_once().await;
+    let committed = first.commit().await;
+    let published = second.await;
+    committed.unwrap();
+    published.unwrap();
+    make_available(&pool).await;
+    let outcomes = drain(&dispatcher).await;
+
+    assert_eq!(while_the_first_is_open.unwrap(), None);
+    assert_eq!(outcomes.len(), 2);
+    assert_eq!(wire.payloads(), vec!["first", "second"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dispatcher_leaves_unknown_kinds_and_the_rest_of_their_key_to_a_newer_dispatcher() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let refund = publish(&pool, "wallet-1", "refund", "refunded")
+        .await
+        .unwrap();
+    let behind = publish(&pool, "wallet-1", "note", "after the refund")
+        .await
+        .unwrap();
+    let other_key = publish(&pool, "wallet-2", "note", "charged").await.unwrap();
+    make_available(&pool).await;
+    let old = Dispatcher::new(
+        db.pool().await,
+        Wire::new("old"),
+        config(Duration::from_secs(30)),
+    );
+    let new_wire = Wire::new("new").knowing(&["note", "refund"]);
+    let new = Dispatcher::new(
+        db.pool().await,
+        new_wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+
+    let old_sends = drain(&old).await;
+    let untouched: (i32, bool) = sqlx::query_as(
+        "SELECT attempts, lease_token IS NULL FROM durably_outbox WHERE message_id = $1",
+    )
+    .bind(refund)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let new_sends = drain(&new).await;
+
+    assert_eq!(old_sends, vec![Outcome::Delivered(other_key)]);
+    assert_eq!(untouched, (0, true));
+    assert_eq!(
+        new_sends,
+        vec![Outcome::Delivered(refund), Outcome::Delivered(behind)]
+    );
+    assert_eq!(new_wire.payloads(), vec!["refunded", "after the refund"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_dispatcher_sends_what_is_published_until_it_is_shut_down() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let wire = Wire::new("wire");
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move {
+        dispatcher
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+
+    publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    eventually("the running dispatcher to send the message", || async {
+        (!wire.payloads().is_empty()).then_some(())
+    })
+    .await;
+    let stopped = stop.send(());
+    let ran = running.await;
+    stopped.unwrap();
+    ran.unwrap();
+    publish(&pool, "wallet-1", "note", "after the shutdown")
+        .await
+        .unwrap();
+
+    assert_eq!(wire.payloads(), vec!["charged"]);
+    assert_eq!(left_in_outbox(&pool).await, 1);
+}

@@ -4,6 +4,8 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 cd "$root"
 profile=jaypay
+context=kind-$profile
+node=$profile-control-plane
 env_dir=deploy/envs/development
 setting() { sed -n "s/^$1: *//p" "$env_dir/gitops.yaml"; }
 namespace=$(setting namespace)
@@ -17,6 +19,7 @@ env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
 env_namespace() { env_setting "$1" namespace; }
 platform_namespace=$(env_namespace platform)
 kubernetes_version=v1.32.0
+open_files=1048576
 timeout=${K8S_TIMEOUT:-1200}
 host_git=$root/build/k8s/git
 mirror=$host_git/$(basename "$repo_path")
@@ -29,11 +32,12 @@ export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 
 log() { echo "k8s: $*"; }
 fail() { echo "k8s: FAILED: $*" >&2; exit 1; }
-cluster() { kubectl --context "$profile" "$@"; }
+cluster() { kubectl --context "$context" "$@"; }
 kube() { cluster --namespace "$namespace" "$@"; }
 argocd() { cluster --namespace argocd "$@"; }
 mirror_git() { git --git-dir "$mirror" "$@"; }
-node_docker() { (eval "$(minikube --profile "$profile" docker-env --shell bash)" && docker "$@"); }
+in_node() { docker exec --interactive "$node" "$@"; }
+loaded_image() { in_node cat "/var/lib/jaypay-images/$1" 2>/dev/null </dev/null || true; }
 changed_images=()
 published=""
 repository_envs=()
@@ -94,30 +98,33 @@ pull_images() {
   while read -r name image policy; do
     (
       started=$SECONDS
-      if node_docker pull --quiet "$image" >/dev/null 2>&1; then
+      if in_node crictl pull "$image" >/dev/null 2>&1 </dev/null; then
         log "the node has the $name image after $((SECONDS - started))s"
       else
         log "the node could not pull $image, the kubelet will retry"
       fi
     ) &
-  done < <({ rendered_containers StatefulSet; rendered_containers Job; rendered_containers Deployment; } | awk '$3 != "Never"' | sort -u -k2,2)
+  done < <({ rendered_containers StatefulSet; rendered_containers DaemonSet; rendered_containers Job; rendered_containers Deployment; } | awk '$3 != "Never"' | sort -u -k2,2)
 }
 
 load_images() {
-  local name image policy built sources=() targets=() names=()
+  local name image policy built sources=() targets=() names=() ids=()
   while read -r name image policy; do
     [ "$policy" = Never ] || continue
-    built=$(docker image inspect --format '{{.Created}}' "jaypay/$name" 2>/dev/null) || fail "jaypay/$name is missing, run make images"
-    [ "$(node_docker image inspect --format '{{.Created}}' "$image" 2>/dev/null || true)" = "$built" ] && continue
+    built=$(docker image inspect --format '{{.Id}}' "jaypay/$name" 2>/dev/null) || fail "jaypay/$name is missing, run make images"
+    [ "$(loaded_image "$name")" = "$built" ] && continue
     sources+=("jaypay/$name")
     targets+=("$image")
     names+=("$name")
+    ids+=("$built")
   done < <(rendered_containers Deployment)
   [ ${#sources[@]} -gt 0 ] || { log "the node already has every working tree image"; return; }
   log "loading ${#sources[@]} working tree image(s) into the node"
-  docker save "${sources[@]}" | node_docker load --quiet >/dev/null
+  docker save "${sources[@]}" | in_node ctr --namespace k8s.io images import - >/dev/null
+  in_node mkdir -p /var/lib/jaypay-images </dev/null
   for index in "${!sources[@]}"; do
-    node_docker tag "${sources[$index]}" "${targets[$index]}"
+    in_node ctr --namespace k8s.io images tag --force "docker.io/${sources[$index]}:latest" "${targets[$index]}" >/dev/null </dev/null
+    in_node tee "/var/lib/jaypay-images/${names[$index]}" <<<"${ids[$index]}" >/dev/null
   done
   changed_images=("${names[@]}")
 }
@@ -125,18 +132,25 @@ load_images() {
 start_cluster() {
   local mounts
   mkdir -p "$host_git"
-  if [ "$(minikube status --profile "$profile" --format '{{.Host}} {{.Kubelet}} {{.APIServer}}' 2>/dev/null)" = "Running Running Running" ]; then
-    mounts=$(docker inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}' "$profile")
+  if [ "$(docker inspect --format '{{.State.Running}}' "$node" 2>/dev/null)" = true ]; then
+    mounts=$(docker inspect --format '{{range .Mounts}}{{.Source}}:{{.Destination}} {{end}}' "$node")
     grep -qF "$host_git:$(dirname "$repo_path") " <<<"$mounts " ||
-      fail "the running profile $profile does not mount $host_git, run make k8s-down first"
-    cluster --namespace kube-system get daemonset kindnet >/dev/null 2>&1 ||
-      fail "the running profile $profile has no kindnet, which enforces NetworkPolicy, run make k8s-down first"
-    log "the minikube profile $profile is already running"
-    minikube update-context --profile "$profile" >/dev/null
+      fail "the running cluster $profile does not mount $host_git, run make k8s-down first"
+    log "the kind cluster $profile is already running"
+    kind export kubeconfig --name "$profile" >/dev/null 2>&1
   else
-    minikube start --profile "$profile" --driver docker --container-runtime docker \
-      --kubernetes-version "$kubernetes_version" --cpus "${K8S_CPUS:-max}" --memory "${K8S_MEMORY:-20g}" --cni kindnet \
-      --mount --mount-string "$host_git:$(dirname "$repo_path")"
+    kind create cluster --name "$profile" --image "kindest/node:$kubernetes_version" --wait 300s --config - <<EOF
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+nodes:
+  - role: control-plane
+    extraMounts:
+      - hostPath: $host_git
+        containerPath: $(dirname "$repo_path")
+        readOnly: true
+EOF
+    in_node sh -c "mkdir -p /etc/systemd/system/containerd.service.d && printf '[Service]\nLimitNOFILE=$open_files\n' >/etc/systemd/system/containerd.service.d/open-files.conf && systemctl daemon-reload && systemctl restart containerd" </dev/null
+    until_true "the node is ready after the restart of containerd" cluster wait --for=condition=Ready node --all --timeout=5s
   fi
 }
 
@@ -359,7 +373,7 @@ stop_forwards() {
 
 forward() {
   local name=$1 target_namespace=$2 target=$3 ports=$4 output=build/k8s/port-forward-$1.log
-  kubectl --context "$profile" --namespace "$target_namespace" port-forward "$target" "$ports" >"$output" 2>&1 &
+  kubectl --context "$context" --namespace "$target_namespace" port-forward "$target" "$ports" >"$output" 2>&1 &
   forwards+=($!)
   for _ in $(seq 1 30); do
     forwarded_port=$(sed -n 's/^Forwarding from 127\.0\.0\.1:\([0-9]*\) .*/\1/p' "$output" | head -1)
@@ -409,7 +423,7 @@ smoke_environment() {
   until_true "the gateway answers through the port-forward" curl -s -o /dev/null "http://localhost:$admin_port/"
   until_true "the partner site answers through the port-forward" curl -s -o /dev/null "http://localhost:$partner_port/"
   until_true "the gateway answers for the customer site" curl -s -o /dev/null "http://localhost:$web_port/"
-  SMOKE_STACK=kubernetes SMOKE_NAMESPACE=$namespace SMOKE_NAMESPACES="$platform_namespace $namespace" SMOKE_WEB_URL="http://localhost:$web_port" SMOKE_ADMIN_URL="http://localhost:$admin_port" SMOKE_PARTNER_URL="http://localhost:$partner_port" \
+  SMOKE_STACK=kubernetes SMOKE_CONTEXT=$context SMOKE_NAMESPACE=$namespace SMOKE_NAMESPACES="$platform_namespace $namespace" SMOKE_WEB_URL="http://localhost:$web_port" SMOKE_ADMIN_URL="http://localhost:$admin_port" SMOKE_PARTNER_URL="http://localhost:$partner_port" \
     SMOKE_CLICKHOUSE_URL="http://127.0.0.1:$clickhouse" SMOKE_PROMETHEUS_URL="http://127.0.0.1:$prometheus" \
     SMOKE_BANKING_URL="http://127.0.0.1:$banking" SMOKE_KEYCLOAK_URL=http://localhost:8092 SMOKE_MONEY_URL="http://127.0.0.1:$money" \
     SMOKE_GRAFANA_URL="http://127.0.0.1:$grafana" SMOKE_VAULT_URL="http://127.0.0.1:$vault" \
@@ -486,12 +500,12 @@ policy_check() {
   local env
   for env in "${envs[@]}"; do
     [ -f "build/charts/$env.json" ] || fail "build/charts/$env.json is missing, run make k8s-up first"
-    python3 scripts/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$profile"
+    python3 scripts/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$context"
   done
 }
 
 down() {
-  minikube delete --profile "$profile"
+  kind delete cluster --name "$profile"
   rm -rf "$KUBECONFIG" "$host_git"
 }
 

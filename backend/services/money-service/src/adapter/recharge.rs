@@ -1,0 +1,498 @@
+use std::{collections::HashMap, time::Duration};
+
+use chrono::{SecondsFormat, Utc};
+use durably_outbox::{BoxError, Message, Transport};
+use durably_saga::{Delivery, Saga, Step, deliver};
+use jaypay_common::{
+    producer::Producer,
+    trace_context::{carried, continued},
+};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sqlx::{PgConnection, PgPool, PgTransaction};
+use tracing::{Instrument, error, info, info_span, warn};
+use uuid::Uuid;
+
+use crate::{
+    adapter::{
+        banking::{BankingService, ChargeAnswer, RefundAnswer},
+        flow::Flow,
+        membership::MembershipService,
+    },
+    application::{
+        Members, Recharging, StoreFailed, fail_recharging, finish_recharging,
+        leave_rollback_unconfirmed,
+    },
+    domain::{RechargeFailure, RegisteredAccount, WalletChange},
+};
+
+pub const CHECK_MEMBERSHIP: &str = "check-membership";
+pub const CHECK_ACCOUNT: &str = "check-registered-bank-account";
+pub const CHARGE: &str = "request-firm-banking";
+pub const ROLL_BACK: &str = "rollback-firm-banking";
+pub const WALLET_RECHARGED: &str = "wallet-recharged";
+pub const TOPIC: &str = "jaypay.wallet.recharged";
+
+#[derive(Clone, Copy, Debug)]
+pub struct RechargeTiming {
+    pub deadline: Duration,
+    pub rollback_retry_after: Duration,
+    pub rollback_attempts: u32,
+}
+
+impl Default for RechargeTiming {
+    fn default() -> Self {
+        Self {
+            deadline: Duration::from_secs(60),
+            rollback_retry_after: Duration::from_secs(30),
+            rollback_attempts: 5,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct RechargeOrder {
+    pub recharge_id: String,
+    pub member: String,
+    pub amount: i64,
+    pub bank_name: String,
+    pub bank_account: String,
+    #[serde(default)]
+    pub trace: HashMap<String, String>,
+}
+
+impl RechargeOrder {
+    pub fn of(recharge: &WalletChange, account: &RegisteredAccount) -> Self {
+        Self {
+            recharge_id: recharge.request_id.clone(),
+            member: recharge.membership_id.clone(),
+            amount: recharge.amount,
+            bank_name: account.bank_name.clone(),
+            bank_account: account.bank_account_number.clone(),
+            trace: carried(),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub enum RechargeState {
+    CheckingMembership(RechargeOrder),
+    CheckingAccount(RechargeOrder),
+    Charging(RechargeOrder),
+    RollingBack { order: RechargeOrder, sent: u32 },
+    Recharged,
+    Failed,
+    RolledBack,
+    RollbackUnconfirmed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RechargeMessage {
+    Requested(RechargeOrder),
+    MembershipChecked {
+        recharge_id: String,
+        valid: bool,
+    },
+    AccountChecked {
+        recharge_id: String,
+        valid: bool,
+    },
+    Charged {
+        recharge_id: String,
+        answer: ChargeAnswer,
+    },
+    RolledBack {
+        recharge_id: String,
+        answer: RefundAnswer,
+    },
+}
+
+impl RechargeMessage {
+    fn recharge_id(&self) -> &str {
+        match self {
+            Self::Requested(order) => &order.recharge_id,
+            Self::MembershipChecked { recharge_id, .. }
+            | Self::AccountChecked { recharge_id, .. }
+            | Self::Charged { recharge_id, .. }
+            | Self::RolledBack { recharge_id, .. } => recharge_id,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RechargeEffect {
+    Fail {
+        recharge_id: String,
+        failure: RechargeFailure,
+    },
+    Credit {
+        recharge_id: String,
+    },
+    LeaveRollbackUnconfirmed {
+        recharge_id: String,
+    },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct WalletRecharged {
+    pub recharging_request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub recharged_at: String,
+}
+
+#[derive(Clone)]
+pub struct Recharge {
+    timing: RechargeTiming,
+    flow: Flow,
+}
+
+type RechargeStep = Step<RechargeState, RechargeEffect>;
+
+impl Recharge {
+    pub fn new(timing: RechargeTiming, flow: Flow) -> Self {
+        Self { timing, flow }
+    }
+
+    pub async fn start(
+        &self,
+        transaction: &mut PgTransaction<'_>,
+        order: RechargeOrder,
+    ) -> Result<(), durably_saga::Error> {
+        let delivery = deliver(
+            transaction,
+            self,
+            Uuid::new_v4(),
+            &RechargeMessage::Requested(order),
+        )
+        .await?;
+        if delivery != Delivery::Started {
+            warn!(
+                ?delivery,
+                "A recharge that was only just claimed already had a saga"
+            );
+        }
+        Ok(())
+    }
+
+    fn roll_back(&self, order: RechargeOrder, sent: u32) -> RechargeStep {
+        let retry_after = self.timing.rollback_retry_after * (1 << sent.min(16));
+        Step::to(RechargeState::RollingBack {
+            order: order.clone(),
+            sent: sent + 1,
+        })
+        .send(ROLL_BACK, &order)
+        .deadline(retry_after)
+    }
+}
+
+fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
+    Step::end(RechargeState::Failed).effect(RechargeEffect::Fail {
+        recharge_id: order.recharge_id.clone(),
+        failure,
+    })
+}
+
+fn leave_unconfirmed(order: &RechargeOrder) -> RechargeStep {
+    Step::end(RechargeState::RollbackUnconfirmed).effect(RechargeEffect::LeaveRollbackUnconfirmed {
+        recharge_id: order.recharge_id.clone(),
+    })
+}
+
+impl Saga for Recharge {
+    const KIND: &'static str = "recharge";
+    type State = RechargeState;
+    type Message = RechargeMessage;
+    type Effect = RechargeEffect;
+
+    fn id(&self, message: &RechargeMessage) -> String {
+        message.recharge_id().to_owned()
+    }
+
+    fn start(&self, message: &RechargeMessage) -> Option<RechargeStep> {
+        let RechargeMessage::Requested(order) = message else {
+            return None;
+        };
+        Some(
+            Step::to(RechargeState::CheckingMembership(order.clone()))
+                .send(CHECK_MEMBERSHIP, order)
+                .deadline(self.timing.deadline),
+        )
+    }
+
+    fn handle(&self, state: RechargeState, message: &RechargeMessage) -> RechargeStep {
+        use RechargeMessage as M;
+        use RechargeState as S;
+        match (state, message) {
+            (S::CheckingMembership(order), M::MembershipChecked { valid: true, .. }) => {
+                Step::to(S::CheckingAccount(order.clone())).send(CHECK_ACCOUNT, &order)
+            }
+            (S::CheckingMembership(order), M::MembershipChecked { valid: false, .. }) => {
+                fail(&order, RechargeFailure::MemberNotConfirmed)
+            }
+            (S::CheckingAccount(order), M::AccountChecked { valid: true, .. }) => {
+                Step::to(S::Charging(order.clone())).send(CHARGE, &order)
+            }
+            (S::CheckingAccount(order), M::AccountChecked { valid: false, .. }) => {
+                fail(&order, RechargeFailure::BankAccountNotConfirmed)
+            }
+            (S::Charging(order), M::Charged { answer, .. }) => match answer {
+                ChargeAnswer::Succeeded => Step::end(S::Recharged).effect(RechargeEffect::Credit {
+                    recharge_id: order.recharge_id,
+                }),
+                ChargeAnswer::Refused => fail(&order, RechargeFailure::ChargeRefused),
+                ChargeAnswer::Unconfirmed => Step::to(S::Charging(order)),
+            },
+            (
+                S::RollingBack { .. },
+                M::RolledBack {
+                    answer: RefundAnswer::Finished,
+                    ..
+                },
+            ) => Step::end(S::RolledBack),
+            (
+                S::RollingBack { order, .. },
+                M::RolledBack {
+                    answer: RefundAnswer::Refused,
+                    ..
+                },
+            ) => leave_unconfirmed(&order),
+            (state, _) => Step::to(state),
+        }
+    }
+
+    fn timeout(&self, state: RechargeState) -> RechargeStep {
+        use RechargeState as S;
+        match state {
+            S::CheckingMembership(order) | S::CheckingAccount(order) => {
+                fail(&order, RechargeFailure::DeadlinePassed)
+            }
+            S::Charging(order) => {
+                let failed = RechargeEffect::Fail {
+                    recharge_id: order.recharge_id.clone(),
+                    failure: RechargeFailure::DeadlinePassed,
+                };
+                self.roll_back(order, 0).effect(failed)
+            }
+            S::RollingBack { order, sent } if sent < self.timing.rollback_attempts => {
+                self.roll_back(order, sent)
+            }
+            S::RollingBack { order, .. } => leave_unconfirmed(&order),
+            state => Step::to(state),
+        }
+    }
+
+    async fn perform(
+        &self,
+        connection: &mut PgConnection,
+        effect: RechargeEffect,
+    ) -> Result<(), BoxError> {
+        match effect {
+            RechargeEffect::Fail {
+                recharge_id,
+                failure,
+            } => {
+                if let Recharging::SettledNow(change) = fail_recharging(connection, &recharge_id)
+                    .await
+                    .map_err(store)?
+                {
+                    info!(recharge_id, reason = failure.reason(), "A recharge failed");
+                    self.flow.recharge_failed(&change, failure);
+                }
+            }
+            RechargeEffect::Credit { recharge_id } => {
+                match finish_recharging(&mut *connection, &recharge_id)
+                    .await
+                    .map_err(store)?
+                {
+                    Recharging::SettledNow(change) => {
+                        let recharged = WalletRecharged {
+                            recharging_request_id: change.request_id.clone(),
+                            membership_id: change.membership_id.clone(),
+                            amount: change.amount,
+                            recharged_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                        };
+                        durably_outbox::publish(
+                            connection,
+                            &format!("{WALLET_RECHARGED}:{}", change.membership_id),
+                            WALLET_RECHARGED,
+                            &recharged,
+                        )
+                        .await?;
+                        info!(recharge_id, "A recharge credited the wallet");
+                        self.flow.wallet_increased(&change);
+                    }
+                    other => error!(
+                        recharge_id,
+                        ?other,
+                        "The bank confirmed a recharge that is not pending, so the wallet stays as it is"
+                    ),
+                }
+            }
+            RechargeEffect::LeaveRollbackUnconfirmed { recharge_id } => {
+                error!(
+                    recharge_id,
+                    "The bank did not confirm the refund of a failed recharge, so it is left with an unconfirmed rollback"
+                );
+                leave_rollback_unconfirmed(connection, &recharge_id)
+                    .await
+                    .map_err(store)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn store(_: StoreFailed) -> BoxError {
+    "The money store failed".into()
+}
+
+pub struct Calls {
+    pool: PgPool,
+    saga: Recharge,
+    membership: MembershipService,
+    banking: BankingService,
+    flow: Flow,
+}
+
+impl Calls {
+    pub fn new(
+        pool: PgPool,
+        saga: Recharge,
+        membership: MembershipService,
+        banking: BankingService,
+    ) -> Self {
+        let flow = saga.flow.clone();
+        Self {
+            pool,
+            saga,
+            membership,
+            banking,
+            flow,
+        }
+    }
+
+    async fn call(&self, kind: &str, order: &RechargeOrder) -> Result<RechargeMessage, BoxError> {
+        let recharge_id = order.recharge_id.clone();
+        Ok(match kind {
+            CHECK_MEMBERSHIP => {
+                let valid = self
+                    .membership
+                    .is_valid(&order.member)
+                    .await
+                    .map_err(|_| "membership-service did not answer the member check")?;
+                self.flow.membership_checked(order, valid);
+                RechargeMessage::MembershipChecked { recharge_id, valid }
+            }
+            CHECK_ACCOUNT => {
+                let valid = self
+                    .banking
+                    .check_account(&order.bank_name, &order.bank_account)
+                    .await?;
+                self.flow.account_checked(order, valid);
+                RechargeMessage::AccountChecked { recharge_id, valid }
+            }
+            CHARGE => {
+                let answer = self
+                    .banking
+                    .charge(
+                        &order.recharge_id,
+                        &order.bank_name,
+                        &order.bank_account,
+                        order.amount,
+                    )
+                    .await?;
+                self.flow.charged(order, answer);
+                RechargeMessage::Charged {
+                    recharge_id,
+                    answer,
+                }
+            }
+            ROLL_BACK => {
+                let answer = self.banking.roll_back(&order.recharge_id).await?;
+                self.flow.rolled_back(order, answer);
+                RechargeMessage::RolledBack {
+                    recharge_id,
+                    answer,
+                }
+            }
+            other => return Err(format!("{other} is no step of a recharge").into()),
+        })
+    }
+}
+
+impl Transport for Calls {
+    fn kinds(&self) -> Vec<String> {
+        [CHECK_MEMBERSHIP, CHECK_ACCOUNT, CHARGE, ROLL_BACK]
+            .map(str::to_owned)
+            .to_vec()
+    }
+
+    async fn send(&self, message: &Message) -> Result<(), BoxError> {
+        let order: RechargeOrder = message.payload()?;
+        let span = continued(
+            info_span!(
+                "recharge step",
+                otel.name = %format_args!("recharge {}", message.kind),
+                recharge_id = %order.recharge_id,
+                attempt = message.attempt,
+            ),
+            &order.trace,
+        );
+        async {
+            let reply = self.call(&message.kind, &order).await?;
+            let mut transaction = self.pool.begin().await?;
+            let delivery = deliver(&mut transaction, &self.saga, message.id, &reply).await?;
+            transaction.commit().await?;
+            if delivery == Delivery::Ended {
+                info!(
+                    recharge_id = order.recharge_id,
+                    step = message.kind,
+                    "An answer came after its recharge ended, so it changes nothing"
+                );
+            }
+            Ok(())
+        }
+        .instrument(span)
+        .await
+    }
+}
+
+pub struct WalletRecharges {
+    producer: Producer,
+}
+
+impl WalletRecharges {
+    pub fn new(bootstrap_servers: &str) -> Self {
+        Self {
+            producer: Producer::new(bootstrap_servers, TOPIC),
+        }
+    }
+}
+
+impl Transport for WalletRecharges {
+    fn kinds(&self) -> Vec<String> {
+        vec![WALLET_RECHARGED.to_owned()]
+    }
+
+    async fn send(&self, message: &Message) -> Result<(), BoxError> {
+        let recharged: WalletRecharged = message.payload()?;
+        let mut value = serde_json::to_value(&recharged)?;
+        if let Value::Object(fields) = &mut value {
+            fields.insert(
+                "messageId".to_owned(),
+                Value::String(message.id.to_string()),
+            );
+        }
+        self.producer
+            .send(
+                recharged.membership_id.as_bytes(),
+                serde_json::to_vec(&value)?,
+                Utc::now(),
+                &carried(),
+            )
+            .await?;
+        Ok(())
+    }
+}

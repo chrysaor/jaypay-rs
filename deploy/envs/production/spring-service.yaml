@@ -3,11 +3,8 @@ image:
   tag: working-tree
   pullPolicy: Never
 env:
-  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
-  AXON_AXONSERVER_SERVERS: axon-server:8124
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.platform:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=production
-  LOG_FORMAT: ecs
 resources:
   requests:
     cpu: 50m

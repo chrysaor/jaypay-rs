@@ -1,0 +1,277 @@
+use std::{
+    fmt,
+    sync::{Arc, Mutex, OnceLock},
+    time::Duration,
+};
+
+use axum::http::{Method, StatusCode};
+use prometheus_client::{
+    collector::Collector,
+    encoding::{DescriptorEncoder, EncodeLabelSet, EncodeMetric, text::encode},
+    metrics::{
+        family::Family,
+        gauge::ConstGauge,
+        histogram::{Histogram, exponential_buckets},
+    },
+    registry::Registry,
+};
+
+pub use prometheus_client::metrics::gauge::Gauge;
+
+use crate::database::Database;
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Exchange {
+    method: String,
+    uri: String,
+    status: String,
+    outcome: String,
+}
+
+type Timings = Family<Exchange, Histogram, fn() -> Histogram>;
+
+#[derive(Clone)]
+pub struct Metrics {
+    registry: Arc<Mutex<Registry>>,
+    server: Timings,
+    client: Timings,
+    database: Arc<OnceLock<Database>>,
+    gauges: Gauges,
+}
+
+type Gauges = Arc<Mutex<Vec<(&'static str, &'static str, Gauge)>>>;
+
+#[derive(Debug)]
+struct ServiceGauges(Gauges);
+
+impl Collector for ServiceGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let gauges = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (name, help, gauge) in gauges.iter() {
+            gauge.encode(encoder.encode_descriptor(name, help, None, gauge.metric_type())?)?;
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug)]
+struct PoolGauges(Arc<OnceLock<Database>>);
+
+impl Collector for PoolGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let Some(database) = self.0.get() else {
+            return Ok(());
+        };
+        let usage = database.usage();
+        for (name, help, value) in [
+            (
+                "hikaricp_connections_active",
+                "Database connections in use",
+                usage.active,
+            ),
+            (
+                "hikaricp_connections_idle",
+                "Database connections open and unused",
+                usage.idle,
+            ),
+            (
+                "hikaricp_connections_pending",
+                "Callers waiting for a database connection",
+                usage.pending,
+            ),
+            (
+                "hikaricp_connections_max",
+                "Database connections the pool opens at most",
+                usage.max,
+            ),
+        ] {
+            let gauge = ConstGauge::new(value);
+            gauge.encode(encoder.encode_descriptor(name, help, None, gauge.metric_type())?)?;
+        }
+        Ok(())
+    }
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        let server = Timings::new_with_constructor(timing as fn() -> Histogram);
+        let client = Timings::new_with_constructor(timing as fn() -> Histogram);
+        let database = Arc::new(OnceLock::new());
+        let gauges = Gauges::default();
+        let mut registry = Registry::default();
+        registry.register_collector(Box::new(PoolGauges(database.clone())));
+        registry.register_collector(Box::new(ServiceGauges(gauges.clone())));
+        registry.register(
+            "http_server_requests_seconds",
+            "Requests this service answered",
+            server.clone(),
+        );
+        registry.register(
+            "http_client_requests_seconds",
+            "Requests this service sent to another service",
+            client.clone(),
+        );
+        Self {
+            registry: Arc::new(Mutex::new(registry)),
+            server,
+            client,
+            database,
+            gauges,
+        }
+    }
+}
+
+impl Metrics {
+    pub fn encode(&self) -> String {
+        let mut text = String::new();
+        let registry = self
+            .registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        encode(&mut text, &registry).expect("writing to a String does not fail");
+        text
+    }
+
+    pub fn gauge(&self, name: &'static str, help: &'static str) -> Gauge {
+        let gauge = Gauge::default();
+        self.gauges
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push((name, help, gauge.clone()));
+        gauge
+    }
+
+    pub fn collect(&self, collector: impl Collector) {
+        self.registry
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .register_collector(Box::new(collector));
+    }
+
+    pub(crate) fn watch(&self, database: &Database) {
+        let _ = self.database.set(database.clone());
+    }
+
+    pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {
+        observe(&self.server, method, uri, Some(status), took);
+    }
+
+    pub(crate) fn sent(
+        &self,
+        method: &Method,
+        uri: &str,
+        status: Option<StatusCode>,
+        took: Duration,
+    ) {
+        observe(&self.client, method, uri, status, took);
+    }
+}
+
+fn timing() -> Histogram {
+    Histogram::new(exponential_buckets(0.005, 2.0, 12))
+}
+
+fn observe(
+    timings: &Timings,
+    method: &Method,
+    uri: &str,
+    status: Option<StatusCode>,
+    took: Duration,
+) {
+    let exchange = Exchange {
+        method: method.to_string(),
+        uri: uri.to_owned(),
+        status: status.map_or_else(
+            || "IO_ERROR".to_owned(),
+            |status| status.as_u16().to_string(),
+        ),
+        outcome: status.map_or("UNKNOWN", outcome).to_owned(),
+    };
+    timings.get_or_create(&exchange).observe(took.as_secs_f64());
+}
+
+fn outcome(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        100..=199 => "INFORMATIONAL",
+        200..=299 => "SUCCESS",
+        300..=399 => "REDIRECTION",
+        400..=499 => "CLIENT_ERROR",
+        500..=599 => "SERVER_ERROR",
+        _ => "UNKNOWN",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writes_the_timings_under_the_names_the_dashboards_read() {
+        let metrics = Metrics::default();
+        metrics.answered(
+            &Method::POST,
+            "/sum",
+            StatusCode::SERVICE_UNAVAILABLE,
+            Duration::from_millis(12),
+        );
+        metrics.sent(&Method::GET, "/members", None, Duration::from_millis(3));
+
+        let text = metrics.encode();
+
+        assert!(text.contains(
+            r#"http_server_requests_seconds_count{method="POST",uri="/sum",status="503",outcome="SERVER_ERROR"} 1"#
+        ));
+        assert!(text.contains(r#"http_server_requests_seconds_sum{method="POST",uri="/sum",status="503",outcome="SERVER_ERROR"} 0.012"#));
+        assert!(text.contains(
+            r#"http_client_requests_seconds_count{method="GET",uri="/members",status="IO_ERROR",outcome="UNKNOWN"} 1"#
+        ));
+    }
+
+    #[test]
+    fn writes_a_gauge_of_the_service_with_the_value_it_holds_when_scraped() {
+        let metrics = Metrics::default();
+        let gauge = metrics.gauge("jaypay_things_stopped", "1 while things stop");
+        gauge.set(1);
+
+        let text = metrics.encode();
+
+        assert!(text.contains("# HELP jaypay_things_stopped 1 while things stop\n"));
+        assert!(text.contains("# TYPE jaypay_things_stopped gauge\n"));
+        assert!(text.contains("\njaypay_things_stopped 1\n"));
+
+        gauge.set(0);
+        assert!(metrics.encode().contains("\njaypay_things_stopped 0\n"));
+    }
+
+    #[derive(Debug)]
+    struct Ages;
+
+    impl Collector for Ages {
+        fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+            let mut family = encoder.encode_descriptor(
+                "jaypay_thing_age_seconds",
+                "Age of the oldest thing",
+                None,
+                prometheus_client::metrics::MetricType::Gauge,
+            )?;
+            ConstGauge::new(1.5).encode(family.encode_family(&[("kind", "old")])?)?;
+            ConstGauge::new(0.0).encode(family.encode_family(&[("kind", "new")])?)
+        }
+    }
+
+    #[test]
+    fn writes_what_a_collector_of_the_service_encodes_when_scraped() {
+        let metrics = Metrics::default();
+        assert!(!metrics.encode().contains("jaypay_thing_age_seconds"));
+
+        metrics.collect(Ages);
+
+        let text = metrics.encode();
+        assert!(text.contains("# TYPE jaypay_thing_age_seconds gauge\n"));
+        assert!(text.contains("\njaypay_thing_age_seconds{kind=\"old\"} 1.5\n"));
+        assert!(text.contains("\njaypay_thing_age_seconds{kind=\"new\"} 0.0\n"));
+    }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "money-query-service"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+durably-inbox.workspace = true
+jaypay-common.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+durably-outbox.workspace = true
+money-service.workspace = true
+rskafka.workspace = true
+testcontainers.workspace = true

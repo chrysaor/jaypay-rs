@@ -54,13 +54,13 @@ Restoring a database to an earlier state is a matter of backup and recovery. The
 
 ### Migrations
 
-A service changes its schema with numbered migration files that it runs when it starts. A Rust service starts with empty data, so its first migration creates its whole schema.
+A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration. A durably crate keeps its SQL in `backend/libs/<crate>/migrations` under the same names, exposes it as `MIGRATIONS`, and follows the same rules.
 
 The rules per stage:
 
 - A feature branch may rewrite its own migrations until it is merged.
 - On `develop` a migration is corrected with a new migration. A later migration may drop what the same release added.
-- A migration file that a release contains is fixed for good, and a new migration takes a higher number than every released one of its service.
+- A migration file that a release contains is fixed for good, and a new migration takes a higher number than every released one of its service or crate. The `migrations` step of `make verify` compares with the newest `vX.Y.Z` tag, fails in a shallow clone without tags, and before the first release checks only the names.
 - A release branch only adds the migrations that a fix needs.
 - The release PR lists the schema changes and the oldest release it can go back to.
 
@@ -82,11 +82,11 @@ Each backend log line takes the level of what it tells the operator:
 - Never log a bank account number, or a whole request or command object.
 - A failure is logged once, where it is caught. A web error handler that turns an exception into 4xx or 503 logs nothing more.
 
-Every service logs at `INFO` by default. [docs/services.md](docs/services.md#log-levels) says how to raise the level of one service that runs its Java image.
+Every service logs at `INFO` by default. [docs/services.md](docs/services.md#log-levels) says how to raise the level of one service, in Java or in Rust.
 
 ## Messages between releases
 
-A release must work in any order of the services, because a service of the release before keeps running next to it during the rollout. Every service ignores a field it does not know in an Axon event or command, so a field may be added. A reader of the release before still has to do the right thing without it, and a new meaning that it must not miss, such as a new outcome, goes in a new event type, which the release before skips. Never remove a field that a reader of the release before needs, nor rename a message type.
+A release must work in any order of the services, because a service of the release before keeps running next to it during the rollout. Every service ignores a field it does not know in a Kafka record or in the body of an HTTP call, so a field may be added. A reader of the release before still has to do the right thing without it, and a new meaning that it must not miss, such as a new outcome, goes in a new event type, which the release before skips. Never remove a field that a reader of the release before needs, nor rename a message type.
 
 ## Changelog
 
@@ -100,11 +100,11 @@ The `changelog` step of `make verify` checks the format. On a PR into `develop`,
 
 1. `make release-branch VERSION=X.Y.Z`, then `git push -u origin release/X.Y.Z`. It stops before it does anything when the working tree or the index holds uncommitted changes, which would end up in the release commit, and it fails when Unreleased is empty. Otherwise the branch starts with one commit, `chore: release X.Y.Z`, that turns Unreleased into `## [X.Y.Z] - <today>` with an empty Unreleased above it.
 2. On the release branch, drop `(unreleased)` from the decision records of the release and from the index in `docs/decisions/README.md`. `make release-branch` does not change these files. Commit and push.
-3. Each push to the release branch runs `release.yml`. It runs the smoke of `smoke.yml` against the Compose stack, verifies, builds every image of this repository for `linux/amd64` and `linux/arm64` on a runner of each architecture, fails on HIGH or CRITICAL findings in either, and only once the smoke passed publishes `ghcr.io/chrysaor/jaypay-<name>:X.Y.Z-rc.<sha>` as an image list of the two. The images of one architecture stay in the registry as `X.Y.Z-rc.<sha>-amd64` and `X.Y.Z-rc.<sha>-arm64`. Deploy the candidate and check it.
+3. Each push to the release branch runs `release.yml`. It runs the smoke of `smoke.yml` against the Compose stack, verifies, builds every image of this repository for `linux/amd64` and `linux/arm64` on a runner of each architecture, fails on HIGH or CRITICAL findings in either, and only once the smoke passed publishes `ghcr.io/chrysaor/jaypay-rs-<name>:X.Y.Z-rc.<sha>` as an image list of the two. The images of one architecture stay in the registry as `X.Y.Z-rc.<sha>-amd64` and `X.Y.Z-rc.<sha>-arm64`. Deploy the candidate and check it.
 4. Open a PR from `release/X.Y.Z` into `master`, and merge it once the owner confirms.
 5. After the merge, and with the owner's confirmation, tag the merge commit and push the tag:
    `git tag vX.Y.Z <merge-commit> && git push origin vX.Y.Z`
-   `release.yml` builds nothing. `scripts/release_candidate.py` takes the second parent of the merge commit, the head of the release branch, and fails when the merge commit holds anything else, such as a change on `master` that the release branch lacks. `make promote` then gives `ghcr.io/chrysaor/jaypay-<name>:vX.Y.Z` to the digest of `X.Y.Z-rc.<sha>` of that commit, the candidate that passed the smoke, `make verify` and the scan, and fails before it tags any image when one candidate is missing. It creates the GitHub Release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. On both the release branch and the tag, the release workflow reads that section first and fails before it builds or tags anything when it is missing. Creating the Release is retried, and a rerun passes when the Release exists.
+   `release.yml` builds nothing. `scripts/release_candidate.py` takes the second parent of the merge commit, the head of the release branch, and fails when the merge commit holds anything else, such as a change on `master` that the release branch lacks. `make promote` then gives `ghcr.io/chrysaor/jaypay-rs-<name>:vX.Y.Z` to the digest of `X.Y.Z-rc.<sha>` of that commit, the candidate that passed the smoke, `make verify` and the scan, and fails before it tags any image when one candidate is missing. It creates the GitHub Release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. On both the release branch and the tag, the release workflow reads that section first and fails before it builds or tags anything when it is missing. Creating the Release is retried, and a rerun passes when the Release exists.
 6. Merge `release/X.Y.Z` back into `develop`.
 
 ## Running locally

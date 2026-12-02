@@ -65,6 +65,7 @@ expect_run "make scan-images without the gateway" fail "< gateway" diff <(compos
 
 clean=$(copy_repo clean)
 expect changelog pass "$clean"
+expect migrations pass "$clean"
 expect docs pass "$clean"
 expect actionlint pass "$clean"
 expect english pass "$clean"
@@ -97,12 +98,12 @@ perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    mem_limit:) 64m/$1 48m/' "
 expect docs fail "$dir" "frontend-web: Memory limit says"
 
 dir=$(copy_repo images-digest)
-perl -pi -e 's/^(    image: ghcr\.io\/chrysaor\/jaypay-banking-service:v[0-9.]+)\@sha256:[0-9a-f]+$/$1/' "$dir/infra/docker/service-images.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
 expect docs fail "$dir" "banking-service must pull a released image by digest"
 
 dir=$(copy_repo images-built)
-perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: missing\n/$1jaypay\/banking-service\n    pull_policy: never\n/' "$dir/infra/docker/service-images.yaml"
-expect docs fail "$dir" "banking-service is built in this repository"
+rm -rf "$dir/backend/services/money-query-service"
+expect docs fail "$dir" "money-query-service is built in this repository"
 
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"
@@ -117,7 +118,7 @@ printf 'text\0\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-nul.md"
 expect english fail "$dir" planted-nul.md
 
 plant_releases() {
-  printf '\n## [0.2.0] - 2099-02-01\n\n### Added\n\n- Planted second release ([#2](https://github.com/chrysaor/jaypay-rs/pull/2))\n\n## [0.1.0] - 2099-01-01\n\n### Added\n\n- Planted first release ([#1](https://github.com/chrysaor/jaypay-rs/pull/1))\n' >>"$1/CHANGELOG.md"
+  printf '\n## [0.2.0] - 2001-02-01\n\n### Added\n\n- Planted second release ([#2](https://github.com/chrysaor/jaypay-rs/pull/2))\n\n## [0.1.0] - 2001-01-01\n\n### Added\n\n- Planted first release ([#1](https://github.com/chrysaor/jaypay-rs/pull/1))\n' >>"$1/CHANGELOG.md"
 }
 
 dir=$(copy_repo changelog-releases)
@@ -175,6 +176,66 @@ plant_unreleased_entry "$repo/CHANGELOG.md"
 changelog release "$repo/CHANGELOG.md" 9.0.0 2099-01-01 && in_repo commit --quiet -am "chore: release 9.0.0"
 expect_run "changelog entry of a back-merge" pass "" entry
 
+repo="$work/migrations"
+migrations="$repo/backend/services/planted-service/migrations"
+crate_migrations="$repo/backend/libs/planted-crate/migrations"
+in_migrations() { git -C "$repo" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
+check_migrations() { python3 "$root/scripts/check-migrations.py" "$repo"; }
+undo_migrations() { in_migrations checkout --quiet -- . && in_migrations clean --quiet -fd; }
+git init --quiet --initial-branch develop "$repo"
+mkdir -p "$migrations" "$crate_migrations"
+echo 'create table planted (id bigint primary key);' >"$migrations/0001_schema.sql"
+echo 'alter table planted add column name text;' >"$migrations/0003_name.sql"
+echo 'create table planted_crate (id bigint primary key);' >"$crate_migrations/0001_crate.sql"
+in_migrations add . && in_migrations commit --quiet -m "feat: planted migrations"
+expect_run "migrations before the first release" pass "no release yet" check_migrations
+echo 'alter table planted add column city text;' >"$migrations/0004_city.up.sql"
+expect_run "migrations before the first release with a misnamed one" fail "0004_city.up.sql is not named" check_migrations
+undo_migrations
+shallow="$work/migrations-shallow"
+git clone --quiet --depth 1 --no-tags "file://$repo" "$shallow"
+expect_run "migrations in a shallow clone without tags" fail "fetch the history and the tags" python3 "$root/scripts/check-migrations.py" "$shallow"
+in_migrations tag v9.0.0
+echo 'alter table planted add column city text;' >"$migrations/0004_city.sql"
+expect_run "migrations with a new one above the released" pass "" check_migrations
+undo_migrations
+echo '-- edited' >>"$migrations/0001_schema.sql"
+expect_run "migrations with a released one changed" fail "0001_schema.sql was released in v9.0.0 and changed" check_migrations
+undo_migrations
+rm "$migrations/0003_name.sql"
+expect_run "migrations with a released one removed" fail "0003_name.sql was released in v9.0.0 and is gone" check_migrations
+undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0002_city.sql"
+expect_run "migrations with a new one below a released" fail "0002_city.sql is numbered below or at 3" check_migrations
+undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0003_city.sql"
+expect_run "migrations with a new one at a released number" fail "0003_city.sql is numbered below or at 3" check_migrations
+undo_migrations
+echo 'alter table planted add column city text;' >"$migrations/0004-city.sql"
+expect_run "migrations with a misnamed new one" fail "0004-city.sql is not named" check_migrations
+undo_migrations
+echo '-- edited' >>"$crate_migrations/0001_crate.sql"
+expect_run "migrations with a released one of a crate changed" fail "0001_crate.sql was released in v9.0.0 and changed" check_migrations
+undo_migrations
+rm "$crate_migrations/0001_crate.sql"
+expect_run "migrations with a released one of a crate removed" fail "0001_crate.sql was released in v9.0.0 and is gone" check_migrations
+undo_migrations
+echo 'alter table planted_crate add column name text;' >"$crate_migrations/0001_name.sql"
+expect_run "migrations with a new one of a crate at a released number" fail "0001_name.sql is numbered below or at 1" check_migrations
+undo_migrations
+echo 'alter table planted_crate add column name text;' >"$crate_migrations/0002_name.sql"
+expect_run "migrations with a new one of a crate above the released" pass "" check_migrations
+undo_migrations
+
+dir=$(copy_repo migrations-edited)
+in_copy() { git -C "$dir" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
+in_copy init --quiet --initial-branch develop && in_copy add -A && in_copy commit --quiet -m "chore: copy" && in_copy tag v9.0.0
+echo '-- edited' >>"$dir/backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql"
+expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and changed"
+in_copy checkout --quiet -- .
+echo '-- edited' >>"$dir/backend/libs/durably-saga/migrations/0001_create_durably_saga.sql"
+expect migrations fail "$dir" "0001_create_durably_saga.sql was released in v9.0.0 and changed"
+
 dir=$(copy_repo env-example)
 echo 'DOCKER_HOST_IP=127.0.0.1' >>"$dir/infra/docker/.env.example"
 expect env fail "$dir" DOCKER_HOST_IP
@@ -191,13 +252,14 @@ dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
 expect terraform fail "$dir" misaligned
 
-dir=$(copy_repo terraform-schema)
-perl -0pi -e 's/\n\}\s*\z/,\n  "StreamSpecification": {"StreamEnabled": true, "StreamViewType": "NEW_IMAGE"}\n}\n/' "$dir/infra/terraform/modules/dynamodb-money-sum/table.json"
-expect terraform fail "$dir" StreamSpecification
+dir=$(copy_repo terraform-validate)
+printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
+expect terraform fail "$dir" "undeclared input variable"
 
-dir=$(copy_repo terraform-mapping)
-perl -pi -e 's/^(\s*range_key\s*=).*/$1 null/' "$dir/infra/terraform/modules/dynamodb-money-sum/main.tf"
-expect terraform fail "$dir" "differs from table.json"
+dir=$(copy_repo terraform-test)
+mkdir -p "$dir/infra/terraform/envs/dev/tests"
+printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/envs/dev/tests/planted.tftest.hcl"
+expect terraform fail "$dir" "the planted test fails"
 
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
@@ -267,8 +329,8 @@ perl -ni -e 'print unless /^  payment-service: \[http\]$/' "$dir/deploy/envs/dev
 expect charts fail "$dir" "the gateway calls payment-service on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-policy-gateway-extra)
-perl -pi -e 's/^(  payment-service: \[http\])$/$1\n  axon-server: [http]/' "$dir/deploy/envs/development/network-policy/calls.yaml"
-expect charts fail "$dir" "lets the gateway reach axon-server on port http, but nothing"
+perl -pi -e 's/^(  remittance-service: \[http\])$/$1\n  vault: [http]/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+expect charts fail "$dir" "lets the gateway reach vault on port http, but nothing"
 
 dir=$(copy_repo charts-gateway-config)
 perl -pi -e 's/^gatewayClassName: .*/$&\nconnectTimeout: 9s/' "$dir/infra/docker/gateway/values.yaml"
@@ -317,6 +379,19 @@ expect charts fail "$dir" "grafana: compose.yaml publishes port 3030 on every ad
 dir=$(copy_repo charts-root-user)
 perl -0pi -e 's/(\n  prometheus:\n(?:    .*\n)*?    user: )"65534:65534"/$1"0:0"/' "$dir/infra/docker/compose.yaml"
 expect charts fail "$dir" "prometheus: compose.yaml runs it as 0:0"
+
+dir=$(copy_repo charts-collector-writes-docker-logs)
+perl -pi -e 's#- /var/lib/docker/containers:/var/lib/docker/containers:ro#- /var/lib/docker/containers:/var/lib/docker/containers#' "$dir/infra/docker/compose.yaml"
+expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
+
+dir=$(copy_repo charts-collector-reads-java)
+perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
+expect charts fail "$dir" "compose: the Collector read the stdout of"
+
+dir=$(copy_repo charts-collector-without-labels)
+perl -ni -e 'print unless /^    labels: jaypay\.logs/' "$dir/infra/docker/compose.yaml"
+expect charts fail "$dir" "compose: no log record"
 
 dir=$(copy_repo charts-dependency-user)
 perl -pi -e 's/^user: 65534$/user: 1/' "$dir/deploy/envs/platform/dependency/prometheus.yaml"

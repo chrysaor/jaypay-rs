@@ -1,0 +1,637 @@
+use std::{sync::Arc, time::SystemTime};
+
+use axum::{
+    Json, Router,
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode, Uri},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use chrono::{DateTime, SecondsFormat, Utc};
+use jaypay_common::{
+    customer::{NotYourMembership, SITE_HEADER, may_act_for},
+    error::default_error,
+    jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
+};
+use serde::Serialize;
+
+use crate::{
+    AMOUNT_MAX,
+    adapter::{
+        banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
+    },
+    application::{ChangeFailed, MoneyService, PayoutFailed, StoreFailed},
+    domain::{
+        Clearing, Payee, Reconciliation, TopUp, Wallet, WalletChange, WalletMismatch,
+        well_formed_number, well_formed_request_id,
+    },
+};
+
+pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
+
+type Service = State<Arc<Money>>;
+
+pub fn routes(money: Arc<Money>) -> Router {
+    Router::new()
+        .route("/money/increase", post(increase))
+        .route("/money/increase-eda", post(recharge))
+        .route("/money/decrease", post(decrease))
+        .route("/money/refund", post(refund))
+        .route("/money/create-member-money", post(create_member_money))
+        .route("/money/member-money", post(member_money))
+        .route("/money/top-ups/{membershipId}", get(top_ups))
+        .route("/ledger/payouts", post(record_payout))
+        .route("/ledger/payouts/confirm", post(confirm_payout))
+        .route("/ledger/transfers/confirm", post(confirm_transfer))
+        .route("/ledger/reconciliation", get(reconcile))
+        .with_state(money)
+}
+
+#[derive(Debug, PartialEq, Eq, Serialize)]
+struct Rejection {
+    error: &'static str,
+    message: String,
+}
+
+impl Rejection {
+    fn new(error: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            error,
+            message: message.into(),
+        }
+    }
+}
+
+enum Refused {
+    Rejected(Rejection),
+    Conflict(Rejection),
+    Unavailable(Rejection),
+    NotYours(NotYourMembership),
+    Body(BodyRefused),
+    Failed,
+}
+
+impl Refused {
+    fn answer(self, path: &str) -> Response {
+        match self {
+            Self::Rejected(rejection) => (StatusCode::BAD_REQUEST, Json(rejection)).into_response(),
+            Self::Conflict(rejection) => (StatusCode::CONFLICT, Json(rejection)).into_response(),
+            Self::Unavailable(rejection) => {
+                (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
+            }
+            Self::NotYours(refused) => refused.into_response(),
+            Self::Body(BodyRefused::NotJson) => BodyRefused::NotJson.answer(path),
+            Self::Body(BodyRefused::Unreadable) => (
+                StatusCode::BAD_REQUEST,
+                Json(Rejection::new(
+                    "INVALID_REQUEST",
+                    "Send a JSON body with requestId, targetMembershipId and amount.",
+                )),
+            )
+                .into_response(),
+            Self::Failed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
+        }
+    }
+}
+
+impl From<Rejection> for Refused {
+    fn from(rejection: Rejection) -> Self {
+        Self::Rejected(rejection)
+    }
+}
+
+impl From<NotYourMembership> for Refused {
+    fn from(refused: NotYourMembership) -> Self {
+        Self::NotYours(refused)
+    }
+}
+
+impl From<BodyRefused> for Refused {
+    fn from(refused: BodyRefused) -> Self {
+        Self::Body(refused)
+    }
+}
+
+impl From<Unreadable> for Refused {
+    fn from(_: Unreadable) -> Self {
+        Self::Body(BodyRefused::Unreadable)
+    }
+}
+
+impl From<StoreFailed> for Refused {
+    fn from(_: StoreFailed) -> Self {
+        Self::Failed
+    }
+}
+
+impl From<ChangeFailed> for Refused {
+    fn from(failed: ChangeFailed) -> Self {
+        match failed {
+            ChangeFailed::RequestIdReused => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different change.",
+            )),
+            ChangeFailed::NotRefundable => Self::Conflict(Rejection::new(
+                "NOT_REFUNDABLE",
+                "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+            )),
+            ChangeFailed::MembershipNotConfirmed => Self::Unavailable(Rejection::new(
+                "MEMBERSHIP_NOT_CONFIRMED",
+                "The member could not be checked, so nothing changed. Send the same request again.",
+            )),
+            ChangeFailed::AccountNotConfirmed => Self::Unavailable(Rejection::new(
+                "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+                "The registered bank account could not be checked, so nothing changed. Send the same request again.",
+            )),
+            ChangeFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<PayoutFailed> for Refused {
+    fn from(failed: PayoutFailed) -> Self {
+        match failed {
+            PayoutFailed::RecordedOtherwise => Self::Conflict(Rejection::new(
+                "PAYOUT_RECORDED_OTHERWISE",
+                "The payout of this paymentId was already recorded for another merchant or amount.",
+            )),
+            PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
+                "PAYOUT_NOT_RECORDED",
+                "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
+            )),
+            PayoutFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+fn answered<T: Serialize>(path: &str, answer: Result<T, Refused>) -> Response {
+    match answer {
+        Ok(body) => Json(body).into_response(),
+        Err(refused) => refused.answer(path),
+    }
+}
+
+fn request_id(value: Option<String>) -> Result<String, Rejection> {
+    value
+        .filter(|value| well_formed_request_id(value))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REQUEST_ID",
+                "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })
+}
+
+fn member_number(value: Option<String>, field: &str) -> Result<String, Rejection> {
+    value
+        .filter(|value| well_formed_number(value))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_MEMBERSHIP_ID",
+                format!("Send the {field} as a member number."),
+            )
+        })
+}
+
+fn payment_id(value: Option<String>) -> Result<String, Rejection> {
+    value
+        .filter(|value| well_formed_number(value))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_PAYMENT_ID",
+                "Send the paymentId as a payment number.",
+            )
+        })
+}
+
+fn amount(value: Option<Decimal>) -> Result<i64, Rejection> {
+    value
+        .and_then(|value| value.whole_number_up_to(AMOUNT_MAX.unsigned_abs()))
+        .and_then(|value| i64::try_from(value).ok())
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_AMOUNT",
+                format!("Send an amount that is a whole number from 1 to {AMOUNT_MAX}."),
+            )
+        })
+}
+
+struct ChangeBody {
+    request_id: Option<String>,
+    target_membership_id: Option<String>,
+    amount: Option<Decimal>,
+    merchant_id: Option<String>,
+    fee: Option<Decimal>,
+    bank_transfer: bool,
+}
+
+impl ChangeBody {
+    fn read(headers: &HeaderMap, body: &[u8]) -> Result<Self, Refused> {
+        let fields = Fields::json(headers, body)?;
+        Ok(Self {
+            request_id: fields.text("requestId")?,
+            target_membership_id: fields.text("targetMembershipId")?,
+            amount: fields.decimal("amount")?,
+            merchant_id: fields.text("merchantId")?,
+            fee: fields.decimal("fee")?,
+            bank_transfer: fields.flag("bankTransfer")?,
+        })
+    }
+
+    fn command(&self) -> Result<ChangeCommand, Rejection> {
+        Ok(ChangeCommand {
+            request_id: request_id(self.request_id.clone())?,
+            membership_id: member_number(self.target_membership_id.clone(), "targetMembershipId")?,
+            amount: amount(self.amount.clone())?,
+        })
+    }
+
+    fn payee(&self, command: &ChangeCommand) -> Result<Option<Payee>, Rejection> {
+        let Some(merchant_id) = self.merchant_id.clone() else {
+            return Ok(None);
+        };
+        let merchant_id = member_number(Some(merchant_id), "merchantId")?;
+        let fee = self
+            .fee
+            .as_ref()
+            .and_then(|fee| fee.whole_number_from_zero_up_to(command.amount.unsigned_abs()))
+            .and_then(|fee| i64::try_from(fee).ok())
+            .ok_or_else(|| {
+                Rejection::new(
+                    "INVALID_FEE",
+                    "Send a fee that is a whole number from 0 to the amount.",
+                )
+            })?;
+        Ok(Some(Payee { merchant_id, fee }))
+    }
+}
+
+struct ChangeCommand {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeDetail {
+    money_changing_request_id: String,
+    money_changing_type: u8,
+    money_changing_result_status: u8,
+    amount: i64,
+}
+
+impl From<WalletChange> for ChangeDetail {
+    fn from(change: WalletChange) -> Self {
+        Self {
+            money_changing_request_id: change.request_id,
+            money_changing_type: change.change_type.code(),
+            money_changing_result_status: change.status.code(),
+            amount: change.amount,
+        }
+    }
+}
+
+async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = async {
+        let body = ChangeBody::read(&headers, &body)?;
+        may_act_for(&headers, body.target_membership_id.as_deref())?;
+        let command = body.command()?;
+        let change = money
+            .increase(&command.request_id, &command.membership_id, command.amount)
+            .await?;
+        Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn recharge(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = async {
+        let command = ChangeBody::read(&headers, &body)?.command()?;
+        let change = money
+            .recharge(&command.request_id, &command.membership_id, command.amount)
+            .await?;
+        Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn decrease(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = async {
+        let body = ChangeBody::read(&headers, &body)?;
+        let command = body.command()?;
+        let (request_id, membership_id, amount) =
+            (&command.request_id, &command.membership_id, command.amount);
+        let change = match body.payee(&command)? {
+            Some(payee) => {
+                money
+                    .pay_merchant(request_id, membership_id, amount, &payee)
+                    .await?
+            }
+            None if body.bank_transfer => {
+                money
+                    .transfer_to_bank_account(request_id, membership_id, amount)
+                    .await?
+            }
+            None => money.decrease(request_id, membership_id, amount).await?,
+        };
+        Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn refund(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let (requested, refunded) = (fields.text("requestId")?, fields.text("refundedRequestId")?);
+        let request_id = request_id(requested)?;
+        let refunded_request_id = self::request_id(refunded)?;
+        let change = money.refund(&request_id, &refunded_request_id).await?;
+        Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn create_member_money(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let membership_id = match serde_json::from_slice::<String>(&body) {
+            Ok(membership_id) if is_json(&headers) => membership_id,
+            _ => Fields::json(&headers, &body)?
+                .text("membershipId")?
+                .ok_or(Refused::Failed)?,
+        };
+        money.create_member_money(&membership_id).await?;
+        Ok::<_, Refused>(())
+    };
+    match answer.await {
+        Ok(()) => StatusCode::OK.into_response(),
+        Err(refused) => refused.answer(uri.path()),
+    }
+}
+
+fn may_act_for_all(
+    headers: &HeaderMap,
+    membership_ids: Option<&[Option<String>]>,
+) -> Result<(), NotYourMembership> {
+    if !headers.contains_key(SITE_HEADER) {
+        return Ok(());
+    }
+    match membership_ids {
+        Some(membership_ids) if !membership_ids.is_empty() => membership_ids
+            .iter()
+            .try_for_each(|membership_id| may_act_for(headers, membership_id.as_deref())),
+        _ => Err(NotYourMembership),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberMoney {
+    member_money_id: String,
+    membership_id: String,
+    balance: i64,
+}
+
+impl From<Wallet> for MemberMoney {
+    fn from(wallet: Wallet) -> Self {
+        Self {
+            member_money_id: wallet.member_money_id.to_string(),
+            membership_id: wallet.membership_id.to_string(),
+            balance: wallet.balance,
+        }
+    }
+}
+
+async fn member_money(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let membership_ids = fields.texts("targetMembershipIds")?;
+        may_act_for_all(&headers, membership_ids.as_deref())?;
+        let membership_ids = membership_ids
+            .ok_or(Refused::Failed)?
+            .into_iter()
+            .collect::<Option<Vec<_>>>()
+            .ok_or(Refused::Failed)?;
+        let wallets = money.member_money(&membership_ids).await?;
+        Ok(wallets
+            .into_iter()
+            .map(MemberMoney::from)
+            .collect::<Vec<_>>())
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn instant(at: SystemTime) -> String {
+    DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TopUpDetail {
+    request_id: String,
+    amount: i64,
+    status: &'static str,
+    requested_at: String,
+}
+
+impl From<TopUp> for TopUpDetail {
+    fn from(top_up: TopUp) -> Self {
+        Self {
+            request_id: top_up.request_id,
+            amount: top_up.amount,
+            status: top_up.status.name(),
+            requested_at: instant(top_up.requested_at),
+        }
+    }
+}
+
+async fn top_ups(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(membership_id): Path<String>,
+) -> Response {
+    let answer = async {
+        may_act_for(&headers, Some(&membership_id))?;
+        let membership_id = member_number(Some(membership_id), "membershipId")?;
+        let top_ups = money.top_ups(&membership_id).await?;
+        Ok(top_ups
+            .into_iter()
+            .map(TopUpDetail::from)
+            .collect::<Vec<_>>())
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutDetail {
+    payment_id: String,
+    merchant_id: String,
+    amount: i64,
+}
+
+async fn record_payout(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let (payment, debit, merchant, sent) = (
+            fields.text("paymentId")?,
+            fields.text("debitRequestId")?,
+            fields.text("merchantId")?,
+            fields.decimal("amount")?,
+        );
+        let payment_id = payment_id(payment)?;
+        let debit_request_id = request_id(debit)?;
+        let merchant_id = member_number(merchant, "merchantId")?;
+        let amount = amount(sent)?;
+        money
+            .record_payout(&payment_id, &debit_request_id, &merchant_id, amount)
+            .await?;
+        Ok(PayoutDetail {
+            payment_id,
+            merchant_id,
+            amount,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutConfirmation {
+    payment_id: Option<String>,
+}
+
+async fn confirm_payout(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let sent = fields.text("paymentId")?;
+        money.confirm_payout(&payment_id(sent.clone())?).await?;
+        Ok(PayoutConfirmation { payment_id: sent })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TransferConfirmation {
+    request_id: Option<String>,
+}
+
+async fn confirm_transfer(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let sent = fields.text("requestId")?;
+        money.confirm_transfer(&request_id(sent.clone())?).await?;
+        Ok(TransferConfirmation { request_id: sent })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClearingDetail {
+    balance: i64,
+    items: i64,
+    oldest_item_age_seconds: Option<i64>,
+}
+
+impl From<Clearing> for ClearingDetail {
+    fn from(clearing: Clearing) -> Self {
+        Self {
+            balance: clearing.balance,
+            items: clearing.items,
+            oldest_item_age_seconds: clearing.oldest_item_age_seconds,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MismatchDetail {
+    membership_id: String,
+    wallet_balance: i64,
+    ledger_balance: i64,
+}
+
+impl From<WalletMismatch> for MismatchDetail {
+    fn from(mismatch: WalletMismatch) -> Self {
+        Self {
+            membership_id: mismatch.membership_id,
+            wallet_balance: mismatch.wallet_balance,
+            ledger_balance: mismatch.ledger_balance,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReconciliationDetail {
+    bank: i64,
+    wallets: i64,
+    merchant_payables: i64,
+    fee_revenue: i64,
+    direct_top_up_clearing: ClearingDetail,
+    bank_transfer_clearing: ClearingDetail,
+    wallet_balances: i64,
+    difference: i64,
+    unbalanced_entries: i64,
+    mismatched_wallet_count: i64,
+    mismatched_wallets: Vec<MismatchDetail>,
+}
+
+impl From<Reconciliation> for ReconciliationDetail {
+    fn from(reconciliation: Reconciliation) -> Self {
+        Self {
+            bank: reconciliation.bank,
+            wallets: reconciliation.wallets,
+            merchant_payables: reconciliation.merchant_payables,
+            fee_revenue: reconciliation.fee_revenue,
+            direct_top_up_clearing: reconciliation.direct_top_up_clearing.into(),
+            bank_transfer_clearing: reconciliation.bank_transfer_clearing.into(),
+            wallet_balances: reconciliation.wallet_balances,
+            difference: reconciliation.difference,
+            unbalanced_entries: reconciliation.unbalanced_entries,
+            mismatched_wallet_count: reconciliation.mismatched_wallet_count,
+            mismatched_wallets: reconciliation
+                .mismatched_wallets
+                .into_iter()
+                .map(MismatchDetail::from)
+                .collect(),
+        }
+    }
+}
+
+async fn reconcile(State(money): Service, uri: Uri) -> Response {
+    let answer = async {
+        let reconciliation = money.reconcile().await?;
+        Ok(ReconciliationDetail::from(reconciliation))
+    };
+    answered(uri.path(), answer.await)
+}

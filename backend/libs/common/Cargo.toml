@@ -4,3 +4,26 @@ version = "0.0.0"
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+axum.workspace = true
+chrono.workspace = true
+opentelemetry.workspace = true
+opentelemetry-http.workspace = true
+opentelemetry-otlp.workspace = true
+opentelemetry_sdk.workspace = true
+prometheus-client.workspace = true
+reqwest.workspace = true
+rskafka.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-opentelemetry.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+rskafka.workspace = true
+serde_json.workspace = true
+testcontainers.workspace = true

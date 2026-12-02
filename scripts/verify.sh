@@ -14,11 +14,15 @@ ARGOCD_VERSION=v3.5.9
 ARGOCD_INSTALL_SHA256=6eb366a0a0719a82ea084e382ce09ac67be53da3c3190c2ede8f82e4102e87d6
 ENVOY_GATEWAY_VERSION=v1.10.0
 ENVOY_GATEWAY_INSTALL_SHA256=f87f4d59b983aa760da52a2a0002c612028106fe69beefdf3d30cfb03905944e
-ALL_STEPS=(changelog docs english env scripts terraform actionlint charts frontend backend)
+ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts frontend backend)
 
 step_changelog() {
   python3 scripts/changelog.py check CHANGELOG.md &&
     { [ -z "${CHANGELOG_BASE:-}" ] || python3 scripts/changelog.py entry CHANGELOG.md "$CHANGELOG_BASE"; }
+}
+
+step_migrations() {
+  python3 scripts/check-migrations.py .
 }
 
 step_docs() {
@@ -40,6 +44,7 @@ step_scripts() {
 terraform_run() {
   local dir=$1
   shift
+  scripts/pull-image.sh "$TERRAFORM_IMAGE" || return
   docker run --rm --user "$(id -u):$(id -g)" -e CHECKPOINT_DISABLE=1 \
     -v "$root/infra/terraform:/tf" -w "/tf/$dir" "$TERRAFORM_IMAGE" "$@"
 }
@@ -53,6 +58,7 @@ step_terraform() {
 
 step_actionlint() {
   local workflows=(.github/workflows/*.yml)
+  scripts/pull-image.sh "$ACTIONLINT_IMAGE" || return
   docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color "${workflows[@]}"
 }
 
@@ -62,8 +68,9 @@ pinned_install() {
   local install=$cache/$name-$version.yaml
   mkdir -p "$cache" "$out" build/install || return
   if [ ! -f "$install" ]; then
-    curl -fsSL -o "$install.part" "$url" && mv "$install.part" "$install" || return
+    curl -fsSL --retry 3 --retry-all-errors -o "$install.part" "$url" && mv "$install.part" "$install" || return
   fi
+  scripts/pull-image.sh "$KUBECTL_IMAGE" || return
   echo "$sha256  $install" | shasum -a 256 -c --quiet - ||
     { echo "$name: $file of $version does not match its pinned SHA-256" >&2; return 1; }
   for overlay in deploy/"$name"/*/; do
@@ -87,6 +94,7 @@ step_render() {
       "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml" "$out/argocd" &&
     pinned_install envoy-gateway install.yaml "$ENVOY_GATEWAY_VERSION" "$ENVOY_GATEWAY_INSTALL_SHA256" \
       "https://github.com/envoyproxy/gateway/releases/download/$ENVOY_GATEWAY_VERSION/install.yaml" "$out/envoy-gateway" &&
+    scripts/pull-image.sh "$HELM_IMAGE" &&
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
       --entrypoint sh "$HELM_IMAGE" scripts/render-charts.sh "$out"
 }
@@ -96,10 +104,12 @@ step_charts() {
   rm -rf "$schemas" && step_render &&
     python3 scripts/crd-schemas.py "$out/argocd.json" "$schemas" &&
     python3 scripts/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
+    scripts/pull-image.sh "$KUBECONFORM_IMAGE" &&
     docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
       -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
       -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
     python3 scripts/check-deploy.py . "$out" &&
+    python3 scripts/check-collector-logs.py . "$out" &&
     prometheus_rules
 }
 
@@ -107,6 +117,7 @@ prometheus_rules() {
   local image
   image=$(sed -n 's/^ *image: *\(prom\/prometheus:.*\)$/\1/p' infra/docker/compose.yaml)
   [ -n "$image" ] || { echo "verify: infra/docker/compose.yaml runs no prom/prometheus image" >&2; return 1; }
+  scripts/pull-image.sh "$image" || return
   docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" check config --lint-fatal prometheus.yml &&
     docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" test rules alerts.test.yml
 }
@@ -115,8 +126,14 @@ step_frontend() {
   (cd frontend && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build)
 }
 
+docker_host() {
+  [ -n "${DOCKER_HOST:-}" ] || DOCKER_HOST=$(docker context inspect --format '{{.Endpoints.docker.Host}}' 2>/dev/null) || true
+  [ -z "${DOCKER_HOST:-}" ] || export DOCKER_HOST
+}
+
 step_backend() {
-  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace)
+  docker_host
+  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-1800}" cargo test --locked --workspace)
 }
 
 steps=("$@")

@@ -1,0 +1,68 @@
+mod support;
+
+use std::{collections::HashMap, time::Duration};
+
+use chrono::Utc;
+use jaypay_common::producer::Producer;
+use rskafka::client::partition::{OffsetAt, UnknownTopicHandling};
+use support::{client, create_topic, kafka};
+
+const TOPIC: &str = "jaypay.producer.test";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn returns_once_kafka_holds_the_record_in_the_partition_the_java_producer_picks() {
+    let (_kafka, broker) = kafka().await;
+    create_topic(&broker, TOPIC, 3).await;
+    let producer = Producer::new(&broker, TOPIC);
+
+    tokio::time::timeout(
+        Duration::from_secs(30),
+        producer.send(
+            b"r-7",
+            br#"{"amount":700}"#.to_vec(),
+            Utc::now(),
+            &HashMap::from([("traceparent".to_owned(), "00-a-b-01".to_owned())]),
+        ),
+    )
+    .await
+    .expect("Kafka acknowledged the record within 30 seconds")
+    .unwrap();
+
+    let partition = client(&broker)
+        .await
+        .partition_client(TOPIC, 2, UnknownTopicHandling::Retry)
+        .await
+        .unwrap();
+    assert_eq!(partition.get_offset(OffsetAt::Latest).await.unwrap(), 1);
+    let (records, _) = partition
+        .fetch_records(0, 1..1_000_000, 1_000)
+        .await
+        .unwrap();
+    assert_eq!(records[0].record.key.as_deref(), Some(&b"r-7"[..]));
+    assert_eq!(
+        records[0].record.value.as_deref(),
+        Some(&br#"{"amount":700}"#[..])
+    );
+    assert_eq!(
+        records[0]
+            .record
+            .headers
+            .get("traceparent")
+            .map(Vec::as_slice),
+        Some(&b"00-a-b-01"[..])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fails_when_no_broker_answers() {
+    let producer = Producer::new("127.0.0.1:9", TOPIC);
+
+    let sent = tokio::time::timeout(
+        Duration::from_secs(30),
+        producer.send(b"r-7", b"{}".to_vec(), Utc::now(), &HashMap::new()),
+    )
+    .await
+    .expect("the send gave up within 30 seconds");
+
+    assert!(sent.is_err());
+}

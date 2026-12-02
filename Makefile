@@ -24,10 +24,10 @@ help:
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify.sh)"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
-	@echo "make images                    build jaypay/frontend-<app> and jaypay/gateway"
+	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app> and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
 	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
-	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-<name>:<tag>"
+	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
 	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
 	@echo "make deploy-staging ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin staging in the environment repository to the digests of <rc>"
@@ -36,7 +36,7 @@ help:
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make e2e                       drive the three sites of the running stack in a browser, then delete its accounts"
-	@echo "make k8s-up | k8s-down         start or delete the local minikube cluster, profile jaypay"
+	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
@@ -54,7 +54,7 @@ build: $(FRONTEND_DEPS)
 	cd frontend && npm run build
 
 test: $(FRONTEND_DEPS)
-	cd backend && cargo test --locked --workspace
+	cd backend && DOCKER_HOST=$${DOCKER_HOST:-$$(docker context inspect --format '{{.Endpoints.docker.Host}}')} cargo test --locked --workspace
 	cd frontend && npm test
 
 coverage: $(FRONTEND_DEPS)
@@ -68,6 +68,9 @@ verify-selftest:
 	scripts/verify-selftest.sh
 
 images:
+	@for service in $(SERVICES); do \
+	  docker build --pull --build-arg SERVICE=$$service --tag jaypay/$$service backend || exit 1; \
+	done
 	@for app in $(FRONTEND_APPS); do \
 	  docker build --pull --build-arg APP=$$app --tag jaypay/frontend-$$app frontend || exit 1; \
 	done
@@ -87,8 +90,8 @@ scan-images:
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
 	@for name in $(filter-out gateway,$(IMAGES)); do \
-	  docker tag jaypay/$$name $(REGISTRY)/jaypay-$$name:$(TAG) && \
-	  docker push $(REGISTRY)/jaypay-$$name:$(TAG) || exit 1; \
+	  docker tag jaypay/$$name $(REGISTRY)/jaypay-rs-$$name:$(TAG) && \
+	  docker push $(REGISTRY)/jaypay-rs-$$name:$(TAG) || exit 1; \
 	done
 
 ARCHITECTURES ?= amd64 arm64
@@ -96,8 +99,8 @@ ARCHITECTURES ?= amd64 arm64
 push-manifest:
 	@test -n "$(TAG)" || { echo "usage: make push-manifest TAG=<tag>"; exit 2; }
 	@for name in $(filter-out gateway,$(IMAGES)); do \
-	  docker buildx imagetools create --tag $(REGISTRY)/jaypay-$$name:$(TAG) \
-	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-$$name:$(TAG)-$(arch)) || exit 1; \
+	  docker buildx imagetools create --tag $(REGISTRY)/jaypay-rs-$$name:$(TAG) \
+	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-rs-$$name:$(TAG)-$(arch)) || exit 1; \
 	done
 
 promote:
@@ -118,13 +121,13 @@ infra/docker/.env: infra/docker/.env.example
 	python3 scripts/init-env.py
 
 up: infra/docker/.env
-	cd infra/docker && docker compose up -d --wait --remove-orphans
+	cd infra/docker && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 
-SEED_VOLUMES := postgres-data axon-data axon-events axon-log axon-config kafka-data dynamodb-data clickhouse-data
+SEED_VOLUMES := postgres-data kafka-data clickhouse-data
 
 seed: infra/docker/.env
-	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --wait --remove-orphans
+	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 	python3 scripts/seed.py
 

@@ -25,11 +25,3 @@ provider "aws" {
     }
   }
 }
-
-module "money_sum" {
-  source = "../../modules/dynamodb-money-sum"
-}
-
-output "table_name" {
-  value = module.money_sum.table_name
-}

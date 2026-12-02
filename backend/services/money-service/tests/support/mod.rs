@@ -1,0 +1,663 @@
+#![allow(dead_code)]
+
+pub mod banking;
+pub mod kafka;
+
+use std::{
+    cell::RefCell,
+    collections::{HashMap, HashSet},
+    io::Write,
+    net::SocketAddr,
+    ops::RangeInclusive,
+    sync::{Arc, Mutex, Once},
+    time::Duration,
+};
+
+use axum::{
+    Router,
+    extract::{Path, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use durably_deadline::DeadlineWorker;
+use durably_outbox::{Backoff, Dispatcher, DispatcherConfig};
+use durably_saga::Timeouts;
+use jaypay_common::{
+    database::Database,
+    flow::{FlowEvents, FlowStepEvent, Trace},
+    http_client::Url,
+    metrics::Metrics,
+    server::App,
+};
+use money_service::{
+    Settings,
+    adapter::{
+        metrics::LedgerGauges,
+        persistence::migrations,
+        recharge::{Calls, Recharge, RechargeTiming},
+    },
+};
+use serde_json::{Value, json};
+use sqlx::{Connection, PgConnection};
+use testcontainers::{
+    ContainerAsync, GenericImage, ImageExt,
+    core::{IntoContainerPort, WaitFor},
+    runners::AsyncRunner,
+};
+use tokio::{
+    net::TcpListener,
+    sync::{Barrier, mpsc},
+    time::sleep,
+};
+use uuid::Uuid;
+
+const ATTEMPT: Duration = Duration::from_secs(2);
+pub const POSTGRES: &str = "postgres";
+pub const POSTGRES_TAG: &str =
+    "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
+const SERVER_LISTENS: &str = "listening on IPv4 address";
+pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
+pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
+pub const RECONCILE_EVERY: Duration = Duration::from_millis(200);
+pub const NOWHERE: &str = "http://127.0.0.1:9";
+pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
+    deadline: Duration::from_secs(60),
+    rollback_retry_after: Duration::from_secs(30),
+    rollback_attempts: 2,
+};
+
+pub struct Postgres {
+    pub container: ContainerAsync<GenericImage>,
+    pub url: String,
+}
+
+impl Postgres {
+    pub async fn start() -> Self {
+        Self::start_in(None).await
+    }
+
+    pub async fn start_in(network: Option<(&str, &str)>) -> Self {
+        let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
+            .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_mapped_port(free_port(), 5432.tcp())
+            .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
+            .with_env_var("POSTGRES_USER", "jaypay")
+            .with_env_var("POSTGRES_DB", "money")
+            .with_startup_timeout(Duration::from_secs(120));
+        if let Some((network, name)) = network {
+            request = request.with_network(network).with_container_name(name);
+        }
+        let container = request.start().await.unwrap();
+        let port = container.get_host_port_ipv4(5432).await.unwrap();
+        let url = format!("postgres://jaypay@127.0.0.1:{port}/money");
+        answers(&url).await;
+        Self { container, url }
+    }
+
+    pub async fn database(&self) -> Database {
+        Database::connect(&self.url, None, &Metrics::default())
+            .await
+            .unwrap()
+    }
+}
+
+async fn answers(url: &str) {
+    let mut last = None;
+    for _ in 0..120 {
+        match tokio::time::timeout(ATTEMPT, PgConnection::connect(url))
+            .await
+            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        {
+            Ok(connection) => {
+                connection.close().await.unwrap();
+                return;
+            }
+            Err(failure) => last = Some(failure),
+        }
+        sleep(Duration::from_millis(250)).await;
+    }
+    panic!("PostgreSQL at {url} did not answer: {last:?}");
+}
+
+pub async fn listener() -> TcpListener {
+    for _ in 0..1000 {
+        let offset =
+            Uuid::new_v4().as_u128() % u128::from(TEST_PORTS.end() - TEST_PORTS.start() + 1);
+        let port = TEST_PORTS.start() + u16::try_from(offset).unwrap();
+        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)).await {
+            return listener;
+        }
+    }
+    panic!("no free port in {TEST_PORTS:?}");
+}
+
+pub async fn serve(router: Router) -> SocketAddr {
+    let listener = listener().await;
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    address
+}
+
+pub fn url(address: SocketAddr) -> Url {
+    Url::parse(&format!("http://{address}")).unwrap()
+}
+
+pub fn generated(length: usize) -> String {
+    let mut text = String::new();
+    while text.len() < length {
+        text.push_str(&Uuid::new_v4().simple().to_string());
+    }
+    text.truncate(length);
+    text
+}
+
+pub fn new_request_id() -> String {
+    Uuid::new_v4().to_string()
+}
+
+pub fn new_member() -> String {
+    (Uuid::new_v4().as_u128() % 900_000_000_000 + 100_000_000_000).to_string()
+}
+
+#[derive(Clone, Default)]
+pub struct Members {
+    invalid: Arc<Mutex<HashSet<String>>>,
+    unanswered: Arc<Mutex<HashSet<String>>>,
+    silent: Arc<Mutex<HashSet<String>>>,
+    asked: Arc<Mutex<HashMap<String, usize>>>,
+    traceparents: Arc<Mutex<Vec<String>>>,
+}
+
+impl Members {
+    pub async fn start(&self) -> Url {
+        url(serve(
+            Router::new()
+                .route("/memberships/{id}", get(member))
+                .with_state(self.clone()),
+        )
+        .await)
+    }
+
+    pub fn invalid(&self, membership_id: &str) {
+        self.invalid
+            .lock()
+            .unwrap()
+            .insert(membership_id.to_owned());
+    }
+
+    pub fn unanswered(&self, membership_id: &str) {
+        self.unanswered
+            .lock()
+            .unwrap()
+            .insert(membership_id.to_owned());
+    }
+
+    pub fn silent(&self, membership_id: &str) {
+        self.silent.lock().unwrap().insert(membership_id.to_owned());
+    }
+
+    pub fn recover(&self, membership_id: &str) {
+        self.invalid.lock().unwrap().remove(membership_id);
+        self.unanswered.lock().unwrap().remove(membership_id);
+        self.silent.lock().unwrap().remove(membership_id);
+    }
+
+    pub fn traceparents(&self) -> Vec<String> {
+        self.traceparents.lock().unwrap().clone()
+    }
+
+    pub fn asked(&self, membership_id: &str) -> usize {
+        self.asked
+            .lock()
+            .unwrap()
+            .get(membership_id)
+            .copied()
+            .unwrap_or_default()
+    }
+}
+
+async fn member(
+    State(members): State<Members>,
+    Path(id): Path<String>,
+    headers: axum::http::HeaderMap,
+) -> Response {
+    *members.asked.lock().unwrap().entry(id.clone()).or_default() += 1;
+    if let Some(traceparent) = headers
+        .get("traceparent")
+        .and_then(|value| value.to_str().ok())
+    {
+        members
+            .traceparents
+            .lock()
+            .unwrap()
+            .push(traceparent.to_owned());
+    }
+    if members.unanswered.lock().unwrap().contains(&id) {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    if members.silent.lock().unwrap().contains(&id) {
+        sleep(banking::LONGER_THAN_A_REQUEST).await;
+    }
+    let valid = !members.invalid.lock().unwrap().contains(&id);
+    (
+        StatusCode::OK,
+        [("content-type", "application/json")],
+        json!({
+            "membershipId": id,
+            "name": "Member",
+            "address": "Seocho",
+            "valid": valid,
+            "corp": false,
+        })
+        .to_string(),
+    )
+        .into_response()
+}
+
+pub struct Money {
+    pub service: String,
+    pub management: String,
+    pub database: Database,
+    pub members: Members,
+    pub postgres: Postgres,
+    pub settings: Settings,
+    flow: FlowEvents,
+    waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
+    steps: Mutex<Vec<FlowStepEvent>>,
+    client: reqwest::Client,
+}
+
+pub struct Process {
+    pub steps: Dispatcher<Calls>,
+    pub deadlines: DeadlineWorker<Timeouts<Recharge>>,
+}
+
+impl Money {
+    pub async fn start() -> Self {
+        Self::start_on(Postgres::start().await).await
+    }
+
+    pub async fn start_on(postgres: Postgres) -> Self {
+        let members = Members::default();
+        let membership = members.start().await;
+        Self::start_with(postgres, members, membership).await
+    }
+
+    pub async fn start_with(postgres: Postgres, members: Members, membership: Url) -> Self {
+        let settings = Settings {
+            membership,
+            banking: Url::parse(NOWHERE).unwrap(),
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+        };
+        Self::start_wired(postgres, members, settings).await
+    }
+
+    pub async fn start_recharging(banking: &banking::Banking, request_timeout: Duration) -> Self {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: banking.start().await,
+            request_timeout,
+            recharge: RECHARGE_TIMING,
+        };
+        Self::start_wired(Postgres::start().await, members, settings).await
+    }
+
+    pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
+        let metrics = Metrics::default();
+        let database = Database::connect(&postgres.url, None, &metrics)
+            .await
+            .unwrap();
+        database.migrate(migrations()).await.unwrap();
+        let (flow, waiting_steps) = FlowEvents::waiting();
+        let money = Arc::new(
+            money_service::money(database.clone(), &settings, flow.clone(), metrics.clone())
+                .unwrap(),
+        );
+        tokio::spawn(money_service::reconcile_every(
+            money.clone(),
+            LedgerGauges::new(&metrics),
+            RECONCILE_EVERY,
+        ));
+        let app = App::with_database(money_service::router(money), metrics, database.clone());
+        Self {
+            service: format!("http://{}", serve(app.service).await),
+            management: format!("http://{}", serve(app.management).await),
+            database,
+            members,
+            postgres,
+            settings,
+            flow,
+            waiting_steps: Mutex::new(waiting_steps),
+            steps: Mutex::default(),
+            client: reqwest::Client::new(),
+        }
+    }
+
+    pub async fn process(&self) -> Process {
+        let pool = self.postgres.database().await.pool().clone();
+        Process {
+            steps: money_service::recharge_steps(
+                pool.clone(),
+                &self.settings,
+                self.flow.clone(),
+                Metrics::default(),
+                DispatcherConfig {
+                    lease: Duration::from_secs(30),
+                    poll_interval: Duration::from_millis(20),
+                    backoff: Backoff {
+                        first: Duration::from_secs(600),
+                        max: Duration::from_secs(600),
+                    },
+                },
+            )
+            .unwrap(),
+            deadlines: money_service::recharge_deadlines(pool, &self.settings, self.flow.clone()),
+        }
+    }
+
+    pub async fn new_steps_are_due(&self) {
+        self.execute(
+            "UPDATE durably_outbox SET available_at = now() - interval '1 minute' \
+             WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
+        )
+        .await;
+    }
+
+    pub async fn settle(&self, process: &Process) {
+        loop {
+            self.new_steps_are_due().await;
+            if process.steps.run_once().await.unwrap().is_none() {
+                return;
+            }
+        }
+    }
+
+    pub fn flow_steps(&self, flow_id: &str) -> Vec<FlowStepEvent> {
+        let mut steps = self.steps.lock().unwrap();
+        let mut waiting = self.waiting_steps.lock().unwrap();
+        while let Ok((step, _)) = waiting.try_recv() {
+            steps.push(step);
+        }
+        steps
+            .iter()
+            .filter(|step| step.flow_id == flow_id)
+            .cloned()
+            .collect()
+    }
+
+    pub fn client(&self) -> &reqwest::Client {
+        &self.client
+    }
+
+    pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        let text = response.text().await.unwrap();
+        (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+    }
+
+    pub async fn get(&self, path: &str) -> (StatusCode, Value) {
+        self.send(self.client.get(format!("{}{path}", self.service)))
+            .await
+    }
+
+    pub async fn get_as(&self, path: &str, member: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .get(format!("{}{path}", self.service))
+                .header("x-jaypay-customer-site", "true")
+                .header("x-jaypay-member-id", member),
+        )
+        .await
+    }
+
+    pub async fn post_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn post_as(&self, path: &str, body: &str, member: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-customer-site", "true")
+                .header("x-jaypay-member-id", member)
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn change(&self, path: &str, request_id: &str, member: &str, amount: i64) -> Value {
+        let (status, body) = self
+            .post_json(path, &change_body(request_id, member, &amount.to_string()))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    pub async fn applied(&self, path: &str, request_id: &str, member: &str, amount: i64) {
+        let body = self.change(path, request_id, member, amount).await;
+        assert_eq!(body["moneyChangingResultStatus"], 1, "{body}");
+    }
+
+    pub async fn refund(&self, request_id: &str, refunded_request_id: &str) -> (StatusCode, Value) {
+        self.post_json(
+            "/money/refund",
+            &refund_body(request_id, refunded_request_id),
+        )
+        .await
+    }
+
+    pub async fn pay(
+        &self,
+        request_id: &str,
+        payer: &str,
+        merchant: &str,
+        price: i64,
+        fee: &str,
+    ) -> Value {
+        let (status, body) = self
+            .post_json(
+                "/money/decrease",
+                &payment_body(request_id, payer, merchant, price, fee),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    pub async fn member_with_balance(&self, balance: i64) -> String {
+        let member = new_member();
+        let (status, _) = self
+            .post_json(
+                "/money/create-member-money",
+                &json!({ "membershipId": member }).to_string(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+        if balance > 0 {
+            self.applied("/money/increase", &new_request_id(), &member, balance)
+                .await;
+        }
+        assert_eq!(self.balance_of(&member).await, balance);
+        member
+    }
+
+    pub async fn balance_of(&self, member: &str) -> i64 {
+        let (status, wallets) = self
+            .post_json(
+                "/money/member-money",
+                &json!({ "targetMembershipIds": [member] }).to_string(),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{wallets}");
+        wallets[0]["balance"].as_i64().unwrap_or_default()
+    }
+
+    pub async fn reconciliation(&self) -> Value {
+        let (status, body) = self.get("/ledger/reconciliation").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {
+        sqlx::query_scalar(sql)
+            .bind(bound)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn execute(&self, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+}
+
+pub fn change_body(request_id: &str, member: &str, amount: &str) -> String {
+    format!(r#"{{"requestId":"{request_id}","targetMembershipId":"{member}","amount":{amount}}}"#)
+}
+
+pub fn refund_body(request_id: &str, refunded_request_id: &str) -> String {
+    json!({ "requestId": request_id, "refundedRequestId": refunded_request_id }).to_string()
+}
+
+pub fn payment_body(
+    request_id: &str,
+    payer: &str,
+    merchant: &str,
+    price: i64,
+    fee: &str,
+) -> String {
+    format!(
+        r#"{{"requestId":"{request_id}","targetMembershipId":"{payer}","amount":{price},"merchantId":"{merchant}","fee":{fee}}}"#
+    )
+}
+
+pub async fn concurrently<T, F, Fut>(copies: usize, request: F) -> Vec<T>
+where
+    T: Send + 'static,
+    F: Fn() -> Fut,
+    Fut: Future<Output = T> + Send + 'static,
+{
+    let start = Arc::new(Barrier::new(copies));
+    let tasks: Vec<_> = (0..copies)
+        .map(|_| {
+            let (start, request) = (start.clone(), request());
+            tokio::spawn(async move {
+                start.wait().await;
+                request.await
+            })
+        })
+        .collect();
+    let mut finished = Vec::with_capacity(copies);
+    for task in tasks {
+        finished.push(task.await);
+    }
+    finished
+        .into_iter()
+        .map(|result| {
+            result.unwrap_or_else(|failed| std::panic::resume_unwind(failed.into_panic()))
+        })
+        .collect()
+}
+
+pub fn assert_default_error(body: &Value, status: u16, error: &str, path: &str) {
+    assert_eq!(body["status"], status, "{body}");
+    assert_eq!(body["error"], error, "{body}");
+    assert_eq!(body["path"], path, "{body}");
+    assert!(body["timestamp"].is_string(), "{body}");
+    assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
+}
+
+pub fn assert_refused(body: &Value, error: &str, message: &str) {
+    assert_eq!(body, &json!({ "error": error, "message": message }));
+}
+
+#[derive(Clone, Default)]
+pub struct Captured(pub Arc<Mutex<Vec<u8>>>);
+
+impl Write for Captured {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Captured {
+    pub fn text(&self) -> String {
+        String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
+    }
+}
+
+thread_local! {
+    static CAPTURING: RefCell<Option<Captured>> = const { RefCell::new(None) };
+}
+
+static ONE_SUBSCRIBER: Once = Once::new();
+
+struct WriterOfThisThread;
+
+impl Write for WriterOfThisThread {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        CAPTURING.with(|capturing| {
+            if let Some(output) = capturing.borrow_mut().as_mut() {
+                output.write_all(bytes)?;
+            }
+            Ok(bytes.len())
+        })
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
+    ONE_SUBSCRIBER.call_once(|| {
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(|| WriterOfThisThread)
+                .finish(),
+        )
+        .unwrap();
+    });
+    let output = Captured::default();
+    CAPTURING.with(|capturing| capturing.replace(Some(output.clone())));
+    let result = work.await;
+    CAPTURING.with(|capturing| capturing.take());
+    (result, output)
+}
+
+pub fn free_port() -> u16 {
+    static PICKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let turn = PICKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = std::process::id().wrapping_mul(7919).wrapping_add(turn) % PORTS;
+        let port = FIRST_PORT + u16::try_from(offset).unwrap();
+        if ["127.0.0.1", "0.0.0.0"]
+            .iter()
+            .all(|host| std::net::TcpListener::bind((*host, port)).is_ok())
+        {
+            return port;
+        }
+    }
+}
+
+const FIRST_PORT: u16 = 20000;
+const PORTS: u32 = 12768;

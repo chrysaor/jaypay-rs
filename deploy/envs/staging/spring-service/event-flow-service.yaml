@@ -1,4 +1,11 @@
 env:
-  SPRING_DATASOURCE_URL: jdbc:postgresql://postgres:5432/event_flow
+  DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
+  KAFKA_BOOTSTRAP_SERVERS: kafka:9092
 secretEnv:
-  SPRING_DATASOURCE_PASSWORD: POSTGRES_PASSWORD
+  DATABASE_PASSWORD: POSTGRES_PASSWORD
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    memory: 64Mi

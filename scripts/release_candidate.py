@@ -65,7 +65,7 @@ class Buildx:
 
 
 def promote(registry, candidate, tag, names, images):
-    digests = {f"{registry}/jaypay-{name}": images.digest(f"{registry}/jaypay-{name}:{candidate}") for name in names}
+    digests = {f"{registry}/jaypay-rs-{name}": images.digest(f"{registry}/jaypay-rs-{name}:{candidate}") for name in names}
     for repository, digest in digests.items():
         images.tag(f"{repository}@{digest}", f"{repository}:{tag}")
         published = images.digest(f"{repository}:{tag}")
