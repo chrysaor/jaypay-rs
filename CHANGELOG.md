@@ -22,4 +22,5 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- `make verify` fails its `backend` step when `cargo test` is still running after `VERIFY_TEST_DEADLINE` seconds, 1800 when unset, instead of waiting for a test that hangs, and the tests publish their containers on a port between 20000 and 32767 that is free on the host, so that they no longer connect to another program of the host that listens on the port Docker chose ([#60](https://github.com/chrysaor/jaypay-rs/issues/60))
 - `make up` in a checkout without `infra/docker/.env`, such as a new git worktree, stops and names the cause when the volumes of the Compose project `jaypay` already exist, instead of writing new passwords that the databases in those volumes reject. Copy `infra/docker/.env` from the checkout that created the volumes ([#14](https://github.com/chrysaor/jaypay-rs/issues/14))

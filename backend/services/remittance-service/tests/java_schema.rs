@@ -25,8 +25,8 @@ struct Java {
 
 async fn java_0_9_0(network: &str, postgres: &str) -> Java {
     let container = GenericImage::new(JAVA, JAVA_0_9_0)
-        .with_exposed_port(8080.tcp())
         .with_wait_for(WaitFor::message_on_stdout("Started RemittanceApplication"))
+        .with_mapped_port(support::free_port(), 8080.tcp())
         .with_network(network)
         .with_env_var(
             "SPRING_DATASOURCE_URL",
