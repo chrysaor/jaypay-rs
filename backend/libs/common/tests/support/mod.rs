@@ -64,8 +64,8 @@ pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
 
 pub async fn postgres() -> (ContainerAsync<GenericImage>, Database) {
     let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
-        .with_exposed_port(5432.tcp())
         .with_wait_for(WaitFor::message_on_stderr("listening on IPv4 address"))
+        .with_mapped_port(free_port(), 5432.tcp())
         .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
         .with_env_var("POSTGRES_USER", "jaypay")
         .with_env_var("POSTGRES_DB", "consumer")
@@ -151,4 +151,12 @@ pub async fn eventually(what: &str, mut done: impl FnMut() -> bool) {
         sleep(Duration::from_millis(100)).await;
     }
     panic!("{what} did not happen within 60 seconds");
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }

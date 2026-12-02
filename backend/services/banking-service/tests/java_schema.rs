@@ -36,8 +36,8 @@ impl Stack {
         let membership_name = format!("membership-{}", Uuid::new_v4());
         let postgres = Postgres::start_in(Some((&network, &postgres_name))).await;
         let membership = GenericImage::new(NGINX, NGINX_TAG)
-            .with_exposed_port(80.tcp())
             .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
+            .with_mapped_port(support::free_port(), 80.tcp())
             .with_network(&network)
             .with_container_name(&membership_name)
             .with_copy_to("/etc/nginx/conf.d/default.conf", members_by_id())
@@ -61,8 +61,8 @@ impl Stack {
 
     async fn java(&self) -> Java {
         let container = GenericImage::new(JAVA, JAVA_0_9_0)
-            .with_exposed_port(8080.tcp())
             .with_wait_for(WaitFor::message_on_stdout("Started BankingApplication"))
+            .with_mapped_port(support::free_port(), 8080.tcp())
             .with_network(&self.network)
             .with_env_var(
                 "SPRING_DATASOURCE_URL",

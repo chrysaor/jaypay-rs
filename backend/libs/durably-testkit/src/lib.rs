@@ -21,9 +21,9 @@ impl Postgres {
     /// Starts a server and applies `migrations` in order.
     pub async fn start(migrations: &[&'static str]) -> Postgres {
         let container = GenericImage::new("postgres", "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f")
-            .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(READY))
             .with_wait_for(WaitFor::message_on_stdout(READY))
+            .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .start()
             .await
@@ -76,4 +76,12 @@ where
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }

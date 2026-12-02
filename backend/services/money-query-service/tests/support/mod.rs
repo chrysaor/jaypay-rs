@@ -61,8 +61,8 @@ impl Postgres {
 
     pub async fn start_in(network: Option<(&str, &str)>) -> Self {
         let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
-            .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr("listening on IPv4 address"))
+            .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .with_env_var("POSTGRES_USER", "jaypay")
             .with_env_var("POSTGRES_DB", "money_query")
@@ -394,4 +394,12 @@ pub fn without(record: &str, field: &str) -> String {
     let mut value: Value = serde_json::from_str(record).unwrap();
     value.as_object_mut().unwrap().remove(field);
     value.to_string()
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }

@@ -55,8 +55,8 @@ impl Postgres {
 
     pub async fn start_in(network: Option<(&str, &str)>) -> Self {
         let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
-            .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .with_env_var("POSTGRES_USER", "jaypay")
             .with_env_var("POSTGRES_DB", "banking")
@@ -591,4 +591,12 @@ pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
     let result = work.await;
     CAPTURING.with(|capturing| capturing.take());
     (result, output)
+}
+
+pub fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
 }
