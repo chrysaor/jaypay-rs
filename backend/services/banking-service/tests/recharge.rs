@@ -165,8 +165,8 @@ async fn a_rollback_whose_refund_the_bank_does_not_answer_finishes_unconfirmed_a
 async fn a_rollback_whose_refund_the_bank_refuses_finishes_refused_and_tells_the_operator() {
     let banking = Banking::start().await;
     let recharge_id = new_request_id();
-    charged(&banking, &recharge_id, "909", 4000).await;
-    banking.bank.refuse("909");
+    charged(&banking, &recharge_id, "909-909-909009", 4000).await;
+    banking.bank.refuse("909-909-909009");
 
     let (outcome, log) = logged(rolled_back(&banking, &recharge_id)).await;
     assert_eq!(outcome, "REFUSED");
@@ -184,7 +184,7 @@ async fn a_rollback_whose_refund_the_bank_refuses_finishes_refused_and_tells_the
             && line.contains(&recharge_id)),
         "{log}"
     );
-    assert!(!log.contains("909"), "{log}");
+    assert!(!log.contains("909-909-909009"), "{log}");
 }
 
 #[tokio::test]
