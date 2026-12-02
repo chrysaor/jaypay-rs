@@ -31,6 +31,7 @@ use testcontainers::{
 use tokio::{net::TcpListener, time::sleep};
 use uuid::Uuid;
 
+const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 pub const POSTGRES_TAG: &str =
     "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
@@ -50,8 +51,8 @@ impl Postgres {
 
     pub async fn start_in(network: Option<(&str, &str)>) -> Self {
         let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
-            .with_exposed_port(5432.tcp())
             .with_wait_for(WaitFor::message_on_stderr(SERVER_LISTENS))
+            .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .with_env_var("POSTGRES_USER", "jaypay")
             .with_env_var("POSTGRES_DB", "membership")
@@ -76,7 +77,10 @@ impl Postgres {
 async fn answers(url: &str) {
     let mut last = None;
     for _ in 0..120 {
-        match PgConnection::connect(url).await {
+        match tokio::time::timeout(ATTEMPT, PgConnection::connect(url))
+            .await
+            .unwrap_or_else(|_| Err(sqlx::Error::Io(std::io::ErrorKind::TimedOut.into())))
+        {
             Ok(connection) => {
                 connection.close().await.unwrap();
                 return;
@@ -609,3 +613,21 @@ pub async fn logged<F: Future>(work: F) -> (F::Output, Captured) {
     CAPTURING.with(|capturing| capturing.take());
     (result, output)
 }
+
+pub fn free_port() -> u16 {
+    static PICKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    loop {
+        let turn = PICKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let offset = std::process::id().wrapping_mul(7919).wrapping_add(turn) % PORTS;
+        let port = FIRST_PORT + u16::try_from(offset).unwrap();
+        if ["127.0.0.1", "0.0.0.0"]
+            .iter()
+            .all(|host| std::net::TcpListener::bind((*host, port)).is_ok())
+        {
+            return port;
+        }
+    }
+}
+
+const FIRST_PORT: u16 = 20000;
+const PORTS: u32 = 12768;
