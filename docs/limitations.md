@@ -1,0 +1,35 @@
+# Known limitations
+
+JayPay is a study project and is not safe to run with real money or real users. The limits below are those of the services that the stack runs.
+
+**Customers**
+
+- A top-up through the customer site withdraws from the linked bank account, and that bank is a fake inside banking-service that accepts every transfer except one from or to an account number that ends in `-refused`.
+- A customer cannot reset a forgotten password, and the email address of an account is not verified.
+- The gateway admits a customer token without a member id, and only the services refuse it. The sign-in pages count their own 300 requests a minute per address, apart from the API ([chrysaor/JayPay#255](https://github.com/chrysaor/JayPay/issues/255)).
+- A service port that is reached directly, not through the gateway, trusts the request without a token ([chrysaor/JayPay#100](https://github.com/chrysaor/JayPay/issues/100)).
+
+**Services trust the machine and the network**
+
+- Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. A service still checks no caller; the Rust version designs that check ([chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325)).
+- Health and metrics answer only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
+
+**Staff sign-in**
+
+- Keycloak offers an authenticator app to every staff account but does not require one.
+- Disabling a staff account in Keycloak stops its next sign-in at once, but an access token it already holds keeps working for up to 3 minutes.
+- The local stack runs Keycloak over plain HTTP.
+
+**Bank and settlement**
+
+- The fake bank in banking-service accepts every account and every transfer to an account number that does not end in `-refused`, and forgets its answers when it restarts. A real bank has to deduplicate a transfer by its request id for a repeated request to stay safe.
+- A bank transfer, a bank remittance or a payout that the bank does not answer waits until the same request is sent again or the next settlement run. Nothing retries a remittance in the background.
+- A payout the bank refuses keeps its payment unsettled until the merchant registers another account, and the next settlement run then pays it to that account.
+
+**Local dependencies**
+
+- Vault runs in dev mode: it keeps the key in memory, unsealed, and writes it again from `ENCRYPTION_KEY` at every start, and its root token sits in `infra/docker/.env`.
+- Grafana lets anyone on the machine view dashboards and query ClickHouse and Prometheus through them without a login.
+- Kafka takes any client on its loopback port without credentials.
+
+[SECURITY.md](../SECURITY.md) explains how to report a vulnerability and lists the CodeQL, Trivy, gitleaks and Dependabot checks and when each one runs. [chrysaor/JayPay#53](https://github.com/chrysaor/JayPay/issues/53) tracks the endpoints and fixes that the two sites still need.
