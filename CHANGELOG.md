@@ -10,12 +10,15 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The README is a third of its length: what JayPay is, how to start it, one picture, the table of services and links. Its detail moved to the new `docs/architecture.md` and `docs/limitations.md` and to `CONTRIBUTING.md` ([#120](https://github.com/chrysaor/jaypay-rs/issues/120))
 - A service waits up to 30 seconds for its database at the start, one attempt a second, before it exits with code 1, so services that start together with PostgreSQL no longer restart. A refused password or a missing database still ends the start at once ([#106](https://github.com/chrysaor/jaypay-rs/issues/106))
+- membership-service waits up to 30 seconds for the encryption key in Vault at the start, one attempt a second, before it exits with code 1, so it no longer restarts when it starts together with Vault ([#126](https://github.com/chrysaor/jaypay-rs/issues/126))
 - `/health/ready` on the management port answers 503 `DOWN` while PostgreSQL does not answer the service, so Kubernetes takes the pod out of its Service until it does. `/health/live` still answers `UP` while the process runs ([#73](https://github.com/chrysaor/jaypay-rs/issues/73))
 - The services keep time with the `time` crate and no longer with chrono, which RustSec lists as unmaintained. chrono is still built, because the Kafka client rskafka needs it. Every instant of an answer and of a Kafka message is written as before. A message whose instant has the second 60 is now skipped as unreadable ([#101](https://github.com/chrysaor/jaypay-rs/issues/101))
 
 ### Security
 
+- The open sign-up of the customer site no longer registers a corporate member, the kind a payment accepts as a merchant. It answers 403 `CORPORATE_BY_STAFF` for `corp: true`, the sign-up page has no "Corporate account" box, and an operator makes a member corporate in the admin console. `make seed` does that with the operator account of `infra/docker/.env` ([#125](https://github.com/chrysaor/jaypay-rs/issues/125))
 - The customer site tops a wallet up only through the saga that withdraws from the linked bank account. The gateway no longer routes `POST /api/money/money/increase` for it and routes `POST /api/money/money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when a signed-in member names another member. The wallet page says when the bank sent the money, when it refused, and when no bank account is linked, and `make seed` tops up the same way ([#113](https://github.com/chrysaor/jaypay-rs/issues/113))
 
 ## [0.11.0] - 2026-12-03

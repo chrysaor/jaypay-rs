@@ -10,7 +10,7 @@ use axum::{
 };
 use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
-    error::default_error,
+    error::{Refusal, default_error},
     jackson::{Fields, Unreadable},
     java,
 };
@@ -132,6 +132,13 @@ async fn register(
     let Ok(request) = SignUpRequest::read(&fields) else {
         return default_error(StatusCode::BAD_REQUEST, path);
     };
+    if request.corp && headers.contains_key(SITE_HEADER) {
+        return Refusal {
+            error: "CORPORATE_BY_STAFF",
+            message: "Sign up without the corporate flag. The staff makes a member corporate.",
+        }
+        .answer(StatusCode::FORBIDDEN);
+    }
     let sign_up = match request.check() {
         Ok(sign_up) => sign_up,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
