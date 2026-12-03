@@ -27,6 +27,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - The open sign-up of the customer site no longer registers a corporate member, the kind a payment accepts as a merchant. It answers 403 `CORPORATE_BY_STAFF` for `corp: true`, the sign-up page has no "Corporate account" box, and an operator makes a member corporate in the admin console. `make seed` does that with the operator account of `infra/docker/.env` ([#125](https://github.com/chrysaor/jaypay-rs/issues/125))
 - The customer site tops a wallet up only through the saga that withdraws from the linked bank account. The gateway no longer routes `POST /api/money/money/increase` for it and routes `POST /api/money/money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when a signed-in member names another member. The wallet page says when the bank sent the money, when it refused, and when no bank account is linked, and `make seed` tops up the same way ([#113](https://github.com/chrysaor/jaypay-rs/issues/113))
+- traffic-generator sends an account and its password only to the sign-in form of its own realm at the gateway. It used to post them to whatever address the sign-in page named ([#139](https://github.com/chrysaor/jaypay-rs/issues/139))
 
 ## [0.11.0] - 2026-12-03
 

@@ -32,6 +32,12 @@ impl Realm {
         ))
     }
 
+    fn form(&self, action: &str) -> Option<String> {
+        let path = action.strip_prefix(origin(&self.outside))?;
+        path.starts_with(&format!("/realms/{}/", self.name))
+            .then(|| self.inside(path))
+    }
+
     fn callback(&self) -> String {
         format!("{}/callback", origin(&self.outside))
     }
@@ -106,10 +112,9 @@ pub async fn sign_in(
         .join("; ");
     let action = form_action(&page.text().await?)
         .ok_or_else(|| unanswered("the authorization endpoint showed no sign-in form"))?;
-    let action = match action.strip_prefix(origin(&realm.outside)) {
-        Some(path) => realm.inside(path),
-        None => action,
-    };
+    let action = realm
+        .form(&action)
+        .ok_or_else(|| unanswered("the sign-in form posts to an address outside the realm"))?;
 
     let answer = client
         .post(action)
@@ -209,6 +214,33 @@ mod tests {
             Some("/realms/customer/go?a=1&b=2")
         );
         assert_eq!(form_action("<form id=\"other\" action=\"/x\">"), None);
+    }
+
+    #[test]
+    fn a_form_is_posted_inside_only_when_it_names_the_realm_at_the_address_outside() {
+        let realm = Realm {
+            inside: Url::parse("http://gateway:8090").unwrap(),
+            outside: Url::parse("http://localhost:8090").unwrap(),
+            name: "customer",
+            client_id: "site",
+        };
+
+        assert_eq!(
+            realm
+                .form("http://localhost:8090/realms/customer/login-actions/authenticate?a=1")
+                .as_deref(),
+            Some("http://gateway:8090/realms/customer/login-actions/authenticate?a=1")
+        );
+        for elsewhere in [
+            "http://localhost:8090.example.org/realms/customer/login-actions/authenticate",
+            "http://localhost:8090@example.org/realms/customer/login-actions/authenticate",
+            "http://example.org/realms/customer/login-actions/authenticate",
+            "http://localhost:8090/realms/staff/login-actions/authenticate",
+            "http://localhost:8090/api/membership/memberships",
+            "/realms/customer/login-actions/authenticate",
+        ] {
+            assert_eq!(realm.form(elsewhere), None, "{elsewhere}");
+        }
     }
 
     #[test]

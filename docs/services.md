@@ -775,7 +775,7 @@ Keeps three members of its own topping up, sending money and paying, so that a s
 | Other stores | none |
 | Configuration | `TRAFFIC_INTERVAL_SECONDS`, `TRAFFIC_CUSTOMER_SITE_ADDRESS`, `TRAFFIC_ADMIN_CONSOLE_ADDRESS`, `CUSTOMER_SITE_URL`, `ADMIN_CONSOLE_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets: `TRAFFIC_CUSTOMER_PASSWORD` from `SEED_CUSTOMER_PASSWORD`, `STAFF_OPERATOR_USERNAME`, `STAFF_OPERATOR_PASSWORD`. |
 
-traffic-generator calls no service. It goes through the gateway like a browser: it signs in at Keycloak with the authorization code flow of the customer site and sends the requests of the screens with that token. The code is in `backend/services/traffic-generator`. It serves nothing on port 8080, and its management port answers the health checks and the metrics of the shared crate.
+traffic-generator calls no service. It goes through the gateway like a browser: it signs in at Keycloak with the authorization code flow of the customer site and sends the requests of the screens with that token. It posts an account and its password only to the sign-in form of the realm it signs in to, at the gateway it is configured with, and a page whose form names any other address ends the sign-in. The code is in `backend/services/traffic-generator`. It serves nothing on port 8080, and its management port answers the health checks and the metrics of the shared crate.
 
 ### What it does
 
