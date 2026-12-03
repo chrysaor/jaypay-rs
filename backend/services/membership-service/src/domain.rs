@@ -1,3 +1,5 @@
+use std::fmt;
+
 pub const LONGEST_TEXT: usize = 255;
 pub const LARGEST_PAGE: i32 = 100;
 
@@ -107,13 +109,25 @@ pub fn well_formed_email(email: &str) -> bool {
     plain(local, true) && labels.len() >= 2 && labels.iter().all(|label| plain(label, false))
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SignUp {
     pub name: String,
     pub email: String,
     pub password: String,
     pub address: String,
     pub corp: bool,
+}
+
+impl fmt::Debug for SignUp {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("SignUp")
+            .field("name", &self.name)
+            .field("email", &self.email)
+            .field("address", &self.address)
+            .field("corp", &self.corp)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -128,6 +142,23 @@ pub struct Edit {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sign_up_is_printed_without_its_password() {
+        let password = std::process::id().to_string().repeat(4);
+        let sign_up = SignUp {
+            name: "Kim Jay".to_owned(),
+            email: "kim@example.com".to_owned(),
+            password: password.clone(),
+            address: "Seoul".to_owned(),
+            corp: false,
+        };
+
+        let printed = format!("{sign_up:?}");
+
+        assert!(printed.contains("kim@example.com"), "{printed}");
+        assert!(!printed.contains(&password), "{printed}");
+    }
 
     #[test]
     fn takes_an_email_of_the_form_the_java_pattern_takes() {

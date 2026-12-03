@@ -10,7 +10,7 @@ money-service, remittance-service and payment-service hand each flow step to a q
 
 ## Log levels
 
-Every service logs at `INFO`, and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). A service reads its levels from `RUST_LOG`, a list of `target=level` with a bare level for every other target, so `RUST_LOG=money_service=debug,info` turns on the `DEBUG` lines of money-service without a new image.
+Every service logs at `INFO` in development, staging and production alike, decision [0033](decisions/0033-every-environment-logs-at-info.md), and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). A service reads its levels from `RUST_LOG`, a list of `target=level` with a bare level for every other target, so `RUST_LOG=money_service=debug,info` turns on the `DEBUG` lines of money-service without a new image. The level decides which lines are written and nothing else: at `RUST_LOG=warn` a service still sends the spans of its requests.
 
 With Compose, write the variable into a second file for one service and recreate only that container. `build/` is ignored by git:
 
@@ -44,9 +44,10 @@ The code is in `backend/services/membership-service`. The top-up saga of money-s
 
 ### What it does
 
+- A sign-up through the customer site with `corp: true` answers 403 `CORPORATE_BY_STAFF` and stores nothing, because the staff makes a member corporate with the edit below, see decision [0028](decisions/0028-the-staff-makes-a-member-corporate.md).
 - Sign-up stores a member with a name, an email, an address and a corporate flag, and creates the member's account in the Keycloak realm `customer` with the email as the username, the password of the request and the member id as the attribute `membership_id`. The member is stored first, in a transaction of its own, and removed when Keycloak refuses the account or cannot be reached. When the request for the account gets no answer, the service looks for an account that names the member: found, the sign-up went through, not found, the member is removed. When the lookup gets no answer either, the member stays, because the account may name it. No database connection is held during the Keycloak calls. A new member is always valid. Decisions [0044](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0044-customers-sign-in-through-keycloak.md) and [0050](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0050-member-stored-before-its-account.md).
 - The service gets a token for the Admin API with the client `jaypay-membership-service` and its secret, whose service account may manage the users of the realm and nothing else. It neither stores nor logs the password.
-- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service fails to start.
+- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service reads again once a second for up to 30 seconds and then fails to start, see decision [0029](decisions/0029-membership-service-waits-30-seconds-for-the-key-in-vault.md).
 - The service issues and checks no tokens. Customers sign in at Keycloak, and the gateway checks the token.
 - `GET /memberships/{membershipId}` answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site, which the gateway marks with `X-JayPay-Customer-Site`, names another member in `X-JayPay-Member-Id` or no member. A request without the mark, which is how the other services and the admin console call, is answered as before.
 - `GET /memberships/{membershipId}/name` answers any caller with `membershipId`, `name` and `corp` of a valid member, so the customer site can show whom money goes to. A member that does not exist or is not valid answers 404 `MEMBERSHIP_NOT_FOUND`. It carries neither the email nor the address and decrypts nothing. Decision [0046](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0046-another-member-is-shown-only-the-name.md).
@@ -204,7 +205,7 @@ The ledger is double-entry, with six kinds of account: the wallet of each member
 
 ### Known limitations
 
-- `POST /money/increase` is open to the customer site and tops up any member's wallet without a bank withdrawal. Moving the wallet page to the saga needs the member from the token ([#91](https://github.com/chrysaor/JayPay/issues/91)) first.
+- `POST /money/increase` adds to a wallet without a bank withdrawal. The gateway routes it for no site, so only a caller inside the network reaches it, and a service checks no caller. The customer site tops up through `POST /money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when the signed-in member names another member.
 - A top-up that the Java version started through Axon Server is not finished by this version, which does not read the events of Axon Server. Its wallet change stays `0`.
 - `GET /money/top-ups/{membershipId}` does not tell a direct top-up from a saga top-up, because a `wallet_change` row does not record which one it was. A top-up whose caller chose a request id that starts with `remittance-` is not listed.
 - Wallets from before the `wallet` table stay in the old `member_money` table, which money-service no longer reads.
@@ -243,7 +244,7 @@ remittance-service calls `GET /memberships/{membershipId}` on membership-service
 - The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
 - `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id checks the sender and the receiver, then stores a `remittance` row with a new UUID as `remittanceId` and the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before any money moves.
 - A repeated request with the same id and the same sender, receiver and amount answers with the stored remittance, or carries an unfinished one on from where it stopped. A request that reuses an id for another remittance answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
-- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` on the management port answers 503 `DOWN` until it answers again.
+- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` and `/health/ready` on the management port answer 503 `DOWN` until it answers again, so Kubernetes takes the pod out of its Service. `/health/live` stays `UP`.
 
 Every move of money goes through money-service with a request id made from the remittance, so money-service applies it once however often it is repeated:
 
@@ -327,7 +328,7 @@ payment-service calls `GET /memberships/{membershipId}` on membership-service to
 - A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
 - A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
 - When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
-- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` on the management port answers 503 `DOWN` until it answers again.
+- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` and `/health/ready` on the management port answer 503 `DOWN` until it answers again, so Kubernetes takes the pod out of its Service. `/health/live` stays `UP`.
 - At start and every 30 seconds, payment-service sweeps the payments that are still `REQUESTED` 60 seconds after their request, and calls money-service again with the same debit id, the way a repeated request does. A payment is swept again each further 60 seconds, up to five sweeps. The sweep counts each one in `sweep_attempts` in the same `UPDATE ... FOR UPDATE SKIP LOCKED` that picks the payment, so instances that sweep at once do not pick it twice in one wait. A payment whose debit landed ends `PAID`, one whose debit was refused ends `FAILED`, and the sweep logs each at `INFO`. When money-service still gives no answer at the last sweep, payment-service logs an error with the payment id and the debit id, and the payment stays `REQUESTED` with `sweep_attempts` at the limit. The same request sent again still finishes it.
 
 The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` to `SETTLED`.
@@ -435,7 +436,7 @@ The service writes one JSON line per log event to stdout, with `timestamp`, `lev
 
 `infra/docker/otel-collector/config.yaml` has a `file_log` receiver next to the `otlp` one, and both feed the logs pipeline that writes to ClickHouse. Of each JSON line it takes `timestamp` as the time of the record, `level` as `SeverityText` and its severity number, `trace_id` and `span_id` as `TraceId` and `SpanId`, `target` as `ScopeName`, which the dashboards show as the logger, `message` as `Body`, and each of the `fields` as an attribute. A line that is not JSON, such as a panic message on stderr, is stored with the whole line as `Body` and the time the container runtime wrote it. The resource carries `service.name` and `deployment.environment.name`, so the same queries find a Rust service and a Java service by `ServiceName` and the Environment variable.
 
-The receiver reads the services that `infra/docker/service-images.yaml` names, and no other container.
+The receiver `file_log` reads the services that `infra/docker/service-images.yaml` names. A second receiver, `file_log/components`, reads every other container, see [The Collector reads the other containers too](#the-collector-reads-the-other-containers-too).
 
 | | Compose | Cluster |
 | --- | --- | --- |
@@ -445,7 +446,21 @@ The receiver reads the services that `infra/docker/service-images.yaml` names, a
 | `deployment.environment.name` | `compose` | the namespace |
 | The Collector runs as | `0:0` with no capability, a read-only root file system and `no-new-privileges`, because only root can list `/var/lib/docker/containers` | `10001:10001` with the supplemental group `0`, a DaemonSet with one pod on each node |
 
-In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster it opens only the files of the services. A new service gets an entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, the named volume `otel-collector-state` in Compose and an emptyDir in the cluster, so a Collector that restarts goes on where it stopped, in Compose also after `docker compose down` and `up`. A new pod in the cluster reads the files from their start again and stores the lines that are still there a second time, see decision [0024](decisions/0024-the-collector-keeps-its-place-in-a-volume-in-compose.md). `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a container without the label is stored.
+In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster `file_log` opens only the files of the services. A new service gets an entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, the named volume `otel-collector-state` in Compose and an emptyDir in the cluster, so a Collector that restarts goes on where it stopped, in Compose also after `docker compose down` and `up`. A new pod in the cluster reads the files from their start again and stores the lines that are still there a second time, see decision [0024](decisions/0024-the-collector-keeps-its-place-in-a-volume-in-compose.md). `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a container without the label is stored.
+
+#### The Collector reads the other containers too
+
+The receiver `file_log/components` collects the logs of everything else the stack runs: PostgreSQL, Kafka, Keycloak, Vault, ClickHouse, Prometheus, Grafana, the gateway, the frontend sites and the jobs that run once. It parses nothing. Each line is stored as it was written, JSON or not, with the time the container runtime gave it, no level and no trace id. Its resource carries `service.name`, `deployment.environment.name` and `jaypay.logs=component`, which tells it from a service line. One thing is dropped: the two lines with the unseal key and the root token that Vault in dev mode prints at its start. Whatever else a component prints is stored, a secret too.
+
+| | Compose | Cluster |
+| --- | --- | --- |
+| Which containers | those with the label `jaypay.logs=component`, which `compose.yaml` sets on every container but the Collector and the services | every container on the node but the services, the Collector and what `skippedLogs` of `deploy/envs/platform/dependency/otel-collector.yaml` names as `<namespace>/<container>`: Argo CD, the Envoy Gateway controller, `kube-system` and the storage provisioner. `kubectl logs` reads those |
+| `service.name` | the label `com.docker.compose.service` | the container name, so an init container has its own name |
+| `deployment.environment.name` | `compose` | the namespace, such as `platform` or `development`, and `envoy-gateway-system` for the proxies of the gateway |
+
+The Collector does not collect its own log. A line about a failed export would otherwise be exported again.
+
+The dashboard **JayPay logs** has the variable Containers, which shows the services, the dependencies or both, and starts with the services. `make verify` runs both receivers against log files of each kind, and the smoke test checks that PostgreSQL, Keycloak and Kafka have lines in ClickHouse and that the Collector has none.
 
 The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome`, so the panels of the dashboard Service overview that read them show this service. The pool and Kafka panels show nothing for it.
 
@@ -604,9 +619,9 @@ The customer site, a React app that nginx serves as static files. The browser re
 
 The site has these pages:
 
-- `/sign-up` signs a member up with a password and then offers to sign in.
+- `/sign-up` signs a member up with a password and then offers to sign in. It offers no corporate account.
 - `/sign-in` has the button that sends the visitor to the sign-in page of Keycloak, realm `customer`, with the Authorization Code flow and PKCE. `/callback` trades the code for tokens, and `/signed-out` is where Keycloak returns after a sign-out.
-- `/` shows the wallet balance and tops it up through `POST /money/increase`. It keeps the request id of a failed top-up and sends it again when the member retries the same amount, so a retry never charges twice.
+- `/` shows the wallet balance and tops it up through `POST /money/increase-eda`, the saga that withdraws from the linked bank account. It then reads `GET /money/top-ups/{id}` every second until the top-up has left `PENDING`, and says whether the bank sent the money. A member without a linked bank account is told to link one. It keeps the request id of a top-up that got no answer and sends it again when the member retries the same amount, so a retry never charges twice.
 - `/history` lists the top-ups, the remittances sent and received and the payments of the member, newest first, the newest 50 of them, each with its amount, time and outcome. It reads `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, and names the other members through `GET /memberships/{id}/name`. A list that does not answer shows an error, and the others are still listed.
 - `/account` shows or registers the bank account.
 - `/send` sends money to a member or to a bank account. It offers the last five members the member sent to as buttons, and shows the name of a typed member id before the money goes. The send button waits until the name is confirmed, and an unknown id or the member's own id says so.
@@ -713,7 +728,7 @@ On the listener `web`, port 8090:
 | `GET /api/banking/banking/account/{id}` | |
 | `POST /api/banking/banking/account/register` | |
 | `POST /api/money/money/member-money` | |
-| `POST /api/money/money/increase` | |
+| `POST /api/money/money/increase-eda` | |
 | `GET /api/money/money/top-ups/{id}` | |
 | `POST /api/remittance/remittance/request` | |
 | `GET /api/remittance/remittance/{id}` | |
@@ -758,3 +773,37 @@ On the listener `partner`, port 8094:
 - `/realms/partner/` and `/resources/` go to Keycloak, so the SAML sign-in runs on the origin of the partner site.
 - Everything else goes to frontend-partner.
 - No JayPay service is reachable, and the gateway checks no token here.
+
+## traffic-generator
+
+Keeps three members of its own topping up, sending money and paying, so that a stack nobody uses still fills its dashboards, logs, traces and the event flow of the admin console. It runs in Compose and in the environments development and staging, not in production.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | none |
+| Kafka | none |
+| Other stores | none |
+| Configuration | `TRAFFIC_INTERVAL_SECONDS`, `TRAFFIC_CUSTOMER_SITE_ADDRESS`, `TRAFFIC_ADMIN_CONSOLE_ADDRESS`, `CUSTOMER_SITE_URL`, `ADMIN_CONSOLE_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets: `TRAFFIC_CUSTOMER_PASSWORD` from `SEED_CUSTOMER_PASSWORD`, `STAFF_OPERATOR_USERNAME`, `STAFF_OPERATOR_PASSWORD`. |
+
+traffic-generator calls no service. It goes through the gateway like a browser: it signs in at Keycloak with the authorization code flow of the customer site and sends the requests of the screens with that token. It posts an account and its password only to the sign-in form of the realm it signs in to, at the gateway it is configured with, and a page whose form names any other address ends the sign-in. The code is in `backend/services/traffic-generator`. It serves nothing on port 8080, and its management port answers the health checks and the metrics of the shared crate.
+
+### What it does
+
+At the start it signs up the members `traffic-first@example.com`, `traffic-second@example.com` and `traffic-shop@example.com` with the address `Traffic`, links a bank account to the two customers, and signs in as the staff operator to make the shop corporate, because a member cannot do that itself. A member that exists is kept.
+
+Then it makes one request every `TRAFFIC_INTERVAL_SECONDS`, 10 in every environment, in a round of six: the first customer sends 3,000 to the second, the second pays 4,500 at the shop, the second sends 3,000 back, the first pays, the first sends one more than its wallet holds, which remittance-service refuses, and the first pays again. A customer whose wallet holds less than the step needs tops up 50,000 through the saga first, and the step waits for the next turn. At 10 seconds that is about 8,600 requests a day.
+
+### Changing the rate, and turning it off
+
+`TRAFFIC_INTERVAL_SECONDS` takes 0.1 to 86400. Change it in `deploy/envs/<env>/service/traffic-generator.yaml`, or in `infra/docker/compose.yaml` for Compose, and no new image is needed. All its requests come from one address, so they count against the limits of the customer site together: 300 requests a minute. Each request also reads two balances, so an interval under one second meets that limit.
+
+`replicas: 0` in the file of an environment stops it, and deleting the file removes it. `docker compose stop traffic-generator` stops it in Compose.
+
+### When the gateway does not answer
+
+After a request that gets no answer, a 5xx, a 401 or a 429, it waits twice as long before each next attempt, up to 300 seconds, and starts with the sign-up again, so it finds its members again after the data of a stack was removed. The first answer brings the interval back. It logs every request with its outcome and every failure with the wait.
+

@@ -1,6 +1,5 @@
 use std::time::Duration;
-
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 use crate::domain::{Flow, FlowRef, FlowStatus, FlowSummary, FlowType, RecordedStep, ReportedStep};
 
@@ -32,7 +31,7 @@ pub trait FlowStore: Send + Sync + 'static {
 
     fn forget_updated_before(
         &self,
-        cutoff: DateTime<Utc>,
+        cutoff: OffsetDateTime,
     ) -> impl Future<Output = Result<u64, StoreFailed>> + Send;
 }
 
@@ -85,10 +84,9 @@ impl<S: FlowStore> FlowUseCases for FlowService<S> {
     }
 
     async fn forget_old_flows(&self) -> Result<u64, StoreFailed> {
-        let cutoff = chrono::Duration::from_std(self.retention)
-            .ok()
-            .and_then(|retention| Utc::now().checked_sub_signed(retention))
-            .unwrap_or(DateTime::<Utc>::MIN_UTC);
+        let cutoff = OffsetDateTime::now_utc()
+            .checked_sub(self.retention.try_into().unwrap_or(time::Duration::MAX))
+            .unwrap_or(OffsetDateTime::UNIX_EPOCH);
         self.store.forget_updated_before(cutoff).await
     }
 }

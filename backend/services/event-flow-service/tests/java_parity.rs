@@ -1,8 +1,5 @@
 mod support;
 
-use std::time::Duration;
-
-use chrono::Utc;
 use event_flow_service::GROUP;
 use jaypay_common::consumer::Consumer;
 use jaypay_common::metrics::Metrics;
@@ -15,6 +12,7 @@ use rskafka::{
     record::Record,
 };
 use serde_json::{Value, json};
+use std::time::Duration;
 use support::{EventFlow, Kafka, Postgres, TOPIC};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
@@ -92,7 +90,7 @@ impl Topic {
                 key: None,
                 value: Some(value.as_bytes().to_vec()),
                 headers: Default::default(),
-                timestamp: Utc::now(),
+                timestamp: jaypay_common::producer::timestamp(time::OffsetDateTime::now_utc()),
             })
             .collect();
         self.client

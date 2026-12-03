@@ -1,0 +1,101 @@
+# Architecture
+
+How the workloads of JayPay fit together: the request path, the calls between services, messaging, storage, the components the stack runs and how a service is observed. [services.md](services.md) describes each service and site on its own.
+
+- Eight services. Each has a host port, serves HTTP endpoints and uses its own PostgreSQL database, and payment-service also settles the paid payments every 30 seconds.
+- Three nginx containers serve the customer site, the admin console and the partner test site.
+- One gateway, Envoy Gateway, is the entry of the sites and forwards `/api/<service>/...` to the services.
+- Keycloak signs staff in for the admin console and customers in for the customer site and the partner test site.
+
+## Request path
+
+The browser calls only its own site, and each site is a port of the gateway: 8090 for the customer site, 8091 for the admin console and 8094 for the partner test site.
+
+- The gateway strips `/api/<service>` and forwards the rest of the path to that service, for the methods and paths in the route table of the site. A path without a route gets the 404 of the site.
+- For the customer site it checks the customer's Keycloak token on every route but the sign-up, answers 401 without a valid one, and tells the service which member signed in. It also passes the sign-in pages of the Keycloak realm `customer`.
+- For the admin console it first checks the Keycloak token: it answers 401 without a valid token and 403 when the role is not enough. It also passes the sign-in pages of the Keycloak realm `staff`, so the browser and the tokens see one origin.
+- For the partner test site it passes the sign-in pages of the Keycloak realm `partner` and forwards no API route.
+- In the cluster it limits how many requests one address may send to the customer API.
+- payment-service starts the requests of the settlement on its own.
+
+![The gateway serves the customer site from frontend-web on port 8090, passes the sign-in of the realm customer to Keycloak, checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to banking-service, membership-service, money-service, payment-service, remittance-service. On port 8091 it serves the admin console from frontend-admin, passes the sign-in of the realm staff to Keycloak, checks the staff token and the role of every call against the realm keys, and then forwards to banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service. On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak.](diagrams/request-path.svg)
+
+The services then call each other over HTTP. Each row is a caller, each column the service it calls, and each cell what the caller asks for.
+
+![The calls between services: six callers and the three services they call, with the purpose of every call.](diagrams/service-calls.svg)
+
+[docs/api-contract.md](api-contract.md) lists every endpoint of the Java version 0.9.0 with the fields and types of its query, request body and response body. A Rust service answers the same endpoints the same way.
+
+## Messaging and storage
+
+Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, and a record for each credited top-up, which money-query-service adds to the total of its address.
+
+![money-service, payment-service and remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
+
+money-service runs the top-up saga on the durably crates in its own database and calls membership-service and banking-service over HTTP for its steps.
+
+![Seven services each use their own PostgreSQL database, and membership-service reads the email encryption key from Vault.](diagrams/storage.svg)
+
+`make diagrams` draws these four pictures from `deploy/envs/development/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka producers and consumers that `scripts/check-docs.py` finds in the code of the services, and `make verify` fails when a committed picture differs from what the script draws. [docs/services.md](services.md#money-service) walks through the saga top-up step by step.
+
+## Services and components
+
+Every service and site has a section in [services.md](services.md) with what it does, its endpoints, data, calls, messaging, memory limit and configuration keys. The flow topic is `jaypay.flow.events`, and the topic of credited top-ups is `jaypay.wallet.recharged`.
+
+| Service | Role | Host port | Storage | Messaging |
+| --- | --- | --- | --- | --- |
+| [membership-service](services.md#membership-service) | Sign up, look members up by id or address, edit members, and create the customer accounts in Keycloak | none | PostgreSQL `membership`, Vault for the key that encrypts member email | none |
+| [banking-service](services.md#banking-service) | Register bank accounts and run firm banking requests against a fake bank | none | PostgreSQL `banking` | none |
+| [money-service](services.md#money-service) | Wallet balances and top-ups, synchronous or through the saga, and the double-entry ledger | none | PostgreSQL `money` | Writes the flow topic and `jaypay.wallet.recharged` |
+| [remittance-service](services.md#remittance-service) | Send money to a member or a bank account through money-service and banking-service | none | PostgreSQL `remittance` | Writes the flow topic |
+| [payment-service](services.md#payment-service) | Take payments from wallets to corporate merchants at a server-set fee, and every 30 seconds pay each paid payment's payout through firm banking once and mark it settled | none | PostgreSQL `payment` | Writes the flow topic |
+| [money-aggregation-service](services.md#money-aggregation-service) | Sum the wallet balances of the members at one address | none | none | none |
+| [money-query-service](services.md#money-query-service) | Read model of saga top-ups per address, read over HTTP | none | PostgreSQL `money_query` | Kafka `jaypay.wallet.recharged` in |
+| [event-flow-service](services.md#event-flow-service) | Collects the steps of each saga top-up and serves the flows and their timelines to the admin console | none | PostgreSQL `event_flow` | Kafka `jaypay.flow.events` in |
+| [traffic-generator](services.md#traffic-generator) | Sign in as members of its own and keep making top-ups, remittances and payments through the gateway | none | none | none |
+| [frontend-web](services.md#frontend-web) | Customer site: nginx serves the React app | none | The session in the browser | none |
+| [frontend-admin](services.md#frontend-admin) | Admin console: nginx serves the React app | none | The staff tokens in the tab's memory | none |
+| [frontend-partner](services.md#frontend-partner) | Partner test site: nginx serves the React app that signs in with a JayPay account over OIDC or SAML | none | The tokens in the tab's memory | none |
+| [gateway](services.md#gateway) | Envoy Gateway: the entry of the sites. Routes, the customer token check, the staff token check and the role of each admin route, and the rate limits of the customer API in the cluster | 8090, 8091, 8094 | none | none |
+
+Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service serves health and metrics on the management port 9080, which no host port publishes.
+
+The stack also runs components that this repository does not build. Keycloak holds the credentials and issues the tokens of customers, staff and partners. membership-service owns the member data and creates the customer account in Keycloak at sign-up, so it never signs anyone in.
+
+| Component | Role | Used by |
+| --- | --- | --- |
+| Keycloak | Sign-in, credentials and tokens for the realms `customer`, `staff` and `partner` | The gateway checks its tokens, the three sites send the browser to it, membership-service creates customer accounts in it |
+| keycloak-config | Applies the realm configuration at start and exits | Keycloak |
+| PostgreSQL | One database for each service that stores data, and one for Keycloak | Every service but money-aggregation-service, and Keycloak |
+| Kafka | The flow topic and `jaypay.wallet.recharged` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |
+| kafka-ui | Shows the topics and their records | People |
+| Vault | Holds the key that seals member emails | membership-service |
+| OpenTelemetry Collector | Receives the traces and reads the logs of the services and of the dependency components | Every service |
+| ClickHouse | Stores logs and traces | The Collector writes, Grafana reads |
+| Prometheus | Scrapes and stores the metrics | Grafana reads |
+| Grafana | Dashboards for logs, traces and metrics | People |
+| gateway-certificates | Writes the certificates of the gateway at start and exits | The gateway |
+
+| Area | Versions | Pinned in |
+| --- | --- | --- |
+| Backend | Rust 1.100.0 | `backend/rust-toolchain.toml`, with the crate versions in `backend/Cargo.lock` |
+| Frontend | React 19, Vite 8 | the `package.json` files under `frontend/` |
+| Containers | Kafka, PostgreSQL, Keycloak and the others, by digest | `infra/docker/compose.yaml` |
+
+## Observability
+
+Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. It writes its logs to stdout as JSON lines, and the Collector reads them from the container log files with its `file_log` receiver and writes them to ClickHouse too. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. [services.md](services.md#logs-traces-and-metrics) describes the logs, traces and metrics of a service.
+
+| Signal | Source | Store | Where to look |
+| --- | --- | --- | --- |
+| Logs | The stdout of each service and of the dependency components, read by the `file_log` receivers of the Collector | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, services or dependencies, service, text or trace id |
+| Traces | `tracing` with OpenTelemetry across HTTP and Kafka | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
+| Metrics | `/metrics` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
+
+Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs.
+
+## The Rust version
+
+This repository rewrote the backend in Rust, one service at a time, and every service of the stack now runs the image that this repository builds from `backend/services`. [infra/docker/service-images.yaml](../infra/docker/service-images.yaml) names the image of every service. The frontend, the Keycloak realms, the Compose stack, the Helm charts and the smoke and end-to-end tests come from the Java version, and the smoke and end-to-end tests are the bar that every Rust service has to pass. The stack runs neither Axon Server nor DynamoDB Local, see decision [0015](decisions/0015-the-stack-runs-every-service-from-the-rust-images.md). A Rust service with a database takes over the tables that the Java version left and leaves them so that the Java image still runs on them. The plan is in [chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325).
+
+The Java version at [v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0) has [architecture](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md), [components](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/components.md), [news](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/news.md), [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md), [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md), [scorecard](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/scorecard.md), [test audit](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/test-audit.md) and the [documents from before its rebuild](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/legacy/README.md).

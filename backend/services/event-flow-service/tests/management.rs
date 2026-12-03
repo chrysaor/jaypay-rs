@@ -26,14 +26,14 @@ async fn the_health_reports_the_database_and_liveness_and_readiness_do_not() {
 
     flows.postgres.container.stop().await.unwrap();
 
-    let (status, body) = get(&flows, "/health").await;
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(body["status"], "DOWN");
-    for path in ["/health/live", "/health/ready"] {
+    for path in ["/health", "/health/ready"] {
         let (status, body) = get(&flows, path).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        assert_eq!(body["status"], "UP", "{path}");
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(body["status"], "DOWN", "{path}");
     }
+    let (status, body) = get(&flows, "/health/live").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["status"], "UP");
 }
 
 #[tokio::test]

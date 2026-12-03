@@ -19,6 +19,8 @@ import seed
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
 PASSWORD = secrets.token_urlsafe(18)
+OPERATOR = "operator"
+OPERATOR_PASSWORD = secrets.token_urlsafe(18)
 
 SMALL = {
     "bankName": "Jay Bank",
@@ -54,12 +56,17 @@ class FakeStack:
         self.accounts = {}
         self.balances = {}
         self.money = {}
+        self.asked_of_the_bank = {}
+        self.refused = set()
+        self.bank_refuses = False
         self.remittances = {}
         self.payments = {}
         self.logins = {}
         self.codes = {}
         self.requests = []
         self.lock = threading.Lock()
+        self.staff = {OPERATOR: {"password": OPERATOR_PASSWORD, "role": "operator"}}
+        self.payments_refused = False
 
     def add_user(self, email, password, corp=False):
         member_id = str(len(self.members) + 1)
@@ -91,6 +98,9 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         self.handle_request("POST")
 
+    def do_PUT(self):
+        self.handle_request("PUT")
+
     def handle_request(self, method):
         stack = self.server.stack
         url = urllib.parse.urlparse(self.path)
@@ -115,35 +125,52 @@ class Handler(BaseHTTPRequestHandler):
         if not header.startswith("Bearer "):
             return None
         claims = header.split(" ", 1)[1].split(".")[1]
-        return json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4)))["membership_id"]
+        return json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4))).get("membership_id")
+
+    def staff_role(self):
+        header = self.headers.get("Authorization", "")
+        if not header.startswith("Bearer "):
+            return None
+        claims = header.split(" ", 1)[1].split(".")[1]
+        return json.loads(base64.urlsafe_b64decode(claims + "=" * (-len(claims) % 4))).get("role")
 
     def route(self, stack, method, url, raw):
         base = f"http://127.0.0.1:{self.server.server_port}"
-        oidc = "/realms/customer/protocol/openid-connect"
+        realm = "staff" if url.path.startswith("/realms/staff/") else "customer"
+        oidc = f"/realms/{realm}/protocol/openid-connect"
         if method == "GET" and url.path == f"{oidc}/auth":
             query = urllib.parse.parse_qs(url.query)
             login = str(len(stack.logins) + 1)
-            stack.logins[login] = (query["state"][0], query["redirect_uri"][0])
+            stack.logins[login] = (query["state"][0], query["redirect_uri"][0], realm)
             return 200, f'<form id="kc-form-login" action="{base}/login-actions/authenticate?session={login}" method="post"></form>'
         if method == "POST" and url.path == "/login-actions/authenticate":
-            state, callback = stack.logins[urllib.parse.parse_qs(url.query)["session"][0]]
+            state, callback, realm = stack.logins[urllib.parse.parse_qs(url.query)["session"][0]]
             form = urllib.parse.parse_qs(raw)
-            user = stack.users.get(form["username"][0])
+            user = (stack.staff if realm == "staff" else stack.users).get(form["username"][0])
             if user is None or user["password"] != form["password"][0]:
                 return 200, '<span id="input-error-username">Invalid username or password.</span>'
             code = f"code-{len(stack.codes) + 1}"
-            stack.codes[code] = user["membershipId"]
+            stack.codes[code] = {"role": user["role"]} if realm == "staff" else {"membership_id": user["membershipId"]}
             return 302, "", {"Location": f"{callback}?state={state}&code={code}"}
         if method == "POST" and url.path == f"{oidc}/token":
-            member_id = stack.codes.pop(urllib.parse.parse_qs(raw)["code"][0])
-            return 200, {"access_token": jwt({"membership_id": member_id}), "refresh_token": "refresh"}
+            return 200, {"access_token": jwt(stack.codes.pop(urllib.parse.parse_qs(raw)["code"][0])), "refresh_token": "refresh"}
 
         body = json.loads(raw) if raw else {}
         if method == "POST" and url.path == "/api/membership/memberships":
             if body["email"] in stack.users:
                 return 409, {"error": "EMAIL_TAKEN", "message": "An account with this email address exists. Sign in with it."}
-            member_id = stack.add_user(body["email"], body["password"], body["corp"])
+            if body["corp"]:
+                return 403, {"error": "CORPORATE_BY_STAFF", "message": "Sign up without the corporate flag. The staff makes a member corporate."}
+            member_id = stack.add_user(body["email"], body["password"])
             return 200, {"membershipId": member_id, "name": body["name"]}
+        staff_member = re.fullmatch(r"/api/membership/memberships/(\d+)", url.path)
+        if staff_member and method in ("GET", "PUT"):
+            if self.staff_role() != "operator":
+                return 403, {"error": "FORBIDDEN", "message": "Your account may not do this."}
+            member_id = staff_member.group(1)
+            if method == "PUT":
+                stack.members[member_id]["corp"] = body["corp"]
+            return 200, {"membershipId": member_id, "corp": stack.members[member_id]["corp"], "valid": True}
 
         member = self.signed_in(stack)
         if member is None:
@@ -162,7 +189,7 @@ class Handler(BaseHTTPRequestHandler):
                           "aggregateIdentifier": f"aggregate-{member}-{len(stack.accounts.get(member, [])) + 1}"}
             stack.accounts.setdefault(member, []).append(registered)
             return 200, registered
-        if method == "POST" and url.path == "/api/money/money/increase":
+        if method == "POST" and url.path == "/api/money/money/increase-eda":
             if body["targetMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
             change = {"membershipId": member, "amount": body["amount"]}
@@ -171,8 +198,27 @@ class Handler(BaseHTTPRequestHandler):
                 return 409, {"error": "REQUEST_ID_REUSED"}
             if not earlier:
                 stack.money[body["requestId"]] = change
-                stack.balances[member] = stack.balances.get(member, 0) + body["amount"]
-            return 200, {"moneyChangingRequestId": body["requestId"], "moneyChangingType": 1, "moneyChangingResultStatus": 1, "amount": body["amount"]}
+                stack.asked_of_the_bank[body["requestId"]] = 0
+            return 200, {"moneyChangingRequestId": body["requestId"], "moneyChangingType": 1, "moneyChangingResultStatus": 0, "amount": body["amount"]}
+        top_ups = re.fullmatch(r"/api/money/money/top-ups/(\d+)", url.path)
+        if method == "GET" and top_ups:
+            if top_ups.group(1) != member:
+                return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
+            listed = []
+            for request_id, change in stack.money.items():
+                if change["membershipId"] != member:
+                    continue
+                if request_id in stack.asked_of_the_bank:
+                    stack.asked_of_the_bank[request_id] += 1
+                    if stack.asked_of_the_bank[request_id] > 1:
+                        del stack.asked_of_the_bank[request_id]
+                        if stack.bank_refuses:
+                            stack.refused.add(request_id)
+                        else:
+                            stack.balances[member] = stack.balances.get(member, 0) + change["amount"]
+                status = "PENDING" if request_id in stack.asked_of_the_bank else "FAILED" if request_id in stack.refused else "SUCCEEDED"
+                listed.append({"requestId": request_id, "amount": change["amount"], "status": status, "requestedAt": "2026-12-03T00:00:00Z"})
+            return 200, listed
         if method == "POST" and url.path == "/api/remittance/remittance/request":
             if body["fromMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
@@ -192,7 +238,7 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST" and url.path == "/api/payment/payment/request":
             if body["requestMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
-            if not stack.members[body["franchiseId"]]["corp"]:
+            if stack.payments_refused or not stack.members[body["franchiseId"]]["corp"]:
                 return 400, {"error": "INVALID_MERCHANT"}
             request = {key: value for key, value in body.items() if key != "requestId"}
             earlier = stack.payments.get(body["requestId"])
@@ -219,15 +265,18 @@ class StackTest(unittest.TestCase):
         self.server.stack = self.stack
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
         self.site = f"http://127.0.0.1:{self.server.server_port}"
+        self.poll = seed.TOP_UP_POLL_SECONDS
+        seed.TOP_UP_POLL_SECONDS = 0.01
 
     def tearDown(self):
+        seed.TOP_UP_POLL_SECONDS = self.poll
         self.server.shutdown()
         self.server.server_close()
 
     def seed(self, data=SMALL, password=PASSWORD):
         output = io.StringIO()
         with redirect_stdout(output):
-            seed.run(self.site, data, password)
+            seed.run(self.site, data, password, self.site, (OPERATOR, OPERATOR_PASSWORD))
         return output.getvalue()
 
 
@@ -291,17 +340,63 @@ class SeedTest(StackTest):
         self.stack.add_user("ben@example.com", "Another-Pass-99!")
 
         with self.assertRaises(SystemExit) as stopped, redirect_stdout(io.StringIO()):
-            seed.run(self.site, SMALL, PASSWORD)
+            seed.run(self.site, SMALL, PASSWORD, self.site, (OPERATOR, OPERATOR_PASSWORD))
 
         self.assertIn("ben@example.com", str(stopped.exception.code))
         self.assertNotIn(PASSWORD, str(stopped.exception.code))
         self.assertEqual(self.stack.money, {})
 
-    def test_a_payment_the_stack_refuses_stops_the_seed_and_names_it(self):
-        self.stack.add_user("shop@example.com", PASSWORD, corp=False)
+    def test_a_top_up_reaches_the_wallet_only_after_the_bank_sent_the_money(self):
+        self.seed()
+
+        asked = [request for request in self.stack.requests if "/money/top-ups/" in str(request)]
+        self.assertGreaterEqual(len(asked), 2 * len(SMALL["topUps"]))
+        self.assertEqual(self.stack.asked_of_the_bank, {})
+
+    def test_a_top_up_the_bank_refuses_stops_the_seed_and_names_it(self):
+        self.stack.bank_refuses = True
 
         with self.assertRaises(SystemExit) as stopped, redirect_stdout(io.StringIO()):
-            seed.run(self.site, SMALL, PASSWORD)
+            seed.run(self.site, SMALL, PASSWORD, self.site, (OPERATOR, OPERATOR_PASSWORD))
+
+        self.assertIn(SMALL["topUps"][0]["id"], str(stopped.exception.code))
+        self.assertIn("FAILED", str(stopped.exception.code))
+        self.assertEqual(self.stack.balances, {})
+
+    def test_a_merchant_signs_up_like_any_member_and_the_staff_makes_it_corporate(self):
+        output = self.seed()
+
+        sign_ups = [request for request in self.stack.requests if request == ("POST", "/api/membership/memberships")]
+        shop = self.stack.users["shop@example.com"]["membershipId"]
+        self.assertEqual(len(sign_ups), len(SMALL["customers"]))
+        self.assertEqual(self.stack.requests.count(("PUT", f"/api/membership/memberships/{shop}")), 1)
+        self.assertIn("made shop@example.com corporate", output)
+        self.assertNotIn(OPERATOR_PASSWORD, output)
+
+    def test_a_second_run_leaves_a_corporate_member_as_it_is(self):
+        self.seed()
+        shop = self.stack.users["shop@example.com"]["membershipId"]
+
+        output = self.seed()
+
+        self.assertEqual(self.stack.requests.count(("PUT", f"/api/membership/memberships/{shop}")), 1)
+        self.assertIn("shop@example.com is corporate already", output)
+
+    def test_a_staff_account_that_refuses_its_password_stops_the_seed_before_any_money_moves(self):
+        self.stack.staff[OPERATOR]["password"] = secrets.token_urlsafe(18)
+
+        with self.assertRaises(SystemExit) as stopped, redirect_stdout(io.StringIO()):
+            seed.run(self.site, SMALL, PASSWORD, self.site, (OPERATOR, OPERATOR_PASSWORD))
+
+        self.assertIn("STAFF_OPERATOR_PASSWORD", str(stopped.exception.code))
+        self.assertNotIn(OPERATOR_PASSWORD, str(stopped.exception.code))
+        self.assertEqual(self.stack.money, {})
+
+    def test_a_payment_the_stack_refuses_stops_the_seed_and_names_it(self):
+        self.stack.payments_refused = True
+
+        with self.assertRaises(SystemExit) as stopped, redirect_stdout(io.StringIO()):
+            seed.run(self.site, SMALL, PASSWORD, self.site, (OPERATOR, OPERATOR_PASSWORD))
 
         self.assertIn("pay-1", str(stopped.exception.code))
         self.assertIn("INVALID_MERCHANT", str(stopped.exception.code))
@@ -363,7 +458,7 @@ class DataTest(unittest.TestCase):
         data["customers"][0]["email"] = "ann@gmail.com"
 
         with self.assertRaises(SystemExit) as stopped:
-            seed.run("http://127.0.0.1:9", data, PASSWORD)
+            seed.run("http://127.0.0.1:9", data, PASSWORD, "http://127.0.0.1:9", (OPERATOR, OPERATOR_PASSWORD))
 
         self.assertIn("ann@gmail.com", str(stopped.exception.code))
 

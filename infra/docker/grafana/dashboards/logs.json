@@ -48,6 +48,35 @@
         "sort": 1
       },
       {
+        "name": "kind",
+        "label": "Containers",
+        "type": "custom",
+        "query": "Services : service,Dependencies : component",
+        "multi": true,
+        "includeAll": false,
+        "current": {
+          "selected": true,
+          "text": [
+            "Services"
+          ],
+          "value": [
+            "service"
+          ]
+        },
+        "options": [
+          {
+            "selected": true,
+            "text": "Services",
+            "value": "service"
+          },
+          {
+            "selected": false,
+            "text": "Dependencies",
+            "value": "component"
+          }
+        ]
+      },
+      {
         "name": "service",
         "label": "Service",
         "type": "query",
@@ -62,7 +91,7 @@
             "uid": "clickhouse"
           },
           "editorType": "sql",
-          "rawSql": "SELECT DISTINCT ServiceName FROM otel.otel_logs WHERE Timestamp > now() - INTERVAL 1 DAY AND match(ResourceAttributes['deployment.environment.name'], '^($env)$') ORDER BY ServiceName",
+          "rawSql": "SELECT DISTINCT ServiceName FROM otel.otel_logs WHERE Timestamp > now() - INTERVAL 1 DAY AND match(ResourceAttributes['deployment.environment.name'], '^($env)$') AND if(ResourceAttributes['jaypay.logs'] = 'component', 'component', 'service') IN (${kind:singlequote}) ORDER BY ServiceName",
           "format": 1,
           "queryType": "sql"
         },
@@ -163,7 +192,7 @@
             "uid": "clickhouse"
           },
           "editorType": "sql",
-          "rawSql": "SELECT $__timeInterval(Timestamp) AS time, ServiceName AS service, count() AS lines FROM otel.otel_logs WHERE $__timeFilter(Timestamp) AND match(ResourceAttributes['deployment.environment.name'], '^($env)$') AND ServiceName IN (${service:singlequote}) AND positionCaseInsensitive(Body, '${search}') > 0 AND ('${trace_id}' = '' OR TraceId = '${trace_id}') GROUP BY time, service ORDER BY time",
+          "rawSql": "SELECT $__timeInterval(Timestamp) AS time, ServiceName AS service, count() AS lines FROM otel.otel_logs WHERE $__timeFilter(Timestamp) AND match(ResourceAttributes['deployment.environment.name'], '^($env)$') AND if(ResourceAttributes['jaypay.logs'] = 'component', 'component', 'service') IN (${kind:singlequote}) AND ServiceName IN (${service:singlequote}) AND positionCaseInsensitive(Body, '${search}') > 0 AND ('${trace_id}' = '' OR TraceId = '${trace_id}') GROUP BY time, service ORDER BY time",
           "format": 0,
           "queryType": "sql"
         }
@@ -201,7 +230,7 @@
             "uid": "clickhouse"
           },
           "editorType": "sql",
-          "rawSql": "SELECT Timestamp AS timestamp, Body AS body, SeverityText AS level, ServiceName AS service, ScopeName AS logger, TraceId AS traceID, SpanId AS spanID FROM otel.otel_logs WHERE $__timeFilter(Timestamp) AND match(ResourceAttributes['deployment.environment.name'], '^($env)$') AND ServiceName IN (${service:singlequote}) AND positionCaseInsensitive(Body, '${search}') > 0 AND ('${trace_id}' = '' OR TraceId = '${trace_id}') ORDER BY Timestamp DESC LIMIT 1000",
+          "rawSql": "SELECT Timestamp AS timestamp, Body AS body, SeverityText AS level, ServiceName AS service, ScopeName AS logger, TraceId AS traceID, SpanId AS spanID FROM otel.otel_logs WHERE $__timeFilter(Timestamp) AND match(ResourceAttributes['deployment.environment.name'], '^($env)$') AND if(ResourceAttributes['jaypay.logs'] = 'component', 'component', 'service') IN (${kind:singlequote}) AND ServiceName IN (${service:singlequote}) AND positionCaseInsensitive(Body, '${search}') > 0 AND ('${trace_id}' = '' OR TraceId = '${trace_id}') ORDER BY Timestamp DESC LIMIT 1000",
           "format": 2,
           "queryType": "sql"
         }

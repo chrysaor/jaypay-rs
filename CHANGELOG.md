@@ -4,6 +4,37 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-04
+
+### Added
+
+- Decision 0033 records that development, staging and production all log at `INFO` and that the level of one service is changed with `RUST_LOG` in the values of its environment. `deploy/README.md` and `docs/services.md` say where ([#143](https://github.com/chrysaor/jaypay-rs/issues/143))
+- `infra/terraform/modules/state-bucket` creates the S3 bucket that holds the Terraform state of every environment, versioned, encrypted with its own KMS key, closed to the public and to requests without TLS, with one IAM policy for each environment. The environments move to their own private repository, `infra/terraform/envs/dev` becomes `infra/terraform/examples`, and `infra/terraform/README.md` describes the first setup and the daily use ([#82](https://github.com/chrysaor/jaypay-rs/issues/82))
+- `traffic-generator` keeps three members of its own topping up, sending money and paying through the gateway, one request every 10 seconds, so a stack that nobody uses fills its dashboards, logs, traces and the event flow. It runs in Compose and in the environments development and staging, not in production. `TRAFFIC_INTERVAL_SECONDS` sets the rate and `replicas: 0` stops it. The Service of the gateway proxies of an environment is now named `gateway-<namespace>` ([#117](https://github.com/chrysaor/jaypay-rs/issues/117))
+- The Collector also collects the logs of the dependency components, PostgreSQL, Kafka, Keycloak, Vault, the gateway and the rest, as text. In the cluster it leaves out Argo CD, the Envoy Gateway controller and `kube-system`. The dashboard JayPay logs has the variable Containers that shows the services, the dependencies or both ([#141](https://github.com/chrysaor/jaypay-rs/issues/141))
+
+### Changed
+
+- The README shows a new picture of the whole architecture, `docs/diagrams/overview.svg`: the browser, the gateway and its three sites, Keycloak, the eight services, PostgreSQL, Kafka, Vault and the observability stack. `make diagrams` draws it and `make verify` checks it. The request path picture is in `docs/architecture.md` and no longer says `port None` ([#132](https://github.com/chrysaor/jaypay-rs/issues/132))
+- The README is a third of its length: what JayPay is, how to start it, one picture, the table of services and links. Its detail moved to the new `docs/architecture.md` and `docs/limitations.md` and to `CONTRIBUTING.md` ([#120](https://github.com/chrysaor/jaypay-rs/issues/120))
+- A service waits up to 30 seconds for its database at the start, one attempt a second, before it exits with code 1, so services that start together with PostgreSQL no longer restart. A refused password or a missing database still ends the start at once ([#106](https://github.com/chrysaor/jaypay-rs/issues/106))
+- membership-service waits up to 30 seconds for the encryption key in Vault at the start, one attempt a second, before it exits with code 1, so it no longer restarts when it starts together with Vault ([#126](https://github.com/chrysaor/jaypay-rs/issues/126))
+- `/health/ready` on the management port answers 503 `DOWN` while PostgreSQL does not answer the service, so Kubernetes takes the pod out of its Service until it does. `/health/live` still answers `UP` while the process runs ([#73](https://github.com/chrysaor/jaypay-rs/issues/73))
+- The services keep time with the `time` crate and no longer with chrono, which RustSec lists as unmaintained. chrono is still built, because the Kafka client rskafka needs it. Every instant of an answer and of a Kafka message is written as before. A message whose instant has the second 60 is now skipped as unreadable ([#101](https://github.com/chrysaor/jaypay-rs/issues/101))
+
+### Fixed
+
+- A service gives an attempt to reach its database at the start 2 seconds. An attempt that got no answer waited 135 seconds and ended the start, which restarted a service now and then while a cluster started ([#137](https://github.com/chrysaor/jaypay-rs/issues/137))
+- A service that runs at a log level above `INFO`, such as `RUST_LOG=warn`, still sends the spans of its requests and writes the trace id on its lines. It used to send no spans ([#142](https://github.com/chrysaor/jaypay-rs/issues/142))
+- `make k8s-up` and `make k8s-smoke` name every container that restarted, with the reason of its last exit and the last lines of its log ([#137](https://github.com/chrysaor/jaypay-rs/issues/137))
+
+### Security
+
+- The open sign-up of the customer site no longer registers a corporate member, the kind a payment accepts as a merchant. It answers 403 `CORPORATE_BY_STAFF` for `corp: true`, the sign-up page has no "Corporate account" box, and an operator makes a member corporate in the admin console. `make seed` does that with the operator account of `infra/docker/.env` ([#125](https://github.com/chrysaor/jaypay-rs/issues/125))
+- The customer site tops a wallet up only through the saga that withdraws from the linked bank account. The gateway no longer routes `POST /api/money/money/increase` for it and routes `POST /api/money/money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when a signed-in member names another member. The wallet page says when the bank sent the money, when it refused, and when no bank account is linked, and `make seed` tops up the same way ([#113](https://github.com/chrysaor/jaypay-rs/issues/113))
+- The Collector drops the two lines with the unseal key and the root token that Vault prints at its start, so they are not stored in ClickHouse or shown in Grafana. Only `develop` stored them, since the logs of the dependency components are collected, and a stack that ran it keeps them for up to 72 hours ([#150](https://github.com/chrysaor/jaypay-rs/issues/150))
+- traffic-generator sends an account and its password only to the sign-in form of its own realm at the gateway. It used to post them to whatever address the sign-in page named ([#139](https://github.com/chrysaor/jaypay-rs/issues/139))
+
 ## [0.11.0] - 2026-12-03
 
 ### Added

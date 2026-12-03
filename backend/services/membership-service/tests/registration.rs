@@ -390,3 +390,33 @@ async fn an_account_keycloak_did_not_confirm_in_time_is_looked_up_by_the_members
     assert_refused(&answer, "ACCOUNT_NOT_CONFIRMED", NOT_CONFIRMED);
     assert!(service.stored(3).await.is_some());
 }
+
+#[tokio::test]
+async fn the_customer_site_signs_up_a_member_and_never_a_corporate_one() {
+    let service = Membership::start().await;
+
+    let (status, body) = service
+        .post_json_from_the_site(
+            "/memberships",
+            &sign_up("Jay Shop", "shop@example.com", "Seoul", true),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_refused(
+        &body,
+        "CORPORATE_BY_STAFF",
+        "Sign up without the corporate flag. The staff makes a member corporate.",
+    );
+    assert_eq!(service.count().await, 0);
+
+    let (status, body) = service
+        .post_json_from_the_site(
+            "/memberships",
+            &sign_up("Jay Shop", "shop@example.com", "Seoul", false),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["corp"], false);
+}

@@ -82,8 +82,16 @@ perl -pi -e 's/partner test site, port 8094/partner test site/' "$dir/docs/diagr
 expect docs fail "$dir" "request-path.svg differs from what scripts/check-docs.py draws"
 
 dir=$(copy_repo docs-alt)
-perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/README.md"
-expect docs fail "$dir" "README.md: the text of docs/diagrams/request-path.svg differs from its description"
+perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
+expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path.svg differs from its description"
+
+dir=$(copy_repo docs-overview)
+perl -pi -e 's/a database for each of 7 services/a database for each of 8 services/' "$dir/docs/diagrams/overview.svg"
+expect docs fail "$dir" "overview.svg differs from what scripts/check-docs.py draws"
+
+dir=$(copy_repo docs-overview-alt)
+perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
+expect docs fail "$dir" "README.md: the text of docs/diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/development/network-policy/calls.yaml"
@@ -241,7 +249,7 @@ echo 'DOCKER_HOST_IP=127.0.0.1' >>"$dir/infra/docker/.env.example"
 expect env fail "$dir" DOCKER_HOST_IP
 
 dir=$(copy_repo env-site)
-perl -0pi -e 's/(\n  frontend-web:\n    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
+perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
 expect env fail "$dir" ZOOKEEPER_CONNECT
 
 dir=$(copy_repo scripts-seed)
@@ -249,17 +257,21 @@ printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n
 expect scripts fail "$dir" test_planted
 
 dir=$(copy_repo terraform)
-printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
+printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
 expect terraform fail "$dir" misaligned
 
 dir=$(copy_repo terraform-validate)
-printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
+printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
 expect terraform fail "$dir" "undeclared input variable"
 
 dir=$(copy_repo terraform-test)
-mkdir -p "$dir/infra/terraform/envs/dev/tests"
-printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/envs/dev/tests/planted.tftest.hcl"
+mkdir -p "$dir/infra/terraform/examples/environment/tests"
+printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
 expect terraform fail "$dir" "the planted test fails"
+
+dir=$(copy_repo terraform-module)
+perl -pi -e 's/status = "Enabled"/status = "Suspended"/' "$dir/infra/terraform/modules/state-bucket/main.tf"
+expect terraform fail "$dir" "versioning is not enabled"
 
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
@@ -390,6 +402,10 @@ expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
 dir=$(copy_repo charts-collector-reads-other-containers)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
+expect charts fail "$dir" "compose: an unexpected log record"
+
+dir=$(copy_repo charts-collector-stores-the-root-token-of-vault)
+perl -0pi -e 's/\n      - type: filter\n        expr: .body matches [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
 expect charts fail "$dir" "compose: an unexpected log record"
 
 dir=$(copy_repo charts-collector-without-labels)

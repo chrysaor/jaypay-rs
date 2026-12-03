@@ -26,7 +26,7 @@ export function SignUp() {
               name: form.text('name'),
               email: form.text('email'),
               address: form.text('address'),
-              corp: form.checked('corp'),
+              corp: false,
               password: form.raw('password'),
             })
           }}
@@ -49,10 +49,6 @@ export function SignUp() {
           <label>
             Address
             <input name="address" autoComplete="address-level1" required />
-          </label>
-          <label className="check">
-            <input name="corp" type="checkbox" />
-            Corporate account
           </label>
           <button className="primary" disabled={signUp.isPending}>
             Create account

@@ -76,6 +76,49 @@ receivers:
         to: body
       - id: end
         type: noop
+  file_log/components:
+    include: [/var/lib/docker/containers/*/*-json.log]
+    include_file_path: true
+    include_file_name: false
+    start_at: beginning
+    storage: file_storage
+    operators:
+      - type: router
+        routes:
+          - expr: 'attributes["log.file.path"] startsWith "/var/log/pods/"'
+            output: pod-log
+        default: docker-log
+      - id: pod-log
+        type: container
+        output: pod-resource
+      - id: docker-log
+        type: container
+        format: docker
+        add_metadata_from_filepath: false
+      - type: filter
+        expr: 'attributes.attrs?.["jaypay.logs"] != "component"'
+      - type: move
+        from: attributes.attrs["com.docker.compose.service"]
+        to: resource["service.name"]
+      - type: add
+        field: resource["deployment.environment.name"]
+        value: compose
+      - type: remove
+        field: attributes.attrs
+        output: component
+      - id: pod-resource
+        type: copy
+        from: resource["k8s.container.name"]
+        to: resource["service.name"]
+      - type: copy
+        from: resource["k8s.namespace.name"]
+        to: resource["deployment.environment.name"]
+      - id: component
+        type: add
+        field: resource["jaypay.logs"]
+        value: component
+      - type: filter
+        expr: 'body matches "^(Unseal Key|Root Token): "'
 
 processors:
   memory_limiter:
@@ -120,6 +163,6 @@ service:
       processors: [memory_limiter, batch]
       exporters: [clickhouse]
     logs:
-      receivers: [otlp, file_log]
+      receivers: [otlp, file_log, file_log/components]
       processors: [memory_limiter, batch]
       exporters: [clickhouse]

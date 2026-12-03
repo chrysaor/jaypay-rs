@@ -462,6 +462,17 @@ impl Membership {
         .await
     }
 
+    pub async fn post_json_from_the_site(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-customer-site", "true")
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
     pub async fn put_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
         self.send(
             self.client

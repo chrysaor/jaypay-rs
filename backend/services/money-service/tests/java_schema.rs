@@ -565,6 +565,7 @@ fn edges() -> Vec<Ask> {
     ] {
         asks.push(post("/money/member-money", body).sent_by(headers));
     }
+    asks.push(post("/money/increase-eda", change("{id}", "1", "10")).sent_by(SITE_1));
     for (body, headers) in [
         (change("{id}", "1", "10"), SITE_1),
         (change("{id}", "2", "10"), SITE_1),
@@ -573,7 +574,6 @@ fn edges() -> Vec<Ask> {
         (change("{id}", "2", "10"), SITE),
     ] {
         asks.push(post("/money/increase", body.clone()).sent_by(headers));
-        asks.push(post("/money/increase-eda", body.clone()).sent_by(headers));
         asks.push(post("/money/decrease", body.replace("\"2\"", "\"3\"")).sent_by(headers));
     }
     for path in [

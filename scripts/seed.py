@@ -16,11 +16,17 @@ ENV_FILE = os.path.join(ROOT, "infra", "docker", ".env")
 PASSWORD_KEY = "SEED_CUSTOMER_PASSWORD"
 REALM = "customer"
 CLIENT = "jaypay-customer-site"
+OPERATOR_USERNAME_KEY = "STAFF_OPERATOR_USERNAME"
+OPERATOR_PASSWORD_KEY = "STAFF_OPERATOR_PASSWORD"
+STAFF_REALM = "staff"
+STAFF_CLIENT = "jaypay-admin-console"
 EMAIL = re.compile(r"[a-z0-9.+-]+@example\.com")
 ACCOUNT_NUMBER = re.compile(r"SEED-\d{4}-\d{4}")
 ENTRY_ID = re.compile(r"[a-z0-9-]{1,32}")
 MAX_AMOUNT = 10_000_000
 TOKEN_LIFETIME_SECONDS = 60
+TOP_UP_WAIT_SECONDS = 90
+TOP_UP_POLL_SECONDS = 0.5
 
 
 def load(path):
@@ -28,7 +34,7 @@ def load(path):
         return json.load(handle)
 
 
-def password_from(path):
+def settings_from(path):
     values = {}
     if os.path.exists(path):
         with open(path, encoding="utf-8") as handle:
@@ -36,10 +42,22 @@ def password_from(path):
                 if "=" in line and not line.lstrip().startswith("#"):
                     key, value = line.split("=", 1)
                     values[key.strip()] = value
-    value = values.get(PASSWORD_KEY, "")
+    return values
+
+
+def setting(path, key):
+    value = settings_from(path).get(key, "")
     if value == "" or value.startswith("<"):
-        sys.exit(f"seed: FAILED: {PASSWORD_KEY} is not set in {os.path.relpath(path, ROOT)}, run python3 scripts/init-env.py")
+        sys.exit(f"seed: FAILED: {key} is not set in {os.path.relpath(path, ROOT)}, run python3 scripts/init-env.py")
     return value
+
+
+def password_from(path):
+    return setting(path, PASSWORD_KEY)
+
+
+def operator_from(path):
+    return setting(path, OPERATOR_USERNAME_KEY), setting(path, OPERATOR_PASSWORD_KEY)
 
 
 def money_moves(data):
@@ -118,15 +136,31 @@ def field(text, name):
 
 
 class Seed:
-    def __init__(self, site, password):
+    def __init__(self, site, password, admin, operator):
         self.site = site.rstrip("/")
         self.password = password
+        self.admin = admin.rstrip("/")
+        self.operator, self.operator_password = operator
+        self.staff_token = None
+        self.staff_signed_at = None
 
     def fail(self, message):
-        sys.exit(f"seed: FAILED: {message}".replace(self.password, "<SEED_CUSTOMER_PASSWORD>"))
+        message = message.replace(self.password, f"<{PASSWORD_KEY}>").replace(self.operator_password, f"<{OPERATOR_PASSWORD_KEY}>")
+        sys.exit(f"seed: FAILED: {message}")
 
-    def call(self, method, path, body, token=None):
-        request = urllib.request.Request(f"{self.site}{path}", method=method, data=None if body is None else json.dumps(body).encode())
+    def staff_bearer(self):
+        if self.staff_signed_at is None or time.monotonic() - self.staff_signed_at >= TOKEN_LIFETIME_SECONDS:
+            tokens, refusal = sign_in(self.admin, STAFF_REALM, STAFF_CLIENT, self.operator, self.operator_password)
+            if tokens is None:
+                self.fail(f"the staff account {self.operator} refused {OPERATOR_PASSWORD_KEY} ({refusal}), "
+                          f"so no member becomes corporate")
+            self.staff_token = tokens["access_token"]
+            self.staff_signed_at = time.monotonic()
+        return self.staff_token
+
+    def call(self, method, path, body, token=None, base=None):
+        base = base or self.site
+        request = urllib.request.Request(f"{base}{path}", method=method, data=None if body is None else json.dumps(body).encode())
         if body is not None:
             request.add_header("Content-Type", "application/json")
         if token:
@@ -137,7 +171,7 @@ class Seed:
         except urllib.error.HTTPError as error:
             return error.code, error.read().decode(errors="replace")
         except urllib.error.URLError as error:
-            self.fail(f"no answer from {self.site}: {error.reason}. Is the stack up?")
+            self.fail(f"no answer from {base}: {error.reason}. Is the stack up?")
 
     def expect(self, what, reply, name, *values):
         status, text = reply
@@ -179,7 +213,7 @@ def join(seed, customer):
         "email": customer["email"],
         "password": seed.password,
         "address": customer["address"],
-        "corp": customer["corp"],
+        "corp": False,
     })
     if status == 200:
         outcome = "signed up"
@@ -189,7 +223,23 @@ def join(seed, customer):
         seed.fail(f"the sign-up of {customer['email']} answered HTTP {status}: {text[:300]}")
     member.bearer()
     print(f"seed: {customer['email']} {outcome}, member {member.membership_id}")
+    if customer["corp"]:
+        make_corporate(seed, member)
     return member
+
+
+def make_corporate(seed, member):
+    path = f"/api/membership/memberships/{member.membership_id}"
+    status, text = seed.call("GET", path, None, seed.staff_bearer(), seed.admin)
+    if status != 200:
+        seed.fail(f"the staff lookup of {member.email} answered HTTP {status}: {text[:300]}")
+    found = json.loads(text)
+    if found.get("corp") is True:
+        print(f"seed: {member.email} is corporate already")
+        return
+    found["corp"] = True
+    seed.expect(f"making {member.email} corporate", seed.call("PUT", path, found, seed.staff_bearer(), seed.admin), "corp", True)
+    print(f"seed: the staff account {seed.operator} made {member.email} corporate")
 
 
 def link_bank_account(seed, member, bank_name, number):
@@ -208,8 +258,24 @@ def link_bank_account(seed, member, bank_name, number):
     print(f"seed: {member.email} linked the bank account {number}")
 
 
-def run(site, data, password):
-    seed = Seed(site, password)
+def wait_for_the_bank(seed, member, entry_id, request_id):
+    deadline = time.monotonic() + TOP_UP_WAIT_SECONDS
+    while True:
+        status, text = seed.call("GET", f"/api/money/money/top-ups/{member.membership_id}", None, member.bearer())
+        if status != 200:
+            seed.fail(f"the top-ups of {member.email} answered HTTP {status}: {text[:300]}")
+        found = [top_up["status"] for top_up in json.loads(text) if top_up["requestId"] == request_id]
+        if found == ["SUCCEEDED"]:
+            return
+        if found and found != ["PENDING"]:
+            seed.fail(f"{entry_id} ended as {found[0]}, so the bank sent nothing to the wallet of {member.email}")
+        if time.monotonic() >= deadline:
+            seed.fail(f"{entry_id} was still waiting for the bank after {TOP_UP_WAIT_SECONDS} seconds")
+        time.sleep(TOP_UP_POLL_SECONDS)
+
+
+def run(site, data, password, admin, operator):
+    seed = Seed(site, password, admin, operator)
     found = problems(data)
     if found:
         seed.fail("the seed data has problems: " + "; ".join(found))
@@ -220,9 +286,11 @@ def run(site, data, password):
 
     for top_up in data["topUps"]:
         member = members[top_up["member"]]
-        seed.expect(top_up["id"], member.call("/api/money/money/increase", {
-            "requestId": member.request_id(top_up["id"]), "targetMembershipId": member.membership_id, "amount": top_up["amount"],
-        }), "moneyChangingResultStatus", 1)
+        request_id = member.request_id(top_up["id"])
+        seed.expect(top_up["id"], member.call("/api/money/money/increase-eda", {
+            "requestId": request_id, "targetMembershipId": member.membership_id, "amount": top_up["amount"],
+        }), "moneyChangingResultStatus", 0, 1)
+        wait_for_the_bank(seed, member, top_up["id"], request_id)
         print(f"seed: {top_up['id']} added {top_up['amount']} to the wallet of {member.email}")
 
     for remittance in data["remittances"]:
@@ -260,7 +328,8 @@ def run(site, data, password):
 
 
 def main():
-    run(os.environ.get("SEED_WEB_URL", "http://localhost:8090"), load(DATA), password_from(ENV_FILE))
+    run(os.environ.get("SEED_WEB_URL", "http://localhost:8090"), load(DATA), password_from(ENV_FILE),
+        os.environ.get("SEED_ADMIN_URL", "http://localhost:8091"), operator_from(ENV_FILE))
 
 
 if __name__ == "__main__":

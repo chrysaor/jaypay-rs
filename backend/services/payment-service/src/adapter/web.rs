@@ -1,4 +1,5 @@
 use std::{collections::HashMap, sync::Arc};
+use time::OffsetDateTime;
 
 use axum::{
     Json, Router,
@@ -8,7 +9,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use jaypay_common::{
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
@@ -78,8 +78,8 @@ impl IntoResponse for Rejected {
     }
 }
 
-fn instant(at: &DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn instant(at: &OffsetDateTime) -> String {
+    jaypay_common::instant::text(*at)
 }
 
 #[derive(Serialize)]

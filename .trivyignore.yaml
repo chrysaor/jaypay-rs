@@ -7,3 +7,7 @@ misconfigurations:
     paths:
       - deploy/envoy-gateway/local/valkey.yaml
     statement: The image comes from Docker Hub pinned by digest, like every image the stack runs and does not build.
+  - id: AWS-0089
+    paths:
+      - infra/terraform/modules/state-bucket/main.tf
+    statement: The state bucket has no access log bucket, see decision 0027.

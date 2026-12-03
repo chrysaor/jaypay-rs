@@ -20,6 +20,22 @@ RUST_LINES = [
 ]
 RUST_TIMES = ["2026-11-30T18:44:13.807792357Z", "2026-11-30T18:44:13.886963401Z", "2026-11-30T18:44:13.924986209Z", "2026-11-30T18:44:13.949382852Z"]
 PANIC = ("thread 'tokio-runtime-worker' panicked at services/money-aggregation-service/src/main.rs:12:5:", "2026-11-30T18:44:14.000000001Z")
+COMPONENT_LINES = [
+    ("2026-11-30 18:44:15.120 UTC [1] LOG:  database system is ready to accept connections", "stderr", "2026-11-30T18:44:15.120000001Z"),
+    ('{"@level":"info","@message":"core: vault is unsealed","@timestamp":"2026-11-30T18:44:15.200000Z"}', "stdout", "2026-11-30T18:44:15.200000001Z"),
+    ('{"level":"info","ts":1796064255.3,"msg":"reconciled","target":"gateway"}', "stdout", "2026-11-30T18:44:15.300000001Z"),
+]
+VAULT_START_LINES = [(f"Unseal Key: {secrets.token_urlsafe(32)}", "stdout", "2026-11-30T18:44:15.400000001Z"),
+                     (f"Root Token: {secrets.token_hex(16)}", "stdout", "2026-11-30T18:44:15.500000001Z")]
+COMPONENT_LABEL = ("jaypay.logs", "component")
+COLLECTOR = "otel-collector"
+CLUSTER_COMPONENTS = [("platform", "postgres-0", "postgres"), ("platform", "keycloak-5b6c7d8e9f-k2k4z", "wait-for-postgres"),
+                      ("envoy-gateway-system", "gateway-development-7c9d8e6f5-p2p4z", "envoy"),
+                      ("development", "frontend-web-6d5f7c8b9-x2x4z", "frontend-web")]
+CLUSTER_SKIPPED = [("platform", f"{COLLECTOR}-x2x4z", COLLECTOR), ("kube-system", "etcd-jaypay-control-plane", "etcd"),
+                   ("argocd", "argocd-application-controller-0", "argocd-application-controller"),
+                   ("envoy-gateway-system", "envoy-gateway-5f6d7c8b9-q2q4z", "envoy-gateway"),
+                   ("local-path-storage", "local-path-provisioner-6d5f7c8b9-r2r4z", "local-path-provisioner")]
 SEVERITY = {"TRACE": 1, "DEBUG": 5, "INFO": 9, "WARN": 13, "ERROR": 17}
 FILE_ATTRIBUTES = {"log.iostream", "log.file.path", "logtag"}
 COMPOSE_SERVICE_LABEL = "com.docker.compose.service"
@@ -72,16 +88,32 @@ def plain(value):
     return str(int(number)) if float(number).is_integer() else str(number)
 
 
+def text_record(service, environment, text, stamp, kind):
+    return {"service": service, "environment": environment, "kind": kind, "body": text, "level": "", "severity": 0,
+            "time": nanos(stamp), "trace": "", "span": "", "scope": None, "fields": {}}
+
+
+def component_lines(order=0):
+    return [(text, stream, later(stamp, order)) for text, stream, stamp in COMPONENT_LINES]
+
+
+def written_by_a_component(order=0):
+    return component_lines(order) + [(text, stream, later(stamp, order)) for text, stream, stamp in VAULT_START_LINES]
+
+
+def expected_of_component(service, environment, order=0):
+    return [text_record(service, environment, text, stamp, COMPONENT_LABEL[1]) for text, _, stamp in component_lines(order)]
+
+
 def expected(service, environment, order=0):
     records = []
     for text, _, stamp in rust_lines(order):
         if not text.startswith("{"):
-            records.append({"service": service, "environment": environment, "body": text, "level": "", "severity": 0,
-                            "time": nanos(stamp), "trace": "", "span": "", "scope": None, "fields": {}})
+            records.append(text_record(service, environment, text, stamp, None))
             continue
         line = json.loads(text)
         records.append({
-            "service": service, "environment": environment, "body": line["message"], "level": line["level"],
+            "service": service, "environment": environment, "kind": None, "body": line["message"], "level": line["level"],
             "severity": SEVERITY[line["level"]], "time": nanos(line["timestamp"]), "trace": line.get("trace_id", ""),
             "span": line.get("span_id", ""), "scope": line["target"],
             "fields": {key: str(value) for key, value in line.get("fields", {}).items()},
@@ -101,6 +133,7 @@ def received(path):
                     attributes = {item["key"]: plain(item["value"]) for item in record.get("attributes", [])}
                     records.append({
                         "service": resource.get("service.name"), "environment": resource.get("deployment.environment.name"),
+                        "kind": resource.get(COMPONENT_LABEL[0]),
                         "body": record.get("body", {}).get("stringValue", "").rstrip("\n"), "level": record.get("severityText", ""),
                         "severity": record.get("severityNumber", 0), "time": int(record.get("timeUnixNano", 0)),
                         "trace": record.get("traceId", ""), "span": record.get("spanId", ""), "scope": scope_logs.get("scope", {}).get("name"),
@@ -129,10 +162,24 @@ def compose_inputs(work, root, built):
         container = hashlib.sha256(service.encode()).hexdigest()
         write(os.path.join(work, "docker", container, f"{container}-json.log"),
               "".join(docker_line(text, stream, stamp, attrs) for text, stream, stamp in rust_lines()))
-    unlabelled = hashlib.sha256(b"kafka").hexdigest()
+    unlabelled = hashlib.sha256(b"a container of another project").hexdigest()
     write(os.path.join(work, "docker", unlabelled, f"{unlabelled}-json.log"),
           "".join(docker_line(text, stream, stamp, {}) for text, stream, stamp in rust_lines()))
-    return [record for service in built for record in expected(service, "compose")]
+    records = [record for service in built for record in expected(service, "compose")]
+    for service in sorted(set(services) - set(built)):
+        container_labels = {**(services[service].get("labels") or {}), COMPOSE_SERVICE_LABEL: service}
+        marked = container_labels.get(COMPONENT_LABEL[0]) == COMPONENT_LABEL[1]
+        if marked == (service == COLLECTOR):
+            sys.exit(f"check-collector-logs: FAILED: compose.yaml: {service} must {'not ' if marked else ''}have the label "
+                     f"{'='.join(COMPONENT_LABEL)}. Every container but the Collector and the services has it")
+        logged = (services[service].get("logging") or {}).get("options", {}).get("labels", "")
+        attrs = {key: container_labels[key] for key in logged.split(",") if key in container_labels}
+        container = hashlib.sha256(service.encode()).hexdigest()
+        write(os.path.join(work, "docker", container, f"{container}-json.log"),
+              "".join(docker_line(text, stream, stamp, attrs) for text, stream, stamp in written_by_a_component()))
+        if marked:
+            records += expected_of_component(service, "compose")
+    return records
 
 
 def cluster_inputs(work, built):
@@ -145,6 +192,11 @@ def cluster_inputs(work, built):
             else:
                 write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in rust_lines(number)))
             records += expected(service, environment, number)
+    for number, (namespace, pod, container) in enumerate(CLUSTER_COMPONENTS + CLUSTER_SKIPPED):
+        directory = os.path.join(work, "pods", f"{namespace}_{pod}_00000000-0000-4000-9000-{number:012d}", container)
+        write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in written_by_a_component(number)))
+        if (namespace, pod, container) in CLUSTER_COMPONENTS:
+            records += expected_of_component(container, namespace, number)
     return records
 
 
@@ -199,7 +251,7 @@ def judge(stack, want, got, collector_log, built):
         problems.append(f"{stack}: an unexpected log record {json.dumps(record)}")
     if not problems:
         print(f"check-collector-logs: {stack}: {len(got)} log records of {', '.join(built)} with the service, environment, level, time, "
-              "scope, trace and span ids of each line")
+              "scope, trace and span ids of each line, and of the other containers as text, the Collector left out")
     return problems
 
 

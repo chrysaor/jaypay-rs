@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 pub const ID_MAX: usize = 255;
 pub const REASON_MAX: usize = 500;
@@ -293,7 +293,7 @@ pub struct RecordedStep {
     pub service: String,
     pub outcome: Outcome,
     pub reason: Option<String>,
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: OffsetDateTime,
     pub membership_id: Option<String>,
     pub amount: Option<i64>,
 }
@@ -328,8 +328,8 @@ pub struct FlowSummary {
     pub status: FlowStatus,
     pub membership_id: Option<String>,
     pub amount: Option<i64>,
-    pub started_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub started_at: OffsetDateTime,
+    pub updated_at: OffsetDateTime,
     pub last_step: FlowStep,
     pub failed_step: Option<FlowStep>,
     pub step_count: i32,
@@ -377,12 +377,13 @@ impl Flow {
 
 #[cfg(test)]
 mod tests {
-    use chrono::{Duration, TimeZone};
 
     use super::*;
+    use time::Duration;
+    use time::format_description::well_known::Rfc3339;
 
-    fn start() -> DateTime<Utc> {
-        Utc.with_ymd_and_hms(2026, 11, 26, 1, 0, 0).unwrap()
+    fn start() -> OffsetDateTime {
+        OffsetDateTime::parse("2026-11-26T01:00:00Z", &Rfc3339).unwrap()
     }
 
     fn step(step: FlowStep, outcome: Outcome, millis: i64) -> RecordedStep {

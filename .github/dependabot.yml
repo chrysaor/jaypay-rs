@@ -64,7 +64,7 @@ updates:
 
   - package-ecosystem: terraform
     directories:
-      - /infra/terraform/envs/*
+      - /infra/terraform/examples/*
       - /infra/terraform/modules/*
     target-branch: develop
     schedule:
