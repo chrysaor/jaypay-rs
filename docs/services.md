@@ -10,7 +10,7 @@ money-service, remittance-service and payment-service hand each flow step to a q
 
 ## Log levels
 
-Every service logs at `INFO`, and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). A service reads its levels from `RUST_LOG`, a list of `target=level` with a bare level for every other target, so `RUST_LOG=money_service=debug,info` turns on the `DEBUG` lines of money-service without a new image. The level decides which lines are written and nothing else: at `RUST_LOG=warn` a service still sends the spans of its requests.
+Every service logs at `INFO` in development, staging and production alike, decision [0033](decisions/0033-every-environment-logs-at-info.md), and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). A service reads its levels from `RUST_LOG`, a list of `target=level` with a bare level for every other target, so `RUST_LOG=money_service=debug,info` turns on the `DEBUG` lines of money-service without a new image. The level decides which lines are written and nothing else: at `RUST_LOG=warn` a service still sends the spans of its requests.
 
 With Compose, write the variable into a second file for one service and recreate only that container. `build/` is ignored by git:
 
