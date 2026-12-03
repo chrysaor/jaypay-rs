@@ -70,7 +70,7 @@ The stack also runs components that this repository does not build. Keycloak hol
 | Kafka | The flow topic and `jaypay.wallet.recharged` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |
 | kafka-ui | Shows the topics and their records | People |
 | Vault | Holds the key that seals member emails | membership-service |
-| OpenTelemetry Collector | Receives the traces and reads the logs of every container | Every service |
+| OpenTelemetry Collector | Receives the traces and reads the logs of the services and of the dependency components | Every service |
 | ClickHouse | Stores logs and traces | The Collector writes, Grafana reads |
 | Prometheus | Scrapes and stores the metrics | Grafana reads |
 | Grafana | Dashboards for logs, traces and metrics | People |
@@ -88,7 +88,7 @@ Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, wh
 
 | Signal | Source | Store | Where to look |
 | --- | --- | --- | --- |
-| Logs | The stdout of each service, read by the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
+| Logs | The stdout of each service and of the dependency components, read by the `file_log` receivers of the Collector | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, services or dependencies, service, text or trace id |
 | Traces | `tracing` with OpenTelemetry across HTTP and Kafka | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
 | Metrics | `/metrics` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 

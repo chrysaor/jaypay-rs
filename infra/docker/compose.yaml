@@ -48,6 +48,8 @@ x-realm-env: &realm-env
 
 services:
   kafka:
+    labels:
+      jaypay.logs: component
     image: apache/kafka:4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f
     <<: *hardened
     user: "1000:1000"
@@ -88,6 +90,8 @@ services:
       retries: 10
 
   kafka-ui:
+    labels:
+      jaypay.logs: component
     image: kafbat/kafka-ui:v1.5.1@sha256:c0585fdfed6a9b8adedc3b0965113d4a84f292d61e58a2c7dcc603394defb7d1
     <<: *hardened
     user: "100:101"
@@ -113,6 +117,8 @@ services:
       retries: 10
 
   postgres:
+    labels:
+      jaypay.logs: component
     image: postgres:19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
     <<: *hardened
     user: "70:70"
@@ -141,6 +147,8 @@ services:
       retries: 12
 
   keycloak:
+    labels:
+      jaypay.logs: component
     image: quay.io/keycloak/keycloak:26.8.2@sha256:7e66a96e4739239070aeaf72e4c5decf0f7f682cfc725b9f7ea2b336eaba38b3
     command: ["start", "--import-realm"]
     <<: *hardened
@@ -181,6 +189,8 @@ services:
       retries: 12
 
   keycloak-config:
+    labels:
+      jaypay.logs: component
     image: adorsys/keycloak-config-cli:6.6.0-26.8.1@sha256:1fafe0823820981c5d33d0e7682a27a817f4a178ab6933387a5c2fca366f92f2
     <<: *hardened
     user: "65534:65534"
@@ -205,6 +215,8 @@ services:
         condition: service_healthy
 
   vault:
+    labels:
+      jaypay.logs: component
     image: hashicorp/vault:2.2.2@sha256:dfa48c2fa2b0099ccb47681ec5c4804bf5aec9d6879ecfee07ad4b92a5427ad6
     <<: *hardened
     user: "100:1000"
@@ -234,6 +246,8 @@ services:
       retries: 12
 
   clickhouse:
+    labels:
+      jaypay.logs: component
     image: clickhouse/clickhouse-server:26.11.2.4-alpine@sha256:dd5871f7a5b6edfc0489cdfd772a6ce867bd5929b832745bb090f4e81e618f15
     <<: *hardened
     user: "101:101"
@@ -282,6 +296,8 @@ services:
         condition: service_healthy
 
   prometheus:
+    labels:
+      jaypay.logs: component
     image: prom/prometheus:v3.16.0@sha256:e04987641b57704f408e31f6373ba4138ecf27cb4a165d24aabb6c38fddd0f06
     <<: *hardened
     user: "65534:65534"
@@ -306,6 +322,8 @@ services:
       retries: 12
 
   grafana:
+    labels:
+      jaypay.logs: component
     image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
     <<: *hardened
     user: "472:472"
@@ -473,6 +491,8 @@ services:
     depends_on: *kafka-depends-on
 
   frontend-web:
+    labels:
+      jaypay.logs: component
     image: jaypay/frontend-web
     <<: *hardened
     user: "101:101"
@@ -489,6 +509,8 @@ services:
     logging: *logging
 
   frontend-admin:
+    labels:
+      jaypay.logs: component
     image: jaypay/frontend-admin
     <<: *hardened
     user: "101:101"
@@ -505,6 +527,8 @@ services:
     logging: *logging
 
   frontend-partner:
+    labels:
+      jaypay.logs: component
     image: jaypay/frontend-partner
     <<: *hardened
     user: "101:101"
@@ -521,6 +545,8 @@ services:
     logging: *logging
 
   gateway-certificates:
+    labels:
+      jaypay.logs: component
     image: jaypay/gateway
     <<: *hardened
     user: "65532:65532"
@@ -533,6 +559,8 @@ services:
       - gateway-state:/home/nonroot
 
   gateway:
+    labels:
+      jaypay.logs: component
     image: jaypay/gateway
     <<: *hardened
     user: "65532:65532"

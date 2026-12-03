@@ -8,6 +8,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - `infra/terraform/modules/state-bucket` creates the S3 bucket that holds the Terraform state of every environment, versioned, encrypted with its own KMS key, closed to the public and to requests without TLS, with one IAM policy for each environment. The environments move to their own private repository, `infra/terraform/envs/dev` becomes `infra/terraform/examples`, and `infra/terraform/README.md` describes the first setup and the daily use ([#82](https://github.com/chrysaor/jaypay-rs/issues/82))
 - `traffic-generator` keeps three members of its own topping up, sending money and paying through the gateway, one request every 10 seconds, so a stack that nobody uses fills its dashboards, logs, traces and the event flow. It runs in Compose and in the environments development and staging, not in production. `TRAFFIC_INTERVAL_SECONDS` sets the rate and `replicas: 0` stops it. The Service of the gateway proxies of an environment is now named `gateway-<namespace>` ([#117](https://github.com/chrysaor/jaypay-rs/issues/117))
+- The Collector also collects the logs of the dependency components, PostgreSQL, Kafka, Keycloak, Vault, the gateway and the rest, as text. In the cluster it leaves out Argo CD, the Envoy Gateway controller and `kube-system`. The dashboard JayPay logs has the variable Containers that shows the services, the dependencies or both ([#141](https://github.com/chrysaor/jaypay-rs/issues/141))
 
 ### Changed
 
