@@ -38,4 +38,5 @@ trap remove_e2e_accounts EXIT
 cd "$root/frontend"
 npx --no-install playwright install ${CI:+--with-deps} chromium
 E2E_RUN=$run E2E_STAFF_USERNAME=$(staff_setting VIEWER_USERNAME) E2E_STAFF_PASSWORD=$(staff_setting VIEWER_PASSWORD) \
+  E2E_OPERATOR_USERNAME=$(staff_setting OPERATOR_USERNAME) E2E_OPERATOR_PASSWORD=$(staff_setting OPERATOR_PASSWORD) \
   npx --no-install playwright test --config e2e/playwright.config.ts "$@"
