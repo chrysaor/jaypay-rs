@@ -30,15 +30,17 @@ const ACCESS: &str = "access-1";
 #[derive(Clone)]
 struct Keycloak {
     credential: String,
+    form: String,
     asked: Arc<Mutex<HashMap<String, String>>>,
 }
 
 type Fields = HashMap<String, String>;
 
 async fn auth(State(keycloak): State<Keycloak>, Query(query): Query<Fields>) -> Response {
-    *keycloak.asked.lock().unwrap() = query;
+    keycloak.asked.lock().unwrap().clone_from(&query);
     let page = format!(
-        r#"<html><form id="kc-form-login" action="{OUTSIDE}/realms/customer/login-actions/authenticate?session_code=s&amp;tab_id=t" method="post"></form></html>"#
+        r#"<html><form id="kc-form-login" action="{}/realms/customer/login-actions/authenticate?session_code=s&amp;tab_id=t" method="post"></form></html>"#,
+        keycloak.form
     );
     (
         [(
@@ -90,9 +92,14 @@ async fn token(State(keycloak): State<Keycloak>, Form(form): Form<Fields>) -> Re
 }
 
 async fn keycloak() -> (Realm, String) {
+    keycloak_with_form_at(OUTSIDE).await
+}
+
+async fn keycloak_with_form_at(form: &str) -> (Realm, String) {
     let credential = Uuid::new_v4().to_string();
     let state = Keycloak {
         credential: credential.clone(),
+        form: form.to_owned(),
         asked: Arc::default(),
     };
     let routes = Router::new()
@@ -154,4 +161,34 @@ async fn a_gateway_that_does_not_answer_is_no_refusal() {
         matches!(token, Err(SignInFailed::Unanswered(_))),
         "{token:?}"
     );
+}
+
+async fn stranger() -> (String, Arc<Mutex<Vec<Fields>>>) {
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let routes = Router::new()
+        .fallback(
+            |State(received): State<Arc<Mutex<Vec<Fields>>>>, Form(form): Form<Fields>| async move {
+                received.lock().unwrap().push(form);
+                StatusCode::FOUND
+            },
+        )
+        .with_state(received.clone());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, routes).await.unwrap() });
+    (address, received)
+}
+
+#[tokio::test]
+async fn a_form_that_names_another_host_gets_no_credentials() {
+    let (address, received) = stranger().await;
+    let (realm, credential) = keycloak_with_form_at(&address).await;
+
+    let token = sign_in(&client(), &realm, USERNAME, &credential).await;
+
+    assert!(
+        matches!(token, Err(SignInFailed::Unanswered(_))),
+        "{token:?}"
+    );
+    assert!(received.lock().unwrap().is_empty());
 }
