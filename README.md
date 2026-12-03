@@ -75,6 +75,7 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [money-aggregation-service](docs/services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
 | [money-query-service](docs/services.md#money-query-service) | Read model of top-ups per address | none |
 | [event-flow-service](docs/services.md#event-flow-service) | Collects the steps of each money flow for the admin console | none |
+| [traffic-generator](docs/services.md#traffic-generator) | Keeps a few members topping up, sending and paying, so a quiet stack has data | none |
 | [frontend-web](docs/services.md#frontend-web) | Customer site | none |
 | [frontend-admin](docs/services.md#frontend-admin) | Admin console | none |
 | [frontend-partner](docs/services.md#frontend-partner) | Partner test site, signs in with a JayPay account over OIDC or SAML | none |

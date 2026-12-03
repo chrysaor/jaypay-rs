@@ -52,6 +52,7 @@ Every service and site has a section in [services.md](services.md) with what it 
 | [money-aggregation-service](services.md#money-aggregation-service) | Sum the wallet balances of the members at one address | none | none | none |
 | [money-query-service](services.md#money-query-service) | Read model of saga top-ups per address, read over HTTP | none | PostgreSQL `money_query` | Kafka `jaypay.wallet.recharged` in |
 | [event-flow-service](services.md#event-flow-service) | Collects the steps of each saga top-up and serves the flows and their timelines to the admin console | none | PostgreSQL `event_flow` | Kafka `jaypay.flow.events` in |
+| [traffic-generator](services.md#traffic-generator) | Sign in as members of its own and keep making top-ups, remittances and payments through the gateway | none | none | none |
 | [frontend-web](services.md#frontend-web) | Customer site: nginx serves the React app | none | The session in the browser | none |
 | [frontend-admin](services.md#frontend-admin) | Admin console: nginx serves the React app | none | The staff tokens in the tab's memory | none |
 | [frontend-partner](services.md#frontend-partner) | Partner test site: nginx serves the React app that signs in with a JayPay account over OIDC or SAML | none | The tokens in the tab's memory | none |
