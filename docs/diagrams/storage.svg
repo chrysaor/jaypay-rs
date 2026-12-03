@@ -8,6 +8,7 @@
 .s{fill:#59636e;font-size:11px;text-anchor:middle}
 .l{font-size:11px}
 .grid{stroke:#d1d9e0;stroke-width:1}
+.frame{fill:none;stroke:#d1d9e0;stroke-width:1.2}
 .cell{fill:#ddf4ff}
 .blue{stroke:#0969da;fill:none;stroke-width:1.6}.bluef{fill:#0969da}.bluebox{fill:#ddf4ff;stroke:#0969da;stroke-width:1.4}
 .orange{stroke:#bc4c00;fill:none;stroke-width:1.6}.orangef{fill:#bc4c00}.orangebox{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.4}
@@ -18,7 +19,7 @@
 @media (prefers-color-scheme: dark){
 .bg{fill:#0d1117}
 .box{fill:#161b22;stroke:#6e7681}.t{fill:#e6edf3}.s{fill:#9198a1}
-.grid{stroke:#3d444d}.cell{fill:#0c2d6b}
+.grid{stroke:#3d444d}.cell{fill:#0c2d6b}.frame{stroke:#3d444d}
 .blue{stroke:#58a6ff}.bluef{fill:#58a6ff}.bluebox{fill:#0c2d6b;stroke:#58a6ff}
 .orange{stroke:#f0883e}.orangef{fill:#f0883e}.orangebox{fill:#5a1e02;stroke:#f0883e}
 .purple{stroke:#bc8cff}.purplef{fill:#bc8cff}.purplebox{fill:#2e1461;stroke:#bc8cff}

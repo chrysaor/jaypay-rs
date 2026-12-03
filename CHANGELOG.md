@@ -10,6 +10,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The README shows a new picture of the whole architecture, `docs/diagrams/overview.svg`: the browser, the gateway and its three sites, Keycloak, the eight services, PostgreSQL, Kafka, Vault and the observability stack. `make diagrams` draws it and `make verify` checks it. The request path picture is in `docs/architecture.md` and no longer says `port None` ([#132](https://github.com/chrysaor/jaypay-rs/issues/132))
 - The README is a third of its length: what JayPay is, how to start it, one picture, the table of services and links. Its detail moved to the new `docs/architecture.md` and `docs/limitations.md` and to `CONTRIBUTING.md` ([#120](https://github.com/chrysaor/jaypay-rs/issues/120))
 - A service waits up to 30 seconds for its database at the start, one attempt a second, before it exits with code 1, so services that start together with PostgreSQL no longer restart. A refused password or a missing database still ends the start at once ([#106](https://github.com/chrysaor/jaypay-rs/issues/106))
 - membership-service waits up to 30 seconds for the encryption key in Vault at the start, one attempt a second, before it exits with code 1, so it no longer restarts when it starts together with Vault ([#126](https://github.com/chrysaor/jaypay-rs/issues/126))
