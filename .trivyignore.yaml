@@ -1,0 +1,9 @@
+misconfigurations:
+  - id: KSV-0011
+    paths:
+      - deploy/envoy-gateway/local/valkey.yaml
+    statement: A workload has a CPU request and no CPU limit, see decision 0064 of the Java version.
+  - id: KSV-0125
+    paths:
+      - deploy/envoy-gateway/local/valkey.yaml
+    statement: The image comes from Docker Hub pinned by digest, like every image the stack runs and does not build.

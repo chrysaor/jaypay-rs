@@ -10,7 +10,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | --- | --- | --- |
 | CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`) | `security.yml` | PR, push to a long-lived branch, weekly |
 | Dependency review | `security.yml` | PR |
-| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning) | `security.yml` | PR, push to a long-lived branch, weekly |
+| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. | `security.yml` | PR, push to a long-lived branch, weekly |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, fails on HIGH or CRITICAL. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
@@ -81,7 +81,7 @@ None. When a secret reaches git history, rotate it first, then add its single gi
 From the repository root, `make scan` runs both of these:
 
 ```sh
-docker run --rm -v "$PWD:/repo" -w /repo aquasec/trivy:0.76.2 fs --scanners vuln,misconfig .
+docker run --rm -v "$PWD:/repo" -w /repo aquasec/trivy:0.76.2 fs --scanners vuln,misconfig --ignorefile .trivyignore.yaml .
 docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose
 ```
 

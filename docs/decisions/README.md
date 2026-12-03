@@ -19,7 +19,7 @@ Name the file `NNNN-short-name.md` with the next free number, and add it to the 
 
 | Section | What it says |
 | --- | --- |
-| Release | The release the decision went into, as `X.Y.Z`. A decision on `develop` that is not released yet is `X.Y.Z (unreleased)` with the next milestone |
+| Release | The release the decision went into, as `X.Y.Z`. A decision on `develop` that is not released yet is `X.Y.Z` with the next milestone |
 | Status | `accepted`, `superseded by NNNN`, or `open` |
 | Context | The situation and the problem, with the evidence |
 | Options | The options that were on the table. Say so when only one was recorded |
@@ -52,9 +52,9 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0016](0016-the-local-cluster-runs-on-kind.md) | The local cluster runs on kind instead of minikube | 0.10.0 | accepted | [#57](https://github.com/chrysaor/jaypay-rs/issues/57) |
 | [0017](0017-durably-crates-under-mit-or-apache-2.md) | The durably crates are licensed under MIT or Apache-2.0, with both texts in each crate | 0.10.0 | accepted | [#74](https://github.com/chrysaor/jaypay-rs/issues/74) |
 | [0018](0018-rust-images-are-published-as-jaypay-rs.md) | The Rust images are published as jaypay-rs-<name>, and the Java images keep jaypay-<name> | 0.10.0 | accepted | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
-| [0019](0019-a-service-runs-only-the-image-this-repository-builds.md) | A service runs only the image this repository builds | 0.11.0 (unreleased) | accepted | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
-| [0020](0020-the-management-port-answers-health-and-metrics.md) | The management port answers /health and /metrics, and the pool gauges are db_pool_connections | 0.11.0 (unreleased) | accepted | [#90](https://github.com/chrysaor/jaypay-rs/issues/90) |
-| [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 (unreleased) | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |
-| [0022](0022-ended-sagas-and-handled-messages-are-kept-30-days.md) | Ended sagas and handled messages are kept 30 days | 0.11.0 (unreleased) | accepted | [#68](https://github.com/chrysaor/jaypay-rs/issues/68) |
-| [0023](0023-0-11-0-drops-what-only-the-java-version-read.md) | 0.11.0 drops what only the Java version read | 0.11.0 (unreleased) | accepted | [#67](https://github.com/chrysaor/jaypay-rs/issues/67) |
-| [0024](0024-the-collector-keeps-its-place-in-a-volume-in-compose.md) | The Collector keeps its place in a volume in Compose | 0.11.0 (unreleased) | accepted | [#72](https://github.com/chrysaor/jaypay-rs/issues/72) |
+| [0019](0019-a-service-runs-only-the-image-this-repository-builds.md) | A service runs only the image this repository builds | 0.11.0 | accepted | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
+| [0020](0020-the-management-port-answers-health-and-metrics.md) | The management port answers /health and /metrics, and the pool gauges are db_pool_connections | 0.11.0 | accepted | [#90](https://github.com/chrysaor/jaypay-rs/issues/90) |
+| [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |
+| [0022](0022-ended-sagas-and-handled-messages-are-kept-30-days.md) | Ended sagas and handled messages are kept 30 days | 0.11.0 | accepted | [#68](https://github.com/chrysaor/jaypay-rs/issues/68) |
+| [0023](0023-0-11-0-drops-what-only-the-java-version-read.md) | 0.11.0 drops what only the Java version read | 0.11.0 | accepted | [#67](https://github.com/chrysaor/jaypay-rs/issues/67) |
+| [0024](0024-the-collector-keeps-its-place-in-a-volume-in-compose.md) | The Collector keeps its place in a volume in Compose | 0.11.0 | accepted | [#72](https://github.com/chrysaor/jaypay-rs/issues/72) |
