@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-03
+
 ### Added
 
 - A service that reads a Kafka topic serves `kafka_consumer_records_handled_total` and `kafka_consumer_records_behind` by group, topic and partition, and a service that writes to one serves `kafka_producer_records_sent_total` by topic. The two Kafka panels of the dashboard Service overview, empty since the Rust services, read them, and a third shows how far each consumer is behind ([#44](https://github.com/chrysaor/jaypay-rs/issues/44))
