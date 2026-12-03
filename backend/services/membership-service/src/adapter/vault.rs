@@ -28,10 +28,19 @@ const DECODER: GeneralPurpose = GeneralPurpose::new(
         .with_decode_allow_trailing_bits(true),
 );
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct VaultSettings {
     pub addr: Url,
     pub token: String,
+}
+
+impl fmt::Debug for VaultSettings {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("VaultSettings")
+            .field("addr", &self.addr.as_str())
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -145,5 +154,24 @@ impl Encryption for Aes {
         let (nonce, text) = bytes.split_at(NONCE_LENGTH);
         let nonce = Nonce::<U12>::try_from(nonce).ok()?;
         Some(String::from_utf8_lossy(&self.apply(&nonce, text, false)?).into_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_vault_settings_are_printed_without_the_token() {
+        let token = std::process::id().to_string().repeat(4);
+        let settings = VaultSettings {
+            addr: Url::parse("http://vault:8200").unwrap(),
+            token: token.clone(),
+        };
+
+        let printed = format!("{settings:?}");
+
+        assert!(printed.contains("vault:8200"), "{printed}");
+        assert!(!printed.contains(&token), "{printed}");
     }
 }

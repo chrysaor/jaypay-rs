@@ -44,6 +44,7 @@ The code is in `backend/services/membership-service`. The top-up saga of money-s
 
 ### What it does
 
+- A sign-up through the customer site with `corp: true` answers 403 `CORPORATE_BY_STAFF` and stores nothing, because the staff makes a member corporate with the edit below, see decision [0028](decisions/0028-the-staff-makes-a-member-corporate.md).
 - Sign-up stores a member with a name, an email, an address and a corporate flag, and creates the member's account in the Keycloak realm `customer` with the email as the username, the password of the request and the member id as the attribute `membership_id`. The member is stored first, in a transaction of its own, and removed when Keycloak refuses the account or cannot be reached. When the request for the account gets no answer, the service looks for an account that names the member: found, the sign-up went through, not found, the member is removed. When the lookup gets no answer either, the member stays, because the account may name it. No database connection is held during the Keycloak calls. A new member is always valid. Decisions [0044](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0044-customers-sign-in-through-keycloak.md) and [0050](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0050-member-stored-before-its-account.md).
 - The service gets a token for the Admin API with the client `jaypay-membership-service` and its secret, whose service account may manage the users of the realm and nothing else. It neither stores nor logs the password.
 - The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service fails to start.
@@ -604,7 +605,7 @@ The customer site, a React app that nginx serves as static files. The browser re
 
 The site has these pages:
 
-- `/sign-up` signs a member up with a password and then offers to sign in.
+- `/sign-up` signs a member up with a password and then offers to sign in. It offers no corporate account.
 - `/sign-in` has the button that sends the visitor to the sign-in page of Keycloak, realm `customer`, with the Authorization Code flow and PKCE. `/callback` trades the code for tokens, and `/signed-out` is where Keycloak returns after a sign-out.
 - `/` shows the wallet balance and tops it up through `POST /money/increase-eda`, the saga that withdraws from the linked bank account. It then reads `GET /money/top-ups/{id}` every second until the top-up has left `PENDING`, and says whether the bank sent the money. A member without a linked bank account is told to link one. It keeps the request id of a top-up that got no answer and sends it again when the member retries the same amount, so a retry never charges twice.
 - `/history` lists the top-ups, the remittances sent and received and the payments of the member, newest first, the newest 50 of them, each with its amount, time and outcome. It reads `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, and names the other members through `GET /memberships/{id}/name`. A list that does not answer shows an error, and the others are still listed.

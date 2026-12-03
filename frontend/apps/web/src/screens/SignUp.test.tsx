@@ -15,13 +15,20 @@ async function fillSignUp(user: ReturnType<typeof renderApp>, typed = password) 
   await user.type(screen.getByLabelText('Email'), 'hong@example.com')
   await user.type(screen.getByLabelText('Password'), typed)
   await user.type(screen.getByLabelText('Address'), 'Seoul')
-  await user.click(screen.getByLabelText('Corporate account'))
   await user.click(screen.getByRole('button', { name: 'Create account' }))
 }
 
 describe('sign up', () => {
+  test('offers no corporate account, because the staff makes a member corporate', async () => {
+    renderApp('/sign-up')
+
+    await screen.findByLabelText('Name')
+
+    expect(screen.queryByLabelText('Corporate account')).not.toBeInTheDocument()
+  })
+
   test('creates the membership with a password, shows the membership ID and offers to sign in', async () => {
-    const requests = fakeRoutes({ 'POST /api/membership/memberships': { body: { ...member, corp: true } } })
+    const requests = fakeRoutes({ 'POST /api/membership/memberships': { body: member } })
     const user = renderApp('/sign-up')
 
     await fillSignUp(user)
@@ -36,7 +43,7 @@ describe('sign up', () => {
       name: 'Hong Gildong',
       email: 'hong@example.com',
       address: 'Seoul',
-      corp: true,
+      corp: false,
       password,
     })
     expect(requests[0]?.authorization).toBeUndefined()
