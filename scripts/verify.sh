@@ -54,10 +54,14 @@ terraform_run() {
 }
 
 step_terraform() {
-  terraform_run . fmt -check -recursive -diff &&
-    terraform_run envs/dev init -backend=false -input=false -no-color >/dev/null &&
-    terraform_run envs/dev validate -no-color &&
-    terraform_run envs/dev test -no-color
+  local dir
+  terraform_run . fmt -check -recursive -diff || return
+  for dir in infra/terraform/modules/*/ infra/terraform/examples/*/; do
+    dir=${dir#infra/terraform/}
+    terraform_run "$dir" init -backend=false -input=false -no-color >/dev/null &&
+      terraform_run "$dir" validate -no-color &&
+      terraform_run "$dir" test -no-color || return
+  done
 }
 
 step_actionlint() {

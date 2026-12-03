@@ -249,17 +249,21 @@ printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n
 expect scripts fail "$dir" test_planted
 
 dir=$(copy_repo terraform)
-printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
+printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
 expect terraform fail "$dir" misaligned
 
 dir=$(copy_repo terraform-validate)
-printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/envs/dev/main.tf"
+printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
 expect terraform fail "$dir" "undeclared input variable"
 
 dir=$(copy_repo terraform-test)
-mkdir -p "$dir/infra/terraform/envs/dev/tests"
-printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/envs/dev/tests/planted.tftest.hcl"
+mkdir -p "$dir/infra/terraform/examples/environment/tests"
+printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
 expect terraform fail "$dir" "the planted test fails"
+
+dir=$(copy_repo terraform-module)
+perl -pi -e 's/status = "Enabled"/status = "Suspended"/' "$dir/infra/terraform/modules/state-bucket/main.tf"
+expect terraform fail "$dir" "versioning is not enabled"
 
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"

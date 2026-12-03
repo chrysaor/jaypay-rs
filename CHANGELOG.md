@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- `infra/terraform/modules/state-bucket` creates the S3 bucket that holds the Terraform state of every environment, versioned, encrypted, closed to the public and to requests without TLS, with one IAM policy for each environment. The environments move to their own private repository, `infra/terraform/envs/dev` becomes `infra/terraform/examples`, and `infra/terraform/README.md` describes the first setup and the daily use ([#82](https://github.com/chrysaor/jaypay-rs/issues/82))
+
 ### Changed
 
 - A service waits up to 30 seconds for its database at the start, one attempt a second, before it exits with code 1, so services that start together with PostgreSQL no longer restart. A refused password or a missing database still ends the start at once ([#106](https://github.com/chrysaor/jaypay-rs/issues/106))

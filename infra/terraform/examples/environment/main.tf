@@ -7,6 +7,13 @@ terraform {
       version = "~> 6.0"
     }
   }
+
+  backend "s3" {
+    bucket       = "example-terraform-state"
+    key          = "jaypay/dev/terraform.tfstate"
+    region       = "ap-northeast-2"
+    use_lockfile = true
+  }
 }
 
 variable "region" {
