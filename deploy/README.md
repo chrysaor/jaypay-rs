@@ -70,7 +70,7 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 | `image.digests` | both | The digest of the image list of each workload, by release name, such as `membership-service: sha256:...`. Required for every image a node pulls, because a tag can later name another image, and refused with `pullPolicy: Never`. Decision [0068](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0068-promotion-pins-digests-and-records-their-checks.md). |
 | `image.pullPolicy` | both | `IfNotPresent` by default. `Never` means the image is already on the node and no registry serves it. The gate allows `Never` only in an environment that Argo CD reads from the local mirror, and `make k8s-up` refuses it in the [environment repository](#the-environment-repository). |
 | `replicas` | both | 1 by default. |
-| `env` | service | Plain environment variables, by name. |
+| `env` | service | Plain environment variables, by name. `RUST_LOG` here changes the log levels of one service, see [Log levels](../docs/services.md#log-levels). No environment sets it, so all three log at `INFO`, decision [0033](../docs/decisions/0033-every-environment-logs-at-info.md). |
 | `secretEnv` | service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
 | `secretName` | service | The Secret that `secretEnv` reads. `jaypay` by default. |
 | `resources` | both | Requests and limits. The memory limit equals the `mem_limit` of the workload in `compose.yaml`. |
