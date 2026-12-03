@@ -1,12 +1,12 @@
 mod support;
 
-use std::{sync::Arc, time::Duration};
-
-use chrono::{TimeZone, Utc};
 use jaypay_common::consumer::{Handler, Retry};
+use jaypay_common::instant::parse;
 use money_query_service::{KEEP_HANDLED_RECHARGES, forget_handled_recharges};
 use reqwest::StatusCode;
+use std::{sync::Arc, time::Duration};
 use support::{MoneyQuery, address_of, member, recharged, recharged_at, with_id, without};
+use time::OffsetDateTime;
 use tokio::{sync::Barrier, time::timeout};
 use uuid::Uuid;
 
@@ -39,7 +39,7 @@ async fn a_recharge_whose_message_arrives_twice_is_counted_once() {
     let query = MoneyQuery::start().await;
     let payer = member();
     let message_id = Uuid::new_v4().to_string();
-    let twice = with_id(&message_id, &payer, 3000, Utc::now());
+    let twice = with_id(&message_id, &payer, 3000, OffsetDateTime::now_utc());
 
     query.send(&twice).await;
     query.send(&twice).await;
@@ -59,7 +59,12 @@ async fn one_message_that_two_instances_handle_at_the_same_time_is_counted_once(
     let query = MoneyQuery::start().await;
     let payer = member();
     let message_id = Uuid::new_v4().to_string();
-    let record = Arc::new(with_id(&message_id, &payer, 3000, Utc::now()));
+    let record = Arc::new(with_id(
+        &message_id,
+        &payer,
+        3000,
+        OffsetDateTime::now_utc(),
+    ));
     let both = Arc::new(Barrier::new(2));
 
     let mut handled = Vec::new();
@@ -86,8 +91,8 @@ async fn one_message_that_two_instances_handle_at_the_same_time_is_counted_once(
 async fn keeps_a_total_for_each_day_a_recharge_was_credited_in_utc() {
     let query = MoneyQuery::start().await;
     let payer = member();
-    let late = Utc.with_ymd_and_hms(2026, 11, 30, 23, 59, 59).unwrap();
-    let next = Utc.with_ymd_and_hms(2026, 12, 1, 0, 0, 0).unwrap();
+    let late = parse("2026-11-30T23:59:59Z").unwrap();
+    let next = parse("2026-12-01T00:00:00Z").unwrap();
 
     query.send(&recharged_at(&payer, 3000, late)).await;
     query.send(&recharged_at(&payer, 500, late)).await;

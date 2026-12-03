@@ -1,4 +1,5 @@
 use std::{collections::HashMap, time::Duration};
+use time::format_description::well_known::Rfc3339;
 
 use tracing::{error, info, warn};
 
@@ -629,7 +630,7 @@ where
             lifted_by,
             "{} lifted the payout stop of {}, so the next settlement run pays out",
             lifted_by,
-            lifted.stopped_at.to_rfc3339()
+            lifted.stopped_at.format(&Rfc3339).unwrap_or_default()
         );
         Ok(lifted)
     }

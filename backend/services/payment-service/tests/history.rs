@@ -1,9 +1,11 @@
 mod support;
-
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use jaypay_common::instant::parse;
+use jaypay_common::instant::text;
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{Payment, assert_default_error, error, id, payment, request_id};
+use time::Duration;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const SITE: &str = "x-jaypay-customer-site";
@@ -14,7 +16,7 @@ async fn insert(
     payer: &str,
     merchant: &str,
     status: &str,
-    requested_at: DateTime<Utc>,
+    requested_at: OffsetDateTime,
 ) -> i64 {
     sqlx::query_scalar(
         "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, fee, payout, \
@@ -43,8 +45,9 @@ async fn history_as(service: &Payment, member: &str, signed_in_as: &str) -> (Sta
         .await
 }
 
-fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap()
+fn now() -> OffsetDateTime {
+    let now = OffsetDateTime::now_utc();
+    now.replace_millisecond(now.millisecond()).unwrap()
 }
 
 #[tokio::test]
@@ -55,7 +58,7 @@ async fn a_member_reads_their_payments_newest_first() {
         service.jaypay.merchant(),
     );
     let now = now();
-    let ago = |seconds| now - TimeDelta::seconds(seconds);
+    let ago = |seconds| now - Duration::seconds(seconds);
     let paid = insert(&service, &member, &merchant, "PAID", ago(3)).await;
     let failed = insert(&service, &member, &merchant, "FAILED", ago(2)).await;
     let settled = insert(&service, &member, &merchant, "SETTLED", ago(1)).await;
@@ -70,10 +73,7 @@ async fn a_member_reads_their_payments_newest_first() {
     assert_eq!(history[2]["franchiseId"], merchant.as_str());
     assert_eq!(history[2]["requestPrice"], 1000);
     assert_eq!(history[2]["paymentStatus"], "PAID");
-    assert_eq!(
-        history[2]["requestedAt"],
-        ago(3).to_rfc3339_opts(SecondsFormat::AutoSi, true)
-    );
+    assert_eq!(history[2]["requestedAt"], text(ago(3)));
     assert_eq!(history[1]["approvedAt"], Value::Null);
 }
 
@@ -84,9 +84,7 @@ async fn writes_every_field_of_a_payment_the_way_the_java_service_did() {
         service.jaypay.member_with_balance(0),
         service.jaypay.merchant(),
     );
-    let requested_at = DateTime::parse_from_rfc3339("2026-05-28T20:26:40.120Z")
-        .unwrap()
-        .to_utc();
+    let requested_at = parse("2026-05-28T20:26:40.120Z").unwrap();
     let stored = insert(&service, &member, &merchant, "PAID", requested_at).await;
     let request_id: String =
         sqlx::query_scalar("SELECT request_id FROM payment WHERE payment_id = $1")
@@ -129,7 +127,7 @@ async fn lists_the_newest_fifty_payments() {
                 &member,
                 &merchant,
                 "PAID",
-                now - TimeDelta::seconds(seconds_ago),
+                now - Duration::seconds(seconds_ago),
             )
             .await,
         );

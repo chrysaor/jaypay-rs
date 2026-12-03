@@ -1,12 +1,12 @@
 mod support;
 
-use jaypay_common::metrics::Metrics;
-use std::time::Duration;
-
-use chrono::{SecondsFormat, Utc};
 use durably_outbox::{Message, Transport};
+use jaypay_common::instant::text_in_millis;
+use jaypay_common::metrics::Metrics;
 use money_service::adapter::recharge::{TOPIC, WALLET_RECHARGED, WalletRecharged, WalletRecharges};
+use std::time::Duration;
 use support::{Kafka, MoneyQuery, Postgres, member};
+use time::OffsetDateTime;
 use tokio::time::{sleep, timeout};
 use uuid::Uuid;
 
@@ -17,7 +17,7 @@ fn credited(member: &str, amount: i64) -> Message {
         recharging_request_id: Uuid::new_v4().to_string(),
         membership_id: member.to_owned(),
         amount,
-        recharged_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+        recharged_at: text_in_millis(OffsetDateTime::now_utc()),
     };
     Message {
         id: Uuid::new_v4(),

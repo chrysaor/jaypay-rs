@@ -1,4 +1,6 @@
+use jaypay_common::instant::text;
 use std::sync::Arc;
+use time::OffsetDateTime;
 
 use axum::{
     Json, Router,
@@ -7,7 +9,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use jaypay_common::error::{Refusal, default_error};
 use serde::Serialize;
 
@@ -36,8 +37,8 @@ pub fn routes<S: FlowUseCases>(flows: Arc<S>) -> Router {
         .with_state(flows)
 }
 
-fn time(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::AutoSi, true)
+fn time(at: OffsetDateTime) -> String {
+    text(at)
 }
 
 #[derive(Serialize)]

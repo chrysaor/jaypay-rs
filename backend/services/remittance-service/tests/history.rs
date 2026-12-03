@@ -1,9 +1,11 @@
 mod support;
-
-use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
+use jaypay_common::instant::parse;
+use jaypay_common::instant::text;
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{Remittance, assert_default_error, error, id, request_id, to_member};
+use time::Duration;
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 const SITE: &str = "x-jaypay-customer-site";
@@ -13,7 +15,7 @@ struct Stored<'a> {
     from: &'a str,
     to_member: Option<&'a str>,
     status: &'a str,
-    requested_at: DateTime<Utc>,
+    requested_at: OffsetDateTime,
 }
 
 async fn insert(remittance: &Remittance, stored: Stored<'_>) -> String {
@@ -58,8 +60,9 @@ async fn history_as(
         .await
 }
 
-fn now() -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(Utc::now().timestamp_millis()).unwrap()
+fn now() -> OffsetDateTime {
+    let now = OffsetDateTime::now_utc();
+    now.replace_millisecond(now.millisecond()).unwrap()
 }
 
 #[tokio::test]
@@ -70,7 +73,7 @@ async fn a_member_reads_what_they_sent_and_what_reached_them_newest_first() {
         remittance.jaypay.new_member_id(),
     );
     let now = now();
-    let ago = |seconds| now - TimeDelta::seconds(seconds);
+    let ago = |seconds| now - Duration::seconds(seconds);
     let sent_to_member = insert(
         &remittance,
         Stored {
@@ -138,10 +141,7 @@ async fn a_member_reads_what_they_sent_and_what_reached_them_newest_first() {
     assert_eq!(history[1]["toMembershipId"], member.as_str());
     assert_eq!(history[1]["amount"], 1000);
     assert_eq!(history[1]["remittanceStatus"], "COMPLETED");
-    assert_eq!(
-        history[1]["requestedAt"],
-        ago(4).to_rfc3339_opts(SecondsFormat::AutoSi, true)
-    );
+    assert_eq!(history[1]["requestedAt"], text(ago(4)));
     assert_eq!(history[0]["toBankName"], "Jay Bank");
     assert_eq!(history[0]["toMembershipId"], Value::Null);
     assert_eq!(history[1]["toBankName"], Value::Null);
@@ -154,9 +154,7 @@ async fn writes_every_field_of_a_remittance_the_way_the_java_service_did() {
         remittance.jaypay.new_member_id(),
         remittance.jaypay.new_member_id(),
     );
-    let requested_at = DateTime::parse_from_rfc3339("2026-05-28T20:26:40.120Z")
-        .unwrap()
-        .to_utc();
+    let requested_at = parse("2026-05-28T20:26:40.120Z").unwrap();
     let stored = insert(
         &remittance,
         Stored {
@@ -203,7 +201,7 @@ async fn lists_the_newest_fifty_remittances() {
                     from: &member,
                     to_member: Some(&other),
                     status: "COMPLETED",
-                    requested_at: now - TimeDelta::seconds(seconds_ago),
+                    requested_at: now - Duration::seconds(seconds_ago),
                 },
             )
             .await,

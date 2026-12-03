@@ -116,11 +116,10 @@ mod tests {
             atomic::{AtomicUsize, Ordering},
         },
     };
-
-    use chrono::Utc;
     use uuid::Uuid;
 
     use super::*;
+    use time::OffsetDateTime;
 
     const QUICK: Patience = Patience {
         give_up_after: Duration::from_millis(300),
@@ -198,7 +197,7 @@ mod tests {
             recharging_request_id: "recharge-1".into(),
             membership_id: membership_id.into(),
             amount,
-            recharged_at: Utc::now(),
+            recharged_at: OffsetDateTime::now_utc(),
         }
     }
 

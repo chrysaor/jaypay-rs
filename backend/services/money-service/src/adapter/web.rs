@@ -1,4 +1,6 @@
+use jaypay_common::instant::text;
 use std::{sync::Arc, time::SystemTime};
+use time::OffsetDateTime;
 
 use axum::{
     Json, Router,
@@ -8,7 +10,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
@@ -435,7 +436,7 @@ async fn member_money(
 }
 
 fn instant(at: SystemTime) -> String {
-    DateTime::<Utc>::from(at).to_rfc3339_opts(SecondsFormat::AutoSi, true)
+    text(OffsetDateTime::from(at))
 }
 
 #[derive(Serialize)]

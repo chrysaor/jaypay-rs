@@ -1,8 +1,7 @@
-use std::sync::Arc;
-
-use chrono::{DateTime, Utc};
 use jaypay_common::consumer::{Handler, Retry};
+use jaypay_common::instant::parse;
 use serde::Deserialize;
+use std::sync::Arc;
 use tracing::warn;
 use uuid::Uuid;
 
@@ -30,9 +29,7 @@ impl WalletRechargedRecord {
             recharging_request_id: self.recharging_request_id?,
             membership_id: self.membership_id?,
             amount: self.amount?,
-            recharged_at: DateTime::parse_from_rfc3339(self.recharged_at.as_deref()?)
-                .ok()?
-                .with_timezone(&Utc),
+            recharged_at: parse(self.recharged_at.as_deref()?)?,
         })
     }
 }

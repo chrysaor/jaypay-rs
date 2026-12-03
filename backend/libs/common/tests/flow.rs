@@ -2,7 +2,6 @@ mod support;
 
 use std::{collections::HashMap, time::Duration};
 
-use chrono::Utc;
 use jaypay_common::metrics::Metrics;
 use jaypay_common::{
     flow::{FlowEvents, FlowOutcome, FlowStepEvent, TOPIC},
@@ -15,6 +14,7 @@ use rskafka::client::{
     partition::{OffsetAt, UnknownTopicHandling},
 };
 use support::kafka;
+use time::OffsetDateTime;
 use tracing_subscriber::layer::SubscriberExt;
 
 fn step(flow_id: &str, step: &'static str) -> FlowStepEvent {
@@ -25,7 +25,7 @@ fn step(flow_id: &str, step: &'static str) -> FlowStepEvent {
         service: "remittance-service",
         outcome: FlowOutcome::Succeeded,
         reason: None,
-        occurred_at: Utc::now(),
+        occurred_at: OffsetDateTime::now_utc(),
         membership_id: Some("7".into()),
         amount: Some(3000),
     }

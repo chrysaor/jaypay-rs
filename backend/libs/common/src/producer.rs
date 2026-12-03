@@ -4,7 +4,7 @@ use std::{
     time::Duration,
 };
 
-use chrono::{DateTime, Utc};
+use rskafka::chrono::{DateTime, Utc};
 use rskafka::{
     client::{
         Client, ClientBuilder,
@@ -12,6 +12,7 @@ use rskafka::{
     },
     record::Record,
 };
+use time::OffsetDateTime;
 use tokio::{sync::Mutex, time::timeout};
 
 use crate::metrics::Metrics;
@@ -60,7 +61,7 @@ impl Producer {
         &self,
         key: &[u8],
         value: Vec<u8>,
-        at: DateTime<Utc>,
+        at: OffsetDateTime,
         trace: &HashMap<String, String>,
     ) -> Result<(), NotSent> {
         let mut connected = self.connected.lock().await;
@@ -89,7 +90,7 @@ impl Producer {
         connected: &mut Option<Connected>,
         key: &[u8],
         value: Vec<u8>,
-        at: DateTime<Utc>,
+        at: OffsetDateTime,
         trace: &HashMap<String, String>,
     ) -> Result<(), rskafka::client::error::Error> {
         if connected.is_none() {
@@ -106,7 +107,7 @@ impl Producer {
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone().into_bytes()))
                 .collect::<BTreeMap<_, _>>(),
-            timestamp: at,
+            timestamp: timestamp(at),
         };
         partition
             .produce(vec![record], Compression::NoCompression)
@@ -175,6 +176,10 @@ fn murmur2(data: &[u8]) -> i32 {
     h = h.wrapping_mul(M);
     h ^= h >> 15;
     h as i32
+}
+
+pub fn timestamp(at: OffsetDateTime) -> DateTime<Utc> {
+    DateTime::from_timestamp(at.unix_timestamp(), at.nanosecond()).unwrap_or_default()
 }
 
 #[cfg(test)]

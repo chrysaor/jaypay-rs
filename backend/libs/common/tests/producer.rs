@@ -2,11 +2,11 @@ mod support;
 
 use std::{collections::HashMap, time::Duration};
 
-use chrono::Utc;
 use jaypay_common::metrics::Metrics;
 use jaypay_common::producer::Producer;
 use rskafka::client::partition::{OffsetAt, UnknownTopicHandling};
 use support::{client, create_topic, kafka};
+use time::OffsetDateTime;
 
 const TOPIC: &str = "jaypay.producer.test";
 
@@ -22,7 +22,7 @@ async fn returns_once_kafka_holds_the_record_in_the_partition_the_java_producer_
         producer.send(
             b"r-7",
             br#"{"amount":700}"#.to_vec(),
-            Utc::now(),
+            OffsetDateTime::now_utc(),
             &HashMap::from([("traceparent".to_owned(), "00-a-b-01".to_owned())]),
         ),
     )
@@ -65,7 +65,12 @@ async fn fails_when_no_broker_answers() {
 
     let sent = tokio::time::timeout(
         Duration::from_secs(30),
-        producer.send(b"r-7", b"{}".to_vec(), Utc::now(), &HashMap::new()),
+        producer.send(
+            b"r-7",
+            b"{}".to_vec(),
+            OffsetDateTime::now_utc(),
+            &HashMap::new(),
+        ),
     )
     .await
     .expect("the send gave up within 30 seconds");
