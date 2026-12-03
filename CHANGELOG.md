@@ -12,6 +12,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - The README is a third of its length: what JayPay is, how to start it, one picture, the table of services and links. Its detail moved to the new `docs/architecture.md` and `docs/limitations.md` and to `CONTRIBUTING.md` ([#120](https://github.com/chrysaor/jaypay-rs/issues/120))
 - A service waits up to 30 seconds for its database at the start, one attempt a second, before it exits with code 1, so services that start together with PostgreSQL no longer restart. A refused password or a missing database still ends the start at once ([#106](https://github.com/chrysaor/jaypay-rs/issues/106))
+- membership-service waits up to 30 seconds for the encryption key in Vault at the start, one attempt a second, before it exits with code 1, so it no longer restarts when it starts together with Vault ([#126](https://github.com/chrysaor/jaypay-rs/issues/126))
 - `/health/ready` on the management port answers 503 `DOWN` while PostgreSQL does not answer the service, so Kubernetes takes the pod out of its Service until it does. `/health/live` still answers `UP` while the process runs ([#73](https://github.com/chrysaor/jaypay-rs/issues/73))
 
 ### Security

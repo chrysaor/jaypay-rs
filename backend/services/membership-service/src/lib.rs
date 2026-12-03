@@ -7,7 +7,7 @@ use std::{error::Error, sync::Arc, time::Duration};
 use axum::Router;
 use jaypay_common::{
     config,
-    database::Database,
+    database::{Database, START_WAIT},
     http_client::{HttpClient, REQUEST_TIMEOUT},
     metrics::Metrics,
     server::App,
@@ -18,7 +18,7 @@ use crate::{
     adapter::{
         keycloak::Keycloak,
         persistence::{PgMembers, migrations},
-        vault::{Aes, read_key},
+        vault::{Aes, read_key_within},
         web,
     },
     application::MembershipService,
@@ -79,7 +79,7 @@ pub async fn memberships(
     request_timeout: Duration,
 ) -> Result<Memberships, Box<dyn Error>> {
     let client = HttpClient::new(metrics, request_timeout)?;
-    let key = read_key(&client, &vault).await?;
+    let key = read_key_within(&client, &vault, START_WAIT).await?;
     Ok(MembershipService::new(
         PgMembers::new(database),
         Aes::new(&key)?,

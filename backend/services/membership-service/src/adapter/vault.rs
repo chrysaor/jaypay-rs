@@ -1,4 +1,8 @@
-use std::{error::Error, fmt};
+use std::{
+    error::Error,
+    fmt,
+    time::{Duration, Instant},
+};
 
 use aes_gcm::{
     Aes128Gcm, Aes256Gcm, AesGcm, KeyInit, Nonce,
@@ -15,10 +19,13 @@ use base64::{
 };
 use jaypay_common::http_client::{HttpClient, Method, Url};
 use serde_json::Value;
+use tokio::time::sleep;
+use tracing::{info, warn};
 
 use crate::application::Encryption;
 
 pub const SECRET_PATH: &str = "kv-v1/data/encrypt/dbkey";
+const KEY_RETRY: Duration = Duration::from_secs(1);
 const NONCE_LENGTH: usize = 12;
 const TAG_LENGTH: usize = 16;
 const DECODER: GeneralPurpose = GeneralPurpose::new(
@@ -62,6 +69,33 @@ impl fmt::Display for KeyNotRead {
 }
 
 impl Error for KeyNotRead {}
+
+pub async fn read_key_within(
+    client: &HttpClient,
+    vault: &VaultSettings,
+    wait: Duration,
+) -> Result<String, KeyNotRead> {
+    let started = Instant::now();
+    loop {
+        match read_key(client, vault).await {
+            Ok(key) => {
+                if started.elapsed() >= KEY_RETRY {
+                    info!(
+                        waited_ms =
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        "Vault gives the encryption key"
+                    );
+                }
+                return Ok(key);
+            }
+            Err(failure) if started.elapsed() < wait => {
+                warn!(%failure, "Vault does not give the encryption key yet, trying again");
+                sleep(KEY_RETRY).await;
+            }
+            Err(failure) => return Err(failure),
+        }
+    }
+}
 
 pub async fn read_key(client: &HttpClient, vault: &VaultSettings) -> Result<String, KeyNotRead> {
     let reply = client
