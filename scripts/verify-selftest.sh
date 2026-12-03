@@ -82,8 +82,16 @@ perl -pi -e 's/partner test site, port 8094/partner test site/' "$dir/docs/diagr
 expect docs fail "$dir" "request-path.svg differs from what scripts/check-docs.py draws"
 
 dir=$(copy_repo docs-alt)
-perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/README.md"
-expect docs fail "$dir" "README.md: the text of docs/diagrams/request-path.svg differs from its description"
+perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
+expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path.svg differs from its description"
+
+dir=$(copy_repo docs-overview)
+perl -pi -e 's/a database for each of 7 services/a database for each of 8 services/' "$dir/docs/diagrams/overview.svg"
+expect docs fail "$dir" "overview.svg differs from what scripts/check-docs.py draws"
+
+dir=$(copy_repo docs-overview-alt)
+perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
+expect docs fail "$dir" "README.md: the text of docs/diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/development/network-policy/calls.yaml"

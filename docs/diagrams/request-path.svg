@@ -8,6 +8,7 @@
 .s{fill:#59636e;font-size:11px;text-anchor:middle}
 .l{font-size:11px}
 .grid{stroke:#d1d9e0;stroke-width:1}
+.frame{fill:none;stroke:#d1d9e0;stroke-width:1.2}
 .cell{fill:#ddf4ff}
 .blue{stroke:#0969da;fill:none;stroke-width:1.6}.bluef{fill:#0969da}.bluebox{fill:#ddf4ff;stroke:#0969da;stroke-width:1.4}
 .orange{stroke:#bc4c00;fill:none;stroke-width:1.6}.orangef{fill:#bc4c00}.orangebox{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.4}
@@ -18,7 +19,7 @@
 @media (prefers-color-scheme: dark){
 .bg{fill:#0d1117}
 .box{fill:#161b22;stroke:#6e7681}.t{fill:#e6edf3}.s{fill:#9198a1}
-.grid{stroke:#3d444d}.cell{fill:#0c2d6b}
+.grid{stroke:#3d444d}.cell{fill:#0c2d6b}.frame{stroke:#3d444d}
 .blue{stroke:#58a6ff}.bluef{fill:#58a6ff}.bluebox{fill:#0c2d6b;stroke:#58a6ff}
 .orange{stroke:#f0883e}.orangef{fill:#f0883e}.orangebox{fill:#5a1e02;stroke:#f0883e}
 .purple{stroke:#bc8cff}.purplef{fill:#bc8cff}.purplebox{fill:#2e1461;stroke:#bc8cff}
@@ -93,29 +94,21 @@
 <text class="l bluef" text-anchor="start" x="398" y="140">with a valid customer token, or to the sign-up</text>
 <text class="l orangef" text-anchor="end" x="1142" y="172">forwarded when the staff token carries the role</text>
 <rect class="box" x="16" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="86" y="255">banking</text>
-<text class="s" x="86" y="271">port None</text>
+<text class="t" x="86" y="262">banking</text>
 <rect class="box" x="168" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="238" y="255">membership</text>
-<text class="s" x="238" y="271">port None</text>
+<text class="t" x="238" y="262">membership</text>
 <rect class="box" x="320" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="390" y="255">money</text>
-<text class="s" x="390" y="271">port None</text>
+<text class="t" x="390" y="262">money</text>
 <rect class="box" x="472" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="542" y="255">payment</text>
-<text class="s" x="542" y="271">port None</text>
+<text class="t" x="542" y="262">payment</text>
 <rect class="box" x="624" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="694" y="255">remittance</text>
-<text class="s" x="694" y="271">port None</text>
+<text class="t" x="694" y="262">remittance</text>
 <rect class="box" x="776" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="846" y="255">event-flow</text>
-<text class="s" x="846" y="271">port None</text>
+<text class="t" x="846" y="262">event-flow</text>
 <rect class="box" x="928" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="998" y="255">money-aggregation</text>
-<text class="s" x="998" y="271">port None</text>
+<text class="t" x="998" y="262">money-aggregation</text>
 <rect class="box" x="1080" y="234" width="140" height="48" rx="8"/>
-<text class="t" x="1150" y="255">money-query</text>
-<text class="s" x="1150" y="271">port None</text>
+<text class="t" x="1150" y="262">money-query</text>
 <rect class="purplebox" x="1285" y="234" width="200" height="48" rx="8"/>
 <text class="t" x="1385" y="255">gateway</text>
 <text class="s" x="1385" y="271">partner test site, port 8094</text>

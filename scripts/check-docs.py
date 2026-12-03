@@ -43,6 +43,9 @@ GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite"}
 REQUEST_PATH = "request-path.svg"
+OVERVIEW = "overview.svg"
+ARCHITECTURE_DOC = os.path.join("docs", "architecture.md")
+COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "grafana"]
 STORE_PURPOSES = {"vault": "email encryption key"}
 
 STYLE = """
@@ -52,6 +55,7 @@ STYLE = """
 .s{fill:#59636e;font-size:11px;text-anchor:middle}
 .l{font-size:11px}
 .grid{stroke:#d1d9e0;stroke-width:1}
+.frame{fill:none;stroke:#d1d9e0;stroke-width:1.2}
 .cell{fill:#ddf4ff}
 .blue{stroke:#0969da;fill:none;stroke-width:1.6}.bluef{fill:#0969da}.bluebox{fill:#ddf4ff;stroke:#0969da;stroke-width:1.4}
 .orange{stroke:#bc4c00;fill:none;stroke-width:1.6}.orangef{fill:#bc4c00}.orangebox{fill:#fff1e5;stroke:#bc4c00;stroke-width:1.4}
@@ -62,7 +66,7 @@ STYLE = """
 @media (prefers-color-scheme: dark){
 .bg{fill:#0d1117}
 .box{fill:#161b22;stroke:#6e7681}.t{fill:#e6edf3}.s{fill:#9198a1}
-.grid{stroke:#3d444d}.cell{fill:#0c2d6b}
+.grid{stroke:#3d444d}.cell{fill:#0c2d6b}.frame{stroke:#3d444d}
 .blue{stroke:#58a6ff}.bluef{fill:#58a6ff}.bluebox{fill:#0c2d6b;stroke:#58a6ff}
 .orange{stroke:#f0883e}.orangef{fill:#f0883e}.orangebox{fill:#5a1e02;stroke:#f0883e}
 .purple{stroke:#bc8cff}.purplef{fill:#bc8cff}.purplebox{fill:#2e1461;stroke:#bc8cff}
@@ -98,6 +102,10 @@ class Svg:
             if text_width(text, size, bold) > w - 8:
                 self.problems.append(f"{self.title}: '{text}' does not fit its box of width {w:g}")
         self.boxes.append((x, y, x + w, y + h, title))
+
+    def frame(self, x, y, w, h, title):
+        self.items.append(f'<rect class="frame" x="{x:g}" y="{y:g}" width="{w:g}" height="{h:g}" rx="10"/>')
+        self.label(x + 12, y + 18, title, "grayf", bold=True)
 
     def path(self, points, cls):
         d = f"M{points[0][0]:g} {points[0][1]:g}"
@@ -250,6 +258,7 @@ def model(root):
     stale = sorted(set(CALL_PURPOSES) - http)
     problems += [f"scripts/check-docs.py: {a} calls {b} in {CALLS_FILE}, add its purpose to CALL_PURPOSES" for a, b in missing]
     problems += [f"scripts/check-docs.py: CALL_PURPOSES lists {a} calling {b}, which {CALLS_FILE} does not" for a, b in stale]
+    problems += [f"compose.yaml has no service {name}, which the overview draws" for name in COMPONENTS if name not in compose]
     keycloak = compose.get("keycloak", {}).get("ports") or []
     if not keycloak:
         problems.append("compose.yaml: keycloak publishes no port")
@@ -327,7 +336,7 @@ def request_path(m):
     svg.label(web_c + 8, web_bus - 8, "with a valid customer token, or to the sign-up", "bluef")
     svg.label(admin_drops[-1] - 8, admin_bus - 8, "forwarded when the staff token carries the role", "orangef", "end")
     for name in row:
-        svg.box(cx[name] - box_w / 2, sy, box_w, sh, short(name), f"port {info[name]['port']}")
+        svg.box(cx[name] - box_w / 2, sy, box_w, sh, short(name), f"port {info[name]['port']}" if info[name]["port"] else None)
     bus_y = sy + sh + 40
     svg.box(keycloak_c - 100, sy, 200, sh, GATEWAY, f"{SITE_ROLES[partner['site']]}, port {partner['port']}", "purplebox")
     svg.arrow([(keycloak_c + 40, sy), (keycloak_c + 40, bottom)], "purple", "purplef")
@@ -335,6 +344,70 @@ def request_path(m):
     svg.box(keycloak_c - side_w / 2, bus_y + 30, side_w, sh, partner["site"], "static files")
     svg.arrow([(keycloak_c, sy + sh), (keycloak_c, bus_y + 30)], "purple", "purplef")
     svg.label(keycloak_c + 8, (sy + sh + bus_y + 30) / 2 + 4, "site", "purplef")
+    return svg
+
+
+def overview(m):
+    info = m["info"]
+    sites = [m["gateway"][key] for key in GATEWAY_SITES]
+    classes = ["bluebox", "orangebox", "purplebox"]
+    services = request_order(m)
+    with_db = [s for s in services if info[s]["database"]]
+    writers = [s for s in services if info[s]["produces"]]
+    readers = [s for s in services if info[s]["consumes"]]
+    vault_users = [s for s in services if "vault" in info[s]["stores"]]
+    realms = ", ".join(site["realm"] for site in sites)
+    width, margin, gap = 880, 16, 12
+    svg = Svg(width, 520, "JayPay overview",
+              f"A browser opens one of the {len(sites)} sites of the gateway: "
+              + ", ".join(f"the {SITE_ROLES[site['site']]} on port {site['port']}" for site in sites)
+              + f". The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms {realms}, checks the token and forwards "
+              f"the API calls to the {len(services)} services: {', '.join(services)}. {len(with_db)} of them use a PostgreSQL database of their own, "
+              f"{len(writers)} write to Kafka and {len(readers)} read from it, and {', '.join(vault_users)} reads the {STORE_PURPOSES['vault']} from Vault. "
+              "Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, "
+              "and Grafana shows all three.")
+    inner = width - margin * 2
+    site_w, gate_w, key_w = 170, 12 * 2 + 170 * 3 + gap * 2, 180
+    key_x = width - margin - key_w
+    svg.box(margin + (gate_w - 220) / 2, 16, 220, 36, "browser")
+    gate_y, gate_h = 80, 86
+    svg.frame(margin, gate_y, gate_w, gate_h, GATEWAY)
+    svg.arrow([(margin + gate_w / 2, 52), (margin + gate_w / 2, gate_y)], "gray", "grayf")
+    for i, site in enumerate(sites):
+        svg.box(margin + 12 + i * (site_w + gap), gate_y + 28, site_w, 46, SITE_ROLES[site["site"]], f"port {site['port']}", classes[i])
+    svg.box(key_x, gate_y + 28, key_w, 46, "Keycloak", realms)
+    svg.arrow([(margin + gate_w, gate_y + 51), (key_x, gate_y + 51)], "gray", "grayf")
+    svg.label((margin + gate_w + key_x) / 2, gate_y + 43, "sign-in, keys", "grayf", "middle")
+    columns = 4
+    rows = -(-len(services) // columns)
+    box_w, box_h = (inner - 24 - gap * (columns - 1)) / columns, 36
+    services_y = gate_y + gate_h + 44
+    services_h = 28 + rows * box_h + (rows - 1) * gap + 12
+    svg.frame(margin, services_y, inner, services_h, f"{len(services)} services")
+    svg.arrow([(margin + gate_w / 2, gate_y + gate_h), (margin + gate_w / 2, services_y)], "gray", "grayf")
+    svg.label(margin + gate_w / 2 + 10, services_y - 18, "/api/<service>/, after the token check", "grayf")
+    for i, name in enumerate(services):
+        svg.box(margin + 12 + (i % columns) * (box_w + gap), services_y + 28 + (i // columns) * (box_h + gap), box_w, box_h, name)
+    stores_y = services_y + services_h + 44
+    stores = [("PostgreSQL", f"a database for each of {len(with_db)} services", 330, False),
+              ("Kafka", f"{len(writers)} services write, {len(readers)} read", 250, True),
+              ("Vault", STORE_PURPOSES["vault"], inner - 330 - 250 - gap * 2, False)]
+    x = margin
+    for title, subtitle, w, both in stores:
+        svg.box(x, stores_y, w, 46, title, subtitle)
+        svg.arrow([(x + w / 2, services_y + services_h), (x + w / 2, stores_y)], "gray", "grayf", both=both)
+        x += w + gap
+    watch_y = stores_y + 46 + 28
+    svg.frame(margin, watch_y, inner, 86, "every service is observed")
+    watch_w = (inner - 24 - 3 * 48) / 4
+    names = [("OTel Collector", "logs and traces"), ("ClickHouse", "stores them"), ("Grafana", "dashboards"), ("Prometheus", "scrapes the metrics")]
+    for i, (title, subtitle) in enumerate(names):
+        svg.box(margin + 12 + i * (watch_w + 48), watch_y + 28, watch_w, 46, title, subtitle)
+    middle = watch_y + 51
+    for i, toward_right in ((0, True), (1, True), (2, False)):
+        left, right = margin + 12 + i * (watch_w + 48) + watch_w, margin + 12 + (i + 1) * (watch_w + 48)
+        svg.arrow([(left, middle), (right, middle)] if toward_right else [(right, middle), (left, middle)], "gray", "grayf")
+    svg.height = watch_y + 86 + 16
     return svg
 
 
@@ -458,7 +531,7 @@ def storage(m):
 
 def diagrams(m):
     kafka_svg, problems = kafka(m)
-    result = {REQUEST_PATH: request_path(m), "service-calls.svg": service_calls(m)}
+    result = {OVERVIEW: overview(m), REQUEST_PATH: request_path(m), "service-calls.svg": service_calls(m)}
     if kafka_svg:
         result["kafka.svg"] = kafka_svg
     result["storage.svg"] = storage(m)
@@ -515,11 +588,17 @@ def check_services_doc(root, m):
     return problems
 
 
+def picture_problems(text, document, link, description):
+    alt = re.search(rf"^!\[(.*)\]\({re.escape(link)}\)$", text, re.MULTILINE)
+    return [] if alt and alt.group(1) == description else [
+        f"{document}: the text of {link} differs from its description, which scripts/check-docs.py draws:\n{description}"]
+
+
 def check_readme(root, m, descriptions):
     text = read(os.path.join(root, "README.md"))
-    alt = re.search(rf"^!\[(.*)\]\({re.escape(DIAGRAM_DIR)}/{re.escape(REQUEST_PATH)}\)$", text, re.MULTILINE)
-    alt_problems = [] if alt and alt.group(1) == descriptions[REQUEST_PATH] else [
-        f"README.md: the text of {DIAGRAM_DIR}/{REQUEST_PATH} differs from its description, which scripts/check-docs.py draws:\n{descriptions[REQUEST_PATH]}"]
+    alt_problems = picture_problems(text, "README.md", f"{DIAGRAM_DIR}/{OVERVIEW}", descriptions[OVERVIEW])
+    alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+                                     f"{os.path.basename(DIAGRAM_DIR)}/{REQUEST_PATH}", descriptions[REQUEST_PATH])
     header = re.search(r"^\| Service \| (.*)\|$", text, re.MULTILINE)
     if not header:
         return alt_problems + ["README.md: no table that starts with | Service |"]
