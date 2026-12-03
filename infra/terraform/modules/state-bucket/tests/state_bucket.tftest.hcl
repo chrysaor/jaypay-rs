@@ -1,5 +1,13 @@
 mock_provider "aws" {}
 
+override_resource {
+  target          = aws_kms_key.state
+  override_during = plan
+  values = {
+    arn = "arn:aws:kms:ap-northeast-2:000000000000:key/example"
+  }
+}
+
 variables {
   name         = "example-terraform-state"
   environments = ["dev", "staging"]
@@ -23,8 +31,18 @@ run "the_bucket_is_encrypted_and_closed_to_the_public" {
   command = plan
 
   assert {
-    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.state.rule).apply_server_side_encryption_by_default).sse_algorithm == "AES256"
-    error_message = "the bucket is not encrypted with AES256"
+    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.state.rule).apply_server_side_encryption_by_default).sse_algorithm == "aws:kms"
+    error_message = "the bucket is not encrypted with a KMS key"
+  }
+
+  assert {
+    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.state.rule).apply_server_side_encryption_by_default).kms_master_key_id == "arn:aws:kms:ap-northeast-2:000000000000:key/example"
+    error_message = "the bucket is not encrypted with the key of the module"
+  }
+
+  assert {
+    condition     = aws_kms_key.state.enable_key_rotation
+    error_message = "the key does not rotate"
   }
 
   assert {
@@ -72,6 +90,14 @@ run "each_environment_has_its_own_key_and_a_policy_for_it_alone" {
       for statement in jsondecode(aws_iam_policy.environment["dev"].policy).Statement : statement.Resource
     ]), "arn:aws:s3:::example-terraform-state/jaypay/dev/terraform.tfstate.tflock")
     error_message = "the policy of dev does not cover the lock object"
+  }
+
+  assert {
+    condition = anytrue([
+      for statement in jsondecode(aws_iam_policy.environment["dev"].policy).Statement :
+      contains(flatten([statement.Action]), "kms:GenerateDataKey") && contains(flatten([statement.Resource]), "arn:aws:kms:ap-northeast-2:000000000000:key/example")
+    ])
+    error_message = "the policy of dev does not allow the use of the key"
   }
 }
 

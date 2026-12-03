@@ -6,7 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
-- `infra/terraform/modules/state-bucket` creates the S3 bucket that holds the Terraform state of every environment, versioned, encrypted, closed to the public and to requests without TLS, with one IAM policy for each environment. The environments move to their own private repository, `infra/terraform/envs/dev` becomes `infra/terraform/examples`, and `infra/terraform/README.md` describes the first setup and the daily use ([#82](https://github.com/chrysaor/jaypay-rs/issues/82))
+- `infra/terraform/modules/state-bucket` creates the S3 bucket that holds the Terraform state of every environment, versioned, encrypted with its own KMS key, closed to the public and to requests without TLS, with one IAM policy for each environment. The environments move to their own private repository, `infra/terraform/envs/dev` becomes `infra/terraform/examples`, and `infra/terraform/README.md` describes the first setup and the daily use ([#82](https://github.com/chrysaor/jaypay-rs/issues/82))
 
 ### Changed
 

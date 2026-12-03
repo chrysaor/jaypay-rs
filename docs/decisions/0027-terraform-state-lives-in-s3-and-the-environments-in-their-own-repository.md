@@ -47,7 +47,7 @@ The owner confirmed S3 on 2026-12-03 and took the recommendation of the report f
 
 - This repository holds `infra/terraform/modules` and `infra/terraform/examples`, without account data. `make verify STEPS=terraform` checks every module and every example without credentials.
 - The root module of each environment, its backend and its values live in a new private repository for the Rust version. `jaypay-env` stays as the record of the Java version.
-- `modules/state-bucket` creates the bucket: versioning, AES256, public access blocked, a policy that denies requests without TLS, and one IAM policy for each environment that reaches only the state and the lock of that environment.
+- `modules/state-bucket` creates the bucket: versioning, encryption with a KMS key of its own, public access blocked, a policy that denies requests without TLS, and one IAM policy for each environment that reaches only the state and the lock of that environment.
 - One state for each environment, under `jaypay/<environment>/terraform.tfstate`.
 - The root module that creates the bucket moves its own state into the bucket after the first apply, under `jaypay/bootstrap/terraform.tfstate`.
 - The lock is `use_lockfile`. There is no DynamoDB table, because `required_version` already demands Terraform 1.10.
@@ -58,6 +58,8 @@ The owner confirmed S3 on 2026-12-03 and took the recommendation of the report f
 - A module change reaches an environment over two repositories, and between releases only by naming a commit that is not a release.
 - The environment repository needs its own check of `fmt` and `validate`.
 - The policy of the bootstrap state is not created by the module. Whoever applies `bootstrap/` needs wider rights on the bucket.
+- The bucket has no access log, which would take a second bucket. `.trivyignore.yaml` names the rule.
+- The KMS key costs a monthly fee, where AES256 with the key of S3 costs nothing. The Trivy scan of the PR failed on AES256, rule AWS-0132.
 - `infra/terraform/envs/dev` is gone from this repository. `examples/environment` holds what it held.
 
 ## When to decide again

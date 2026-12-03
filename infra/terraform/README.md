@@ -22,14 +22,14 @@ No module creates a resource of the application yet. `examples/environment` conf
 `modules/state-bucket` creates one bucket for the state of every environment:
 
 - versioning, so an earlier state can be restored
-- encryption with AES256
+- encryption with a KMS key of its own, which rotates every year
 - public access blocked in all four ways
 - a bucket policy that denies every request without TLS
 - `prevent_destroy`, so `terraform destroy` fails for the bucket
 
 Each environment has its own state under the key `jaypay/<environment>/terraform.tfstate`. The lock is the object `terraform.tfstate.tflock` next to it, written by `use_lockfile`, which needs Terraform 1.10. There is no DynamoDB table.
 
-For each environment the module also creates an IAM policy that allows listing, reading and writing that one state and its lock, and nothing of another environment. Attach it to the person or the CI role that applies the environment. The output `policies` holds the ARNs.
+For each environment the module also creates an IAM policy that allows listing, reading and writing that one state and its lock and the use of the key, and no state of another environment. Attach it to the person or the CI role that applies the environment. The output `policies` holds the ARNs.
 
 ## First setup
 

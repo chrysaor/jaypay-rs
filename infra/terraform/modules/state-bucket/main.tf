@@ -11,6 +11,16 @@ resource "aws_s3_bucket" "state" {
   }
 }
 
+resource "aws_kms_key" "state" {
+  description         = "Encrypts the Terraform state in ${var.name}"
+  enable_key_rotation = true
+}
+
+resource "aws_kms_alias" "state" {
+  name          = "alias/${var.name}"
+  target_key_id = aws_kms_key.state.key_id
+}
+
 resource "aws_s3_bucket_versioning" "state" {
   bucket = aws_s3_bucket.state.id
 
@@ -23,8 +33,11 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "state" {
   bucket = aws_s3_bucket.state.id
 
   rule {
+    bucket_key_enabled = true
+
     apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
+      sse_algorithm     = "aws:kms"
+      kms_master_key_id = aws_kms_key.state.arn
     }
   }
 }
@@ -86,6 +99,12 @@ resource "aws_iam_policy" "environment" {
         Effect   = "Allow"
         Action   = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"]
         Resource = ["${local.arn}/${each.value}.tflock"]
+      },
+      {
+        Sid      = "UseTheKeyOfTheState"
+        Effect   = "Allow"
+        Action   = ["kms:Decrypt", "kms:GenerateDataKey"]
+        Resource = [aws_kms_key.state.arn]
       },
     ]
   })
