@@ -161,6 +161,7 @@ docker_host() {
 
 step_backend() {
   docker_host
+  bash scripts/remove-left-test-containers.sh || return
   (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-1800}" cargo test --locked --workspace)
 }
 
