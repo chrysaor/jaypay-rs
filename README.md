@@ -179,7 +179,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 | `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL, which money-service runs its top-up saga on, see [backend/libs/durably/README.md](backend/libs/durably/README.md) |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
-| `infra/terraform/` | The Terraform root of the AWS account, which holds no resource yet, see [infra/terraform/README.md](infra/terraform/README.md) |
+| `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |
 | `deploy/` | Helm charts and the values of every workload per environment, see [deploy/README.md](deploy/README.md) |
 | `scripts/` | The scripts behind the `make` targets and the checks that `make verify` runs |
 | `docs/` | The documents listed [below](#documents) |
@@ -240,7 +240,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
 | [infra/docker/README.md](infra/docker/README.md) | The Compose stack: addresses, staff accounts, environment keys |
 | [deploy/README.md](deploy/README.md) | The Helm charts, the gateway, the network policy, the local cluster and GitOps |
-| [infra/terraform/README.md](infra/terraform/README.md) | The Terraform root of the AWS account and its checks |
+| [infra/terraform/README.md](infra/terraform/README.md) | The Terraform modules, the state bucket and their checks |
 | [CONTRIBUTING.md](CONTRIBUTING.md), [CLAUDE.md](CLAUDE.md) | Branches, the steps for a change and a release, and the rules that coding agents follow |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the automated checks |
