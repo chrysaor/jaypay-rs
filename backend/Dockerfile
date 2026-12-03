@@ -4,9 +4,9 @@ COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain
 
 FROM toolchain AS skeleton
-COPY . /source
-RUN cd /source \
-    && for manifest in Cargo.toml Cargo.lock rust-toolchain.toml $(find libs services -name Cargo.toml); do \
+WORKDIR /source
+COPY . .
+RUN for manifest in Cargo.toml Cargo.lock rust-toolchain.toml $(find libs services -name Cargo.toml); do \
          mkdir -p "/skeleton/$(dirname "$manifest")" && cp "$manifest" "/skeleton/$manifest"; \
        done \
     && for crate in $(find libs services -name Cargo.toml -exec dirname {} \;); do \
