@@ -13,8 +13,8 @@ export function findTopUps(membershipId: string) {
   return call('money', `/money/top-ups/${encodeURIComponent(membershipId)}`, z.array(topUpSchema))
 }
 
-export function increaseMoney(input: { requestId: string; targetMembershipId: string; amount: number }) {
-  return call('money', '/money/increase', moneyChangingResultSchema, postJson(input))
+export function requestTopUp(input: { requestId: string; targetMembershipId: string; amount: number }) {
+  return call('money', '/money/increase-eda', moneyChangingResultSchema, postJson(input))
 }
 
 export async function findBalance(membershipId: string) {

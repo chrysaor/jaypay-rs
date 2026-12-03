@@ -54,6 +54,9 @@ class FakeStack:
         self.accounts = {}
         self.balances = {}
         self.money = {}
+        self.asked_of_the_bank = {}
+        self.refused = set()
+        self.bank_refuses = False
         self.remittances = {}
         self.payments = {}
         self.logins = {}
@@ -162,7 +165,7 @@ class Handler(BaseHTTPRequestHandler):
                           "aggregateIdentifier": f"aggregate-{member}-{len(stack.accounts.get(member, [])) + 1}"}
             stack.accounts.setdefault(member, []).append(registered)
             return 200, registered
-        if method == "POST" and url.path == "/api/money/money/increase":
+        if method == "POST" and url.path == "/api/money/money/increase-eda":
             if body["targetMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
             change = {"membershipId": member, "amount": body["amount"]}
@@ -171,8 +174,27 @@ class Handler(BaseHTTPRequestHandler):
                 return 409, {"error": "REQUEST_ID_REUSED"}
             if not earlier:
                 stack.money[body["requestId"]] = change
-                stack.balances[member] = stack.balances.get(member, 0) + body["amount"]
-            return 200, {"moneyChangingRequestId": body["requestId"], "moneyChangingType": 1, "moneyChangingResultStatus": 1, "amount": body["amount"]}
+                stack.asked_of_the_bank[body["requestId"]] = 0
+            return 200, {"moneyChangingRequestId": body["requestId"], "moneyChangingType": 1, "moneyChangingResultStatus": 0, "amount": body["amount"]}
+        top_ups = re.fullmatch(r"/api/money/money/top-ups/(\d+)", url.path)
+        if method == "GET" and top_ups:
+            if top_ups.group(1) != member:
+                return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
+            listed = []
+            for request_id, change in stack.money.items():
+                if change["membershipId"] != member:
+                    continue
+                if request_id in stack.asked_of_the_bank:
+                    stack.asked_of_the_bank[request_id] += 1
+                    if stack.asked_of_the_bank[request_id] > 1:
+                        del stack.asked_of_the_bank[request_id]
+                        if stack.bank_refuses:
+                            stack.refused.add(request_id)
+                        else:
+                            stack.balances[member] = stack.balances.get(member, 0) + change["amount"]
+                status = "PENDING" if request_id in stack.asked_of_the_bank else "FAILED" if request_id in stack.refused else "SUCCEEDED"
+                listed.append({"requestId": request_id, "amount": change["amount"], "status": status, "requestedAt": "2026-12-03T00:00:00Z"})
+            return 200, listed
         if method == "POST" and url.path == "/api/remittance/remittance/request":
             if body["fromMembershipId"] != member:
                 return 403, {"error": "NOT_YOUR_MEMBERSHIP"}
@@ -219,8 +241,11 @@ class StackTest(unittest.TestCase):
         self.server.stack = self.stack
         threading.Thread(target=self.server.serve_forever, args=(0.05,), daemon=True).start()
         self.site = f"http://127.0.0.1:{self.server.server_port}"
+        self.poll = seed.TOP_UP_POLL_SECONDS
+        seed.TOP_UP_POLL_SECONDS = 0.01
 
     def tearDown(self):
+        seed.TOP_UP_POLL_SECONDS = self.poll
         self.server.shutdown()
         self.server.server_close()
 
@@ -296,6 +321,23 @@ class SeedTest(StackTest):
         self.assertIn("ben@example.com", str(stopped.exception.code))
         self.assertNotIn(PASSWORD, str(stopped.exception.code))
         self.assertEqual(self.stack.money, {})
+
+    def test_a_top_up_reaches_the_wallet_only_after_the_bank_sent_the_money(self):
+        self.seed()
+
+        asked = [request for request in self.stack.requests if "/money/top-ups/" in str(request)]
+        self.assertGreaterEqual(len(asked), 2 * len(SMALL["topUps"]))
+        self.assertEqual(self.stack.asked_of_the_bank, {})
+
+    def test_a_top_up_the_bank_refuses_stops_the_seed_and_names_it(self):
+        self.stack.bank_refuses = True
+
+        with self.assertRaises(SystemExit) as stopped, redirect_stdout(io.StringIO()):
+            seed.run(self.site, SMALL, PASSWORD)
+
+        self.assertIn(SMALL["topUps"][0]["id"], str(stopped.exception.code))
+        self.assertIn("FAILED", str(stopped.exception.code))
+        self.assertEqual(self.stack.balances, {})
 
     def test_a_payment_the_stack_refuses_stops_the_seed_and_names_it(self):
         self.stack.add_user("shop@example.com", PASSWORD, corp=False)

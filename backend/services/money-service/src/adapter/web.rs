@@ -308,7 +308,9 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
 
 async fn recharge(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let answer = async {
-        let command = ChangeBody::read(&headers, &body)?.command()?;
+        let body = ChangeBody::read(&headers, &body)?;
+        may_act_for(&headers, body.target_membership_id.as_deref())?;
+        let command = body.command()?;
         let change = money
             .recharge(&command.request_id, &command.membership_id, command.amount)
             .await?;

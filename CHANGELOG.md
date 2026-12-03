@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Security
+
+- The customer site tops a wallet up only through the saga that withdraws from the linked bank account. The gateway no longer routes `POST /api/money/money/increase` for it and routes `POST /api/money/money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when a signed-in member names another member. The wallet page says when the bank sent the money, when it refused, and when no bank account is linked, and `make seed` tops up the same way ([#113](https://github.com/chrysaor/jaypay-rs/issues/113))
+
 ## [0.11.0] - 2026-12-03
 
 ### Added

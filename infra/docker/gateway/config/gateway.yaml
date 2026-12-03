@@ -932,7 +932,7 @@ spec:
         - method: POST
           path:
             type: RegularExpression
-            value: /api/money/money/increase
+            value: /api/money/money/increase-eda
         - method: GET
           path:
             type: RegularExpression

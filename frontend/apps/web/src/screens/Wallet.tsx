@@ -3,26 +3,46 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useRef } from 'react'
-import { findBalance, increaseMoney } from '../api/money'
+import { useEffect, useRef, useState } from 'react'
+import { findBalance, findTopUps, requestTopUp } from '../api/money'
 import { useMember } from '../session'
+
+const refusedAtOnce = 2
+const askAgainAfter = 1000
+
+type Asked = { requestId: string; amount: number }
 
 export function Wallet() {
   const { membershipId } = useMember()
   const queryClient = useQueryClient()
   const balanceKey = ['balance', membershipId]
   const balance = useQuery({ queryKey: balanceKey, queryFn: () => findBalance(membershipId) })
-  const pendingCharge = useRef<{ amount: number; requestId: string } | null>(null)
+  const pendingCharge = useRef<Asked | null>(null)
+  const [asked, setAsked] = useState<Asked | null>(null)
   const charge = useMutation({
-    mutationFn: (amount: number) => {
+    mutationFn: async (amount: number) => {
       if (pendingCharge.current?.amount !== amount) pendingCharge.current = { amount, requestId: crypto.randomUUID() }
-      return increaseMoney({ requestId: pendingCharge.current.requestId, targetMembershipId: membershipId, amount })
+      const { requestId } = pendingCharge.current
+      const answer = await requestTopUp({ requestId, targetMembershipId: membershipId, amount })
+      if (answer.moneyChangingResultStatus === refusedAtOnce) throw new Error('Link a bank account first. The money comes from it.')
+      return { requestId, amount }
     },
-    onSuccess: () => {
+    onMutate: () => { setAsked(null); },
+    onSuccess: (sent) => {
       pendingCharge.current = null
-      return queryClient.invalidateQueries({ queryKey: balanceKey })
+      setAsked(sent)
     },
   })
+  const topUps = useQuery({
+    queryKey: ['top-ups', membershipId],
+    queryFn: () => findTopUps(membershipId),
+    enabled: asked !== null,
+    refetchInterval: (query) => (statusOf(asked, query.state.data) === 'PENDING' ? askAgainAfter : false),
+  })
+  const status = statusOf(asked, topUps.data)
+  useEffect(() => {
+    if (status === 'SUCCEEDED') void queryClient.invalidateQueries({ queryKey: ['balance', membershipId] })
+  }, [status, membershipId, queryClient])
   return (
     <>
       <h1>Wallet</h1>
@@ -44,18 +64,35 @@ export function Wallet() {
               Amount
               <input name="amount" type="number" min="1" step="1" required />
             </label>
-            <button className="primary" disabled={charge.isPending}>
+            <button className="primary" disabled={charge.isPending || status === 'PENDING'}>
               Add money
             </button>
           </form>
-          {charge.data ? (
-            <p className="notice notice-success" role="status">
-              Added {formatWon(charge.data.amount)} to your wallet.
+          {asked && status === 'PENDING' ? (
+            <p className="notice" role="status">
+              Asking your bank for {formatWon(asked.amount)}.
             </p>
           ) : null}
-          <ErrorNotice error={charge.error} />
+          {asked && status === 'SUCCEEDED' ? (
+            <p className="notice notice-success" role="status">
+              Added {formatWon(asked.amount)} to your wallet.
+            </p>
+          ) : null}
+          {asked && (status === 'FAILED' || status === 'ROLLBACK_UNCONFIRMED') ? (
+            <p className="notice notice-error" role="alert">
+              {status === 'FAILED'
+                ? `Your bank did not send ${formatWon(asked.amount)}, so nothing was added.`
+                : `The top-up of ${formatWon(asked.amount)} failed and its return is still being checked.`}
+            </p>
+          ) : null}
+          <ErrorNotice error={charge.error ?? topUps.error} />
         </Card>
       </div>
     </>
   )
+}
+
+function statusOf(asked: Asked | null, topUps: Awaited<ReturnType<typeof findTopUps>> | undefined) {
+  if (!asked) return null
+  return topUps?.find((topUp) => topUp.requestId === asked.requestId)?.status ?? 'PENDING'
 }
