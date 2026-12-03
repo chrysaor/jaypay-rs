@@ -22,3 +22,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-03 | [traffic-generator posted its credentials to whatever address the sign-in page named](2026-12-03-traffic-generator-posted-credentials-to-any-form-address.md) | [#139](https://github.com/chrysaor/jaypay-rs/issues/139) |
 | 2026-12-04 | [A log level above INFO dropped the traces of a service](2026-12-04-a-log-level-above-info-dropped-the-traces.md) | [#142](https://github.com/chrysaor/jaypay-rs/issues/142) |
 | 2026-12-04 | [A self-test failure was reported as a pass](2026-12-04-a-self-test-failure-was-reported-as-a-pass.md) | [#141](https://github.com/chrysaor/jaypay-rs/issues/141) |
+| 2026-12-04 | [The Collector stored the root token that Vault prints at its start](2026-12-04-the-collector-stored-the-root-token-of-vault.md) | [#150](https://github.com/chrysaor/jaypay-rs/issues/150) |
