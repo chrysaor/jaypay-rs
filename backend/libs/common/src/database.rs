@@ -4,21 +4,27 @@ use std::{
         Arc,
         atomic::{AtomicI64, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use sqlx::{
-    PgPool, Postgres,
+    Connection, PgConnection, PgPool, Postgres,
     migrate::{MigrateError, Migrator},
     pool::PoolConnection,
     postgres::{PgConnectOptions, PgPoolOptions},
 };
-use tokio::{sync::Mutex, time::timeout};
+use tokio::{
+    sync::Mutex,
+    time::{sleep, timeout},
+};
+use tracing::{info, warn};
 
 use crate::{config, metrics::Metrics};
 
 pub const POOL_SIZE: u32 = 3;
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
+pub const START_WAIT: Duration = Duration::from_secs(30);
+const START_RETRY: Duration = Duration::from_secs(1);
 pub const ID_BLOCK: i64 = 50;
 const FIRST_ID: i64 = 1;
 
@@ -48,10 +54,20 @@ impl Database {
         password: Option<&str>,
         metrics: &Metrics,
     ) -> Result<Self, sqlx::Error> {
+        Self::connect_within(url, password, metrics, START_WAIT).await
+    }
+
+    pub async fn connect_within(
+        url: &str,
+        password: Option<&str>,
+        metrics: &Metrics,
+        wait: Duration,
+    ) -> Result<Self, sqlx::Error> {
         let mut options: PgConnectOptions = url.parse()?;
         if let Some(password) = password {
             options = options.password(password);
         }
+        answering(&options, wait).await?;
         let pool = PgPoolOptions::new()
             .max_connections(POOL_SIZE)
             .connect_with(options)
@@ -96,6 +112,29 @@ impl Database {
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+}
+
+async fn answering(options: &PgConnectOptions, wait: Duration) -> Result<(), sqlx::Error> {
+    let started = Instant::now();
+    loop {
+        match PgConnection::connect_with(options).await {
+            Ok(connection) => {
+                if started.elapsed() >= START_RETRY {
+                    info!(
+                        waited_ms =
+                            u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                        "The database answers"
+                    );
+                }
+                return connection.close().await;
+            }
+            Err(sqlx::Error::Io(failure)) if started.elapsed() < wait => {
+                warn!(%failure, "The database does not answer yet, trying again");
+                sleep(START_RETRY).await;
+            }
+            Err(failure) => return Err(failure),
+        }
     }
 }
 

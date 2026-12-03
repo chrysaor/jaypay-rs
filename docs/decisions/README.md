@@ -58,3 +58,5 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0022](0022-ended-sagas-and-handled-messages-are-kept-30-days.md) | Ended sagas and handled messages are kept 30 days | 0.11.0 | accepted | [#68](https://github.com/chrysaor/jaypay-rs/issues/68) |
 | [0023](0023-0-11-0-drops-what-only-the-java-version-read.md) | 0.11.0 drops what only the Java version read | 0.11.0 | accepted | [#67](https://github.com/chrysaor/jaypay-rs/issues/67) |
 | [0024](0024-the-collector-keeps-its-place-in-a-volume-in-compose.md) | The Collector keeps its place in a volume in Compose | 0.11.0 | accepted | [#72](https://github.com/chrysaor/jaypay-rs/issues/72) |
+| [0025](0025-a-service-waits-30-seconds-for-its-database-at-the-start.md) | A service waits 30 seconds for its database at the start | 0.12.0 (unreleased) | accepted | [#106](https://github.com/chrysaor/jaypay-rs/issues/106) |
+| [0026](0026-readiness-follows-postgresql-and-liveness-does-not.md) | Readiness follows PostgreSQL and liveness does not | 0.12.0 (unreleased) | accepted | [#73](https://github.com/chrysaor/jaypay-rs/issues/73) |
