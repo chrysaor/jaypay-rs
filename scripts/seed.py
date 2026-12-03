@@ -21,6 +21,8 @@ ACCOUNT_NUMBER = re.compile(r"SEED-\d{4}-\d{4}")
 ENTRY_ID = re.compile(r"[a-z0-9-]{1,32}")
 MAX_AMOUNT = 10_000_000
 TOKEN_LIFETIME_SECONDS = 60
+TOP_UP_WAIT_SECONDS = 90
+TOP_UP_POLL_SECONDS = 0.5
 
 
 def load(path):
@@ -208,6 +210,22 @@ def link_bank_account(seed, member, bank_name, number):
     print(f"seed: {member.email} linked the bank account {number}")
 
 
+def wait_for_the_bank(seed, member, entry_id, request_id):
+    deadline = time.monotonic() + TOP_UP_WAIT_SECONDS
+    while True:
+        status, text = seed.call("GET", f"/api/money/money/top-ups/{member.membership_id}", None, member.bearer())
+        if status != 200:
+            seed.fail(f"the top-ups of {member.email} answered HTTP {status}: {text[:300]}")
+        found = [top_up["status"] for top_up in json.loads(text) if top_up["requestId"] == request_id]
+        if found == ["SUCCEEDED"]:
+            return
+        if found and found != ["PENDING"]:
+            seed.fail(f"{entry_id} ended as {found[0]}, so the bank sent nothing to the wallet of {member.email}")
+        if time.monotonic() >= deadline:
+            seed.fail(f"{entry_id} was still waiting for the bank after {TOP_UP_WAIT_SECONDS} seconds")
+        time.sleep(TOP_UP_POLL_SECONDS)
+
+
 def run(site, data, password):
     seed = Seed(site, password)
     found = problems(data)
@@ -220,9 +238,11 @@ def run(site, data, password):
 
     for top_up in data["topUps"]:
         member = members[top_up["member"]]
-        seed.expect(top_up["id"], member.call("/api/money/money/increase", {
-            "requestId": member.request_id(top_up["id"]), "targetMembershipId": member.membership_id, "amount": top_up["amount"],
-        }), "moneyChangingResultStatus", 1)
+        request_id = member.request_id(top_up["id"])
+        seed.expect(top_up["id"], member.call("/api/money/money/increase-eda", {
+            "requestId": request_id, "targetMembershipId": member.membership_id, "amount": top_up["amount"],
+        }), "moneyChangingResultStatus", 0, 1)
+        wait_for_the_bank(seed, member, top_up["id"], request_id)
         print(f"seed: {top_up['id']} added {top_up['amount']} to the wallet of {member.email}")
 
     for remittance in data["remittances"]:

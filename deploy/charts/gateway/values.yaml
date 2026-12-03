@@ -81,7 +81,7 @@ customerSite:
     - { service: banking, method: GET, path: "/banking/account/[0-9]+" }
     - { service: banking, method: POST, path: /banking/account/register }
     - { service: money, method: POST, path: /money/member-money }
-    - { service: money, method: POST, path: /money/increase }
+    - { service: money, method: POST, path: /money/increase-eda }
     - { service: money, method: GET, path: "/money/top-ups/[0-9]+" }
     - { service: remittance, method: POST, path: /remittance/request }
     - { service: remittance, method: GET, path: "/remittance/[0-9]+" }

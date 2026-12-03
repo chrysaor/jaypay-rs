@@ -1,10 +1,16 @@
-import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { fakeRoutes, jsonBody, type ReceivedRequest } from '@jaypay/api/testing'
 import { waitFor } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 import { region, renderApp, signedInRoutes } from '../test/render'
 
 const balanceRoute = 'POST /api/money/money/member-money'
-const increaseRoute = 'POST /api/money/money/increase'
+const topUpRoute = 'POST /api/money/money/increase-eda'
+const topUpsRoute = 'GET /api/money/money/top-ups/1'
+const asked = { moneyChangingRequestId: '42', moneyChangingType: 1, moneyChangingResultStatus: 0, amount: 10000 }
+const listed = (request: ReceivedRequest | undefined, status: string) => [
+  { requestId: (jsonBody(request) as { requestId: string }).requestId, amount: 10000, status, requestedAt: '2026-12-03T05:00:00Z' },
+]
+const slow = { timeout: 5000 }
 
 describe('wallet', () => {
   test("shows the signed-in member's balance", async () => {
@@ -26,36 +32,72 @@ describe('wallet', () => {
     expect(await (await region('Balance')).findByText('₩0')).toBeInTheDocument()
   })
 
-  test('adding money charges the wallet and refreshes the balance', async () => {
-    const routes = {
+  test('adding money asks the bank and shows the money once the bank sent it', async () => {
+    const routes: Record<string, { body: unknown }> = {
       ...signedInRoutes,
       [balanceRoute]: { body: [{ memberMoneyId: '3', membershipId: '1', balance: 0 }] },
-      [increaseRoute]: {
-        body: { moneyChangingRequestId: '42', moneyChangingType: 1, moneyChangingResultStatus: 1, amount: 10000 },
-      },
+      [topUpRoute]: { body: asked },
+      [topUpsRoute]: { body: [] },
     }
     const requests = fakeRoutes(routes)
     const user = renderApp('/', { signedIn: true })
     const balance = await region('Balance')
     await balance.findByText('₩0')
 
-    routes[balanceRoute] = { body: [{ memberMoneyId: '3', membershipId: '1', balance: 10000 }] }
     const charge = await region('Add money')
     await user.type(charge.getByLabelText('Amount'), '10000')
     await user.click(charge.getByRole('button', { name: 'Add money' }))
 
-    expect(await charge.findByRole('status')).toHaveTextContent('Added ₩10,000 to your wallet.')
-    expect(await balance.findByText('₩10,000')).toBeInTheDocument()
-    const { requestId, ...charged } = jsonBody(requests.find((r) => r.url.endsWith('/increase'))) as Record<string, unknown>
+    expect(await charge.findByRole('status')).toHaveTextContent('Asking your bank for ₩10,000.')
+    const sent = requests.find((r) => r.url.endsWith('/increase-eda'))
+    const { requestId, ...charged } = jsonBody(sent) as Record<string, unknown>
     expect(requestId).toMatch(/^[0-9a-f-]{36}$/)
     expect(charged).toEqual({ targetMembershipId: '1', amount: 10000 })
-    await waitFor(() => {
-      expect(requests.filter((r) => r.url.endsWith('/member-money'))).toHaveLength(2)
+
+    routes[balanceRoute] = { body: [{ memberMoneyId: '3', membershipId: '1', balance: 10000 }] }
+    routes[topUpsRoute] = { body: listed(sent, 'SUCCEEDED') }
+
+    await waitFor(() => { expect(charge.getByRole('status')).toHaveTextContent('Added ₩10,000 to your wallet.'); }, slow)
+    expect(await balance.findByText('₩10,000')).toBeInTheDocument()
+  })
+
+  test('a top-up the bank refuses is reported and adds nothing', async () => {
+    const routes: Record<string, { body: unknown }> = {
+      ...signedInRoutes,
+      [balanceRoute]: { body: [] },
+      [topUpRoute]: { body: asked },
+      [topUpsRoute]: { body: [] },
+    }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/', { signedIn: true })
+
+    const charge = await region('Add money')
+    await user.type(charge.getByLabelText('Amount'), '10000')
+    await user.click(charge.getByRole('button', { name: 'Add money' }))
+    await charge.findByRole('status')
+    routes[topUpsRoute] = { body: listed(requests.find((r) => r.url.endsWith('/increase-eda')), 'FAILED') }
+
+    expect(await charge.findByRole('alert', {}, slow)).toHaveTextContent('Your bank did not send ₩10,000, so nothing was added.')
+    expect(charge.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  test('a member without a bank account is told to link one', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      [balanceRoute]: { body: [] },
+      [topUpRoute]: { body: { ...asked, moneyChangingResultStatus: 2 } },
     })
+    const user = renderApp('/', { signedIn: true })
+
+    const charge = await region('Add money')
+    await user.type(charge.getByLabelText('Amount'), '10000')
+    await user.click(charge.getByRole('button', { name: 'Add money' }))
+
+    expect(await charge.findByRole('alert')).toHaveTextContent('Link a bank account first. The money comes from it.')
   })
 
   test('retrying a failed charge reuses its request id so the wallet is charged once', async () => {
-    const requests = fakeRoutes({ ...signedInRoutes, [balanceRoute]: { body: [] }, [increaseRoute]: { status: 502 } })
+    const requests = fakeRoutes({ ...signedInRoutes, [balanceRoute]: { body: [] }, [topUpRoute]: { status: 502 } })
     const user = renderApp('/', { signedIn: true })
 
     const charge = await region('Add money')
@@ -70,15 +112,15 @@ describe('wallet', () => {
     await user.click(charge.getByRole('button', { name: 'Add money' }))
 
     await waitFor(() => {
-      expect(requests.filter((r) => r.url.endsWith('/increase'))).toHaveLength(3)
+      expect(requests.filter((r) => r.url.endsWith('/increase-eda'))).toHaveLength(3)
     })
-    const ids = requests.filter((r) => r.url.endsWith('/increase')).map((r) => (jsonBody(r) as { requestId: string }).requestId)
+    const ids = requests.filter((r) => r.url.endsWith('/increase-eda')).map((r) => (jsonBody(r) as { requestId: string }).requestId)
     expect(ids[1]).toBe(ids[0])
     expect(ids[2]).not.toBe(ids[0])
   })
 
   test('a charge the backend drops is reported', async () => {
-    fakeRoutes({ ...signedInRoutes, [balanceRoute]: { body: [] }, [increaseRoute]: { body: undefined } })
+    fakeRoutes({ ...signedInRoutes, [balanceRoute]: { body: [] }, [topUpRoute]: { body: undefined } })
     const user = renderApp('/', { signedIn: true })
 
     const charge = await region('Add money')

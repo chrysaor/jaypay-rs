@@ -549,23 +549,22 @@ kafka_trace=$(hex 16)
 request "second saga top-up" POST "$money/money/increase-eda" "$kafka_trace" '{"requestId":"smoke-saga-2-'$run'","targetMembershipId":"'$membership_id'","amount":5000}'
 eventually 90 "the second saga top-up never reached the wallet" wallet_balance_is "$membership_id" 15000
 
-log "top up 2000 directly, the way the wallet page does"
-direct_top_up='{"requestId":"smoke-direct-'$run'","targetMembershipId":"'$membership_id'","amount":2000}'
-as_member "$membership_id" request "direct top-up" POST "$web/api/money/money/increase" "$(hex 16)" "$direct_top_up"
-[ "$(json_field moneyChangingResultStatus)" = 1 ] || fail "direct top-up returned $(response)"
-first_result=$(cat "$work/body")
-eventually 30 "the direct top-up never reached the wallet" wallet_balance_is "$membership_id" 17000
+log "top up 2000 through the customer site, the way the wallet page does"
+site_top_up='{"requestId":"smoke-site-'$run'","targetMembershipId":"'$membership_id'","amount":2000}'
+as_member "$membership_id" request "top-up through the customer site" POST "$web/api/money/money/increase-eda" "$(hex 16)" "$site_top_up"
+[ "$(json_field moneyChangingResultStatus)" = 0 ] || fail "the top-up through the customer site returned $(response)"
+eventually 90 "the top-up through the customer site never reached the wallet" wallet_balance_is "$membership_id" 17000
 
-log "a repeated top-up answers with the first result and changes nothing"
-as_member "$membership_id" request "repeated direct top-up" POST "$web/api/money/money/increase" "$(hex 16)" "$direct_top_up"
-[ "$(cat "$work/body")" = "$first_result" ] || fail "the repeated top-up answered $(response) instead of $first_result"
-as_member "$membership_id" expect "a reused request id for another amount" 409 POST "$web/api/money/money/increase" "$(hex 16)" \
-  '{"requestId":"smoke-direct-'$run'","targetMembershipId":"'$membership_id'","amount":3000}'
+log "a repeated top-up answers with its result and changes nothing"
+as_member "$membership_id" request "repeated top-up through the customer site" POST "$web/api/money/money/increase-eda" "$(hex 16)" "$site_top_up"
+[ "$(json_field moneyChangingResultStatus)" = 1 ] || fail "the repeated top-up answered $(response)"
+as_member "$membership_id" expect "a reused request id for another amount" 409 POST "$web/api/money/money/increase-eda" "$(hex 16)" \
+  '{"requestId":"smoke-site-'$run'","targetMembershipId":"'$membership_id'","amount":3000}'
 wallet_balance_is "$membership_id" 17000 || fail "a repeated top-up changed the wallet: $(cat "$work/last")"
 
 log "money-service refuses amounts that are not positive or above the limit, and a decrease beyond the balance"
 for amount in -1000 0 10000001 1.5; do
-  as_member "$membership_id" expect "a top-up of $amount" 400 POST "$web/api/money/money/increase" "$(hex 16)" \
+  as_member "$membership_id" expect "a top-up of $amount" 400 POST "$web/api/money/money/increase-eda" "$(hex 16)" \
     '{"requestId":"smoke-bad-'$(hex 8)'","targetMembershipId":"'$membership_id'","amount":'$amount'}'
   [ "$(json_field error)" = INVALID_AMOUNT ] || fail "a top-up of $amount answered $(response)"
 done
@@ -809,7 +808,7 @@ log "the customer site forwards only the requests its screens make"
 for refused in \
   "POST $web/api/payment/payment/finish-settlement" \
   "POST $web/api/banking/banking/firmbanking/request" \
-  "POST $web/api/money/money/increase-eda" \
+  "POST $web/api/money/money/increase" \
   "GET $web/api/money/metrics" \
   "GET $web/api/membership/health" \
   "GET $web/api/money/v3/api-docs" \
@@ -907,7 +906,7 @@ not_yours "a bank account for another member" POST "$web/api/banking/banking/acc
 not_yours "the balance of another member" POST "$web/api/money/money/member-money" "$(hex 16)" '{"targetMembershipIds":["'$receiver'"]}'
 not_yours "the balances of the member and another" POST "$web/api/money/money/member-money" "$(hex 16)" \
   '{"targetMembershipIds":["'$membership_id'","'$receiver'"]}'
-not_yours "a top-up of another member" POST "$web/api/money/money/increase" "$(hex 16)" \
+not_yours "a top-up of another member" POST "$web/api/money/money/increase-eda" "$(hex 16)" \
   '{"requestId":"smoke-not-yours-'$run'","targetMembershipId":"'$receiver'","amount":1000}'
 not_yours "a remittance out of the wallet of another member" POST "$web/api/remittance/remittance/request" "$(hex 16)" \
   '{"requestId":"smoke-not-yours-remit-'$run'","fromMembershipId":"'$receiver'","toMembershipId":"'$membership_id'","remittanceType":0,"amount":1000}'
@@ -936,7 +935,7 @@ sys.exit(0 if entries and all(set(entry) == {"membershipId", "name", "corp"} for
 PY
 }
 as_member "$membership_id" request "the top-ups of the member" GET "$web/api/money/money/top-ups/$membership_id" "$(hex 16)"
-lists "requestId=smoke-direct-$run" amount=2000 status=SUCCEEDED || fail "the top-ups of the member lack the direct top-up: $(response)"
+lists "requestId=smoke-site-$run" amount=2000 status=SUCCEEDED || fail "the top-ups of the member lack the top-up through the customer site: $(response)"
 lists "requestId=smoke-saga-$run" amount=10000 status=SUCCEEDED || fail "the top-ups of the member lack the saga top-up: $(response)"
 ! lists "requestId=smoke-overdraw-$run" || fail "the top-ups of the member list a decrease: $(response)"
 as_member "$membership_id" request "the remittances of the member" GET "$web/api/remittance/remittance/$membership_id" "$(hex 16)"
@@ -1094,7 +1093,7 @@ as_staff VIEWER eventually 60 "the settlement of payment $payment_id never showe
 ! grep -q -e "3002-$run" -e "$company_account" "$work/body" || fail "the flow settlement-$payment_id shows a bank account: $(response)"
 
 log "a viewer reads the saga top-ups of region $region"
-as_staff VIEWER eventually 60 "the region total never reached 19000" region_total_is 19000
+as_staff VIEWER eventually 60 "the region total never reached 21000" region_total_is 21000
 
 log "an operator edits a member"
 as_staff OPERATOR request "member edit by an operator" PUT "$member_url" "$(hex 16)" "$member"
@@ -1136,7 +1135,7 @@ import json, sys
 ledger = json.load(open(sys.argv[1]))
 held = ledger["bank"] + ledger["directTopUpClearing"]["balance"] - ledger["bankTransferClearing"]["balance"]
 assert held == ledger["walletBalances"] + ledger["merchantPayables"] + ledger["feeRevenue"], ledger
-assert ledger["directTopUpClearing"]["balance"] >= 2000 and ledger["directTopUpClearing"]["oldestItemAgeSeconds"] is not None, ledger
+assert ledger["directTopUpClearing"]["balance"] >= 0, ledger
 assert ledger["wallets"] == ledger["walletBalances"] and ledger["difference"] == 0, ledger
 assert ledger["unbalancedEntries"] == 0 and ledger["mismatchedWalletCount"] == 0, ledger
 PY

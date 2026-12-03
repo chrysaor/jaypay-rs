@@ -669,6 +669,33 @@ async fn a_customer_does_not_top_up_or_read_another_member() {
 }
 
 #[tokio::test]
+async fn a_customer_does_not_start_a_top_up_from_the_bank_of_another_member() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    let other = money.member_with_balance(2000).await;
+    let request_id = new_request_id();
+
+    let (status, body) = money
+        .post_as(
+            "/money/increase-eda",
+            &change_body(&request_id, &other, "1000"),
+            &member,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(body["error"], "NOT_YOUR_MEMBERSHIP");
+    let (status, top_ups) = money.get(&format!("/money/top-ups/{other}")).await;
+    assert_eq!(status, StatusCode::OK);
+    let started = top_ups
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|top_up| top_up["requestId"] == request_id.as_str());
+    assert!(!started, "{top_ups}");
+}
+
+#[tokio::test]
 async fn a_decrease_is_no_business_of_the_customer_site_check() {
     let money = Money::start().await;
     let member = money.member_with_balance(1000).await;

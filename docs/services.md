@@ -204,7 +204,7 @@ The ledger is double-entry, with six kinds of account: the wallet of each member
 
 ### Known limitations
 
-- `POST /money/increase` is open to the customer site and tops up any member's wallet without a bank withdrawal. Moving the wallet page to the saga needs the member from the token ([#91](https://github.com/chrysaor/JayPay/issues/91)) first.
+- `POST /money/increase` adds to a wallet without a bank withdrawal. The gateway routes it for no site, so only a caller inside the network reaches it, and a service checks no caller. The customer site tops up through `POST /money/increase-eda`, which answers 403 `NOT_YOUR_MEMBERSHIP` when the signed-in member names another member.
 - A top-up that the Java version started through Axon Server is not finished by this version, which does not read the events of Axon Server. Its wallet change stays `0`.
 - `GET /money/top-ups/{membershipId}` does not tell a direct top-up from a saga top-up, because a `wallet_change` row does not record which one it was. A top-up whose caller chose a request id that starts with `remittance-` is not listed.
 - Wallets from before the `wallet` table stay in the old `member_money` table, which money-service no longer reads.
@@ -606,7 +606,7 @@ The site has these pages:
 
 - `/sign-up` signs a member up with a password and then offers to sign in.
 - `/sign-in` has the button that sends the visitor to the sign-in page of Keycloak, realm `customer`, with the Authorization Code flow and PKCE. `/callback` trades the code for tokens, and `/signed-out` is where Keycloak returns after a sign-out.
-- `/` shows the wallet balance and tops it up through `POST /money/increase`. It keeps the request id of a failed top-up and sends it again when the member retries the same amount, so a retry never charges twice.
+- `/` shows the wallet balance and tops it up through `POST /money/increase-eda`, the saga that withdraws from the linked bank account. It then reads `GET /money/top-ups/{id}` every second until the top-up has left `PENDING`, and says whether the bank sent the money. A member without a linked bank account is told to link one. It keeps the request id of a top-up that got no answer and sends it again when the member retries the same amount, so a retry never charges twice.
 - `/history` lists the top-ups, the remittances sent and received and the payments of the member, newest first, the newest 50 of them, each with its amount, time and outcome. It reads `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, and names the other members through `GET /memberships/{id}/name`. A list that does not answer shows an error, and the others are still listed.
 - `/account` shows or registers the bank account.
 - `/send` sends money to a member or to a bank account. It offers the last five members the member sent to as buttons, and shows the name of a typed member id before the money goes. The send button waits until the name is confirmed, and an unknown id or the member's own id says so.
@@ -713,7 +713,7 @@ On the listener `web`, port 8090:
 | `GET /api/banking/banking/account/{id}` | |
 | `POST /api/banking/banking/account/register` | |
 | `POST /api/money/money/member-money` | |
-| `POST /api/money/money/increase` | |
+| `POST /api/money/money/increase-eda` | |
 | `GET /api/money/money/top-ups/{id}` | |
 | `POST /api/remittance/remittance/request` | |
 | `GET /api/remittance/remittance/{id}` | |
