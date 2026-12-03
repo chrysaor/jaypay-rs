@@ -21,6 +21,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Fixed
 
 - A service gives an attempt to reach its database at the start 2 seconds. An attempt that got no answer waited 135 seconds and ended the start, which restarted a service now and then while a cluster started ([#137](https://github.com/chrysaor/jaypay-rs/issues/137))
+- A service that runs at a log level above `INFO`, such as `RUST_LOG=warn`, still sends the spans of its requests and writes the trace id on its lines. It used to send no spans ([#142](https://github.com/chrysaor/jaypay-rs/issues/142))
 - `make k8s-up` and `make k8s-smoke` name every container that restarted, with the reason of its last exit and the last lines of its log ([#137](https://github.com/chrysaor/jaypay-rs/issues/137))
 
 ### Security

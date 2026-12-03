@@ -20,3 +20,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-03 | [A customer topped their own wallet up without a bank withdrawal](2026-12-03-customer-topped-up-without-a-bank-withdrawal.md) | [#113](https://github.com/chrysaor/jaypay-rs/issues/113) |
 | 2026-12-03 | [A service hung on a connection to its database and restarted](2026-12-03-a-service-hung-on-a-database-connection-and-restarted.md) | [#137](https://github.com/chrysaor/jaypay-rs/issues/137) |
 | 2026-12-03 | [traffic-generator posted its credentials to whatever address the sign-in page named](2026-12-03-traffic-generator-posted-credentials-to-any-form-address.md) | [#139](https://github.com/chrysaor/jaypay-rs/issues/139) |
+| 2026-12-04 | [A log level above INFO dropped the traces of a service](2026-12-04-a-log-level-above-info-dropped-the-traces.md) | [#142](https://github.com/chrysaor/jaypay-rs/issues/142) |
