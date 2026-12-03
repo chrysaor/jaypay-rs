@@ -23,6 +23,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `make k8s-up` stops before it creates the cluster when Docker has less than 12 GiB of disk left, and says how much is left. A cluster takes about 10, and on a fuller disk Argo CD failed to start without naming the disk ([#66](https://github.com/chrysaor/jaypay-rs/issues/66))
 - The management port of a service answers `/health`, `/health/live`, `/health/ready` and `/metrics` in place of the `/actuator` paths, and the pool gauges are `db_pool_connections_*` in place of `hikaricp_connections_*`. A scrape of `/actuator/prometheus`, a probe of an `/actuator/health` path and an alert on `hikaricp_connections_*` outside this repository have to change with this release, because the old names answer 404 or are gone. The probes, the scrape of Prometheus and the dashboard follow. The dashboard loses its two JVM panels, and the Collector its filter for `/actuator` spans, which matched nothing ([#90](https://github.com/chrysaor/jaypay-rs/issues/90))
 
+### Fixed
+
+- `backend/Dockerfile` sets `WORKDIR` where it ran `cd`, and `.trivyignore.yaml` names the two Kubernetes rules that the Trivy scan leaves out for the Valkey of the local gateway, each with its reason, so code scanning shows no open alert ([#118](https://github.com/chrysaor/jaypay-rs/issues/118)).
+
 ## [0.10.0] - 2026-12-02
 
 ### Added
