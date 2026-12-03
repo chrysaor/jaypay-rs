@@ -436,7 +436,7 @@ The service writes one JSON line per log event to stdout, with `timestamp`, `lev
 
 `infra/docker/otel-collector/config.yaml` has a `file_log` receiver next to the `otlp` one, and both feed the logs pipeline that writes to ClickHouse. Of each JSON line it takes `timestamp` as the time of the record, `level` as `SeverityText` and its severity number, `trace_id` and `span_id` as `TraceId` and `SpanId`, `target` as `ScopeName`, which the dashboards show as the logger, `message` as `Body`, and each of the `fields` as an attribute. A line that is not JSON, such as a panic message on stderr, is stored with the whole line as `Body` and the time the container runtime wrote it. The resource carries `service.name` and `deployment.environment.name`, so the same queries find a Rust service and a Java service by `ServiceName` and the Environment variable.
 
-The receiver reads the services that `infra/docker/service-images.yaml` names, and no other container.
+The receiver `file_log` reads the services that `infra/docker/service-images.yaml` names. A second receiver, `file_log/components`, reads every other container, see [The Collector reads the other containers too](#the-collector-reads-the-other-containers-too).
 
 | | Compose | Cluster |
 | --- | --- | --- |
@@ -446,7 +446,21 @@ The receiver reads the services that `infra/docker/service-images.yaml` names, a
 | `deployment.environment.name` | `compose` | the namespace |
 | The Collector runs as | `0:0` with no capability, a read-only root file system and `no-new-privileges`, because only root can list `/var/lib/docker/containers` | `10001:10001` with the supplemental group `0`, a DaemonSet with one pod on each node |
 
-In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster it opens only the files of the services. A new service gets an entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, the named volume `otel-collector-state` in Compose and an emptyDir in the cluster, so a Collector that restarts goes on where it stopped, in Compose also after `docker compose down` and `up`. A new pod in the cluster reads the files from their start again and stores the lines that are still there a second time, see decision [0024](decisions/0024-the-collector-keeps-its-place-in-a-volume-in-compose.md). `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a container without the label is stored.
+In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster `file_log` opens only the files of the services. A new service gets an entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, the named volume `otel-collector-state` in Compose and an emptyDir in the cluster, so a Collector that restarts goes on where it stopped, in Compose also after `docker compose down` and `up`. A new pod in the cluster reads the files from their start again and stores the lines that are still there a second time, see decision [0024](decisions/0024-the-collector-keeps-its-place-in-a-volume-in-compose.md). `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a container without the label is stored.
+
+#### The Collector reads the other containers too
+
+The receiver `file_log/components` collects the logs of everything else the stack runs: PostgreSQL, Kafka, Keycloak, Vault, ClickHouse, Prometheus, Grafana, the gateway, the frontend sites and the jobs that run once. It parses nothing. Each line is stored as it was written, JSON or not, with the time the container runtime gave it, no level and no trace id. Its resource carries `service.name`, `deployment.environment.name` and `jaypay.logs=component`, which tells it from a service line.
+
+| | Compose | Cluster |
+| --- | --- | --- |
+| Which containers | those with the label `jaypay.logs=component`, which `compose.yaml` sets on every container but the Collector and the services | every container on the node but the services, the Collector and what `skippedLogs` of `deploy/envs/platform/dependency/otel-collector.yaml` names as `<namespace>/<container>`: Argo CD, the Envoy Gateway controller, `kube-system` and the storage provisioner. `kubectl logs` reads those |
+| `service.name` | the label `com.docker.compose.service` | the container name, so an init container has its own name |
+| `deployment.environment.name` | `compose` | the namespace, such as `platform` or `development`, and `envoy-gateway-system` for the proxies of the gateway |
+
+The Collector does not collect its own log. A line about a failed export would otherwise be exported again.
+
+The dashboard **JayPay logs** has the variable Containers, which shows the services, the dependencies or both, and starts with the services. `make verify` runs both receivers against log files of each kind, and the smoke test checks that PostgreSQL, Keycloak and Kafka have lines in ClickHouse and that the Collector has none.
 
 The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome`, so the panels of the dashboard Service overview that read them show this service. The pool and Kafka panels show nothing for it.
 

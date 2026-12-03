@@ -117,7 +117,7 @@ Every member, account and transaction that the stack held before is gone, the Ke
 
 | Signal | Path | Store |
 | --- | --- | --- |
-| Logs | JSON lines on stdout, the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, 72 hours |
+| Logs | JSON lines on stdout of the services and the output of the dependency components, the `file_log` receivers of the Collector | ClickHouse `otel.otel_logs`, 72 hours |
 | Traces | `tracing` with OpenTelemetry across HTTP and Kafka, OTLP HTTP, Collector | ClickHouse `otel.otel_traces`, 72 hours |
 | Metrics | `/metrics` on the management port 9080 | Prometheus, 3 days |
 

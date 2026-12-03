@@ -11,3 +11,8 @@ resources:
     memory: 256Mi
 scratch:
   - /var/lib/otelcol
+skippedLogs:
+  - argocd/*
+  - envoy-gateway-system/envoy-gateway
+  - kube-system/*
+  - local-path-storage/*
