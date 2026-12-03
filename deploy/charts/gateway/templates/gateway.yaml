@@ -22,6 +22,7 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
       envoyService:
+        name: {{ .Release.Name }}-{{ .Release.Namespace }}
         type: ClusterIP
 {{- end }}
 ---

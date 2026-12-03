@@ -64,3 +64,4 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0028](0028-the-staff-makes-a-member-corporate.md) | The staff makes a member corporate | 0.12.0 (unreleased) | accepted | [#125](https://github.com/chrysaor/jaypay-rs/issues/125) |
 | [0029](0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) | membership-service waits 30 seconds for the key in Vault | 0.12.0 (unreleased) | accepted | [#126](https://github.com/chrysaor/jaypay-rs/issues/126) |
 | [0030](0030-time-replaces-chrono-in-our-code-and-rskafka-keeps-it.md) | time replaces chrono in our code, and rskafka keeps it | 0.12.0 (unreleased) | accepted | [#101](https://github.com/chrysaor/jaypay-rs/issues/101) |
+| [0031](0031-a-traffic-generator-runs-in-every-environment-but-production.md) | A traffic generator runs in every environment but production | 0.12.0 (unreleased) | accepted | [#117](https://github.com/chrysaor/jaypay-rs/issues/117) |

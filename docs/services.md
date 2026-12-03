@@ -759,3 +759,37 @@ On the listener `partner`, port 8094:
 - `/realms/partner/` and `/resources/` go to Keycloak, so the SAML sign-in runs on the origin of the partner site.
 - Everything else goes to frontend-partner.
 - No JayPay service is reachable, and the gateway checks no token here.
+
+## traffic-generator
+
+Keeps three members of its own topping up, sending money and paying, so that a stack nobody uses still fills its dashboards, logs, traces and the event flow of the admin console. It runs in Compose and in the environments development and staging, not in production.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | none |
+| Kafka | none |
+| Other stores | none |
+| Configuration | `TRAFFIC_INTERVAL_SECONDS`, `TRAFFIC_CUSTOMER_SITE_ADDRESS`, `TRAFFIC_ADMIN_CONSOLE_ADDRESS`, `CUSTOMER_SITE_URL`, `ADMIN_CONSOLE_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets: `TRAFFIC_CUSTOMER_PASSWORD` from `SEED_CUSTOMER_PASSWORD`, `STAFF_OPERATOR_USERNAME`, `STAFF_OPERATOR_PASSWORD`. |
+
+traffic-generator calls no service. It goes through the gateway like a browser: it signs in at Keycloak with the authorization code flow of the customer site and sends the requests of the screens with that token. The code is in `backend/services/traffic-generator`. It serves nothing on port 8080, and its management port answers the health checks and the metrics of the shared crate.
+
+### What it does
+
+At the start it signs up the members `traffic-first@example.com`, `traffic-second@example.com` and `traffic-shop@example.com` with the address `Traffic`, links a bank account to the two customers, and signs in as the staff operator to make the shop corporate, because a member cannot do that itself. A member that exists is kept.
+
+Then it makes one request every `TRAFFIC_INTERVAL_SECONDS`, 10 in every environment, in a round of six: the first customer sends 3,000 to the second, the second pays 4,500 at the shop, the second sends 3,000 back, the first pays, the first sends one more than its wallet holds, which remittance-service refuses, and the first pays again. A customer whose wallet holds less than the step needs tops up 50,000 through the saga first, and the step waits for the next turn. At 10 seconds that is about 8,600 requests a day.
+
+### Changing the rate, and turning it off
+
+`TRAFFIC_INTERVAL_SECONDS` takes 0.1 to 86400. Change it in `deploy/envs/<env>/service/traffic-generator.yaml`, or in `infra/docker/compose.yaml` for Compose, and no new image is needed. All its requests come from one address, so they count against the limits of the customer site together: 300 requests a minute. Each request also reads two balances, so an interval under one second meets that limit.
+
+`replicas: 0` in the file of an environment stops it, and deleting the file removes it. `docker compose stop traffic-generator` stops it in Compose.
+
+### When the gateway does not answer
+
+After a request that gets no answer, a 5xx, a 401 or a 429, it waits twice as long before each next attempt, up to 300 seconds, and starts with the sign-up again, so it finds its members again after the data of a stack was removed. The first answer brings the interval back. It logs every request with its outcome and every failure with the wait.
+
