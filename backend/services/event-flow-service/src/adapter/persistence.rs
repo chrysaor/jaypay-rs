@@ -1,6 +1,7 @@
-use chrono::{DateTime, SubsecRound, Utc};
 use jaypay_common::database::Database;
+use jaypay_common::instant::rounded_to_micros;
 use sqlx::{Connection, PgConnection, Row, migrate::Migrator, postgres::PgRow};
+use time::OffsetDateTime;
 use tracing::{error, warn};
 
 use crate::{
@@ -14,8 +15,6 @@ use crate::{
 pub fn migrations() -> Migrator {
     sqlx::migrate!()
 }
-
-const STORED_DIGITS: u16 = 6;
 
 pub struct PgFlows {
     database: Database,
@@ -159,7 +158,7 @@ impl FlowStore for PgFlows {
         .bind(&step.service)
         .bind(step.outcome.as_str())
         .bind(step.reason.as_deref())
-        .bind(step.occurred_at.round_subsecs(STORED_DIGITS))
+        .bind(rounded_to_micros(step.occurred_at))
         .bind(step.membership_id.as_deref())
         .bind(step.amount)
         .execute(&mut *transaction)
@@ -201,7 +200,7 @@ impl FlowStore for PgFlows {
         .collect()
     }
 
-    async fn forget_updated_before(&self, cutoff: DateTime<Utc>) -> Result<u64, StoreFailed> {
+    async fn forget_updated_before(&self, cutoff: OffsetDateTime) -> Result<u64, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let mut transaction = connection.begin().await.map_err(failed)?;
         sqlx::query(

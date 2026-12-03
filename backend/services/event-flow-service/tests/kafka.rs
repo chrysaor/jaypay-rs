@@ -1,8 +1,5 @@
 mod support;
 
-use std::time::Duration;
-
-use chrono::Utc;
 use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
 use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
@@ -13,7 +10,9 @@ use rskafka::{
     },
     record::Record,
 };
+use std::time::Duration;
 use support::{EventFlow, Kafka, Postgres, TOPIC, flow_id};
+use time::OffsetDateTime;
 use tokio::time::sleep;
 
 fn step(flow_id: &str, step: &'static str) -> FlowStepEvent {
@@ -24,7 +23,7 @@ fn step(flow_id: &str, step: &'static str) -> FlowStepEvent {
         service: "remittance-service",
         outcome: FlowOutcome::Succeeded,
         reason: None,
-        occurred_at: Utc::now(),
+        occurred_at: OffsetDateTime::now_utc(),
         membership_id: Some("7".into()),
         amount: Some(3000),
     }
@@ -69,7 +68,7 @@ async fn produce_raw(broker: &str, value: &str) {
                 key: None,
                 value: Some(value.as_bytes().to_vec()),
                 headers: Default::default(),
-                timestamp: Utc::now(),
+                timestamp: jaypay_common::producer::timestamp(time::OffsetDateTime::now_utc()),
             }],
             Compression::NoCompression,
         )

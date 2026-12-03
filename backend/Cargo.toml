@@ -19,7 +19,6 @@ money-service = { path = "services/money-service" }
 aes-gcm = "0.11.1"
 axum = "0.8.9"
 base64 = "0.23.1"
-chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 opentelemetry = "0.33.1"
 opentelemetry-http = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
@@ -30,8 +29,9 @@ rskafka = { version = "0.6.0", default-features = false }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
 sha2 = "0.11.3"
-sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "derive", "json", "macros", "migrate", "postgres", "runtime-tokio", "uuid"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["derive", "json", "macros", "migrate", "postgres", "runtime-tokio", "time", "uuid"] }
 testcontainers = { version = "0.28.0", default-features = false }
+time = { version = "0.3.55", default-features = false, features = ["formatting", "parsing", "std"] }
 tokio = { version = "1.54.1", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 tracing = "0.1.44"
 tracing-opentelemetry = { version = "0.34.0", default-features = false }

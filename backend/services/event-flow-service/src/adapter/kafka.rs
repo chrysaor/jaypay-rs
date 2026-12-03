@@ -1,8 +1,7 @@
-use std::sync::Arc;
-
-use chrono::{DateTime, Utc};
 use jaypay_common::consumer::{Handler, Retry};
+use jaypay_common::instant::parse;
 use serde::Deserialize;
+use std::sync::Arc;
 use tracing::warn;
 
 use crate::{
@@ -33,9 +32,7 @@ impl FlowStepRecord {
             service: self.service?,
             outcome: Outcome::parse(self.outcome.as_deref()?)?,
             reason: self.reason,
-            occurred_at: DateTime::parse_from_rfc3339(self.occurred_at.as_deref()?)
-                .ok()?
-                .with_timezone(&Utc),
+            occurred_at: parse(self.occurred_at.as_deref()?)?,
             membership_id: self.membership_id,
             amount: self.amount,
         };

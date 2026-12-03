@@ -1,15 +1,16 @@
 mod support;
-
-use chrono::{DateTime, Duration, TimeZone, Utc};
 use event_flow_service::application::FlowUseCases;
+use jaypay_common::instant::parse;
 use reqwest::StatusCode;
 use support::{EventFlow, flow_id, in_order, step, steps};
+use time::Duration;
+use time::OffsetDateTime;
 
-fn start() -> DateTime<Utc> {
-    Utc.with_ymd_and_hms(2026, 11, 26, 1, 0, 0).unwrap()
+fn start() -> OffsetDateTime {
+    parse("2026-11-26T01:00:00Z").unwrap()
 }
 
-fn at(millis: i64) -> DateTime<Utc> {
+fn at(millis: i64) -> OffsetDateTime {
     start() + Duration::milliseconds(millis)
 }
 
@@ -562,7 +563,7 @@ async fn refuses_a_flow_type_it_does_not_know_before_it_looks_at_the_status() {
 async fn forgets_the_flows_whose_last_step_is_older_than_the_retention_period_with_all_their_steps()
 {
     let flows = EventFlow::start().await;
-    let now = Utc::now();
+    let now = OffsetDateTime::now_utc();
     let forgotten = flow_id();
     let kept = flow_id();
     let still_moving = flow_id();

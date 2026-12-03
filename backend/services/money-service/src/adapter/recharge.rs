@@ -1,8 +1,6 @@
-use std::{collections::HashMap, time::Duration};
-
-use chrono::{SecondsFormat, Utc};
 use durably_outbox::{BoxError, Message, Transport};
 use durably_saga::{Delivery, Saga, Step, deliver};
+use jaypay_common::instant::text_in_millis;
 use jaypay_common::{
     metrics::Metrics,
     producer::Producer,
@@ -11,6 +9,8 @@ use jaypay_common::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, PgTransaction};
+use std::{collections::HashMap, time::Duration};
+use time::OffsetDateTime;
 use tracing::{Instrument, error, info, info_span, warn};
 use uuid::Uuid;
 
@@ -312,7 +312,7 @@ impl Saga for Recharge {
                             recharging_request_id: change.request_id.clone(),
                             membership_id: change.membership_id.clone(),
                             amount: change.amount,
-                            recharged_at: Utc::now().to_rfc3339_opts(SecondsFormat::Millis, true),
+                            recharged_at: text_in_millis(OffsetDateTime::now_utc()),
                         };
                         durably_outbox::publish(
                             connection,
@@ -490,7 +490,7 @@ impl Transport for WalletRecharges {
             .send(
                 recharged.membership_id.as_bytes(),
                 serde_json::to_vec(&value)?,
-                Utc::now(),
+                OffsetDateTime::now_utc(),
                 &carried(),
             )
             .await?;

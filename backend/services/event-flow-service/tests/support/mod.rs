@@ -1,10 +1,11 @@
 #![allow(dead_code)]
 
+use jaypay_common::instant::text;
 use sqlx::migrate::Migrator;
 use std::{net::SocketAddr, ops::RangeInclusive, sync::Arc, time::Duration};
+use time::OffsetDateTime;
 
 use axum::Router;
-use chrono::{DateTime, Utc};
 use event_flow_service::{
     Flows, RETENTION, adapter::kafka::FlowStepRecords, adapter::persistence::migrations,
 };
@@ -275,7 +276,7 @@ pub fn step(
     service: &str,
     outcome: &str,
     reason: Option<&str>,
-    at: DateTime<Utc>,
+    at: OffsetDateTime,
 ) -> String {
     json!({
         "flowType": flow_type,
@@ -291,8 +292,8 @@ pub fn step(
     .to_string()
 }
 
-pub fn instant(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(chrono::SecondsFormat::AutoSi, true)
+pub fn instant(at: OffsetDateTime) -> String {
+    text(at)
 }
 
 pub fn steps(flow: &Value) -> Vec<String> {

@@ -2,7 +2,6 @@
 
 use std::{collections::BTreeMap, time::Duration};
 
-use chrono::Utc;
 use jaypay_common::{database::Database, metrics::Metrics};
 use rskafka::{
     client::{
@@ -130,7 +129,7 @@ pub async fn produce_with(
             key: None,
             value: Some(value.as_bytes().to_vec()),
             headers: headers.clone(),
-            timestamp: Utc::now(),
+            timestamp: jaypay_common::producer::timestamp(time::OffsetDateTime::now_utc()),
         })
         .collect();
     partition

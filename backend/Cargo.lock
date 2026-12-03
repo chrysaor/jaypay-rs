@@ -753,7 +753,6 @@ name = "event-flow-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "chrono",
  "jaypay-common",
  "reqwest",
  "rskafka",
@@ -761,6 +760,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -1441,7 +1441,6 @@ name = "jaypay-common"
 version = "0.0.0"
 dependencies = [
  "axum",
- "chrono",
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry-otlp",
@@ -1453,6 +1452,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "tracing-opentelemetry",
@@ -1712,7 +1712,6 @@ name = "money-query-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "chrono",
  "durably-inbox",
  "durably-outbox",
  "jaypay-common",
@@ -1723,6 +1722,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "uuid",
@@ -1733,7 +1733,6 @@ name = "money-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "chrono",
  "durably-deadline",
  "durably-inbox",
  "durably-outbox",
@@ -1748,6 +1747,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "tracing-opentelemetry",
@@ -1993,13 +1993,13 @@ name = "payment-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "chrono",
  "jaypay-common",
  "reqwest",
  "serde",
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2327,13 +2327,13 @@ name = "remittance-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "chrono",
  "jaypay-common",
  "reqwest",
  "serde",
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2803,7 +2803,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -2823,6 +2822,7 @@ dependencies = [
  "sha2 0.11.3",
  "smallvec",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tokio-stream",
  "tracing",
@@ -2878,7 +2878,6 @@ dependencies = [
  "bitflags",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -2893,6 +2892,7 @@ dependencies = [
  "sha2 0.11.3",
  "sqlx-core",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "uuid",
 ]
@@ -2907,7 +2907,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -2929,6 +2928,7 @@ dependencies = [
  "sqlx-core",
  "stringprep",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "uuid",
  "whoami",
@@ -2941,7 +2941,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi",
- "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",
@@ -2955,6 +2954,7 @@ dependencies = [
  "serde",
  "sqlx-core",
  "thiserror 2.0.21",
+ "time",
  "tracing",
  "url",
  "uuid",

@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(String);
@@ -167,8 +167,8 @@ pub struct Payment {
     pub fee_rate: FeeRate,
     pub charge: Charge,
     pub status: PaymentStatus,
-    pub requested_at: DateTime<Utc>,
-    pub approved_at: Option<DateTime<Utc>>,
+    pub requested_at: OffsetDateTime,
+    pub approved_at: Option<OffsetDateTime>,
 }
 
 impl Payment {
@@ -255,13 +255,13 @@ impl PayoutAttempt {
 pub struct Lift {
     pub lifted_by: String,
     pub reason: String,
-    pub lifted_at: DateTime<Utc>,
+    pub lifted_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutStop {
     pub reason: String,
-    pub stopped_at: DateTime<Utc>,
+    pub stopped_at: OffsetDateTime,
     pub lift: Option<Lift>,
 }
 

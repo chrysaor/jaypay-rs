@@ -1,4 +1,6 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use time::Date;
+use time::OffsetDateTime;
+use time::UtcOffset;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -7,20 +9,21 @@ pub struct Recharge {
     pub recharging_request_id: String,
     pub membership_id: String,
     pub amount: i64,
-    pub recharged_at: DateTime<Utc>,
+    pub recharged_at: OffsetDateTime,
 }
 
 impl Recharge {
-    pub fn day(&self) -> NaiveDate {
-        self.recharged_at.date_naive()
+    pub fn day(&self) -> Date {
+        self.recharged_at.to_offset(UtcOffset::UTC).date()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
 
     use super::*;
+    use time::Month;
+    use time::format_description::well_known::Rfc3339;
 
     #[test]
     fn a_recharge_counts_on_the_utc_day_it_was_credited() {
@@ -29,12 +32,12 @@ mod tests {
             recharging_request_id: "r-1".into(),
             membership_id: "7".into(),
             amount: 700,
-            recharged_at: Utc.with_ymd_and_hms(2026, 11, 30, 23, 59, 59).unwrap(),
+            recharged_at: OffsetDateTime::parse("2026-11-30T23:59:59Z", &Rfc3339).unwrap(),
         };
 
         assert_eq!(
             recharge.day(),
-            NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()
+            Date::from_calendar_date(2026, Month::November, 30).unwrap()
         );
     }
 }

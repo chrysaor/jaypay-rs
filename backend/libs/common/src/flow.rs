@@ -1,13 +1,14 @@
 use std::collections::HashMap;
 
-use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Serialize, Serializer};
+use time::OffsetDateTime;
 use tokio::sync::mpsc;
 use tracing::warn;
 
 use crate::{
     consumer::{Consumer, Handler, Subscription},
     database::Database,
+    instant::text,
     metrics::Metrics,
     producer::Producer,
     trace_context,
@@ -37,13 +38,13 @@ pub struct FlowStepEvent {
     pub outcome: FlowOutcome,
     pub reason: Option<&'static str>,
     #[serde(serialize_with = "instant")]
-    pub occurred_at: DateTime<Utc>,
+    pub occurred_at: OffsetDateTime,
     pub membership_id: Option<String>,
     pub amount: Option<i64>,
 }
 
-fn instant<S: Serializer>(at: &DateTime<Utc>, serializer: S) -> Result<S::Ok, S::Error> {
-    serializer.serialize_str(&at.to_rfc3339_opts(SecondsFormat::AutoSi, true))
+fn instant<S: Serializer>(at: &OffsetDateTime, serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&text(*at))
 }
 
 #[derive(Clone)]
@@ -111,8 +112,6 @@ async fn send_in_order(producer: Producer, mut waiting: mpsc::Receiver<(FlowStep
 
 #[cfg(test)]
 mod tests {
-    use chrono::TimeZone;
-
     use super::*;
 
     #[test]
@@ -124,7 +123,8 @@ mod tests {
             service: "remittance-service",
             outcome: FlowOutcome::Succeeded,
             reason: None,
-            occurred_at: Utc.timestamp_opt(1_780_000_000, 120_000_000).unwrap(),
+            occurred_at: OffsetDateTime::from_unix_timestamp_nanos(1_780_000_000_120_000_000)
+                .unwrap(),
             membership_id: Some("7".into()),
             amount: Some(3000),
         };

@@ -1,8 +1,7 @@
-use std::time::Duration;
-
-use chrono::{DateTime, Utc};
 use jaypay_common::database::Database;
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
+use std::time::Duration;
+use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
 
@@ -93,7 +92,7 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
         status: Status::parse(&text("remittance_status")?)
             .ok_or_else(|| unreadable("remittance_status"))?,
         requested_at: row
-            .try_get::<DateTime<Utc>, _>("requested_at")
+            .try_get::<OffsetDateTime, _>("requested_at")
             .map_err(failed)?,
     })
 }

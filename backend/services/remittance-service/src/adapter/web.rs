@@ -8,7 +8,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::{get, post},
 };
-use chrono::SecondsFormat;
 use jaypay_common::{
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
@@ -100,9 +99,7 @@ impl<'a> From<&'a Remittance> for RemittanceDetail<'a> {
             to_bank_account_number,
             amount: request.amount,
             remittance_status: remittance.status.as_str(),
-            requested_at: remittance
-                .requested_at
-                .to_rfc3339_opts(SecondsFormat::AutoSi, true),
+            requested_at: jaypay_common::instant::text(remittance.requested_at),
         }
     }
 }
