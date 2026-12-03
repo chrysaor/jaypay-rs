@@ -18,6 +18,11 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `/health/ready` on the management port answers 503 `DOWN` while PostgreSQL does not answer the service, so Kubernetes takes the pod out of its Service until it does. `/health/live` still answers `UP` while the process runs ([#73](https://github.com/chrysaor/jaypay-rs/issues/73))
 - The services keep time with the `time` crate and no longer with chrono, which RustSec lists as unmaintained. chrono is still built, because the Kafka client rskafka needs it. Every instant of an answer and of a Kafka message is written as before. A message whose instant has the second 60 is now skipped as unreadable ([#101](https://github.com/chrysaor/jaypay-rs/issues/101))
 
+### Fixed
+
+- A service gives an attempt to reach its database at the start 2 seconds. An attempt that got no answer waited 135 seconds and ended the start, which restarted a service now and then while a cluster started ([#137](https://github.com/chrysaor/jaypay-rs/issues/137))
+- `make k8s-up` and `make k8s-smoke` name every container that restarted, with the reason of its last exit and the last lines of its log ([#137](https://github.com/chrysaor/jaypay-rs/issues/137))
+
 ### Security
 
 - The open sign-up of the customer site no longer registers a corporate member, the kind a payment accepts as a merchant. It answers 403 `CORPORATE_BY_STAFF` for `corp: true`, the sign-up page has no "Corporate account" box, and an operator makes a member corporate in the admin console. `make seed` does that with the operator account of `infra/docker/.env` ([#125](https://github.com/chrysaor/jaypay-rs/issues/125))

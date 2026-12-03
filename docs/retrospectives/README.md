@@ -18,3 +18,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-03 | [The local cluster check failed five times on a full disk and a busy host](2026-12-03-local-cluster-check-failed-on-a-full-disk-and-a-busy-host.md) | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
 | 2026-12-03 | [A banking-service test failed when a random id held the digits of its account number](2026-12-03-banking-test-failed-on-a-random-id-that-held-909.md) | [#100](https://github.com/chrysaor/jaypay-rs/issues/100) |
 | 2026-12-03 | [A customer topped their own wallet up without a bank withdrawal](2026-12-03-customer-topped-up-without-a-bank-withdrawal.md) | [#113](https://github.com/chrysaor/jaypay-rs/issues/113) |
+| 2026-12-03 | [A service hung on a connection to its database and restarted](2026-12-03-a-service-hung-on-a-database-connection-and-restarted.md) | [#137](https://github.com/chrysaor/jaypay-rs/issues/137) |
