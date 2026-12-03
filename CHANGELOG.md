@@ -25,7 +25,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
-- `backend/Dockerfile` sets `WORKDIR` where it ran `cd`, and `.trivyignore.yaml` names the two Kubernetes rules that the Trivy scan leaves out for the Valkey of the local gateway, each with its reason, so code scanning shows no open alert ([#118](https://github.com/chrysaor/jaypay-rs/issues/118)).
+- `backend/Dockerfile` sets `WORKDIR` where it ran `cd`, and `.trivyignore.yaml` names the two Kubernetes rules that the Trivy scan leaves out for the Valkey of the local gateway, each with its reason, so code scanning shows no open alert ([#118](https://github.com/chrysaor/jaypay-rs/issues/118))
 
 ## [0.10.0] - 2026-12-02
 
