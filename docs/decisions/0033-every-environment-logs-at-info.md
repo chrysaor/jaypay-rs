@@ -2,7 +2,7 @@
 
 ## Release
 
-0.12.0 (unreleased)
+0.12.0
 
 ## Status
 
