@@ -8,6 +8,7 @@ use tracing::warn;
 use crate::{
     consumer::{Consumer, Handler, Subscription},
     database::Database,
+    metrics::Metrics,
     producer::Producer,
     trace_context,
 };
@@ -51,10 +52,10 @@ pub struct FlowEvents {
 }
 
 impl FlowEvents {
-    pub fn start(bootstrap_servers: &str) -> Self {
+    pub fn start(bootstrap_servers: &str, metrics: &Metrics) -> Self {
         let (events, waiting) = Self::waiting();
         tokio::spawn(send_in_order(
-            Producer::new(bootstrap_servers, TOPIC),
+            Producer::new(bootstrap_servers, TOPIC, metrics),
             waiting,
         ));
         events
@@ -85,11 +86,13 @@ pub fn consume_steps<H: Handler>(
     group: &'static str,
     bootstrap_servers: &str,
     database: Database,
+    metrics: &Metrics,
     handler: H,
 ) -> Consumer {
     Consumer::start(
         Subscription::new(group, TOPIC, bootstrap_servers),
         database,
+        metrics,
         handler,
     )
 }

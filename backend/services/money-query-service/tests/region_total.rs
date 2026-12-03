@@ -4,6 +4,7 @@ use std::{sync::Arc, time::Duration};
 
 use chrono::{TimeZone, Utc};
 use jaypay_common::consumer::{Handler, Retry};
+use money_query_service::{KEEP_HANDLED_RECHARGES, forget_handled_recharges};
 use reqwest::StatusCode;
 use support::{MoneyQuery, address_of, member, recharged, recharged_at, with_id, without};
 use tokio::{sync::Barrier, time::timeout};
@@ -195,4 +196,24 @@ async fn a_recharge_the_store_cannot_take_is_handed_again_and_a_total_it_cannot_
     assert!(body["timestamp"].is_string(), "{body}");
     assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
     assert_eq!(query.rows("SELECT count(*) FROM durably_inbox").await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_records_of_recharges_handled_long_ago_are_deleted_and_the_totals_stay() {
+    let query = MoneyQuery::start().await;
+    let payer = member();
+    query.send(&recharged(&payer, 3000)).await;
+    sqlx::query("UPDATE durably_inbox SET received_at = now() - interval '31 days'")
+        .execute(query.database.pool())
+        .await
+        .unwrap();
+    query.send(&recharged(&payer, 500)).await;
+
+    let forgotten = forget_handled_recharges(query.database.pool(), KEEP_HANDLED_RECHARGES)
+        .await
+        .unwrap();
+
+    assert_eq!(forgotten, 1);
+    assert_eq!(query.rows("SELECT count(*) FROM durably_inbox").await, 1);
+    assert_eq!(query.total_of(&payer).await, 3500);
 }

@@ -1,0 +1,4 @@
+image:
+  tag: 0.8.0-rc.2c97a3a
+  digests:
+    service: sha256:f4a27a8802e4c0b84a7ec01652cef2de32c266b67cf2a3fbb991eb9edb9bee57

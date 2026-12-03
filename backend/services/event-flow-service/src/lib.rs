@@ -31,7 +31,12 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
     let flows = Arc::new(flows(database.clone(), RETENTION));
-    consume(&bootstrap_servers, database.clone(), flows.clone());
+    consume(
+        &bootstrap_servers,
+        database.clone(),
+        &metrics,
+        flows.clone(),
+    );
     tokio::spawn(forget_every(flows.clone(), FORGET_EVERY));
     Ok(App::with_database(router(flows), metrics, database))
 }
@@ -43,12 +48,14 @@ pub fn flows(database: Database, retention: Duration) -> Flows {
 pub fn consume<S: FlowUseCases>(
     bootstrap_servers: &str,
     database: Database,
+    metrics: &Metrics,
     flows: Arc<S>,
 ) -> Consumer {
     flow::consume_steps(
         GROUP,
         bootstrap_servers,
         database,
+        metrics,
         FlowStepRecords::new(flows),
     )
 }

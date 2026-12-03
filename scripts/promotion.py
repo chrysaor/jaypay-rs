@@ -10,12 +10,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import service_images
 
-ROOT = pathlib.Path(__file__).resolve().parents[1]
 CANDIDATE = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+-rc\.([0-9a-f]{7,40})")
 FULL_COMMIT = re.compile(r"[0-9a-f]{40}")
-CHARTS = ("spring-service", "frontend")
+CHARTS = ("service", "frontend")
 CHECKS = (
     ("The gate", "make verify"),
     ("The image scan", "make scan-images"),
@@ -103,8 +101,7 @@ class GitHub:
 
 
 def workloads(env_dir, chart):
-    pulled = set(service_images.pulled(ROOT))
-    return sorted(path.stem for path in (env_dir / chart).glob("*.yaml") if path.stem not in pulled)
+    return sorted(path.stem for path in (env_dir / chart).glob("*.yaml"))
 
 
 def image_block(lines):

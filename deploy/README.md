@@ -1,14 +1,13 @@
 # Kubernetes packaging
 
-This directory packages every workload as Helm charts: the eight services and the three nginx sites. A service runs either the released image of the Java version that `infra/docker/service-images.yaml` names, or the image this repository builds, and that file alone decides which. It also packages the nine dependencies that the local cluster runs, the OpenTelemetry Collector, Prometheus and Grafana among them. `make verify STEPS=charts` renders every workload and checks the result, and `make k8s-up` starts a local kind cluster in which Argo CD syncs `deploy/envs/platform` and `deploy/envs/development` and Envoy Gateway serves the Gateway of `local`. The cloud comes in later phases of [the roadmap](https://github.com/chrysaor/JayPay/issues/71).
+This directory packages every workload as Helm charts: the eight services and the three nginx sites. Every service runs the image this repository builds. It also packages the nine dependencies that the local cluster runs, the OpenTelemetry Collector, Prometheus and Grafana among them. `make verify STEPS=charts` renders every workload and checks the result, and `make k8s-up` starts a local kind cluster in which Argo CD syncs `deploy/envs/platform` and `deploy/envs/development` and Envoy Gateway serves the Gateway of `local`. The cloud comes in later phases of [the roadmap](https://github.com/chrysaor/JayPay/issues/71).
 
 ## Layout
 
 ```
 deploy/
   charts/
-    spring-service/          one chart for all eight services
-      files/                 a link to infra/docker/service-images.yaml
+    service/                 one chart for all eight services
     frontend/                one chart for frontend-web and frontend-admin
     dependency/              one chart for the dependencies of the local cluster
       files/                 links to the Compose and Terraform files that configure them
@@ -22,12 +21,12 @@ deploy/
   envs/
     development/             the namespace development
       gitops.yaml            where Argo CD reads the environment from, and the namespace it deploys to
-      spring-service.yaml    shared by every spring-service workload in the environment
+      service.yaml           shared by every service workload in the environment
       frontend.yaml          shared by every frontend workload in the environment
       dependency.yaml        shared by every dependency in the environment
       network-policy.yaml    the gateway proxies that may reach the sites and the services
       gateway.yaml           the GatewayClass that every Gateway in the environment uses
-      spring-service/
+      service/
         <workload>.yaml      one file per service, named after its Compose service
       frontend/
         <workload>.yaml      frontend-web.yaml and frontend-admin.yaml
@@ -71,12 +70,11 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 | `image.digests` | both | The digest of the image list of each workload, by release name, such as `membership-service: sha256:...`. Required for every image a node pulls, because a tag can later name another image, and refused with `pullPolicy: Never`. Decision [0068](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0068-promotion-pins-digests-and-records-their-checks.md). |
 | `image.pullPolicy` | both | `IfNotPresent` by default. `Never` means the image is already on the node and no registry serves it. The gate allows `Never` only in an environment that Argo CD reads from the local mirror, and `make k8s-up` refuses it in the [environment repository](#the-environment-repository). |
 | `replicas` | both | 1 by default. |
-| `env` | spring-service | Plain environment variables, by name. |
-| `secretEnv` | spring-service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
-| `secretName` | spring-service | The Secret that `secretEnv` reads. `jaypay` by default. |
+| `env` | service | Plain environment variables, by name. |
+| `secretEnv` | service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
+| `secretName` | service | The Secret that `secretEnv` reads. `jaypay` by default. |
 | `resources` | both | Requests and limits. The memory limit equals the `mem_limit` of the workload in `compose.yaml`. |
 
-A release of `spring-service` that `infra/docker/service-images.yaml` gives `pull_policy: missing` runs the image and digest written there with `IfNotPresent` in every environment, and its version label is that image's tag. The chart ignores `image.tag`, `image.digests` and `image.pullPolicy` for it, and `scripts/promotion.py` pins no digest for it. Every other workload follows the keys above.
 
 `deploy/envs/development` runs `localhost/jaypay-rs-<release>:working-tree` with `pullPolicy: Never`, the images that `make images` builds from the working tree and `make k8s-up` loads into the node. The release images on ghcr.io up to 0.7.0 are `linux/amd64` only, later ones are also `linux/arm64`, and a tag that a rebuild moves is fine only where no registry is involved.
 
@@ -89,7 +87,7 @@ Each file in `deploy/envs/<env>/dependency/` is one release, and the release nam
 | Key | Meaning |
 | --- | --- |
 | `image` | The image with its digest, the same reference as in `compose.yaml`. For a service that Compose builds, such as `otel-collector`, the image of the last `FROM` in its Dockerfile. |
-| `env`, `secretEnv`, `secretName` | As in the spring-service chart. |
+| `env`, `secretEnv`, `secretName` | As in the service chart. |
 | `storage` | The size of the `data` volume claim, `1Gi` by default. |
 | `resources` | The memory limit equals `mem_limit` in `compose.yaml`. |
 
@@ -100,13 +98,13 @@ The dependencies start from the same files as in Compose. `files/` holds symboli
 | postgres | `infra/docker/postgres/initdb.d/01-databases.sql` | creates one database per service on the first start |
 | vault | `infra/docker/vault/encryption-key.sh` | writes the encryption key in a `postStart` hook and is the readiness probe |
 | clickhouse | `infra/docker/clickhouse/config.d/jaypay.xml` and `users.d/jaypay.xml` | the same server and user settings |
-| otel-collector | `infra/docker/otel-collector/config.yaml` and `infra/docker/service-images.yaml` | the receivers, the `/actuator` span filter and the ClickHouse exporter, with the pod log files of the services this repository builds as the files that the `file_log` receiver reads |
-| prometheus | `infra/docker/prometheus/prometheus.yml` and `alerts.yml` | the scrape of `/actuator/prometheus` on the management port 9080 of every service and of the rate limit counters of the gateway, and the alert rules, which `make verify STEPS=charts` checks with `promtool` and the tests in `alerts.test.yml` |
+| otel-collector | `infra/docker/otel-collector/config.yaml` and `infra/docker/service-images.yaml` | the receivers and the ClickHouse exporter, with the pod log files of the services as the files that the `file_log` receiver reads |
+| prometheus | `infra/docker/prometheus/prometheus.yml` and `alerts.yml` | the scrape of `/metrics` on the management port 9080 of every service and of the rate limit counters of the gateway, and the alert rules, which `make verify STEPS=charts` checks with `promtool` and the tests in `alerts.test.yml` |
 | grafana | `infra/docker/grafana/provisioning/` and every `infra/docker/grafana/dashboards/*.json` | the Prometheus and ClickHouse data sources and the dashboards |
 
 None of these files has a cluster copy. They name their peers by short names such as `tcp://clickhouse:9000` and `http://prometheus:9090`, and in a pod the resolver completes a short name with the namespace from the `search` line of `/etc/resolv.conf`, so the same names reach the Services in the namespace. The one exception is the job `jaypay` of `prometheus.yml`: the services run in another namespace than Prometheus, so the chart renders that job once for each namespace in `scrapeNamespaces` of `deploy/envs/platform/dependency/prometheus.yaml`, with each target as `<service>.<namespace>.svc.cluster.local:9080` and the label `namespace`. Prometheus scrapes each service through its Service, so with more than one replica each scrape reaches one of the pods. Service discovery through the Kubernetes API would scrape every pod, but Prometheus would then need a ServiceAccount token and a Role, and the local cluster runs one replica of each service. The proxies of the gateway run in `envoy-gateway-system`, and Prometheus scrapes each of them on its own through a DNS lookup of the headless Service `gateway-metrics.envoy-gateway-system.svc.cluster.local`. Compose cannot resolve that name, so its Prometheus logs the failed lookup every 30 seconds and has no target for the gateway, which runs no rate limit there.
 
-The Collector runs the upstream `otel/opentelemetry-collector-contrib` image that `infra/docker/otel-collector/Dockerfile` builds on, with the same `config.yaml` mounted where the Dockerfile copies it. The chart replaces only the files that its `file_log` receiver reads with `/var/log/pods/*/<service>/*.log` for each service that `infra/docker/service-images.yaml` gives `pull_policy: never`, the services that write their logs to stdout, see [docs/services.md](../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). It runs as a DaemonSet, one pod on each node, which mounts `/var/log/pods` and `/var/lib/docker/containers` of the node read-only. The pod runs as `10001:10001` with the supplemental group `0`, which may read the log files and traverse the directories that hold them, and the hostPath volumes need a namespace that Pod Security Admission does not hold to `baseline` or `restricted`. No namespace of the local cluster sets a level. Its Service has `internalTrafficPolicy: Local`, so a service sends its spans and logs over OTLP to the Collector of its own node at the same address `http://otel-collector.platform:4318`. The kubelet's readiness probe replaces the Dockerfile's `HEALTHCHECK`, which is the only reason the Compose image adds busybox. The Collector exits when ClickHouse does not accept connections yet, and the kubelet restarts it, as it restarts a service that starts before PostgreSQL.
+The Collector runs the upstream `otel/opentelemetry-collector-contrib` image that `infra/docker/otel-collector/Dockerfile` builds on, with the same `config.yaml` mounted where the Dockerfile copies it. The chart replaces only the files that its `file_log` receiver reads with `/var/log/pods/*/<service>/*.log` for each service that `infra/docker/service-images.yaml` names, see [docs/services.md](../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). It runs as a DaemonSet, one pod on each node, which mounts `/var/log/pods` and `/var/lib/docker/containers` of the node read-only. The pod runs as `10001:10001` with the supplemental group `0`, which may read the log files and traverse the directories that hold them, and the hostPath volumes need a namespace that Pod Security Admission does not hold to `baseline` or `restricted`. No namespace of the local cluster sets a level. Its Service has `internalTrafficPolicy: Local`, so a service sends its spans and logs over OTLP to the Collector of its own node at the same address `http://otel-collector.platform:4318`. The kubelet's readiness probe replaces the Dockerfile's `HEALTHCHECK`, which is the only reason the Compose image adds busybox. The Collector exits when ClickHouse does not accept connections yet, and the kubelet restarts it, as it restarts a service that starts before PostgreSQL.
 
 Grafana installs the ClickHouse plugin from grafana.com when it starts, as in Compose, so the node needs Internet access. Kafka UI stays in Compose only. To open Grafana or Prometheus, forward a port in the namespace `platform`:
 
@@ -119,7 +117,7 @@ Grafana shows `development`, `staging` and `production` together. The variable E
 
 ## Secrets
 
-The charts never create a Secret. Each spring-service workload reads its secret values from the Secret named by `secretName`, and `secretEnv` maps an environment variable to a key in that Secret.
+The charts never create a Secret. Each service workload reads its secret values from the Secret named by `secretName`, and `secretEnv` maps an environment variable to a key in that Secret.
 
 The keys are the keys of `infra/docker/.env.example`, the same names that Compose interpolates. The gate fails when a workload reads a key that `.env.example` does not have. A local cluster can create the Secret from the file that `scripts/init-env.py` writes:
 
@@ -141,7 +139,7 @@ Argo CD never owns that Secret. It prunes and heals only what an Application ren
 - A `checksum/files` annotation on the pods of a dependency that mounts configuration files, the hash of those files. A ConfigMap mounted with `subPath` never updates inside a running pod, so without the annotation a changed file would reach the cluster and no pod. The gate fails when a pod mounts a ConfigMap without it.
 - A memory limit equal to the Compose `mem_limit`, a memory request near what the container used after `make smoke`, and a CPU request without a CPU limit. Decision [0064](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0064-requests-near-measured-use.md).
 
-The services expose `/actuator/health/liveness` and `/actuator/health/readiness` on the management port 9080, the container port `management`, and the probes call that port. The Service exposes both `http` and `management`, because Prometheus scrapes each service through its Service, and the NetworkPolicy admits only Prometheus on `management`. `tests/management.rs` of every service pins the probe paths and the metrics on the management port. The startup probe allows 300 seconds before Kubernetes restarts the container, far longer than the 10-second `start-period` of the `HEALTHCHECK` in `backend/Dockerfile`. The liveness and readiness probes take over after the startup probe passes. The nginx pods probe `/`, like the Compose healthcheck.
+The services expose `/health/live` and `/health/ready` on the management port 9080, the container port `management`, and the probes call that port. The Service exposes both `http` and `management`, because Prometheus scrapes each service through its Service, and the NetworkPolicy admits only Prometheus on `management`. `tests/management.rs` of every service pins the probe paths and the metrics on the management port. The startup probe allows 300 seconds before Kubernetes restarts the container, far longer than the 10-second `start-period` of the `HEALTHCHECK` in `backend/Dockerfile`. The liveness and readiness probes take over after the startup probe passes. The nginx pods probe `/`, like the Compose healthcheck.
 
 ## The sites and Keycloak in a cluster
 
@@ -250,7 +248,7 @@ make k8s-policy-check
 make k8s-down
 ```
 
-- `make k8s-up` builds the images with `make images`, runs `make verify STEPS=charts`, and starts the kind cluster `jaypay`, one node that runs in the container `jaypay-control-plane`. It writes the cluster's credentials to `build/k8s/kubeconfig`, so the current context of `~/.kube/config` stays as it is. It creates the namespace and the Secret `jaypay` from `infra/docker/.env` of every environment, installs Argo CD and Envoy Gateway, publishes the working tree to the Git repository that Argo CD reads, imports the working tree images into the containerd of the node and applies the `gitops` render. From then on Argo CD deploys everything in `deploy/envs`: `development`, `staging` and `production`, each in the namespace of its name, and `platform`. The script only waits until every Application is synced to the published commit and healthy, and reports when the dependencies got there. Run it again at any time. It publishes a commit only when the working tree changed, loads only the images that changed and restarts only the workloads that run them.
+- `make k8s-up` builds the images with `make images`, runs `make verify STEPS=charts`, and starts the kind cluster `jaypay`, one node that runs in the container `jaypay-control-plane`. Before it creates the cluster it stops when Docker has less than 12 GiB of disk left, because a cluster takes about 10 and kind tells the kubelet not to report a full disk. It writes the cluster's credentials to `build/k8s/kubeconfig`, so the current context of `~/.kube/config` stays as it is. It creates the namespace and the Secret `jaypay` from `infra/docker/.env` of every environment, installs Argo CD and Envoy Gateway, publishes the working tree to the Git repository that Argo CD reads, imports the working tree images into the containerd of the node and applies the `gitops` render. From then on Argo CD deploys everything in `deploy/envs`: `development`, `staging` and `production`, each in the namespace of its name, and `platform`. The script only waits until every Application is synced to the published commit and healthy, and reports when the dependencies got there. Run it again at any time. It publishes a commit only when the working tree changed, loads only the images that changed and restarts only the workloads that run them.
 - With `K8S_ENV_REPO` and `K8S_ENV_REPO_KEY` set, `staging` and `production` read the [environment repository](#the-environment-repository) instead of the local mirror.
 - `make k8s-smoke` runs the smoke test against `development`, `staging` and `production` in turn, or against the environments that `K8S_SMOKE_ENVS` names, such as `K8S_SMOKE_ENVS=staging`. The three use the same ports, so only one is forwarded at a time. For each it forwards `127.0.0.1:8090` and `127.0.0.1:8091` to the gateway of that environment, and runs `scripts/smoke.sh` against `http://localhost:8090` and `http://localhost:8091`. Its last step signs in until the gateway answers 429, and then expects 429 for a sign-up with a query string too. Before and after those sign-ups it reads `envoy_cluster_ratelimit_failure_mode_allowed` of the sign-up route from every proxy through the API server, and passes a run that let more sign-ups through than the limit only when that many calls to the rate limit service failed in between. It also checks that Prometheus scrapes every proxy of the gateway. It also forwards a free local port to the `clickhouse` and `prometheus` Services, so the log, trace and scrape checks run as in Compose, and to `banking-service` and `money-service`, because the saga and Kafka top-ups that the smoke test drives are not on the customer site. It forwards `127.0.0.1:8092` to `keycloak` for the Keycloak admin API. With `SMOKE_STACK=kubernetes` the smoke test counts the log lines of a service since its container in the pod started.
 - `make k8s-gitops-check` proves the GitOps loop on the running cluster. It commits `replicas: 2` for `frontend-web` of `development` to the repository that Argo CD reads and waits until the Deployment runs two pods, without applying anything. It commits the original file back and waits for one pod again. Then it scales `frontend-web` by hand and waits until Argo CD scales it back.
@@ -298,15 +296,17 @@ The repository has a directory per environment with the files of `deploy/envs/<e
 ```
 staging/
   charts.yaml              chartRevision: the full commit of this repository whose charts staging runs
-  spring-service.yaml      image.tag and image.digests of the eight services
+  service.yaml             image.tag and image.digests of the eight services
   frontend.yaml            image.tag and image.digests of the three sites
   dependency.yaml, gateway.yaml, network-policy.yaml
-  spring-service/, frontend/, dependency/, gateway/, network-policy/
+  service/, frontend/, dependency/, gateway/, network-policy/
 production/
   the same files
 ```
 
-The version of an environment is `chartRevision` in `charts.yaml` and the `image` map of `spring-service.yaml` and `frontend.yaml`:
+Each directory is named after the chart in `deploy/charts` that renders its files at `chartRevision`. Until 0.11.0 the chart of the services was `spring-service`. An environment repository that still has `spring-service/` and `spring-service.yaml` keeps running the charts of its `chartRevision`, and renames both to `service` in the pull request that sets `chartRevision` to a commit of 0.11.0 or later. `make deploy-staging` and `make promote-production` of this repository write only `service.yaml`.
+
+The version of an environment is `chartRevision` in `charts.yaml` and the `image` map of `service.yaml` and `frontend.yaml`:
 
 ```yaml
 image:
@@ -326,7 +326,7 @@ export K8S_ENV_REPO_KEY=<path of the private key of its read-only deploy key>
 make k8s-up
 ```
 
-- It clones `environmentRevision` of the repository into `build/k8s/environments/<env>` with that key. An environment whose directory the repository lacks keeps reading the local mirror. It fails when `charts.yaml` sets no full commit, when a file sets `pullPolicy: Never` or the tag `working-tree`, or when `spring-service.yaml` or `frontend.yaml` has no digest for a workload of the environment.
+- It clones `environmentRevision` of the repository into `build/k8s/environments/<env>` with that key. An environment whose directory the repository lacks keeps reading the local mirror. It fails when `charts.yaml` sets no full commit, when a file sets `pullPolicy: Never` or the tag `working-tree`, or when `service.yaml` or `frontend.yaml` has no digest for a workload of the environment.
 - It creates the Argo CD repository Secret `environment-repository` in the namespace `argocd` with `kubectl create secret --from-file`, so the key goes from its file to the cluster and is never printed. Without the variables it deletes that Secret. The `argocd-ssh-known-hosts-cm` of the pinned install already holds the host keys of `github.com`, the same three that `https://api.github.com/meta` lists.
 - It renders the `gitops` chart of the environment with `environmentRepoURL`. The ApplicationSet then combines `<env>/charts.yaml` with every `<env>/*/*.yaml` of the repository in a matrix generator. Each Application has two sources: the chart of `chartRepoURL` at `chartRevision`, and the environment repository as `$values`, which gives the two values files. The AppProject allows those two repositories only.
 - It waits until every Application of the environment is synced to `chartRevision` and to the head of the branch, and healthy.
@@ -350,7 +350,7 @@ git -C ../environments push -u origin HEAD
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
-`make deploy-staging` reads the digest of the image list of every workload of `staging` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `staging/spring-service.yaml` and `staging/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It then writes `build/promotion/staging.md`, which lists each image with its digest and platforms and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e` or `make push-manifest`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
+`make deploy-staging` reads the digest of the image list of every workload of `staging` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `staging/service.yaml` and `staging/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It then writes `build/promotion/staging.md`, which lists each image with its digest and platforms and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e` or `make push-manifest`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
 
 After the merge, in this repository with the two variables set, wait until `staging` runs it and test it:
 

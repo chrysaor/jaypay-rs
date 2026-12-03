@@ -5,6 +5,7 @@ use std::time::Duration;
 use chrono::Utc;
 use event_flow_service::GROUP;
 use jaypay_common::consumer::Consumer;
+use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
 use rskafka::{
     client::{
@@ -23,6 +24,10 @@ use testcontainers::{
 use tokio::time::sleep;
 use uuid::Uuid;
 
+const LEFT_OF_JAVA: &str = "select relname::text from pg_class where relname in \
+    ('association_value_entry', 'dead_letter_entry', 'domain_event_entry', 'saga_entry', \
+     'snapshot_event_entry', 'token_entry', 'flyway_schema_history', \
+     'association_value_entry_seq', 'domain_event_entry_seq')";
 const JAVA: &str = "ghcr.io/chrysaor/jaypay-event-flow-service";
 const JAVA_0_9_0: &str =
     "v0.9.0@sha256:32bf5913ad93de7f18e21768e2bdb0182792ab2b01f1e83f882c73f4e724a05a";
@@ -697,6 +702,7 @@ fn consume(flows: &EventFlow, kafka: &Kafka) -> Consumer {
     event_flow_service::consume(
         &kafka.from_host,
         flows.database.clone(),
+        &Metrics::default(),
         flows.flows.clone(),
     )
 }
@@ -722,6 +728,7 @@ async fn records_and_answers_like_the_java_service_takes_over_its_database_and_h
         Postgres::start_in(Some((&network, &java_first))),
         Postgres::start_in(Some((&network, &rust_first))),
     );
+    let (postgres_a, postgres_b) = (postgres_a.beside_java(), postgres_b.beside_java());
     let inside = kafka.from_network.clone().unwrap();
     let client = reqwest::Client::new();
     let mut topic = Topic::create(&kafka.from_host).await;
@@ -809,6 +816,10 @@ async fn records_and_answers_like_the_java_service_takes_over_its_database_and_h
         .migrate(event_flow_service::adapter::persistence::migrations())
         .await
         .unwrap();
+    assert_eq!(
+        scalar_texts(&rust_b, LEFT_OF_JAVA).await,
+        Vec::<String>::new()
+    );
     assert_eq!(
         scalar_texts(
             &rust_b,

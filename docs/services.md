@@ -2,7 +2,7 @@
 
 This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. Every service runs the Rust image that this repository builds from `backend/services`, as `infra/docker/service-images.yaml` names it. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/development/network-policy/calls.yaml` and the code of the services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/server.rs`. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves no OpenAPI pages.
 
-Each service that uses PostgreSQL gets its tables from the migrations in `migrations` of the service under `backend/services`, which the binary carries and sqlx applies when it starts, before it opens its ports, under a PostgreSQL advisory lock, so instances that start at once apply each migration once. Each records them in `_sqlx_migrations` and leaves `flyway_schema_history` as it is. The first migration of each is the schema of the Java version 0.9.0 with `if not exists`, so it takes over a database the Java version made and changes nothing in it, and the Java version still starts on a database it made. payment-service also creates `flyway_schema_history` with one `BASELINE` row at version 4 when the table is missing, and money-service one at version 3, so the Java version 0.9.0, which Flyway checks at start, takes over a database that the Rust service made or that 0.7.0 left. `make verify` fails when a migration of the last release changed, was removed, or a new one is numbered at or below it, and passes before the first release with nothing to compare. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks such as the `wallet` balance and the `payment` fee stay. See the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
+Each service that uses PostgreSQL gets its tables from the migrations in `migrations` of the service under `backend/services`, which the binary carries and sqlx applies when it starts, before it opens its ports, under a PostgreSQL advisory lock, so instances that start at once apply each migration once. Each records them in `_sqlx_migrations`. The first migration of each is the schema of the Java version 0.9.0 with `if not exists`, so it takes over a database the Java version made. Since 0.11.0 a later migration of each drops what only the Java version read, the Axon tables `association_value_entry`, `dead_letter_entry`, `domain_event_entry`, `saga_entry`, `snapshot_event_entry` and `token_entry`, their two sequences and `flyway_schema_history`, so the Java version 0.9.0 no longer starts on such a database, see decision [0023](decisions/0023-0-11-0-drops-what-only-the-java-version-read.md). `make verify` fails when a migration of the last release changed, was removed, or a new one is numbered at or below it, and passes before the first release with nothing to compare. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks such as the `wallet` balance and the `payment` fee stay. See the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
 
 Each of these services keeps a fixed pool of three connections, set once as `POOL_SIZE` in `backend/libs/common/src/database.rs`, and Keycloak keeps up to ten. An idle connection costs PostgreSQL about 1.8 MiB, so the seven services that use PostgreSQL and Keycloak hold about 31 connections at most. With the Hikari default of ten each, the nine Java services of that time held 93 and filled the 256 MiB limit the postgres container had then. The limit is 512 MiB, so the shared buffers can fill with data and leave more than half of it free. `make smoke` fails when PostgreSQL uses more than 80% of its memory limit. See decisions [0033](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0033-three-postgres-connections-per-service.md) and [0034](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0034-postgres-memory-limit-of-512-mib.md).
 
@@ -21,7 +21,7 @@ docker compose -f infra/docker/compose.yaml -f build/log-level.yaml up -d --no-d
 
 `cd infra/docker && docker compose up -d --no-deps money-service` puts the default back.
 
-On Kubernetes, add the variable to `env` in `deploy/envs/<env>/spring-service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
+On Kubernetes, add the variable to `env` in `deploy/envs/<env>/service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
 
 ## membership-service
 
@@ -35,13 +35,12 @@ Members of the customer site: sign up, look-up, edits and the customer tokens.
 | Calls | none |
 | Called by | `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | Vault, KV version 2 mount `kv-v1/data/encrypt`, secret `dbkey`, field `key`, read once at startup |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `VAULT_ADDR`, `VAULT_TOKEN`, `CUSTOMER_ACCOUNTS_URL`, `CUSTOMER_ACCOUNTS_REALM`, `CUSTOMER_ACCOUNTS_CLIENT_ID`, `CUSTOMER_ACCOUNTS_CLIENT_SECRET`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. Secrets are `DATABASE_PASSWORD`, `VAULT_TOKEN`, which is `VAULT_MEMBERSHIP_TOKEN` and may only read `dbkey`, and `CUSTOMER_ACCOUNTS_CLIENT_SECRET`. `CUSTOMER_ACCOUNTS_REALM` is `customer` and `CUSTOMER_ACCOUNTS_CLIENT_ID` is `jaypay-membership-service` unless set. |
 
 The other services call `GET /memberships/{membershipId}` to check that a member exists and is valid. money-query-service uses the same call to read the member's address. money-aggregation-service calls `GET /memberships/address/{addressName}` to list the members at one address.
 
-The code is in `backend/services/membership-service`. The top-up saga of money-service reads the member from `GET /memberships/{membershipId}`, which answers 404 for a member that does not exist and `valid` for one that does. The first migration is the Java 0.9.0 schema with `if not exists`, and it leaves `flyway_schema_history` as it is, because the Java image takes such a database over at version 1 and runs `V2` again without harm. The service takes member ids from `membership_seq` in blocks of 50 the way Hibernate does, so the Java image and the Rust version can run on one database without taking the same id. `tests/java_schema.rs` starts the Java image of 0.9.0 with Vault and a stand-in for Keycloak on the same database, and checks that each version starts on the database the other left, reads the emails the other encrypted, and answers the same members and refusals.
+The code is in `backend/services/membership-service`. The top-up saga of money-service reads the member from `GET /memberships/{membershipId}`, which answers 404 for a member that does not exist and `valid` for one that does. The first migration is the Java 0.9.0 schema with `if not exists`, and it leaves `flyway_schema_history` as it is, because the Java image takes such a database over at version 1 and runs `V2` again without harm. The service takes member ids from `membership_seq` in blocks of 50 the way Hibernate does, so the Java image and the Rust version can run on one database without taking the same id. `tests/java_schema.rs` starts the Java image of 0.9.0 with Vault and a stand-in for Keycloak on the same database, and checks that each version starts on the database the other left, reads the emails the other encrypted, and answers the same members and refusals. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone.
 
 ### What it does
 
@@ -75,7 +74,6 @@ The code is in `backend/services/membership-service`. The top-up saga of money-s
 - When the account of an edit was changed and the member then cannot be stored, the two differ until the same edit is sent again.
 - The column `refresh_token` is no longer written and is not removed yet, decision [0041](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0041-schema-changes-only-go-forward.md).
 - A search of `GET /memberships` by name reads the whole table, because no index covers a part of the name.
-- The Axon tables that the Java version created are kept in the schema, and membership-service does not use them.
 
 ## banking-service
 
@@ -89,13 +87,12 @@ Registered bank accounts and firm banking requests against a fake bank.
 | Calls | `membership-service` |
 | Called by | `money-service`, `payment-service`, `remittance-service`, `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
 banking-service calls membership-service for the member check before it registers an account.
 
-The code is in `backend/services/banking-service`. The steps of the top-up saga reach it over HTTP, see decision [0010](decisions/0010-saga-steps-call-other-services-over-http.md): `POST /banking/info` answers the account check, `POST /banking/firmbanking/recharge` sends the charge and `POST /banking/firmbanking/recharge/rollback` sends it back. The gateway routes neither of the two. A new account gets a random UUID as `aggregate_identifier`, the column where the Java version kept the id of its aggregate. The first migration is the Java 0.9.0 schema with `if not exists`, and it leaves `flyway_schema_history` as it is, because the Java image takes such a database over at version 1. The service takes account ids from `registered_bank_account_seq` in blocks of 50 the way Hibernate does, so the Java image and the Rust version can run on one database without taking the same id. `tests/java_schema.rs` starts the Java image of 0.9.0 with a stand-in for membership-service on the same database, and checks that each version starts on the database the other left, reads the accounts and transfers the other stored, and answers the same accounts, transfers and refusals.
+The code is in `backend/services/banking-service`. The steps of the top-up saga reach it over HTTP, see decision [0010](decisions/0010-saga-steps-call-other-services-over-http.md): `POST /banking/info` answers the account check, `POST /banking/firmbanking/recharge` sends the charge and `POST /banking/firmbanking/recharge/rollback` sends it back. The gateway routes neither of the two. A new account gets a random UUID as `aggregate_identifier`, the column where the Java version kept the id of its aggregate. The first migration is the Java 0.9.0 schema with `if not exists`, and it leaves `flyway_schema_history` as it is, because the Java image takes such a database over at version 1. The service takes account ids from `registered_bank_account_seq` in blocks of 50 the way Hibernate does, so the Java image and the Rust version can run on one database without taking the same id. `tests/java_schema.rs` starts the Java image of 0.9.0 with a stand-in for membership-service on the same database, and checks that each version starts on the database the other left, reads the accounts and transfers the other stored, and answers the same accounts, transfers and refusals. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone.
 
 ### What it does
 
@@ -126,7 +123,6 @@ The code is in `backend/services/banking-service`. The steps of the top-up saga 
 - A transfer left `PENDING` stays that way until the same request is sent again. Nothing retries it in the background.
 - Firm banking requests from before the `bank_transfer` table stay in the old `request_firm_banking` table, which banking-service no longer reads.
 - `POST /banking/account/register` answers 200 with an empty body when the member is not valid or the fake bank does not confirm the account.
-- The Axon tables that the Java version created are kept in the schema, and banking-service does not use them.
 
 ## money-service
 
@@ -140,15 +136,14 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
 money-service calls `GET /memberships/{membershipId}` on membership-service for the member check of a synchronous top-up and of a saga top-up. It calls `GET /banking/account/{membershipId}` on banking-service to find the registered account before a saga top-up, and `POST /banking/info`, `POST /banking/firmbanking/recharge` and `POST /banking/firmbanking/recharge/rollback` for the steps of the saga.
 
-The code is in `backend/services/money-service`. An amount is at most `AMOUNT_MAX`, 10000000, a constant in `src/lib.rs`, where the Java version read `MONEY_AMOUNT_MAX`. `POST /money/create-member-money` stores a new wallet with a random UUID as `aggregate_identifier`, the column where the Java version kept the id of its aggregate, and keeps the identifier of a wallet that already has one. `POST /money/member-money` answers the wallets in the order of `member_money_id`. The first migration is the Java 0.9.0 schema with `if not exists`. It creates the ledger tables and writes the opening entries of `V2` only when `ledger_entry` does not exist, and it writes a Flyway baseline at version 3 when `flyway_schema_history` holds no row, so the Java image starts on a database that Rust made or that 0.7.0 left without running `V2` on it, see decision [0011](decisions/0011-money-service-leaves-a-flyway-baseline-at-version-3.md). The second migration adds the tables `durably_outbox`, `durably_inbox`, `durably_deadline` and `durably_saga` of the durably crates. `tests/java_schema.rs` starts the Java image of 0.9.0 without a Kafka broker and with a stand-in for membership-service on the same database, and checks that each version starts on the database the other left, the schema of 0.7.0 among them, reads the wallets, changes and entries the other stored, and answers the same changes, payouts, reconciliations and refusals. The Java image answers `POST /money/increase-eda` there only with a refusal, a repeat or 503 `REGISTERED_ACCOUNT_NOT_CONFIRMED`, so the test compares those answers and `tests/recharge_saga.rs` checks the saga.
+The code is in `backend/services/money-service`. An amount is at most `AMOUNT_MAX`, 10000000, a constant in `src/lib.rs`, where the Java version read `MONEY_AMOUNT_MAX`. `POST /money/create-member-money` stores a new wallet with a random UUID as `aggregate_identifier`, the column where the Java version kept the id of its aggregate, and keeps the identifier of a wallet that already has one. `POST /money/member-money` answers the wallets in the order of `member_money_id`. The first migration is the Java 0.9.0 schema with `if not exists`. It creates the ledger tables and writes the opening entries of `V2` only when `ledger_entry` does not exist, and it writes a Flyway baseline at version 3 when `flyway_schema_history` holds no row, so the Java image starts on a database that Rust made or that 0.7.0 left without running `V2` on it, see decision [0011](decisions/0011-money-service-leaves-a-flyway-baseline-at-version-3.md). The second migration adds the tables `durably_outbox`, `durably_inbox`, `durably_deadline` and `durably_saga` of the durably crates. `tests/java_schema.rs` starts the Java image of 0.9.0 without a Kafka broker and with a stand-in for membership-service on the same database, and checks that each version starts on the database the other left, the schema of 0.7.0 among them, reads the wallets, changes and entries the other stored, and answers the same changes, payouts, reconciliations and refusals. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone. The Java image answers `POST /money/increase-eda` there only with a refusal, a repeat or 503 `REGISTERED_ACCOUNT_NOT_CONFIRMED`, so the test compares those answers and `tests/recharge_saga.rs` checks the saga.
 
-money-service runs the top-up saga on the durably crates, see decision [0012](decisions/0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md). `POST /money/increase-eda` looks the registered account up and starts the saga in the transaction that records the wallet change as running. Each call of a step is a row of `durably_outbox`, which four dispatchers in each instance send, and a call that fails or gets no answer is sent again after 1 second, doubling up to 60 seconds, until the service answers. The answer moves the saga once, however many instances got it. The deadline and the rollback waits are rows of `durably_deadline` that any instance runs once they are due, so a top-up still settles after every instance restarted, and no sweep runs. The row of a saga stays in `durably_saga` after it ended. When the bank confirmed the charge, the saga adds the amount and, in the same transaction, writes a message to `durably_outbox` that a dispatcher sends to the Kafka topic `jaypay.wallet.recharged`, keyed by the member, with `rechargingRequestId`, `membershipId`, `amount`, `rechargedAt` and `messageId`. A message can reach the topic twice, both times with the same `messageId`, see decision [0013](decisions/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md). money-service sends every flow step of a top-up to `jaypay.flow.events` itself, with `service` `money-service`, and a step of the saga continues the trace of the request that started it.
+money-service runs the top-up saga on the durably crates, see decision [0012](decisions/0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md). `POST /money/increase-eda` looks the registered account up and starts the saga in the transaction that records the wallet change as running. Each call of a step is a row of `durably_outbox`, which four dispatchers in each instance send, and a call that fails or gets no answer is sent again after 1 second, doubling up to 60 seconds, until the service answers. The answer moves the saga once, however many instances got it. The deadline and the rollback waits are rows of `durably_deadline` that any instance runs once they are due, so a top-up still settles after every instance restarted, and no sweep runs. The row of a saga stays in `durably_saga` for 30 days after it ended, and a message in `durably_inbox` for 30 days after it arrived: every hour each instance deletes what is older, 1000 rows at a time, see decision [0022](decisions/0022-ended-sagas-and-handled-messages-are-kept-30-days.md). A repeat of a top-up that old still answers its first result, because `wallet_change` keeps the request. When the bank confirmed the charge, the saga adds the amount and, in the same transaction, writes a message to `durably_outbox` that a dispatcher sends to the Kafka topic `jaypay.wallet.recharged`, keyed by the member, with `rechargingRequestId`, `membershipId`, `amount`, `rechargedAt` and `messageId`. A message can reach the topic twice, both times with the same `messageId`, see decision [0013](decisions/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md). money-service sends every flow step of a top-up to `jaypay.flow.events` itself, with `service` `money-service`, and a step of the saga continues the trace of the request that started it.
 
 ### What it does
 
@@ -222,7 +217,6 @@ The ledger is double-entry, with six kinds of account: the wallet of each member
 - `GET /ledger/reconciliation` is not routed through the admin gateway. It answers on the service port.
 - Every money-service replica reconciles the whole ledger each minute, so the database reads it once a minute for each replica. A ledger that goes off shows in the gauges up to a minute and a scrape later, and the age of a clearing item is its age at the last reconciliation.
 - The oldest item of the direct top-up clearing only grows older, because nothing closes those items, so its age says nothing that needs action.
-- The Axon tables that the Java version created are kept in the schema, and money-service does not use them.
 
 ## remittance-service
 
@@ -236,7 +230,6 @@ Sends money from one member's wallet to another member or to a bank account.
 | Calls | `membership-service`, `banking-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a remittance |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -250,7 +243,7 @@ remittance-service calls `GET /memberships/{membershipId}` on membership-service
 - The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
 - `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id checks the sender and the receiver, then stores a `remittance` row with a new UUID as `remittanceId` and the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before any money moves.
 - A repeated request with the same id and the same sender, receiver and amount answers with the stored remittance, or carries an unfinished one on from where it stopped. A request that reuses an id for another remittance answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
-- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/actuator/health` on the management port answers 503 `DOWN` until it answers again.
+- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` on the management port answers 503 `DOWN` until it answers again.
 
 Every move of money goes through money-service with a request id made from the remittance, so money-service applies it once however often it is repeated:
 
@@ -283,11 +276,11 @@ At start and every 30 seconds, remittance-service sweeps the remittances that ar
 
 Every answer with a remittance carries `remittanceId`, `requestId`, `fromMembershipId`, `remittanceType`, `toMembershipId`, `toBankName`, `toBankAccountNumber`, `amount`, `remittanceStatus` and `requestedAt`, in that order. `make smoke` sends money between two members, repeats the remittance, reuses its id for another amount, sends more than the balance, a bad amount and a remittance to the sender, sends money to a bank account and repeats it, and checks that the two wallets always hold the same total.
 
-The tests in `backend/services/remittance-service/tests` run against PostgreSQL in a container started by Testcontainers. `java_schema.rs` starts the Java image of 0.9.0 on the same database to show that each version runs on the schema the other left, and that both answer the same history and the same refusals.
+The tests in `backend/services/remittance-service/tests` run against PostgreSQL in a container started by Testcontainers. `java_schema.rs` starts the Java image of 0.9.0 on the same database to show that each version runs on the schema the other left, and that both answer the same history and the same refusals. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone.
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds` and `http_client_requests_seconds` the way money-aggregation-service does. It also serves `hikaricp_connections_active`, `hikaricp_connections_idle`, `hikaricp_connections_pending` and `hikaricp_connections_max` for its pool, so the Hikari panels of the dashboard Service overview show it. The JVM and Kafka panels show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds` and `http_client_requests_seconds` the way money-aggregation-service does. It also serves `db_pool_connections_active`, `db_pool_connections_idle`, `db_pool_connections_pending` and `db_pool_connections_max` for its pool, so the pool panels of the dashboard Service overview show it. It serves `kafka_producer_records_sent_total`, with the label `topic`, for the flow steps Kafka took from it, which the panel Kafka records sent per second reads.
 
 ### Endpoints
 
@@ -303,7 +296,6 @@ The service logs, traces and serves `http_server_requests_seconds` and `http_cli
 - A refund that money-service refuses with `NOT_REFUNDABLE` is swept like an unanswered one and ends at the error log.
 - remittance-service trusts any caller and calls money-service and banking-service without service-to-service authentication ([#100](https://github.com/chrysaor/JayPay/issues/100)).
 - The limit of an amount and the timing of the sweep are constants in `backend/services/remittance-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `REMITTANCE_AMOUNT_MAX` and `remittance.sweep.*`.
-- The Axon tables that the Java version used are kept in the schema, and remittance-service does not use them.
 - Remittances from before the `remittance` table stay in the old `request_remittance` table, which remittance-service no longer reads.
 
 ## payment-service
@@ -318,7 +310,6 @@ Takes payments from member wallets to merchants and pays each merchant its payou
 | Calls | `banking-service`, `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a payment and of its settlement |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_BANKING_URL`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -336,7 +327,7 @@ payment-service calls `GET /memberships/{membershipId}` on membership-service to
 - A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
 - A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
 - When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
-- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/actuator/health` on the management port answers 503 `DOWN` until it answers again.
+- When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` on the management port answers 503 `DOWN` until it answers again.
 - At start and every 30 seconds, payment-service sweeps the payments that are still `REQUESTED` 60 seconds after their request, and calls money-service again with the same debit id, the way a repeated request does. A payment is swept again each further 60 seconds, up to five sweeps. The sweep counts each one in `sweep_attempts` in the same `UPDATE ... FOR UPDATE SKIP LOCKED` that picks the payment, so instances that sweep at once do not pick it twice in one wait. A payment whose debit landed ends `PAID`, one whose debit was refused ends `FAILED`, and the sweep logs each at `INFO`. When money-service still gives no answer at the last sweep, payment-service logs an error with the payment id and the debit id, and the payment stays `REQUESTED` with `sweep_attempts` at the limit. The same request sent again still finishes it.
 
 The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` to `SETTLED`.
@@ -376,11 +367,11 @@ Money that leaves fails closed. A run that cannot read the reconciliation pays n
 
 `tests/settlement.rs` answers the reconciliation with each of the three counts off and checks that the run sends no payout and stores the stop with its reason, and with 500, an empty body, `{}`, a missing count, a body that is not JSON and no answer within the timeout, and checks that the run sends no payout and stores no stop. It runs four runs at once on a ledger that is off and checks one stop, keeps the stop through a run on a ledger that reconciles again, refuses lifts without a reason or a name, and checks that the run after a lift pays and that a later stop keeps the lift. `make smoke` checks that a stack whose ledger reconciles has no stop in force, that an operator may not lift one and that an admin is answered `PAYOUTS_NOT_STOPPED`, which shows that the gateway names the admin.
 
-The tests in `backend/services/payment-service/tests` run against PostgreSQL in a container started by Testcontainers. `java_schema.rs` starts the Java image of 0.9.0 on the same database to show that each version runs on the schema the other left, and that both answer the same history, merchants, payout stop and refusals.
+The tests in `backend/services/payment-service/tests` run against PostgreSQL in a container started by Testcontainers. `java_schema.rs` starts the Java image of 0.9.0 on the same database to show that each version runs on the schema the other left, and that both answer the same history, merchants, payout stop and refusals. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone.
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds`, `http_client_requests_seconds` and the `hikaricp_connections_*` gauges the way remittance-service does, and `jaypay_settlement_payouts_stopped` as above. The JVM and Kafka panels show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds`, `http_client_requests_seconds` and the `db_pool_connections_*` gauges the way remittance-service does, and `jaypay_settlement_payouts_stopped` as above. It serves `kafka_producer_records_sent_total`, with the label `topic`, for the flow steps Kafka took from it, which the panel Kafka records sent per second reads.
 
 ### Endpoints
 
@@ -412,7 +403,6 @@ The service logs, traces and serves `http_server_requests_seconds`, `http_client
 - The gauge keeps its last value while the `payment` database does not answer, and an instance learns of a stop or a lift that another instance stored only at its next settlement run.
 - A payment that money-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `payment` table by the status `REQUESTED` and `sweep_attempts` at five.
 - The price limit, the default fee rate and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `PAYMENT_AMOUNT_MAX`, `PAYMENT_FEE_RATE_BASIS_POINTS` and `payment.*`.
-- The Axon tables that the Java version created are kept in the schema, and payment-service does not use them.
 
 ## money-aggregation-service
 
@@ -426,7 +416,6 @@ Sums the wallet balances of the members at one address. It is the first service 
 | Calls | `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | none |
 | Configuration | `SERVICE_MEMBERSHIP_URL`, `SERVICE_MONEY_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. It has no secret. |
 
@@ -446,19 +435,19 @@ The service writes one JSON line per log event to stdout, with `timestamp`, `lev
 
 `infra/docker/otel-collector/config.yaml` has a `file_log` receiver next to the `otlp` one, and both feed the logs pipeline that writes to ClickHouse. Of each JSON line it takes `timestamp` as the time of the record, `level` as `SeverityText` and its severity number, `trace_id` and `span_id` as `TraceId` and `SpanId`, `target` as `ScopeName`, which the dashboards show as the logger, `message` as `Body`, and each of the `fields` as an attribute. A line that is not JSON, such as a panic message on stderr, is stored with the whole line as `Body` and the time the container runtime wrote it. The resource carries `service.name` and `deployment.environment.name`, so the same queries find a Rust service and a Java service by `ServiceName` and the Environment variable.
 
-The receiver reads only the services that this repository builds, the ones with `pull_policy: never` in `infra/docker/service-images.yaml`. The Java images send their logs over OTLP and also write them to stdout, and reading that stdout would store each line twice.
+The receiver reads the services that `infra/docker/service-images.yaml` names, and no other container.
 
 | | Compose | Cluster |
 | --- | --- | --- |
-| Files | every `/var/lib/docker/containers/*/*-json.log`, mounted read-only | `/var/log/pods/*/<service>/*.log` of each built service, rendered from `service-images.yaml` |
+| Files | every `/var/lib/docker/containers/*/*-json.log`, mounted read-only | `/var/log/pods/*/<service>/*.log` of each service, rendered from `service-images.yaml` |
 | Which lines are kept | lines whose container has the label `jaypay.logs=stdout`, which `backend/Dockerfile` sets on every Rust image and the `labels` option of the `json-file` driver writes into each line | every line of the files above |
 | `service.name` | the label `com.docker.compose.service` | the container name |
 | `deployment.environment.name` | `compose` | the namespace |
 | The Collector runs as | `0:0` with no capability, a read-only root file system and `no-new-privileges`, because only root can list `/var/lib/docker/containers` | `10001:10001` with the supplemental group `0`, a DaemonSet with one pod on each node |
 
-In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster it opens no file of a Java service. Moving a service to Rust changes only its entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, a tmpfs in Compose and an emptyDir in the cluster, so a restarted Collector container in the cluster goes on where it stopped. A new pod, or the Collector in Compose after a restart, reads the files from their start again and stores the lines that are still there a second time. `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a Java service is stored.
+In Compose the Collector reads the log file of every container on the Docker host and drops the lines without the label, the containers of other projects included. In the cluster it opens only the files of the services. A new service gets an entry in `service-images.yaml`: the image brings the label in Compose, and the chart adds its pod logs in the cluster. The receiver keeps its place in each file in `/var/lib/otelcol`, the named volume `otel-collector-state` in Compose and an emptyDir in the cluster, so a Collector that restarts goes on where it stopped, in Compose also after `docker compose down` and `up`. A new pod in the cluster reads the files from their start again and stores the lines that are still there a second time, see decision [0024](decisions/0024-the-collector-keeps-its-place-in-a-volume-in-compose.md). `make verify STEPS=charts` runs the Collector image of `infra/docker/otel-collector/Dockerfile` on log files in both formats, the Docker `json-file` format and the CRI format, with the configuration of Compose and the rendered one of the cluster, and fails when a record misses a field or a line of a container without the label is stored.
 
-The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome` that the Java images use, so the panels of the dashboard Service overview that read them show this service. The JVM, Hikari and Kafka panels show nothing for it.
+The management port serves `http_server_requests_seconds` and `http_client_requests_seconds` with the labels `method`, `uri`, `status` and `outcome`, so the panels of the dashboard Service overview that read them show this service. The pool and Kafka panels show nothing for it.
 
 ### Endpoints
 
@@ -482,7 +471,6 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | Calls | `membership-service` |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service` |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -491,11 +479,11 @@ money-query-service calls `GET /memberships/{membershipId}` on membership-servic
 ### What it does
 
 - It reads the top-ups from the Kafka topic `jaypay.wallet.recharged` that money-service writes, with the consumer of `backend/libs/common/src/consumer.rs` that event-flow-service uses, and keeps its offsets in `kafka_consumer_offset` under the group `money-query-service`.
-- For each top-up, in one transaction, it records the `messageId` of the message in `durably_inbox` and adds the amount to `region_total`, keyed by the address, and to `region_daily_total`, keyed by the address and the UTC day of `rechargedAt`. A message that arrives twice, or that two instances handle at once, is counted once.
+- For each top-up, in one transaction, it records the `messageId` of the message in `durably_inbox` and adds the amount to `region_total`, keyed by the address, and to `region_daily_total`, keyed by the address and the UTC day of `rechargedAt`. A message that arrives twice, or that two instances handle at once, is counted once. A record in `durably_inbox` is kept 30 days, more than four times what Kafka keeps a message, and every hour each instance deletes what is older, see decision [0022](decisions/0022-ended-sagas-and-handled-messages-are-kept-30-days.md).
 - A record that is not JSON of a whole top-up is skipped with a `WARN`.
 - A charge the bank confirmed but the saga rolled back never increased the wallet, so it is not counted.
 - The HTTP endpoint reads the total of an address from `region_total` and returns 0 when there is none.
-- The first migration is the Java 0.9.0 schema with `if not exists`, and it leaves `flyway_schema_history` as it is, because the Java image takes such a database over at version 1. `tests/java_schema.rs` starts the Java image of 0.9.0 on a database Rust migrated and Rust again on what the Java image left, and migrates the schema of 0.7.0 with its rows. `tests/kafka.rs` sends top-ups through the Kafka transport of money-service and checks that each is counted once, also after the offsets are lost.
+- The first migration is the Java 0.9.0 schema with `if not exists`, so the service takes over a database the Java version made. `tests/java_schema.rs` migrates the schema of 0.7.0 with its rows and checks that what only the Java version read is gone. `tests/kafka.rs` sends top-ups through the Kafka transport of money-service and checks that each is counted once, also after the offsets are lost.
 
 ### Endpoints
 
@@ -507,7 +495,6 @@ money-query-service calls `GET /memberships/{membershipId}` on membership-servic
 
 - Only saga top-ups reach the read model. `POST /money/increase` writes no record, so the total can differ from the sum that money-aggregation-service returns.
 - The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/0015-the-stack-runs-every-service-from-the-rust-images.md).
-- The Axon tables that the Java version created are kept in the schema, and money-query-service does not use them.
 
 ## event-flow-service
 
@@ -521,7 +508,6 @@ Read model of the flows that move money: it collects the step records of each sa
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service` |
-| Axon | none |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -566,13 +552,13 @@ The service stores each step once per flow and step. A record that Kafka deliver
 
 The steps of a flow are in the order their flow type defines, the order `FlowStep` in `backend/services/event-flow-service/src/domain.rs` declares them, and not in the order of `occurredAt`. Each `occurredAt` comes from the clock of the service that reported the step, and a clock can step back, so the times of two steps can run backwards. The last step and the first failed step follow the same order. The start time of a flow is its earliest `occurredAt` and its last time the latest. Times are kept to the microsecond, rounded half up, and answered like `Instant.toString` of Java, so a time with milliseconds shows three digits.
 
-The consumer in `backend/libs/common/src/consumer.rs` keeps the next offset of each partition in the table `kafka_consumer_offset` of the service's own database, and not in a Kafka consumer group. It reads every partition of the topic, finds a partition that appears later within 5 seconds, and starts a partition without a stored offset, or with an offset Kafka no longer holds, at its earliest record. It stores the offsets after it handled a batch, so a restart can hand the last records again, and the step table keeps their first copy. While PostgreSQL does not answer, it hands the same record again, after half a second and then twice as long each time up to 30 seconds, and the records behind it on that partition wait, so no step is lost or reordered. A partition whose reading stopped because a handler panicked starts again at its stored offset within 5 seconds. Each record is handled in a span whose parent is the `traceparent` header of the producer, so a trace runs from the request to the step.
+The consumer in `backend/libs/common/src/consumer.rs` keeps the next offset of each partition in the table `kafka_consumer_offset` of the service's own database, and not in a Kafka consumer group. It reads every partition of the topic, finds a partition that appears later within 5 seconds, and starts a partition without a stored offset, or with an offset Kafka no longer holds, at its earliest record. It stores the offsets after it handled a batch, so a restart can hand the last records again, and the step table keeps their first copy. While PostgreSQL does not answer, it hands the same record again, after half a second and then twice as long each time up to 30 seconds, and the records behind it on that partition wait, so no step is lost or reordered. A partition whose reading stopped because a handler panicked starts again at its stored offset within 5 seconds. Each record is handled in a span whose parent is the `traceparent` header of the producer, so a trace runs from the request to the step. A service that reads a topic with it serves `kafka_consumer_records_handled_total`, the records it handled, and `kafka_consumer_records_behind`, the records between the one it handles next and the end of the partition as of its last fetch, both with the labels `group`, `topic` and `partition`. A service that writes to a topic serves `kafka_producer_records_sent_total` with the label `topic`. money-service and money-query-service serve them for `jaypay.wallet.recharged`.
 
 Every hour, starting when it starts, it deletes each flow, with its steps, whose newest step is older than 30 days.
 
 ### Logs, traces and metrics
 
-The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. The JVM and Kafka panels of the dashboard Service overview show nothing for it.
+The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. It serves the consumer metrics below, which the Kafka panels of the dashboard Service overview read.
 
 ### Endpoints
 
@@ -583,7 +569,7 @@ The admin console reaches both through `/api/event-flow/` for every staff role.
 
 [docs/api-contract.md](api-contract.md) lists every endpoint of every service.
 
-The tests in `backend/services/event-flow-service/tests` run against PostgreSQL and Kafka in containers started by Testcontainers. `java_parity.rs` sends the same records to the Java image of 0.9.0 and to the Rust service on two databases and checks that both answer every flow, list and refusal byte for byte the same, then lets the Rust service take over the Java database and the Java image start again on both databases.
+The tests in `backend/services/event-flow-service/tests` run against PostgreSQL and Kafka in containers started by Testcontainers. `java_parity.rs` sends the same records to the Java image of 0.9.0 and to the Rust service on two databases and checks that both answer every flow, list and refusal byte for byte the same, then lets the Rust service take over the Java database and the Java image start again on both databases. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone.
 
 ### Known limitations
 
@@ -596,7 +582,6 @@ The tests in `backend/services/event-flow-service/tests` run against PostgreSQL 
 - The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image. The Java version read it from `FLOW_RETENTION_PERIOD`.
 - A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it skipped.
 - `GET /flows/{flowType}/{flowId}` with an encoded `/` in the id answers 404 `FLOW_NOT_FOUND`. The Java version answered the error page of Tomcat with 400.
-- The Axon tables that the Java version used are kept in the schema, and event-flow-service does not use them.
 
 ## frontend-web
 
@@ -610,13 +595,12 @@ The customer site, a React app that nginx serves as static files. The browser re
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | The session in the browser's `localStorage` under `jaypay.session` |
 | Configuration | none |
 
 ### What it does
 
-`frontend/site.conf.template`, which the three sites share, serves the single-page app and answers 404 under `/api/`, which is what a request gets when the gateway has no route for its method and path, internal endpoints, Actuator and the OpenAPI pages included. The routes are `customerSite.routes` of the gateway. `src/api/gateway-routes.test.ts` runs every API call of the screens and fails when one has no route, when more than one route matches it, or when a route is not used.
+`frontend/site.conf.template`, which the three sites share, serves the single-page app and answers 404 under `/api/`, which is what a request gets when the gateway has no route for its method and path, internal endpoints, health and metrics included. The routes are `customerSite.routes` of the gateway. `src/api/gateway-routes.test.ts` runs every API call of the screens and fails when one has no route, when more than one route matches it, or when a route is not used.
 
 The site has these pages:
 
@@ -647,7 +631,6 @@ The admin console, a React app that nginx serves as static files. The browser re
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | The staff tokens in memory only. The state, PKCE verifier and return path of a sign-in in progress in the tab's `sessionStorage` under `jaypay.admin.sign-in` |
 | Configuration | none |
 
@@ -682,7 +665,6 @@ A test site of a partner company, a React app that nginx serves as static files.
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | none |
-| Axon | none |
 | Other stores | The tokens in memory only. The state, PKCE verifier and return path of a sign-in in progress in the tab's `sessionStorage` under `jaypay.partner.sign-in.oidc` and `jaypay.partner.sign-in.saml` |
 | Configuration | none |
 
@@ -706,7 +688,6 @@ Envoy Gateway, the one entry of the three sites. It holds the route tables, chec
 | Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
 | Called by | the browser, and in the cluster Prometheus, which scrapes the rate limit counters of every proxy on port 19001 |
 | Kafka | none |
-| Axon | none |
 | Other stores | Its own certificates in the volume `gateway-state`, written by `gateway-certificates` before it starts |
 | Configuration | `infra/docker/gateway/envoy-gateway.yaml` and the resources in `infra/docker/gateway/config/gateway.yaml`, both copied into the image `jaypay/gateway` |
 

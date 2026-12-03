@@ -77,7 +77,7 @@ images:
 	docker build --pull --tag jaypay/gateway infra/docker/gateway
 
 scan:
-	docker run --rm $(TRIVY_CACHE) -v "$(CURDIR):/repo" -w /repo $(TRIVY_IMAGE) fs --scanners vuln,misconfig .
+	docker run --rm $(TRIVY_CACHE) -v "$(CURDIR):/repo" -w /repo $(TRIVY_IMAGE) fs --scanners vuln,misconfig --ignorefile .trivyignore.yaml .
 	docker run --rm -v "$(CURDIR):/repo" -v "$(GIT_COMMON_DIR):$(GIT_COMMON_DIR):ro" $(GITLEAKS_IMAGE) git /repo --redact --verbose
 
 scan-images:

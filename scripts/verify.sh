@@ -14,7 +14,11 @@ ARGOCD_VERSION=v3.5.9
 ARGOCD_INSTALL_SHA256=6eb366a0a0719a82ea084e382ce09ac67be53da3c3190c2ede8f82e4102e87d6
 ENVOY_GATEWAY_VERSION=v1.10.0
 ENVOY_GATEWAY_INSTALL_SHA256=f87f4d59b983aa760da52a2a0002c612028106fe69beefdf3d30cfb03905944e
-ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts frontend backend)
+RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
+CARGO_DENY_VERSION=0.22.2
+CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
+CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
+ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend)
 
 step_changelog() {
   python3 scripts/changelog.py check CHANGELOG.md &&
@@ -122,6 +126,30 @@ prometheus_rules() {
     docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" test rules alerts.test.yml
 }
 
+step_dependencies() {
+  local arch sha256 cache archive name
+  scripts/pull-image.sh "$RUST_IMAGE" || return
+  arch=$(docker run --rm "$RUST_IMAGE" uname -m) || return
+  case $arch in
+    aarch64) sha256=$CARGO_DENY_SHA256_AARCH64 ;;
+    x86_64) sha256=$CARGO_DENY_SHA256_X86_64 ;;
+    *) echo "verify: no cargo-deny archive is pinned for $arch" >&2; return 1 ;;
+  esac
+  cache=${INSTALL_CACHE:-$root/build/install}
+  name=cargo-deny-$CARGO_DENY_VERSION-$arch-unknown-linux-musl
+  archive=$cache/$name.tar.gz
+  mkdir -p "$cache/cargo-deny-home" || return
+  if [ ! -f "$archive" ]; then
+    curl -fsSL --retry 3 --retry-all-errors -o "$archive.part" \
+      "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz" && mv "$archive.part" "$archive" || return
+  fi
+  echo "$sha256  $archive" | shasum -a 256 -c --quiet - ||
+    { echo "cargo-deny: the archive of $CARGO_DENY_VERSION for $arch does not match its pinned SHA-256" >&2; return 1; }
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo-home \
+    -v "$archive:/cargo-deny.tar.gz:ro" -v "$cache/cargo-deny-home:/cargo-home" -v "$root/backend:/backend:ro" -w /backend "$RUST_IMAGE" \
+    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check'
+}
+
 step_frontend() {
   (cd frontend && npm ci --no-audit --no-fund && npm run lint && npm test && npm run build)
 }
@@ -133,6 +161,7 @@ docker_host() {
 
 step_backend() {
   docker_host
+  bash scripts/remove-left-test-containers.sh || return
   (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-1800}" cargo test --locked --workspace)
 }
 

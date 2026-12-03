@@ -4,9 +4,9 @@ COPY rust-toolchain.toml ./
 RUN rustup show active-toolchain
 
 FROM toolchain AS skeleton
-COPY . /source
-RUN cd /source \
-    && for manifest in Cargo.toml Cargo.lock rust-toolchain.toml $(find libs services -name Cargo.toml); do \
+WORKDIR /source
+COPY . .
+RUN for manifest in Cargo.toml Cargo.lock rust-toolchain.toml $(find libs services -name Cargo.toml); do \
          mkdir -p "/skeleton/$(dirname "$manifest")" && cp "$manifest" "/skeleton/$manifest"; \
        done \
     && for crate in $(find libs services -name Cargo.toml -exec dirname {} \;); do \
@@ -37,5 +37,5 @@ LABEL jaypay.logs=stdout
 USER 10001:10001
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=6 \
-    CMD ["/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9080/actuator/health"]
+    CMD ["/busybox", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9080/health"]
 ENTRYPOINT ["/service"]

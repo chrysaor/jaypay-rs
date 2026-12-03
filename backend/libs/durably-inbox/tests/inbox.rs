@@ -1,5 +1,7 @@
-use durably_inbox::{MIGRATIONS, Receipt, receive};
-use durably_testkit::{Postgres, eventually};
+use std::time::Duration;
+
+use durably_inbox::{MIGRATIONS, Receipt, forget, receive};
+use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -131,4 +133,128 @@ async fn a_repeat_that_arrives_while_the_first_is_handled_takes_over_when_the_fi
     assert_eq!(first_receipt, Receipt::First);
     assert_eq!(repeat_receipt.unwrap(), Receipt::First);
     assert_eq!(handled(&pool).await, 1);
+}
+
+const MONTH: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+async fn schema() -> Postgres {
+    Postgres::start(MIGRATIONS).await
+}
+
+async fn received(pool: &PgPool, consumer: &str, days_ago: i32) -> Uuid {
+    let message_id = Uuid::new_v4();
+    assert_eq!(
+        receive(pool, consumer, message_id).await.unwrap(),
+        Receipt::First
+    );
+    sqlx::query("UPDATE durably_inbox SET received_at = now() - make_interval(days => $1) WHERE message_id = $2")
+        .bind(days_ago)
+        .bind(message_id)
+        .execute(pool)
+        .await
+        .unwrap();
+    message_id
+}
+
+async fn kept(pool: &PgPool) -> Vec<Uuid> {
+    sqlx::query_scalar("SELECT message_id FROM durably_inbox ORDER BY received_at, message_id")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn forget_deletes_what_the_consumer_received_before_the_age_and_keeps_the_rest() {
+    let database = schema().await;
+    let pool = database.pool().await;
+    let old = received(&pool, "wallet-projection", 31).await;
+    let recent = received(&pool, "wallet-projection", 29).await;
+    let of_another = received(&pool, "audit", 31).await;
+
+    assert_eq!(
+        forget(&pool, "wallet-projection", MONTH, 100)
+            .await
+            .unwrap(),
+        1
+    );
+
+    let kept = kept(&pool).await;
+    assert!(!kept.contains(&old));
+    assert!(kept.contains(&recent) && kept.contains(&of_another));
+    assert_eq!(
+        forget(&pool, "wallet-projection", MONTH, 100)
+            .await
+            .unwrap(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn forget_deletes_the_oldest_first_and_no_more_than_the_limit() {
+    let database = schema().await;
+    let pool = database.pool().await;
+    let oldest = received(&pool, "wallet-projection", 90).await;
+    let older = received(&pool, "wallet-projection", 60).await;
+    let old = received(&pool, "wallet-projection", 40).await;
+
+    assert_eq!(
+        forget(&pool, "wallet-projection", MONTH, 2).await.unwrap(),
+        2
+    );
+    assert_eq!(kept(&pool).await, [old]);
+    assert!(!kept(&pool).await.contains(&oldest) && !kept(&pool).await.contains(&older));
+}
+
+#[tokio::test]
+async fn a_forget_does_not_wait_for_the_rows_another_forget_is_deleting() {
+    let database = schema().await;
+    let pool = database.pool().await;
+    for _ in 0..5 {
+        received(&pool, "wallet-projection", 31).await;
+    }
+
+    let mut first = pool.begin().await.unwrap();
+    assert_eq!(
+        forget(&mut *first, "wallet-projection", MONTH, 3)
+            .await
+            .unwrap(),
+        3
+    );
+    let second = within(
+        "the second forget to finish while the first is open",
+        forget(&pool, "wallet-projection", MONTH, 100),
+    )
+    .await
+    .unwrap();
+    first.commit().await.unwrap();
+
+    assert_eq!(second, 2);
+    assert!(kept(&pool).await.is_empty());
+}
+
+#[tokio::test]
+async fn a_forgotten_message_is_the_first_again() {
+    let database = schema().await;
+    let pool = database.pool().await;
+    let message_id = received(&pool, "wallet-projection", 31).await;
+    assert_eq!(
+        receive(&pool, "wallet-projection", message_id)
+            .await
+            .unwrap(),
+        Receipt::AlreadyProcessed
+    );
+
+    assert_eq!(
+        forget(&pool, "wallet-projection", MONTH, 100)
+            .await
+            .unwrap(),
+        1
+    );
+
+    assert_eq!(
+        receive(&pool, "wallet-projection", message_id)
+            .await
+            .unwrap(),
+        Receipt::First
+    );
 }

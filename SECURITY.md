@@ -8,14 +8,15 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 | Check | Workflow | Runs on |
 | --- | --- | --- |
-| CodeQL (`javascript-typescript`) | `security.yml` | PR, push to a long-lived branch, weekly |
+| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`) | `security.yml` | PR, push to a long-lived branch, weekly |
 | Dependency review | `security.yml` | PR |
-| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning) | `security.yml` | PR, push to a long-lived branch, weekly |
+| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. | `security.yml` | PR, push to a long-lived branch, weekly |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, fails on HIGH or CRITICAL. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
-| `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
+| cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
+| `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, dependencies, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
 Long-lived branches are `master`, `develop` and `release/**`.
 
@@ -29,7 +30,7 @@ The realm file `infra/docker/keycloak/import/staff.json` holds no password or se
 
 What the gate does not cover:
 
-- The service ports `127.0.0.1:8081` to `8087` and `8093` reach the services without a staff token. They serve neither Actuator nor the OpenAPI pages. Actuator exposes only health and the Prometheus metrics, on the management port 9080. No host port publishes it, but in Compose every container on the network reaches it. In the cluster a NetworkPolicy admits only Prometheus, and the kubelet probes it. springdoc is off unless a service runs with the Spring profile `local`.
+- The service ports `127.0.0.1:8081` to `8087` and `8093` reach the services without a staff token. They serve neither health nor metrics. Those answer only on the management port 9080, as `/health` and `/metrics`. No host port publishes it, but in Compose every container on the network reaches it. In the cluster a NetworkPolicy admits only Prometheus, and the kubelet probes it.
 - The gateway forwards for the customer site on 8090 only the requests its screens make, listed in `customerSite.routes` of `deploy/charts/gateway/values.yaml`, and every other `/api/` path answers 404. It forwards those without a login, and a member id is all that sign-in asks for.
 - An authenticator app is optional for staff accounts. Requiring it is one line in the realm, the `CONFIGURE_TOTP` required action, which `make smoke` would then have to answer.
 - An access token stays valid for 2 minutes, plus the clock skew the gateway allows. Disabling an account stops its sign-in and refresh at once, but its access token keeps working for up to 3 minutes. Signing out ends the Keycloak session.
@@ -80,7 +81,7 @@ None. When a secret reaches git history, rotate it first, then add its single gi
 From the repository root, `make scan` runs both of these:
 
 ```sh
-docker run --rm -v "$PWD:/repo" -w /repo aquasec/trivy:0.76.2 fs --scanners vuln,misconfig .
+docker run --rm -v "$PWD:/repo" -w /repo aquasec/trivy:0.76.2 fs --scanners vuln,misconfig --ignorefile .trivyignore.yaml .
 docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --redact --verbose
 ```
 

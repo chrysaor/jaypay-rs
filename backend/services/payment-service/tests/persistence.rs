@@ -374,13 +374,14 @@ async fn migrating_again_or_from_several_instances_at_once_changes_nothing() {
         scalar::<i64>(&first, "SELECT count(*) FROM _sqlx_migrations").await,
         i64::try_from(migrations().iter().count()).unwrap()
     );
-    let history: Vec<(i32, String, String, bool)> = sqlx::query_as(
-        "SELECT installed_rank, version, type, success FROM flyway_schema_history ORDER BY installed_rank",
-    )
-    .fetch_all(first.pool())
-    .await
-    .unwrap();
-    assert_eq!(history, [(1, "4".to_owned(), "BASELINE".to_owned(), true)]);
+    assert_eq!(
+        scalar::<i64>(
+            &first,
+            "SELECT count(*) FROM pg_class WHERE relname IN ('flyway_schema_history', 'token_entry', 'domain_event_entry_seq')"
+        )
+        .await,
+        0
+    );
 }
 
 #[tokio::test]
@@ -440,10 +441,4 @@ async fn takes_over_a_database_of_the_last_release_before_flyway_and_keeps_its_r
             .rows_affected();
         assert!(changed > 0, "{column}");
     }
-    let history: Vec<(String, String)> =
-        sqlx::query_as("SELECT version, type FROM flyway_schema_history ORDER BY installed_rank")
-            .fetch_all(database.pool())
-            .await
-            .unwrap();
-    assert_eq!(history, [("4".to_owned(), "BASELINE".to_owned())]);
 }

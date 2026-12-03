@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0020](0020-the-management-port-answers-health-and-metrics.md)
 
 ## Context
 

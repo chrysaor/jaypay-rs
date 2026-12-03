@@ -97,9 +97,9 @@ dir=$(copy_repo docs-memory)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    mem_limit:) 64m/$1 48m/' "$dir/infra/docker/compose.yaml"
 expect docs fail "$dir" "frontend-web: Memory limit says"
 
-dir=$(copy_repo images-digest)
-perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
-expect docs fail "$dir" "banking-service must pull a released image by digest"
+dir=$(copy_repo images-released)
+perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-rs-banking-service:v0.10.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
+expect docs fail "$dir" "every entry must be"
 
 dir=$(copy_repo images-built)
 rm -rf "$dir/backend/services/money-query-service"
@@ -266,7 +266,7 @@ printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.g
 expect actionlint fail "$dir" broken.yml
 
 dir=$(copy_repo charts-schema)
-perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/spring-service/templates/deployment.yaml"
+perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
 expect charts fail "$dir" containerPorts
 
 dir=$(copy_repo charts-tag)
@@ -299,11 +299,11 @@ rm "$dir/infra/docker/vault/encryption-key.sh"
 expect charts fail "$dir" "files/vault/encryption-key.sh is empty or missing"
 
 dir=$(copy_repo charts-workload)
-rm "$dir/deploy/envs/development/spring-service/event-flow-service.yaml"
+rm "$dir/deploy/envs/development/service/event-flow-service.yaml"
 expect charts fail "$dir" "no workload event-flow-service"
 
 dir=$(copy_repo charts-env)
-perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/development/spring-service/payment-service.yaml"
+perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/development/service/payment-service.yaml"
 expect charts fail "$dir" "passes SERVICE_BANKING_URL but deploy/envs/development does not"
 
 dir=$(copy_repo charts-job-env)
@@ -369,7 +369,7 @@ perl -pi -e 's/^  podSelector: \{\}$/  podSelector: {matchLabels: {app.kubernete
 expect charts fail "$dir" "no NetworkPolicy denies ingress to every pod by default"
 
 dir=$(copy_repo charts-policy-port)
-perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/development/spring-service/banking-service.yaml"
+perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/development/service/banking-service.yaml"
 expect charts fail "$dir" "points at membership-service:9999, a port that the Service membership-service does not expose"
 
 dir=$(copy_repo charts-port-address)
@@ -384,10 +384,13 @@ dir=$(copy_repo charts-collector-writes-docker-logs)
 perl -pi -e 's#- /var/lib/docker/containers:/var/lib/docker/containers:ro#- /var/lib/docker/containers:/var/lib/docker/containers#' "$dir/infra/docker/compose.yaml"
 expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
-dir=$(copy_repo charts-collector-reads-java)
+dir=$(copy_repo charts-collector-writes-another-volume)
+perl -pi -e 's#- otel-collector-state:/var/lib/otelcol#- otel-collector-state:/var/lib/other#' "$dir/infra/docker/compose.yaml"
+expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
+
+dir=$(copy_repo charts-collector-reads-other-containers)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
-perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-banking-service:v0.9.0\@sha256:17524e36e31e92018d97cc7f883e7f9bd4a0f279a66054baaa1a15b8b7c8722d\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
-expect charts fail "$dir" "compose: the Collector read the stdout of"
+expect charts fail "$dir" "compose: an unexpected log record"
 
 dir=$(copy_repo charts-collector-without-labels)
 perl -ni -e 'print unless /^    labels: jaypay\.logs/' "$dir/infra/docker/compose.yaml"
@@ -456,6 +459,15 @@ expect charts fail "$dir" "logs.json has no single-select variable env with All 
 dir=$(copy_repo charts-gateway-field)
 perl -pi -e 's/^(\s*)protocol: HTTP/$1protocol: HTTP\n$1planted: true/' "$dir/deploy/charts/gateway/templates/gateway.yaml"
 expect charts fail "$dir" "additional properties 'planted' not allowed"
+
+dir=$(copy_repo dependencies)
+expect dependencies pass "$dir"
+perl -pi -e 's/^license = "MIT"$/license = "GPL-3.0-only"/' "$dir/backend/Cargo.toml"
+expect dependencies fail "$dir" "GPL-3.0-only"
+
+dir=$(copy_repo dependencies-archive)
+perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify.sh"
+expect dependencies fail "$dir" "does not match its pinned SHA-256"
 
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }
 echo "verify.sh catches every planted failure"

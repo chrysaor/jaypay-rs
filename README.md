@@ -122,6 +122,22 @@ Every service and site has a section in [docs/services.md](docs/services.md) wit
 
 Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service serves health and metrics on the management port 9080, which no host port publishes.
 
+The stack also runs components that this repository does not build. Keycloak holds the credentials and issues the tokens of customers, staff and partners. membership-service owns the member data and creates the customer account in Keycloak at sign-up, so it never signs anyone in.
+
+| Component | Role | Used by |
+| --- | --- | --- |
+| Keycloak | Sign-in, credentials and tokens for the realms `customer`, `staff` and `partner` | The gateway checks its tokens, the three sites send the browser to it, membership-service creates customer accounts in it |
+| keycloak-config | Applies the realm configuration at start and exits | Keycloak |
+| PostgreSQL | One database for each service that stores data, and one for Keycloak | Every service but money-aggregation-service, and Keycloak |
+| Kafka | The flow topic and `jaypay.wallet.recharged` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |
+| kafka-ui | Shows the topics and their records | People |
+| Vault | Holds the key that seals member emails | membership-service |
+| OpenTelemetry Collector | Receives the traces and reads the logs of every container | Every service |
+| ClickHouse | Stores logs and traces | The Collector writes, Grafana reads |
+| Prometheus | Scrapes and stores the metrics | Grafana reads |
+| Grafana | Dashboards for logs, traces and metrics | People |
+| gateway-certificates | Writes the certificates of the gateway at start and exits | The gateway |
+
 | Area | Versions | Pinned in |
 | --- | --- | --- |
 | Backend | Rust 1.100.0 | `backend/rust-toolchain.toml`, with the crate versions in `backend/Cargo.lock` |
@@ -136,9 +152,9 @@ Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, wh
 | --- | --- | --- | --- |
 | Logs | The stdout of each service, read by the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, kept 72 hours | Grafana dashboard **JayPay logs**, filtered by environment, service, text or trace id |
 | Traces | `tracing` with OpenTelemetry across HTTP and Kafka | ClickHouse `otel.otel_traces`, kept 72 hours | Grafana dashboard **JayPay traces**, with the waterfall of one trace and its logs |
-| Metrics | `/actuator/prometheus` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
+| Metrics | `/metrics` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 
-Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs. The Collector drops the spans of `/actuator` requests.
+Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs.
 
 ## Development
 
@@ -147,7 +163,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | Command | What it does |
 | --- | --- |
 | `make build`, `make test` | Builds and tests the Cargo workspace in `backend/` and the frontend |
-| `make verify` | Runs the gate that CI runs: `changelog docs english env scripts terraform actionlint charts frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
+| `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Drives the three sites of the running stack in a browser |
 | `make coverage` | Prints the line coverage of the frontend tests |
@@ -156,7 +172,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | `make diagrams` | Regenerates `docs/diagrams/*.svg` after a change to the calls, `compose.yaml` or `service-images.yaml` |
 | `make release-branch VERSION=X.Y.Z` | Cuts `release/X.Y.Z` from `origin/develop` |
 
-Docker must be running for `make verify`. The terraform, actionlint, Helm, kubeconform, Trivy and gitleaks checks run from images pinned by digest, so you install none of them.
+Docker must be running for `make verify`. The terraform, actionlint, Helm, kubeconform, Trivy and gitleaks checks run from images pinned by digest, and cargo-deny from a release archive pinned by SHA-256 in a pinned Rust image, so you install none of them.
 
 | Path | What it holds |
 | --- | --- |
@@ -194,7 +210,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 **Services trust the machine and the network**
 
 - Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. A service still checks no caller; the Rust version designs that check ([chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325)).
-- Actuator answers only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
+- Health and metrics answer only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
 
 **Staff sign-in**
 

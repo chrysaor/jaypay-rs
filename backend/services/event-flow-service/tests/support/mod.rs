@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use sqlx::migrate::Migrator;
 use std::{net::SocketAddr, ops::RangeInclusive, sync::Arc, time::Duration};
 
 use axum::Router;
@@ -33,9 +34,12 @@ const KAFKA_TAG: &str =
     "4.4.0@sha256:833b867a9585a141da455dc2b57431c65cbccb27f11c91f694444cca9f777e0f";
 pub const TOPIC: &str = "jaypay.flow.events";
 
+pub const DROPS_WHAT_JAVA_READS: i64 = 3;
+
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
     pub url: String,
+    pub beside_java: bool,
 }
 
 impl Postgres {
@@ -65,7 +69,11 @@ impl Postgres {
             {
                 Ok(connection) => {
                     connection.close().await.unwrap();
-                    return Self { container, url };
+                    return Self {
+                        container,
+                        url,
+                        beside_java: false,
+                    };
                 }
                 Err(failure) => last = Some(failure),
             }
@@ -78,6 +86,24 @@ impl Postgres {
         Database::connect(&self.url, None, &Metrics::default())
             .await
             .unwrap()
+    }
+
+    pub fn beside_java(mut self) -> Self {
+        self.beside_java = true;
+        self
+    }
+
+    pub fn migrations(&self) -> Migrator {
+        let mut all = migrations();
+        if self.beside_java {
+            all.migrations = all
+                .migrations
+                .iter()
+                .filter(|migration| migration.version != DROPS_WHAT_JAVA_READS)
+                .cloned()
+                .collect();
+        }
+        all
     }
 }
 
@@ -173,7 +199,7 @@ impl EventFlow {
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
-        database.migrate(migrations()).await.unwrap();
+        database.migrate(postgres.migrations()).await.unwrap();
         let flows = Arc::new(event_flow_service::flows(database.clone(), RETENTION));
         let app = App::with_database(
             event_flow_service::router(flows.clone()),

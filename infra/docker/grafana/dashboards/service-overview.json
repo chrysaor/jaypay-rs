@@ -227,7 +227,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service) (rate(http_server_requests_seconds_count{job=\"jaypay\", namespace=~\"$env\", uri!~\"/actuator.*\"}[1m]))",
+          "expr": "sum by (service) (rate(http_server_requests_seconds_count{job=\"jaypay\", namespace=~\"$env\"}[1m]))",
           "legendFormat": "{{service}}",
           "range": true
         }
@@ -280,7 +280,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service) (rate(http_server_requests_seconds_sum{job=\"jaypay\", namespace=~\"$env\", uri!~\"/actuator.*\"}[1m])) / sum by (service) (rate(http_server_requests_seconds_count{job=\"jaypay\", namespace=~\"$env\", uri!~\"/actuator.*\"}[1m]))",
+          "expr": "sum by (service) (rate(http_server_requests_seconds_sum{job=\"jaypay\", namespace=~\"$env\"}[1m])) / sum by (service) (rate(http_server_requests_seconds_count{job=\"jaypay\", namespace=~\"$env\"}[1m]))",
           "legendFormat": "{{service}}",
           "range": true
         }
@@ -439,7 +439,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service) (rate(kafka_producer_record_send_total{job=\"jaypay\", namespace=~\"$env\"}[1m]))",
+          "expr": "sum by (service) (rate(kafka_producer_records_sent_total{job=\"jaypay\", namespace=~\"$env\"}[1m]))",
           "legendFormat": "{{service}}",
           "range": true
         }
@@ -448,7 +448,7 @@
     {
       "id": 8,
       "type": "timeseries",
-      "title": "Kafka records consumed per second",
+      "title": "Kafka records handled per second",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -492,60 +492,7 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service) (rate(kafka_consumer_fetch_manager_records_consumed_total{job=\"jaypay\", namespace=~\"$env\"}[1m]))",
-          "legendFormat": "{{service}}",
-          "range": true
-        }
-      ]
-    },
-    {
-      "id": 9,
-      "type": "timeseries",
-      "title": "JVM heap used",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 0,
-        "y": 29,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "bytes",
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum by (service) (jvm_memory_used_bytes{job=\"jaypay\", namespace=~\"$env\", area=\"heap\"})",
+          "expr": "sum by (service) (rate(kafka_consumer_records_handled_total{job=\"jaypay\", namespace=~\"$env\"}[1m]))",
           "legendFormat": "{{service}}",
           "range": true
         }
@@ -561,6 +508,59 @@
         "uid": "prometheus"
       },
       "gridPos": {
+        "x": 0,
+        "y": 29,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "custom": {
+            "lineWidth": 1,
+            "fillOpacity": 10,
+            "showPoints": "never"
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "right",
+          "calcs": [
+            "lastNotNull",
+            "max"
+          ]
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (service) (db_pool_connections_active{job=\"jaypay\", namespace=~\"$env\"})",
+          "legendFormat": "{{service}}",
+          "range": true
+        }
+      ]
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Database pool requests waiting",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
         "x": 12,
         "y": 29,
         "w": 12,
@@ -598,16 +598,16 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service) (hikaricp_connections_active{job=\"jaypay\", namespace=~\"$env\"})",
+          "expr": "sum by (service) (db_pool_connections_pending{job=\"jaypay\", namespace=~\"$env\"})",
           "legendFormat": "{{service}}",
           "range": true
         }
       ]
     },
     {
-      "id": 11,
+      "id": 12,
       "type": "timeseries",
-      "title": "Database pool threads waiting",
+      "title": "Kafka records behind the end of the topic",
       "description": "",
       "datasource": {
         "type": "prometheus",
@@ -651,61 +651,8 @@
             "type": "prometheus",
             "uid": "prometheus"
           },
-          "expr": "sum by (service) (hikaricp_connections_pending{job=\"jaypay\", namespace=~\"$env\"})",
-          "legendFormat": "{{service}}",
-          "range": true
-        }
-      ]
-    },
-    {
-      "id": 12,
-      "type": "timeseries",
-      "title": "JVM live threads",
-      "description": "",
-      "datasource": {
-        "type": "prometheus",
-        "uid": "prometheus"
-      },
-      "gridPos": {
-        "x": 12,
-        "y": 37,
-        "w": 12,
-        "h": 8
-      },
-      "fieldConfig": {
-        "defaults": {
-          "unit": "short",
-          "custom": {
-            "lineWidth": 1,
-            "fillOpacity": 10,
-            "showPoints": "never"
-          }
-        },
-        "overrides": []
-      },
-      "options": {
-        "legend": {
-          "displayMode": "table",
-          "placement": "right",
-          "calcs": [
-            "lastNotNull",
-            "max"
-          ]
-        },
-        "tooltip": {
-          "mode": "multi",
-          "sort": "desc"
-        }
-      },
-      "targets": [
-        {
-          "refId": "A",
-          "datasource": {
-            "type": "prometheus",
-            "uid": "prometheus"
-          },
-          "expr": "sum by (service) (jvm_threads_live_threads{job=\"jaypay\", namespace=~\"$env\"})",
-          "legendFormat": "{{service}}",
+          "expr": "sum by (service, topic) (kafka_consumer_records_behind{job=\"jaypay\", namespace=~\"$env\"})",
+          "legendFormat": "{{service}} {{topic}}",
           "range": true
         }
       ]

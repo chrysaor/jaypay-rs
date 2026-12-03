@@ -24,7 +24,7 @@ Stop the stack with `docker compose -f infra/docker/compose.yaml down`. Add `-v`
 
 ## Container privileges
 
-Every container runs as a numeric non-root user, drops every Linux capability, sets `no-new-privileges` and, except Keycloak, has a read-only root file system. The one exception is `otel-collector`, which runs as `0:0` to read the Docker log files, with no capability, a read-only root file system and `/var/lib/docker/containers` mounted read-only, see [docs/services.md](../../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). A container writes only to its named volume and to the `tmpfs` mounts that `compose.yaml` lists for it, which the local cluster mirrors as `emptyDir` volumes. `make verify` fails when a published port binds to another address than `127.0.0.1`, when a container lacks one of these settings, or when the cluster runs a container with another user, root file system or set of scratch paths than Compose. The Collector is the one container whose user may differ.
+Every container runs as a numeric non-root user, drops every Linux capability, sets `no-new-privileges` and, except Keycloak, has a read-only root file system. The one exception is `otel-collector`, which runs as `0:0` to read the Docker log files, with no capability, a read-only root file system, `/var/lib/docker/containers` mounted read-only and its own volume, see [docs/services.md](../../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). A container writes only to its named volume and to the `tmpfs` mounts that `compose.yaml` lists for it, which the local cluster mirrors as `emptyDir` volumes. `make verify` fails when a published port binds to another address than `127.0.0.1`, when a container lacks one of these settings, or when the cluster runs a container with another user, root file system or set of scratch paths than Compose. The Collector is the one container whose user may differ.
 
 | Container | User | Read-only root | Written outside its volume |
 | --- | --- | --- | --- |
@@ -36,7 +36,7 @@ Every container runs as a numeric non-root user, drops every Linux capability, s
 | Kafka UI | 100 | yes | `/tmp` |
 | Vault | 100 (vault) | yes | `/vault/file`, `/vault/logs`, `/home/vault` for the token the CLI keeps |
 | ClickHouse | 101 (clickhouse) | yes | `/tmp`. The users come from `clickhouse/users.d/jaypay.xml`, so `CLICKHOUSE_SKIP_USER_SETUP` keeps the entrypoint from writing one |
-| OpenTelemetry Collector | 0 (root) in Compose, 10001 with the group 0 in the cluster | yes | `/var/lib/otelcol`, where the `file_log` receiver keeps its place in each log file |
+| OpenTelemetry Collector | 0 (root) in Compose, 10001 with the group 0 in the cluster | yes | nothing. Its volume `otel-collector-state` is `/var/lib/otelcol`, where the `file_log` receiver keeps its place in each log file, an `emptyDir` in the cluster |
 | Prometheus | 65534 (nobody) | yes | nothing |
 | Grafana | 472 (grafana) | yes | `/tmp` |
 | keycloak-config | 65534 (nobody) | yes | `/tmp`, for the JVM and the cache of the tool's script engine |
@@ -119,13 +119,13 @@ Every member, account and transaction that the stack held before is gone, the Ke
 | --- | --- | --- |
 | Logs | JSON lines on stdout, the `file_log` receiver of the Collector | ClickHouse `otel.otel_logs`, 72 hours |
 | Traces | `tracing` with OpenTelemetry across HTTP and Kafka, OTLP HTTP, Collector | ClickHouse `otel.otel_traces`, 72 hours |
-| Metrics | `/actuator/prometheus` on the management port 9080 | Prometheus, 3 days |
+| Metrics | `/metrics` on the management port 9080 | Prometheus, 3 days |
 
-The management port 9080 of each service container serves only health, with the liveness and readiness paths, and the Prometheus metrics. Compose publishes no host port for it: the image's `HEALTHCHECK` calls it from inside the container and Prometheus scrapes it over the Compose network. The service ports answer `/actuator/**` like any unknown path. Each log record carries the trace and span id of the request that wrote it. The Collector drops the spans of `/actuator` requests.
+The management port 9080 of each service container serves only health, with the liveness and readiness paths, and the Prometheus metrics. Compose publishes no host port for it: the image's `HEALTHCHECK` calls it from inside the container and Prometheus scrapes it over the Compose network. The service ports answer `/health` and `/metrics` like any unknown path. Each log record carries the trace and span id of the request that wrote it.
 
 Prometheus loads the alert rules of `prometheus/alerts.yml`. `GatewayRateLimitFailedOpen` watches the rate limit of the gateway, which runs in the cluster only, so it never fires in Compose. `SettlementPayoutsStopped` fires while payment-service pays no merchant until an admin lifts the payout stop. `LedgerDoesNotReconcile`, `LedgerEntryUnbalanced` and `LedgerNotReconciled` read the reconciliation that money-service runs every minute: the first fires while the ledger differs from the wallets, the second while an entry does not balance, and the third once no money-service has reconciled for 5 minutes. `BankTransferNotConfirmed` fires while a payout or a bank transfer has waited more than an hour in `BANK_TRANSFER_CLEARING` for the bank to confirm it. Grafana lists them under Alerting, Alert rules, as rules of the data source Prometheus. Prometheus reads `alerts.yml` when it starts, so restart the `prometheus` container after you change it.
 
-Grafana provisions both data sources and three dashboards in the JayPay folder: the service overview (availability, HTTP, Kafka, JVM and connection pools), logs (filter by service, text or trace id) and traces (recent traces, the waterfall of one trace and its logs). Each has the variable Environment, which in Compose offers `compose` for the logs and traces and only All for the metrics, see [deploy/README.md](../../deploy/README.md).
+Grafana provisions both data sources and three dashboards in the JayPay folder: the service overview (availability, HTTP, Kafka and connection pools), logs (filter by service, text or trace id) and traces (recent traces, the waterfall of one trace and its logs). Each has the variable Environment, which in Compose offers `compose` for the logs and traces and only All for the metrics, see [deploy/README.md](../../deploy/README.md).
 
 ## Environment
 

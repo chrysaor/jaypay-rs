@@ -23,11 +23,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [javascript-typescript]
+        language: [javascript-typescript, rust]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - if: matrix.language == 'rust'
+        run: rustup toolchain install
+        working-directory: backend
       - uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: ${{ matrix.language }}
@@ -62,7 +65,7 @@ jobs:
           -e TRIVY_CACHE_DIR=/tmp/trivy
           -v "$PWD:/repo" -w /repo
           aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
-          fs --scanners vuln,misconfig --format sarif --output trivy.sarif .
+          fs --scanners vuln,misconfig --ignorefile .trivyignore.yaml --format sarif --output trivy.sarif .
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           sarif_file: trivy.sarif

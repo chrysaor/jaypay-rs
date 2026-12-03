@@ -3,16 +3,16 @@ kind: Deployment
 metadata:
   name: {{ .Release.Name }}
   labels:
-    {{- include "spring-service.labels" . | nindent 4 }}
+    {{- include "service.labels" . | nindent 4 }}
 spec:
   replicas: {{ .Values.replicas }}
   selector:
     matchLabels:
-      {{- include "spring-service.selectorLabels" . | nindent 6 }}
+      {{- include "service.selectorLabels" . | nindent 6 }}
   template:
     metadata:
       labels:
-        {{- include "spring-service.labels" . | nindent 8 }}
+        {{- include "service.labels" . | nindent 8 }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false
@@ -25,13 +25,8 @@ spec:
           type: RuntimeDefault
       containers:
         - name: {{ .Release.Name }}
-          {{- with include "spring-service.pulled" . }}
-          image: {{ . }}
-          imagePullPolicy: IfNotPresent
-          {{- else }}
           image: {{ printf "%s/jaypay-rs-%s:%s" .Values.image.registry .Release.Name .Values.image.tag }}{{ if ne .Values.image.pullPolicy "Never" }}@{{ required (printf "image.digests pins no digest of %s, which pulls from %s" .Release.Name .Values.image.registry) (get (.Values.image.digests | default dict) .Release.Name) }}{{ end }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -51,21 +46,21 @@ spec:
             {{- end }}
           startupProbe:
             httpGet:
-              path: /actuator/health/liveness
+              path: /health/live
               port: management
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 60
           livenessProbe:
             httpGet:
-              path: /actuator/health/liveness
+              path: /health/live
               port: management
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
           readinessProbe:
             httpGet:
-              path: /actuator/health/readiness
+              path: /health/ready
               port: management
             periodSeconds: 5
             timeoutSeconds: 5

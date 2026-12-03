@@ -8,17 +8,17 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
-durably-core = { path = "libs/durably-core" }
-durably-deadline = { path = "libs/durably-deadline" }
-durably-inbox = { path = "libs/durably-inbox" }
-durably-outbox = { path = "libs/durably-outbox" }
-durably-saga = { path = "libs/durably-saga" }
-durably-testkit = { path = "libs/durably-testkit" }
+durably-core = { path = "libs/durably-core", version = "0.1.0" }
+durably-deadline = { path = "libs/durably-deadline", version = "0.1.0" }
+durably-inbox = { path = "libs/durably-inbox", version = "0.1.0" }
+durably-outbox = { path = "libs/durably-outbox", version = "0.1.0" }
+durably-saga = { path = "libs/durably-saga", version = "0.1.0" }
+durably-testkit = { path = "libs/durably-testkit", version = "0.1.0" }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
 aes-gcm = "0.11.1"
 axum = "0.8.9"
-base64 = "0.22.1"
+base64 = "0.23.1"
 chrono = { version = "0.4.45", default-features = false, features = ["clock", "std"] }
 opentelemetry = "0.33.1"
 opentelemetry-http = "0.33.1"

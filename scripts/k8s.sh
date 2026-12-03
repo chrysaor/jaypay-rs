@@ -20,6 +20,7 @@ env_namespace() { env_setting "$1" namespace; }
 platform_namespace=$(env_namespace platform)
 kubernetes_version=v1.32.0
 open_files=1048576
+cluster_disk_gib=12
 timeout=${K8S_TIMEOUT:-1200}
 host_git=$root/build/k8s/git
 mirror=$host_git/$(basename "$repo_path")
@@ -129,6 +130,14 @@ load_images() {
   changed_images=("${names[@]}")
 }
 
+require_docker_disk() {
+  local free
+  free=$(docker run --rm --entrypoint df "kindest/node:$kubernetes_version" --output=avail --block-size=1G / | tail -n 1 | tr -d ' ')
+  [[ "$free" =~ ^[0-9]+$ ]] || fail "could not measure the disk Docker has left: $free"
+  [ "$free" -ge "$cluster_disk_gib" ] ||
+    fail "Docker has $free GiB of disk left and the cluster needs $cluster_disk_gib, free some, for example with docker image prune"
+}
+
 start_cluster() {
   local mounts
   mkdir -p "$host_git"
@@ -139,6 +148,7 @@ start_cluster() {
     log "the kind cluster $profile is already running"
     kind export kubeconfig --name "$profile" >/dev/null 2>&1
   else
+    require_docker_disk
     kind create cluster --name "$profile" --image "kindest/node:$kubernetes_version" --wait 300s --config - <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -217,12 +227,10 @@ environment_git() {
 }
 
 unpinned_workloads() {
-  local file name pulled
-  pulled=" $(python3 scripts/service_images.py pulled) "
+  local file name
   for file in "$1/$2"/*.yaml; do
     [ -e "$file" ] || continue
     name=$(basename "$file" .yaml)
-    [[ "$pulled" == *" $name "* ]] && continue
     grep -Eqx "    $name: sha256:[0-9a-f]{64}" "$1/$2.yaml" 2>/dev/null || printf '%s ' "$name"
   done
 }
@@ -250,7 +258,7 @@ read_environment_repository() {
       fail "$env/charts.yaml of $K8S_ENV_REPO must set chartRevision to the full commit of $(env_setting "$env" chartRepoURL) whose charts $env runs"
     unpulled=$(cd "$clone" && grep -rlE "^ *(pullPolicy: *Never|tag: *working-tree) *$" "$env" | tr '\n' ' ' || true)
     [ -z "$unpulled" ] || fail "${unpulled% } of $K8S_ENV_REPO name an image that only make k8s-up loads, set a released tag and leave pullPolicy out"
-    for chart in spring-service frontend; do
+    for chart in service frontend; do
       unpinned=$(unpinned_workloads "$clone/$env" "$chart")
       [ -z "$unpinned" ] || fail "$env/$chart.yaml of $K8S_ENV_REPO pins no digest of ${unpinned% }, which make deploy-staging and make promote-production write"
     done
@@ -515,7 +523,8 @@ case "${1:-}" in
   gitops-check) gitops_check ;;
   policy-check) policy_check ;;
   gateway-certificates) gateway_certificates ;;
+  docker-disk) require_docker_disk ;;
   environment-repository) read_environment_repository; render_repository_gitops; connect_environment_repository ;;
   down) down ;;
-  *) echo "usage: $0 up|smoke|gitops-check|policy-check|gateway-certificates|environment-repository|down" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|gitops-check|policy-check|gateway-certificates|docker-disk|environment-repository|down" >&2; exit 2 ;;
 esac
