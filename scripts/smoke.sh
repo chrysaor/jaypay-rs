@@ -309,6 +309,13 @@ service_logged_since_start() {
   [ "${count:-0}" -gt 0 ] 2>/dev/null
 }
 
+component_logged() {
+  local count
+  count=$(clickhouse_query "SELECT count() FROM otel_logs WHERE ServiceName = '$1' AND ResourceAttributes['jaypay.logs'] = 'component'")
+  observed "$1 has ${count:-no} log lines"
+  [ "${count:-0}" -gt 0 ] 2>/dev/null
+}
+
 trace_spans() {
   local trace=$1 required=$2 found missing=""
   found=$(clickhouse_query "SELECT arrayStringConcat(arraySort(groupUniqArray(ServiceName)), ',') FROM otel_traces WHERE TraceId = '$trace'")
@@ -1245,6 +1252,13 @@ log "every service shipped its logs to ClickHouse"
 for service in "${services[@]}"; do
   eventually 60 "no logs from $service in ClickHouse" service_logged_since_start "$service"
 done
+
+log "the components the services depend on shipped their logs too, and the Collector kept its own out"
+for component in postgres keycloak kafka; do
+  eventually 60 "no logs from $component in ClickHouse" component_logged "$component"
+done
+own=$(clickhouse_query "SELECT count() FROM otel_logs WHERE ServiceName = 'otel-collector'")
+[ "$own" = 0 ] || fail "ClickHouse holds $own log lines of the Collector itself"
 
 log "traces cross the service boundaries"
 for check in \

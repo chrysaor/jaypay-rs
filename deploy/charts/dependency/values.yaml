@@ -3,6 +3,7 @@ user: 0
 group: 0
 readOnlyRootFilesystem: true
 scratch: []
+skippedLogs: []
 secretName: jaypay
 env: {}
 secretEnv: {}

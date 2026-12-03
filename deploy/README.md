@@ -98,7 +98,7 @@ The dependencies start from the same files as in Compose. `files/` holds symboli
 | postgres | `infra/docker/postgres/initdb.d/01-databases.sql` | creates one database per service on the first start |
 | vault | `infra/docker/vault/encryption-key.sh` | writes the encryption key in a `postStart` hook and is the readiness probe |
 | clickhouse | `infra/docker/clickhouse/config.d/jaypay.xml` and `users.d/jaypay.xml` | the same server and user settings |
-| otel-collector | `infra/docker/otel-collector/config.yaml` and `infra/docker/service-images.yaml` | the receivers and the ClickHouse exporter, with the pod log files of the services as the files that the `file_log` receiver reads |
+| otel-collector | `infra/docker/otel-collector/config.yaml` and `infra/docker/service-images.yaml` | the receivers and the ClickHouse exporter, with the pod log files of the services as the files that the `file_log` receiver reads, and every other pod log file but its own and those its `skippedLogs` names as those of `file_log/components` |
 | prometheus | `infra/docker/prometheus/prometheus.yml` and `alerts.yml` | the scrape of `/metrics` on the management port 9080 of every service and of the rate limit counters of the gateway, and the alert rules, which `make verify STEPS=charts` checks with `promtool` and the tests in `alerts.test.yml` |
 | grafana | `infra/docker/grafana/provisioning/` and every `infra/docker/grafana/dashboards/*.json` | the Prometheus and ClickHouse data sources and the dashboards |
 

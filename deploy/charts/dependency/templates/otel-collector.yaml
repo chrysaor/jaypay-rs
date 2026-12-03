@@ -5,6 +5,13 @@
 {{- $podLogs = append $podLogs (printf "/var/log/pods/*/%s/*.log" $service) }}
 {{- end }}
 {{- $_ := set $config.receivers.file_log "include" ($podLogs | required "infra/docker/service-images.yaml names no service") }}
+{{- $components := index $config.receivers "file_log/components" }}
+{{- $_ := set $components "include" (list "/var/log/pods/*/*/*.log") }}
+{{- $skipped := append $podLogs (printf "/var/log/pods/*/%s/*.log" .Release.Name) }}
+{{- range .Values.skippedLogs }}
+{{- $skipped = append $skipped (printf "/var/log/pods/%s_*/%s/*.log" (dir .) (base .)) }}
+{{- end }}
+{{- $_ := set $components "exclude" $skipped }}
 {{- $configYaml := toYaml $config }}
 apiVersion: v1
 kind: ConfigMap

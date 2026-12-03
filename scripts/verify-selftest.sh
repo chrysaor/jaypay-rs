@@ -249,7 +249,7 @@ echo 'DOCKER_HOST_IP=127.0.0.1' >>"$dir/infra/docker/.env.example"
 expect env fail "$dir" DOCKER_HOST_IP
 
 dir=$(copy_repo env-site)
-perl -0pi -e 's/(\n  frontend-web:\n    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
+perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    image: jaypay\/frontend-web\n)/$1    environment:\n      ZOOKEEPER_CONNECT: zookeeper:2181\n/' "$dir/infra/docker/compose.yaml"
 expect env fail "$dir" ZOOKEEPER_CONNECT
 
 dir=$(copy_repo scripts-seed)
