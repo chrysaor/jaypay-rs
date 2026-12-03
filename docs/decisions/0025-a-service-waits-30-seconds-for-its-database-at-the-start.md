@@ -22,6 +22,7 @@ While the whole cluster starts at once, a Rust service exited with code 1 when t
 The owner picked the short retry.
 
 - `Database::connect` in `backend/libs/common` tries the first connection once a second for up to 30 seconds while the attempt ends in an I/O failure: the name does not resolve, the port refuses, or the connection breaks. Each failed attempt is a WARN line.
+- An attempt gets 2 seconds. One without an answer is given up and counts as a failed attempt, see [#137](https://github.com/chrysaor/jaypay-rs/issues/137).
 - After 30 seconds the service exits with code 1 and the failure in its log, as before, and the orchestrator starts it again. A database that stays away still shows up in the restart count.
 - A failure that waiting does not cure ends the start at once: a refused password, a database that does not exist, a URL that does not parse.
 - Only the first connection waits. A connection lost later is handled by the pool and by readiness, see decision [0026](0026-readiness-follows-postgresql-and-liveness-does-not.md).

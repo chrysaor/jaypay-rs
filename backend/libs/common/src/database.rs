@@ -1,5 +1,6 @@
 use std::{
     error::Error,
+    io::{self, ErrorKind},
     sync::{
         Arc,
         atomic::{AtomicI64, Ordering},
@@ -25,6 +26,8 @@ pub const POOL_SIZE: u32 = 3;
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const START_WAIT: Duration = Duration::from_secs(30);
 const START_RETRY: Duration = Duration::from_secs(1);
+const START_ATTEMPT: Duration = Duration::from_secs(2);
+const SILENT: &str = "no answer to the connection within 2 seconds";
 pub const ID_BLOCK: i64 = 50;
 const FIRST_ID: i64 = 1;
 
@@ -118,8 +121,8 @@ impl Database {
 async fn answering(options: &PgConnectOptions, wait: Duration) -> Result<(), sqlx::Error> {
     let started = Instant::now();
     loop {
-        match PgConnection::connect_with(options).await {
-            Ok(connection) => {
+        match timeout(START_ATTEMPT, PgConnection::connect_with(options)).await {
+            Ok(Ok(connection)) => {
                 if started.elapsed() >= START_RETRY {
                     info!(
                         waited_ms =
@@ -129,11 +132,18 @@ async fn answering(options: &PgConnectOptions, wait: Duration) -> Result<(), sql
                 }
                 return connection.close().await;
             }
-            Err(sqlx::Error::Io(failure)) if started.elapsed() < wait => {
+            Ok(Err(sqlx::Error::Io(failure))) if started.elapsed() < wait => {
                 warn!(%failure, "The database does not answer yet, trying again");
                 sleep(START_RETRY).await;
             }
-            Err(failure) => return Err(failure),
+            Ok(Err(failure)) => return Err(failure),
+            Err(_) if started.elapsed() < wait => {
+                warn!(
+                    failure = SILENT,
+                    "The database does not answer yet, trying again"
+                );
+            }
+            Err(_) => return Err(sqlx::Error::Io(io::Error::new(ErrorKind::TimedOut, SILENT))),
         }
     }
 }
