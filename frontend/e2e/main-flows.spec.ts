@@ -16,13 +16,12 @@ function emailOf(name: string) {
   return `${name.toLowerCase().replaceAll(' ', '-')}-${run}@example.com`
 }
 
-async function signUp(page: Page, name: string, corporate: boolean) {
+async function signUp(page: Page, name: string) {
   await page.goto(`${web}/sign-up`)
   await page.getByLabel('Name').fill(name)
   await page.getByLabel('Email').fill(emailOf(name))
   await page.getByLabel('Password').fill(password)
   await page.getByLabel('Address').fill(`E2E-${run}`)
-  if (corporate) await page.getByLabel('Corporate account').check()
   await page.getByRole('button', { name: 'Create account' }).click()
   const membershipId = await page.getByRole('status').locator('strong').innerText()
   expect(membershipId).toMatch(/^\d+$/)
@@ -45,18 +44,42 @@ async function signInAtKeycloak(page: Page, name: string) {
   await page.locator('#kc-login').click()
 }
 
+async function signInAsStaff(page: Page, username: string, staffPassword: string) {
+  await page.goto(admin)
+  await page.locator('#username').fill(username)
+  await fillPassword(page, staffPassword)
+  await page.locator('#kc-login').click()
+  await expect(page.getByRole('heading', { name: 'Members' })).toBeVisible()
+}
+
 function claimRow(page: Page, claim: string) {
   return page.getByRole('row').filter({ has: page.getByText(claim, { exact: true }) })
 }
 
 test.describe.configure({ mode: 'serial' })
 
-test('a merchant signs up for a corporate account', async ({ page }) => {
-  members.merchant = await signUp(page, 'E2E Merchant', true)
+test('a merchant signs up, and an operator makes it a corporate account in the admin console', async ({ page }) => {
+  const username = process.env.E2E_OPERATOR_USERNAME
+  const operatorPassword = process.env.E2E_OPERATOR_PASSWORD
+  if (!username || !operatorPassword) {
+    throw new Error('Set E2E_OPERATOR_USERNAME and E2E_OPERATOR_PASSWORD, or run make e2e.')
+  }
+  members.merchant = await signUp(page, 'E2E Merchant')
+
+  await signInAsStaff(page, username, operatorPassword)
+  await page.getByRole('textbox', { name: 'Name or member ID' }).fill('E2E Merchant')
+  await page.getByRole('button', { name: 'Search' }).click()
+  await page.getByRole('link', { name: members.merchant, exact: true }).click()
+  await page.getByLabel('Corporate account').check()
+  await page.getByRole('button', { name: 'Save changes' }).click()
+  await expect(page.getByRole('status')).toHaveText('Saved.')
+
+  await page.getByRole('button', { name: 'Sign out' }).click()
+  await expect(page.getByText('You signed out.')).toBeVisible()
 })
 
 test('a member signs up, links a bank account, adds money and pays the merchant', async ({ page }) => {
-  members.payer = await signUp(page, 'E2E Payer', false)
+  members.payer = await signUp(page, 'E2E Payer')
   await page.getByRole('button', { name: 'Sign in' }).click()
   await signInAtKeycloak(page, 'E2E Payer')
   await expect(page.getByRole('heading', { name: 'Wallet' })).toBeVisible()
@@ -145,11 +168,7 @@ test('staff sign in through Keycloak, find the member and its balance, and follo
   const staffPassword = process.env.E2E_STAFF_PASSWORD
   if (!username || !staffPassword) throw new Error('Set E2E_STAFF_USERNAME and E2E_STAFF_PASSWORD, or run make e2e.')
 
-  await page.goto(admin)
-  await page.locator('#username').fill(username)
-  await fillPassword(page, staffPassword)
-  await page.locator('#kc-login').click()
-  await expect(page.getByRole('heading', { name: 'Members' })).toBeVisible()
+  await signInAsStaff(page, username, staffPassword)
 
   await page.getByRole('textbox', { name: 'Name or member ID' }).fill('E2E Payer')
   await page.getByRole('button', { name: 'Search' }).click()
