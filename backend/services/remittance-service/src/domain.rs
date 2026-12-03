@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -143,7 +143,7 @@ pub struct Remittance {
     pub id: Uuid,
     pub request: NewRemittance,
     pub status: Status,
-    pub requested_at: DateTime<Utc>,
+    pub requested_at: OffsetDateTime,
 }
 
 impl Remittance {
@@ -205,7 +205,7 @@ mod tests {
                 amount: 1000,
             },
             status,
-            requested_at: DateTime::UNIX_EPOCH,
+            requested_at: OffsetDateTime::UNIX_EPOCH,
         }
     }
 

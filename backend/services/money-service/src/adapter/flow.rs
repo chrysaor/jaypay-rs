@@ -1,5 +1,5 @@
-use chrono::Utc;
 use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
+use time::OffsetDateTime;
 
 use crate::{
     NAME,
@@ -36,7 +36,7 @@ impl Flow {
             service: NAME,
             outcome,
             reason,
-            occurred_at: Utc::now(),
+            occurred_at: OffsetDateTime::now_utc(),
             membership_id: Some(membership_id.to_owned()),
             amount: Some(amount),
         });

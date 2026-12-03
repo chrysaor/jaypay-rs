@@ -1,8 +1,7 @@
-use std::{collections::HashMap, time::SystemTime};
-
-use chrono::{DateTime, Utc};
 use jaypay_common::database::Database;
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
+use std::{collections::HashMap, time::SystemTime};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
@@ -96,7 +95,7 @@ struct TopUpRow {
     request_id: String,
     amount: i64,
     status: String,
-    requested_at: DateTime<Utc>,
+    requested_at: OffsetDateTime,
 }
 
 #[derive(FromRow)]

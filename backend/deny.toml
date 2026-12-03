@@ -3,7 +3,7 @@ unmaintained = "all"
 yanked = "deny"
 ignore = [
     { id = "RUSTSEC-2026-0440", reason = "astral-tokio-tar comes with testcontainers 0.28.0, the newest release, and only tests build it" },
-    { id = "RUSTSEC-2026-0543", reason = "chrono has no fixed release, and its replacement is https://github.com/chrysaor/jaypay-rs/issues/101" },
+    { id = "RUSTSEC-2026-0543", reason = "rskafka 0.6.0 brings chrono, which has no fixed release. Nothing else uses it, see decision 0030" },
 ]
 
 [licenses]

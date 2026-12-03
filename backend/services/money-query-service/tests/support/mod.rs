@@ -1,5 +1,6 @@
 #![allow(dead_code)]
 
+use jaypay_common::instant::text_in_millis;
 use sqlx::migrate::Migrator;
 use std::{
     collections::{HashMap, HashSet},
@@ -8,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
     time::Duration,
 };
+use time::OffsetDateTime;
 
 use axum::{
     Json, Router,
@@ -16,7 +18,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use chrono::{DateTime, SecondsFormat, Utc};
 use jaypay_common::{
     consumer::{Handler, Retry},
     database::Database,
@@ -369,7 +370,7 @@ impl MoneyQuery {
     }
 
     pub async fn daily(&self, member: &str) -> Vec<(String, i64)> {
-        sqlx::query_as::<_, (chrono::NaiveDate, i64)>(
+        sqlx::query_as::<_, (time::Date, i64)>(
             "SELECT day, balance FROM region_daily_total WHERE address = $1 ORDER BY day",
         )
         .bind(address_of(member))
@@ -394,19 +395,19 @@ pub fn member() -> String {
 }
 
 pub fn recharged(member: &str, amount: i64) -> String {
-    recharged_at(member, amount, Utc::now())
+    recharged_at(member, amount, OffsetDateTime::now_utc())
 }
 
-pub fn recharged_at(member: &str, amount: i64, at: DateTime<Utc>) -> String {
+pub fn recharged_at(member: &str, amount: i64, at: OffsetDateTime) -> String {
     with_id(&Uuid::new_v4().to_string(), member, amount, at)
 }
 
-pub fn with_id(message_id: &str, member: &str, amount: i64, at: DateTime<Utc>) -> String {
+pub fn with_id(message_id: &str, member: &str, amount: i64, at: OffsetDateTime) -> String {
     json!({
         "rechargingRequestId": Uuid::new_v4().to_string(),
         "membershipId": member,
         "amount": amount,
-        "rechargedAt": at.to_rfc3339_opts(SecondsFormat::Millis, true),
+        "rechargedAt": text_in_millis(at),
         "messageId": message_id,
     })
     .to_string()

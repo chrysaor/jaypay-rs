@@ -5,6 +5,7 @@ pub mod database;
 pub mod error;
 pub mod flow;
 pub mod http_client;
+pub mod instant;
 pub mod jackson;
 pub mod java;
 pub mod metrics;
