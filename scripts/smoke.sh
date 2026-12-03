@@ -475,10 +475,52 @@ done
 
 customer_password=$(generated)
 
+staff_setting() { sed -n "s/^STAFF_$1=//p" "$env_file"; }
+
+sign_in_staff() {
+  python3 "$root/scripts/sign_in.py" "$admin" staff jaypay-admin-console "$1" <<<"$2" >"$work/staff-tokens" 2>"$work/staff-refusal"
+}
+
+staff_sign_in_refused() {
+  local status=0
+  sign_in_staff "$1" "$2" || status=$?
+  [ "$status" = 3 ] || fail "$3, the sign in exited $status: $(cat "$work/staff-refusal")"
+}
+
+staff_token() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$work/staff-tokens" "$1"; }
+
+token_claim() {
+  python3 -c '
+import base64, json, sys
+payload = sys.stdin.read().split(".")[1]
+value = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
+for part in sys.argv[1].split("."):
+    value = value.get(part)
+print(" ".join(value) if isinstance(value, list) else value)
+' "$2" <<<"$1"
+}
+
+sign_in_default_staff() {
+  sign_in_staff "$(staff_setting "$1_USERNAME")" "$(staff_setting "$1_PASSWORD")" ||
+    fail "sign in of the default $1 account was refused: $(cat "$work/staff-refusal")"
+  signed_in=$(staff_token access_token)
+  [ "$(token_claim "$signed_in" realm_access.roles)" = "$(tr '[:upper:]' '[:lower:]' <<<"$1")" ] ||
+    fail "the default $1 account carries the realm roles $(token_claim "$signed_in" realm_access.roles)"
+  [ "$(token_claim "$signed_in" iss)" = "$admin/realms/staff" ] ||
+    fail "the token of the default $1 account was issued by $(token_claim "$signed_in" iss)"
+}
+
+as_staff() {
+  local role=$1
+  shift
+  sign_in_default_staff "$role"
+  as "$signed_in" "$@"
+}
+
 sign_up() {
   local name=$1 email=$2 corp=${3:-false}
   smoke_customers+=("$email")
-  local sign_up_body='{"name":"'"$name"'","email":"'"$email"'","password":"'"$customer_password"'","address":"'"$region"'","corp":'"$corp"'}'
+  local sign_up_body='{"name":"'"$name"'","email":"'"$email"'","password":"'"$customer_password"'","address":"'"$region"'","corp":false}'
   call POST "$web/api/membership/memberships" "$(hex 16)" "$sign_up_body"
   if [ "$http_status" = 429 ] && [ "$stack" = kubernetes ]; then
     log "sign-up is limited for the rest of this minute, by an earlier run, waiting for the next"
@@ -491,6 +533,12 @@ sign_up() {
   ! json_has refreshToken || fail "sign up of $name answered with a refresh token: $(response)"
   ! grep -q -F "$customer_password" "$work/body" || fail "sign up of $name answered with the password"
   printf '%s' "$email" >"$work/member-$signed_up.email"
+  [ "$corp" = true ] || return 0
+  local member_url="$admin/api/membership/memberships/$signed_up" corporate
+  as_staff OPERATOR request "the staff lookup of $name" GET "$member_url" "$(hex 16)"
+  corporate=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member["corp"] = True; print(json.dumps(member))' "$work/body")
+  as_staff OPERATOR request "making $name corporate" PUT "$member_url" "$(hex 16)" "$corporate"
+  [ "$(json_field corp)" = True ] || fail "making $name corporate answered $(response)"
 }
 
 sign_in_customer() {
@@ -714,48 +762,6 @@ as_member "$membership_id" expect "a payment to a member that is not corporate" 
   '{"requestId":"smoke-personal-'$run'","requestMembershipId":"'$membership_id'","franchiseId":"'$receiver'","requestPrice":1000}'
 [ "$(json_field error)" = INVALID_MERCHANT ] || fail "a payment to a personal member answered $(response)"
 
-staff_setting() { sed -n "s/^STAFF_$1=//p" "$env_file"; }
-
-sign_in_staff() {
-  python3 "$root/scripts/sign_in.py" "$admin" staff jaypay-admin-console "$1" <<<"$2" >"$work/staff-tokens" 2>"$work/staff-refusal"
-}
-
-staff_sign_in_refused() {
-  local status=0
-  sign_in_staff "$1" "$2" || status=$?
-  [ "$status" = 3 ] || fail "$3, the sign in exited $status: $(cat "$work/staff-refusal")"
-}
-
-staff_token() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$work/staff-tokens" "$1"; }
-
-token_claim() {
-  python3 -c '
-import base64, json, sys
-payload = sys.stdin.read().split(".")[1]
-value = json.loads(base64.urlsafe_b64decode(payload + "=" * (-len(payload) % 4)))
-for part in sys.argv[1].split("."):
-    value = value.get(part)
-print(" ".join(value) if isinstance(value, list) else value)
-' "$2" <<<"$1"
-}
-
-sign_in_default_staff() {
-  sign_in_staff "$(staff_setting "$1_USERNAME")" "$(staff_setting "$1_PASSWORD")" ||
-    fail "sign in of the default $1 account was refused: $(cat "$work/staff-refusal")"
-  signed_in=$(staff_token access_token)
-  [ "$(token_claim "$signed_in" realm_access.roles)" = "$(tr '[:upper:]' '[:lower:]' <<<"$1")" ] ||
-    fail "the default $1 account carries the realm roles $(token_claim "$signed_in" realm_access.roles)"
-  [ "$(token_claim "$signed_in" iss)" = "$admin/realms/staff" ] ||
-    fail "the token of the default $1 account was issued by $(token_claim "$signed_in" iss)"
-}
-
-as_staff() {
-  local role=$1
-  shift
-  sign_in_default_staff "$role"
-  as "$signed_in" "$@"
-}
-
 refresh_status() {
   printf '%s' "$1" >"$work/refresh-token"
   curl -sS -o "$work/body" -w '%{http_code}' --max-time 30 -d grant_type=refresh_token -d client_id=jaypay-admin-console \
@@ -959,7 +965,7 @@ as_member "$membership_id" request "the name of another member" GET "$web/api/me
 as_member "$membership_id" expect "the name of a member that does not exist" 404 GET "$web/api/membership/memberships/9$(date +%s)/name" "$(hex 16)"
 [ "$(json_field error)" = MEMBERSHIP_NOT_FOUND ] || fail "the name of a member that does not exist answered $(response)"
 
-log "a sign-up is refused for an email that has an account, for a weak password and without one"
+log "a sign-up is refused for an email that has an account, for a weak password, without one and for a corporate account"
 refused_sign_up() {
   local what=$1 status=$2 error=$3 email=$4 password=$5
   smoke_customers+=("$email")
@@ -970,6 +976,10 @@ refused_sign_up() {
 refused_sign_up "a sign-up with the email of a member" 409 EMAIL_TAKEN "smoke-$run@example.com" ',"password":"'"$customer_password"'"'
 refused_sign_up "a sign-up with a weak password" 400 PASSWORD_REFUSED "smoke-weak-$run@example.com" ',"password":"password"'
 refused_sign_up "a sign-up without a password" 400 PASSWORD_REQUIRED "smoke-none-$run@example.com" ''
+smoke_customers+=("smoke-corporate-$run@example.com")
+expect "a corporate sign-up through the customer site" 403 POST "$web/api/membership/memberships" "$(hex 16)" \
+  '{"name":"Smoke Corporate","email":"smoke-corporate-'"$run"'@example.com","password":"'"$customer_password"'","address":"'"$region"'","corp":true}'
+[ "$(json_field error)" = CORPORATE_BY_STAFF ] || fail "a corporate sign-up through the customer site answered $(response)"
 sign_in_status=0
 sign_in_customer "smoke-weak-$run@example.com" "password" || sign_in_status=$?
 [ "$sign_in_status" = 3 ] || fail "a refused sign-up left an account that signs in, the sign in exited $sign_in_status"
