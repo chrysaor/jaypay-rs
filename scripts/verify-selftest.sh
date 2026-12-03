@@ -404,6 +404,10 @@ dir=$(copy_repo charts-collector-reads-other-containers)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
 expect charts fail "$dir" "compose: an unexpected log record"
 
+dir=$(copy_repo charts-collector-stores-the-root-token-of-vault)
+perl -0pi -e 's/\n      - type: filter\n        expr: .body matches [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
+expect charts fail "$dir" "compose: an unexpected log record"
+
 dir=$(copy_repo charts-collector-without-labels)
 perl -ni -e 'print unless /^    labels: jaypay\.logs/' "$dir/infra/docker/compose.yaml"
 expect charts fail "$dir" "compose: no log record"

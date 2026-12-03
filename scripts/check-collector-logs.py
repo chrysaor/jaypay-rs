@@ -25,6 +25,8 @@ COMPONENT_LINES = [
     ('{"@level":"info","@message":"core: vault is unsealed","@timestamp":"2026-11-30T18:44:15.200000Z"}', "stdout", "2026-11-30T18:44:15.200000001Z"),
     ('{"level":"info","ts":1796064255.3,"msg":"reconciled","target":"gateway"}', "stdout", "2026-11-30T18:44:15.300000001Z"),
 ]
+VAULT_START_LINES = [(f"Unseal Key: {secrets.token_urlsafe(32)}", "stdout", "2026-11-30T18:44:15.400000001Z"),
+                     (f"Root Token: {secrets.token_hex(16)}", "stdout", "2026-11-30T18:44:15.500000001Z")]
 COMPONENT_LABEL = ("jaypay.logs", "component")
 COLLECTOR = "otel-collector"
 CLUSTER_COMPONENTS = [("platform", "postgres-0", "postgres"), ("platform", "keycloak-5b6c7d8e9f-k2k4z", "wait-for-postgres"),
@@ -93,6 +95,10 @@ def text_record(service, environment, text, stamp, kind):
 
 def component_lines(order=0):
     return [(text, stream, later(stamp, order)) for text, stream, stamp in COMPONENT_LINES]
+
+
+def written_by_a_component(order=0):
+    return component_lines(order) + [(text, stream, later(stamp, order)) for text, stream, stamp in VAULT_START_LINES]
 
 
 def expected_of_component(service, environment, order=0):
@@ -170,7 +176,7 @@ def compose_inputs(work, root, built):
         attrs = {key: container_labels[key] for key in logged.split(",") if key in container_labels}
         container = hashlib.sha256(service.encode()).hexdigest()
         write(os.path.join(work, "docker", container, f"{container}-json.log"),
-              "".join(docker_line(text, stream, stamp, attrs) for text, stream, stamp in COMPONENT_LINES))
+              "".join(docker_line(text, stream, stamp, attrs) for text, stream, stamp in written_by_a_component()))
         if marked:
             records += expected_of_component(service, "compose")
     return records
@@ -188,7 +194,7 @@ def cluster_inputs(work, built):
             records += expected(service, environment, number)
     for number, (namespace, pod, container) in enumerate(CLUSTER_COMPONENTS + CLUSTER_SKIPPED):
         directory = os.path.join(work, "pods", f"{namespace}_{pod}_00000000-0000-4000-9000-{number:012d}", container)
-        write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in component_lines(number)))
+        write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in written_by_a_component(number)))
         if (namespace, pod, container) in CLUSTER_COMPONENTS:
             records += expected_of_component(container, namespace, number)
     return records

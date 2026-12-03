@@ -35,6 +35,7 @@ The owner asked on 2026-12-03 for the Collector to collect the logs of the depen
 - A level, a logger and a trace id for these lines. Each component has a format of its own, and none is parsed.
 - A list that says which components are collected. A new pod on the node is collected without a change, a noisy one too.
 - ClickHouse and the Collector take the larger volume. The measurement is in the pull request.
+- Whatever a component prints is stored and shown in Grafana. Vault in dev mode prints its unseal key and its root token at the start, and the receiver drops those two lines, [#150](https://github.com/chrysaor/jaypay-rs/issues/150). A secret that a component prints in another form is stored, and nothing looks for it.
 
 ## When to decide again
 

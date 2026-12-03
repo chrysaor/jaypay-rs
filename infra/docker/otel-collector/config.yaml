@@ -117,6 +117,8 @@ receivers:
         type: add
         field: resource["jaypay.logs"]
         value: component
+      - type: filter
+        expr: 'body matches "^(Unseal Key|Root Token): "'
 
 processors:
   memory_limiter:

@@ -1257,6 +1257,9 @@ log "the components the services depend on shipped their logs too, and the Colle
 for component in postgres keycloak kafka; do
   eventually 60 "no logs from $component in ClickHouse" component_logged "$component"
 done
+eventually 60 "no logs from vault in ClickHouse" component_logged vault
+printed=$(clickhouse_query "SELECT count() FROM otel_logs WHERE match(Body, '^(Unseal Key|Root Token): ')")
+[ "$printed" = 0 ] || fail "ClickHouse holds $printed lines with the unseal key or the root token that Vault prints at its start"
 own=$(clickhouse_query "SELECT count() FROM otel_logs WHERE ServiceName = 'otel-collector'")
 [ "$own" = 0 ] || fail "ClickHouse holds $own log lines of the Collector itself"
 
