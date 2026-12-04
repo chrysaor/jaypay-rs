@@ -41,7 +41,7 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
-    "19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f";
+    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
 pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,

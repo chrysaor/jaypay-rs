@@ -11,7 +11,7 @@ spec = importlib.util.spec_from_file_location("init_env", os.path.join(SCRIPTS, 
 init_env = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(init_env)
 
-VOLUMES = ["jaypay_postgres-data", "jaypay_kafka-data"]
+VOLUMES = ["jaypay_postgres-18-data", "jaypay_kafka-data"]
 
 
 def no_volumes():
