@@ -1158,8 +1158,8 @@ assert ledger["unbalancedEntries"] == 0 and ledger["mismatchedWalletCount"] == 0
 PY
 
 log "the events of each wallet give the balance that the wallet recorded with them"
-request "the reconciliation of the wallet events" GET "$money/ledger/wallet-events/reconciliation" "$(hex 16)"
-[ "$(json_field walletsUnlikeTheirEvents)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
+request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
+[ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
 
 log "settlement pays out because no payout stop is in force, and only an admin may lift one"
 as_staff VIEWER request "the payout stop for a viewer" GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"

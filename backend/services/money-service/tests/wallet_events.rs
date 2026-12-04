@@ -33,10 +33,10 @@ async fn names(money: &Money, member: &str) -> Vec<String> {
         .collect()
 }
 
-async fn unlike_their_events(money: &Money) -> i64 {
-    let (status, body) = money.get("/ledger/wallet-events/reconciliation").await;
+async fn mismatched_wallets(money: &Money) -> i64 {
+    let (status, body) = money.get("/ledger/wallet-events/mismatches").await;
     assert!(status.is_success(), "{body}");
-    body["walletsUnlikeTheirEvents"].as_i64().unwrap()
+    body["mismatchedWalletCount"].as_i64().unwrap()
 }
 
 #[tokio::test]
@@ -186,7 +186,7 @@ async fn a_change_that_is_refused_or_repeated_records_no_event() {
 }
 
 #[tokio::test]
-async fn a_wallet_that_was_changed_without_an_event_carries_its_balance_into_the_next_one() {
+async fn a_wallet_that_was_changed_without_an_event_imports_its_balance_before_the_next_one() {
     let money = Money::start().await;
     let member = new_member();
     money
@@ -212,12 +212,12 @@ async fn a_wallet_that_was_changed_without_an_event_carries_its_balance_into_the
     assert_eq!(
         events(&money, &member).await,
         [
-            WalletEvent::BalanceCarried { balance: 500 },
+            WalletEvent::BalanceImported { balance: 500 },
             WalletEvent::ToppedUp {
                 request_id: top_up,
                 amount: 100
             },
-            WalletEvent::BalanceCarried { balance: 650 },
+            WalletEvent::BalanceImported { balance: 650 },
             WalletEvent::Withdrawn {
                 request_id: withdrawal,
                 amount: 20
@@ -251,11 +251,11 @@ async fn a_wallet_whose_first_change_creates_it_is_opened_by_that_change() {
 }
 
 #[tokio::test]
-async fn the_reconciliation_counts_the_wallets_whose_events_do_not_give_their_balance() {
+async fn a_wallet_whose_events_do_not_add_up_to_its_balance_is_counted_as_mismatched() {
     let money = Money::start().await;
     let member = money.member_with_balance(1000).await;
     money.member_with_balance(2000).await;
-    let before = unlike_their_events(&money).await;
+    let before = mismatched_wallets(&money).await;
 
     money
         .execute(&format!(
@@ -263,13 +263,13 @@ async fn the_reconciliation_counts_the_wallets_whose_events_do_not_give_their_ba
              WHERE stream_kind = 'wallet' AND stream_id = '{member}' AND event_type = 'wallet-topped-up'"
         ))
         .await;
-    let after = unlike_their_events(&money).await;
+    let after = mismatched_wallets(&money).await;
 
     assert_eq!((before, after), (0, 1));
 }
 
 #[tokio::test]
-async fn the_reconciliation_folds_the_events_as_the_service_does() {
+async fn the_mismatch_check_adds_the_events_up_as_the_service_does() {
     let money = Money::start().await;
     let member = new_member();
     money
@@ -317,11 +317,11 @@ async fn the_reconciliation_folds_the_events_as_the_service_does() {
         .await;
     assert_eq!(transferred["moneyChangingResultStatus"], 1, "{transferred}");
 
-    let unlike = unlike_their_events(&money).await;
+    let mismatched = mismatched_wallets(&money).await;
 
     assert_eq!(balance_of(&events(&money, &member).await), 4330);
     assert_eq!(money.balance_of(&member).await, 4330);
-    assert_eq!(unlike, 0);
+    assert_eq!(mismatched, 0);
 }
 
 #[tokio::test]
@@ -370,7 +370,7 @@ async fn changes_of_one_wallet_at_the_same_time_leave_events_that_give_its_balan
     assert_eq!(events.len(), 26);
     assert_eq!(balance_of(&events), money.balance_of(&member).await);
     assert_eq!(positions, (1..=26).collect::<Vec<u64>>());
-    assert_eq!(unlike_their_events(&money).await, 0);
+    assert_eq!(mismatched_wallets(&money).await, 0);
 }
 
 #[tokio::test]
@@ -398,5 +398,5 @@ async fn a_request_whose_event_is_in_the_stream_does_not_change_the_wallet_again
     assert!(status.is_server_error(), "{status}");
     assert_eq!(names(&money, &member).await, before);
     assert_eq!(money.balance_of(&member).await, 1100);
-    assert_eq!(unlike_their_events(&money).await, 0);
+    assert_eq!(mismatched_wallets(&money).await, 0);
 }

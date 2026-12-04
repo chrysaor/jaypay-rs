@@ -105,7 +105,7 @@ pub trait Store: Send + Sync {
         mismatches_shown: i64,
     ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
 
-    fn wallets_unlike_their_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+    fn wallets_not_matching_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 }
 
 pub trait Work: Send {
@@ -495,8 +495,8 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         self.store.reconcile(MISMATCHES_SHOWN).await
     }
 
-    pub async fn wallets_unlike_their_events(&self) -> Result<i64, StoreFailed> {
-        self.store.wallets_unlike_their_events().await
+    pub async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
+        self.store.wallets_not_matching_events().await
     }
 }
 

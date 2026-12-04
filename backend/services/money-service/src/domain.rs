@@ -510,7 +510,7 @@ impl Reconciliation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WalletEvent {
     Opened,
-    BalanceCarried {
+    BalanceImported {
         balance: i64,
     },
     Recharged {
@@ -549,7 +549,7 @@ impl WalletEvent {
     pub fn name(&self) -> &'static str {
         match self {
             Self::Opened => "wallet-opened",
-            Self::BalanceCarried { .. } => "wallet-balance-carried",
+            Self::BalanceImported { .. } => "wallet-balance-imported",
             Self::Recharged { .. } => "wallet-recharged",
             Self::ToppedUp { .. } => "wallet-topped-up",
             Self::RemittanceReceived { .. } => "wallet-remittance-received",
@@ -562,7 +562,7 @@ impl WalletEvent {
 
     pub fn request_id(&self) -> Option<&str> {
         match self {
-            Self::Opened | Self::BalanceCarried { .. } => None,
+            Self::Opened | Self::BalanceImported { .. } => None,
             Self::Recharged { request_id, .. }
             | Self::ToppedUp { request_id, .. }
             | Self::RemittanceReceived { request_id, .. }
@@ -575,7 +575,7 @@ impl WalletEvent {
 
     pub fn change(&self) -> i64 {
         match self {
-            Self::Opened | Self::BalanceCarried { .. } => 0,
+            Self::Opened | Self::BalanceImported { .. } => 0,
             Self::Recharged { amount, .. }
             | Self::ToppedUp { amount, .. }
             | Self::RemittanceReceived { amount, .. }
@@ -588,7 +588,7 @@ impl WalletEvent {
 
     pub fn applied_to(&self, balance: i64) -> i64 {
         match self {
-            Self::BalanceCarried { balance } => *balance,
+            Self::BalanceImported { balance } => *balance,
             other => balance + other.change(),
         }
     }
@@ -640,7 +640,7 @@ mod tests {
     }
 
     #[test]
-    fn a_balance_is_what_its_events_leave_after_the_last_one_that_carried_a_balance() {
+    fn a_balance_is_the_last_imported_balance_plus_the_changes_after_it() {
         let change = |amount| ("r".to_owned(), amount);
         let (request_id, amount) = change(100);
         let events = [
@@ -649,7 +649,7 @@ mod tests {
                 request_id: request_id.clone(),
                 amount,
             },
-            WalletEvent::BalanceCarried { balance: 5000 },
+            WalletEvent::BalanceImported { balance: 5000 },
             WalletEvent::Recharged {
                 request_id: request_id.clone(),
                 amount: 700,

@@ -118,20 +118,20 @@ struct ChangedWallet {
 
 const WALLET_STREAM: &str = "wallet";
 
-const WALLETS_UNLIKE_THEIR_EVENTS: &str = "\
-    WITH carried AS ( \
+const WALLETS_NOT_MATCHING_EVENTS: &str = "\
+    WITH imported AS ( \
         SELECT stream_id, max(version) AS version FROM durably_event \
-        WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-carried' GROUP BY stream_id \
+        WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-imported' GROUP BY stream_id \
     ), folded AS ( \
         SELECT event.stream_id, sum(CASE \
-            WHEN event.event_type = 'wallet-balance-carried' THEN (event.payload->>'balance')::bigint \
+            WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
             WHEN event.event_type IN ('wallet-recharged', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
                 THEN (event.payload->>'amount')::bigint \
             WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
-        FROM durably_event event LEFT JOIN carried ON carried.stream_id = event.stream_id \
-        WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(carried.version, 0) \
+        FROM durably_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
+        WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(imported.version, 0) \
         GROUP BY event.stream_id \
     ) \
     SELECT count(*) FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
@@ -140,7 +140,7 @@ const WALLETS_UNLIKE_THEIR_EVENTS: &str = "\
 fn payload_of(event: &WalletEvent) -> Value {
     match event {
         WalletEvent::Opened => json!({}),
-        WalletEvent::BalanceCarried { balance } => json!({ "balance": balance }),
+        WalletEvent::BalanceImported { balance } => json!({ "balance": balance }),
         WalletEvent::Recharged { request_id, amount }
         | WalletEvent::ToppedUp { request_id, amount }
         | WalletEvent::RemittanceReceived { request_id, amount }
@@ -170,7 +170,7 @@ pub fn wallet_event(event_type: &str, payload: &Value) -> Option<WalletEvent> {
     let number = |field: &str| payload.get(field)?.as_i64();
     Some(match event_type {
         "wallet-opened" => WalletEvent::Opened,
-        "wallet-balance-carried" => WalletEvent::BalanceCarried {
+        "wallet-balance-imported" => WalletEvent::BalanceImported {
             balance: number("balance")?,
         },
         "wallet-recharged" => WalletEvent::Recharged {
@@ -426,8 +426,8 @@ impl Store for PgMoney {
         ))
     }
 
-    async fn wallets_unlike_their_events(&self) -> Result<i64, StoreFailed> {
-        sqlx::query_scalar(WALLETS_UNLIKE_THEIR_EVENTS)
+    async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
             .fetch_one(self.database.pool())
             .await
             .map_err(failed)
@@ -586,7 +586,7 @@ impl Books for PgConnection {
         let lead = match changed.before {
             None => Some(WalletEvent::Opened),
             Some(balance) if changed.recorded != Some(balance) => {
-                Some(WalletEvent::BalanceCarried { balance })
+                Some(WalletEvent::BalanceImported { balance })
             }
             Some(_) => None,
         };

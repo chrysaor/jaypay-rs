@@ -7,7 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - `durably-events` in `backend/libs` is an event store on PostgreSQL: a service appends events to a stream in its own transaction at the version it expects, and reads every event in one order that never skips one. No service uses it yet. Decision 0034 records that the Rust version is event sourced and that the store is written here ([#157](https://github.com/chrysaor/jaypay-rs/issues/157))
-- money-service records an event for every change of a wallet in `durably_event`, named for its reason, such as `wallet-topped-up`, `wallet-paid` or `wallet-refunded`, in the transaction of the change. The balance is still read from the `wallet` row. `GET /ledger/wallet-events/reconciliation` counts the wallets whose events do not give their balance, and `make smoke` fails when there is one. The migration adds the table `durably_event` and the nullable column `wallet.recorded_balance`, and 0.12.0 runs on that schema ([#158](https://github.com/chrysaor/jaypay-rs/issues/158))
+- money-service records an event for every change of a wallet in `durably_event`, named for its reason, such as `wallet-topped-up`, `wallet-paid` or `wallet-refunded`, in the transaction of the change. The balance is still read from the `wallet` row. `GET /ledger/wallet-events/mismatches` counts the wallets whose events do not add up to their balance, and `make smoke` fails when there is one. The migration adds the table `durably_event` and the nullable column `wallet.recorded_balance`, and 0.12.0 runs on that schema ([#158](https://github.com/chrysaor/jaypay-rs/issues/158))
 
 ### Security
 
