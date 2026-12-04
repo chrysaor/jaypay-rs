@@ -7,6 +7,7 @@ infra/terraform/
     network/        a VPC over two availability zones with public and private subnets and one NAT gateway
     cluster/        an EKS cluster with one managed node group
     database/       an Aurora PostgreSQL Serverless v2 cluster that pauses without a connection
+    ci-roles/       the roles with which GitHub Actions plans and applies an environment, without a stored key
   examples/
     bootstrap/      a root module that creates the state bucket
     environment/    a root module of one environment, with its state in that bucket
@@ -70,6 +71,19 @@ The output `security_group` is the security group of the cluster, for a database
 The module creates no database inside the cluster. The release `databases` of the environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network, see [A database outside the cluster](../../deploy/README.md#a-database-outside-the-cluster). Aurora refuses a connection without TLS, so every workload connects with the certificate authority in `deploy/authorities`.
 
 Every service keeps a pool of connections open and polls its outbox, its deadlines and the ledger, so the instance never pauses while the workloads run. Scale the workloads to zero, or destroy the cluster, for the capacity to cost nothing. The storage and the backups cost money while the cluster exists, paused or not.
+
+## Terraform from GitHub Actions
+
+`modules/ci-roles` lets the workflows of the environment repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
+
+- `<name>-plan` is assumed by a pull request and by the branch in `branch`, `main`. It has `ReadOnlyAccess`, reads the state and cannot write it, so its plans run with `-lock=false`.
+- `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which waits for the approval of a reviewer. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
+- `repository` is the start of the subject of every job of the repository, `repo:<owner>@<owner id>/<name>@<repository id>` for a repository created after 2026-07-15, as `gh api repos/<owner>/<name>/actions/oidc/customization/sub` shows it. The trust of a role names whole subjects and no pattern, and the module refuses a wildcard.
+- An account has one provider for `token.actions.githubusercontent.com`. A second environment in the same account sets `provider_exists = true`.
+
+The workflows follow three rules. A pull request shows the plan of each environment it changes. A merge into the main branch plans again, saves that plan, and after the approval applies the saved plan, which Terraform refuses when the state changed in between. One run at a time changes an environment.
+
+`ReadOnlyAccess` lets a pull request read every object of the state bucket policy it was given and the settings of the account, which is why the environment repository is private and takes pull requests only from its owner.
 
 ## A first run and its end
 
