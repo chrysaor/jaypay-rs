@@ -4,7 +4,7 @@ use std::{
     env::temp_dir,
     fs,
     io::ErrorKind,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process,
     time::{Duration, Instant},
 };
@@ -59,7 +59,7 @@ fn url(port: u16, query: &str) -> String {
     format!("postgres://jaypay@127.0.0.1:{port}/consumer{query}")
 }
 
-fn verified_by(port: u16, authority: &PathBuf) -> String {
+fn verified_by(port: u16, authority: &Path) -> String {
     url(
         port,
         &format!("?sslmode=verify-full&sslrootcert={}", authority.display()),
