@@ -67,3 +67,4 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0031](0031-a-traffic-generator-runs-in-every-environment-but-production.md) | A traffic generator runs in every environment but production | 0.12.0 | accepted | [#117](https://github.com/chrysaor/jaypay-rs/issues/117) |
 | [0032](0032-the-collector-collects-the-logs-of-the-dependency-components.md) | The Collector collects the logs of the dependency components | 0.12.0 | accepted | [#141](https://github.com/chrysaor/jaypay-rs/issues/141) |
 | [0033](0033-every-environment-logs-at-info.md) | Every environment logs at INFO, and one service is lowered through its values | 0.12.0 | accepted | [#143](https://github.com/chrysaor/jaypay-rs/issues/143) |
+| [0034](0034-state-is-event-sourced-on-a-store-of-our-own.md) | State is event sourced, on an event store of our own in PostgreSQL | 0.13.0 (unreleased) | accepted | [#157](https://github.com/chrysaor/jaypay-rs/issues/157) |

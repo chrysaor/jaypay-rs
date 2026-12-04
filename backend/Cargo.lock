@@ -631,6 +631,7 @@ version = "0.1.0"
 dependencies = [
  "durably-core",
  "durably-deadline",
+ "durably-events",
  "durably-inbox",
  "durably-outbox",
  "durably-saga",
@@ -655,6 +656,19 @@ dependencies = [
  "sqlx",
  "tokio",
  "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "durably-events"
+version = "0.1.0"
+dependencies = [
+ "durably-testkit",
+ "serde",
+ "serde_json",
+ "sqlx",
+ "time",
+ "tokio",
  "uuid",
 ]
 

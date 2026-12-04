@@ -7,15 +7,17 @@ rust-version = "1.100"
 license = "MIT OR Apache-2.0"
 
 [features]
-default = ["outbox", "inbox", "deadline", "saga"]
+default = ["outbox", "inbox", "deadline", "saga", "events"]
 outbox = ["dep:durably-outbox"]
 inbox = ["dep:durably-inbox"]
 deadline = ["dep:durably-deadline"]
 saga = ["dep:durably-saga", "outbox", "inbox", "deadline"]
+events = ["dep:durably-events"]
 
 [dependencies]
 durably-core.workspace = true
 durably-deadline = { workspace = true, optional = true }
+durably-events = { workspace = true, optional = true }
 durably-inbox = { workspace = true, optional = true }
 durably-outbox = { workspace = true, optional = true }
 durably-saga = { workspace = true, optional = true }

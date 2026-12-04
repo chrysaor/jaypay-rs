@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- `durably-events` in `backend/libs` is an event store on PostgreSQL: a service appends events to a stream in its own transaction at the version it expects, and reads every event in one order that never skips one. No service uses it yet. Decision 0034 records that the Rust version is event sourced and that the store is written here ([#157](https://github.com/chrysaor/jaypay-rs/issues/157))
+
 ### Security
 
 - `make smoke` and `make k8s-smoke` fail when ClickHouse holds a secret of the stack, a value of `infra/docker/.env` whose key is not a user name, in a log line or a span. They name the key, the table and the service, and never print the value ([#154](https://github.com/chrysaor/jaypay-rs/issues/154))
