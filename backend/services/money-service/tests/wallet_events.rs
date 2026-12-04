@@ -1,0 +1,402 @@
+mod support;
+
+use durably_events::{Recorded, Stream, read_stream};
+use money_service::adapter::persistence::wallet_event;
+use money_service::domain::{WalletEvent, balance_of};
+use serde_json::{Value, json};
+use support::{Money, new_member, new_request_id};
+
+async fn recorded(money: &Money, member: &str) -> Vec<Recorded> {
+    read_stream(
+        money.database.pool(),
+        &Stream::new("wallet", member),
+        0,
+        1000,
+    )
+    .await
+    .unwrap()
+}
+
+async fn events(money: &Money, member: &str) -> Vec<WalletEvent> {
+    recorded(money, member)
+        .await
+        .iter()
+        .map(|event| wallet_event(&event.event_type, &event.payload).unwrap())
+        .collect()
+}
+
+async fn names(money: &Money, member: &str) -> Vec<String> {
+    recorded(money, member)
+        .await
+        .into_iter()
+        .map(|event| event.event_type)
+        .collect()
+}
+
+async fn unlike_their_events(money: &Money) -> i64 {
+    let (status, body) = money.get("/ledger/wallet-events/reconciliation").await;
+    assert!(status.is_success(), "{body}");
+    body["walletsUnlikeTheirEvents"].as_i64().unwrap()
+}
+
+#[tokio::test]
+async fn every_change_of_a_wallet_is_recorded_as_the_event_of_its_reason() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let top_up = new_request_id();
+    let remittance = new_request_id();
+    let withdrawal = new_request_id();
+    let transfer = new_request_id();
+    let payment = new_request_id();
+    let refund = new_request_id();
+    let merchant = new_member();
+
+    money
+        .applied("/money/increase", &top_up, &member, 10000)
+        .await;
+    money
+        .applied(
+            "/money/decrease",
+            &format!("remittance-{remittance}-decrease"),
+            &money.member_with_balance(700).await,
+            700,
+        )
+        .await;
+    money
+        .applied(
+            "/money/increase",
+            &format!("remittance-{remittance}-increase"),
+            &member,
+            700,
+        )
+        .await;
+    money
+        .applied("/money/decrease", &withdrawal, &member, 100)
+        .await;
+    let (_, transferred) = money
+        .post_json(
+            "/money/decrease",
+            &json!({"requestId": transfer, "targetMembershipId": member, "amount": 200, "bankTransfer": true})
+                .to_string(),
+        )
+        .await;
+    money.pay(&payment, &member, &merchant, 3000, "90").await;
+    money.refund(&refund, &payment).await;
+
+    assert_eq!(transferred["moneyChangingResultStatus"], 1, "{transferred}");
+    assert_eq!(
+        events(&money, &member).await,
+        [
+            WalletEvent::Opened,
+            WalletEvent::ToppedUp {
+                request_id: top_up,
+                amount: 10000
+            },
+            WalletEvent::RemittanceReceived {
+                request_id: format!("remittance-{remittance}-increase"),
+                amount: 700
+            },
+            WalletEvent::Withdrawn {
+                request_id: withdrawal,
+                amount: 100
+            },
+            WalletEvent::TransferredToBank {
+                request_id: transfer,
+                amount: 200
+            },
+            WalletEvent::Paid {
+                request_id: payment.clone(),
+                merchant_id: merchant,
+                amount: 3000
+            },
+            WalletEvent::Refunded {
+                request_id: refund,
+                refunded_request_id: payment,
+                amount: 3000
+            },
+        ]
+    );
+    assert_eq!(balance_of(&events(&money, &member).await), 10400);
+    assert_eq!(money.balance_of(&member).await, 10400);
+}
+
+#[tokio::test]
+async fn an_event_holds_the_fields_of_its_reason_and_nothing_else() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let top_up = new_request_id();
+    let payment = new_request_id();
+    let refund = new_request_id();
+    money
+        .applied("/money/increase", &top_up, &member, 5000)
+        .await;
+    money.pay(&payment, &member, "77", 3000, "90").await;
+    money.refund(&refund, &payment).await;
+
+    let stored: Vec<(String, Value)> = recorded(&money, &member)
+        .await
+        .into_iter()
+        .map(|event| (event.event_type, event.payload))
+        .collect();
+
+    assert_eq!(
+        stored,
+        [
+            ("wallet-opened".to_owned(), json!({})),
+            (
+                "wallet-topped-up".to_owned(),
+                json!({"requestId": top_up, "amount": 5000})
+            ),
+            (
+                "wallet-paid".to_owned(),
+                json!({"requestId": payment, "merchantId": "77", "amount": 3000})
+            ),
+            (
+                "wallet-refunded".to_owned(),
+                json!({"requestId": refund, "refundedRequestId": payment, "amount": 3000})
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_change_that_is_refused_or_repeated_records_no_event() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    let withdrawal = new_request_id();
+    money
+        .applied("/money/decrease", &withdrawal, &member, 400)
+        .await;
+    let before = names(&money, &member).await;
+
+    let refused = money
+        .change("/money/decrease", &new_request_id(), &member, 5000)
+        .await;
+    money
+        .applied("/money/decrease", &withdrawal, &member, 400)
+        .await;
+
+    assert_ne!(refused["moneyChangingResultStatus"], 1, "{refused}");
+    assert_eq!(names(&money, &member).await, before);
+    assert_eq!(
+        before,
+        ["wallet-opened", "wallet-topped-up", "wallet-withdrawn"]
+    );
+    assert_eq!(money.balance_of(&member).await, 600);
+}
+
+#[tokio::test]
+async fn a_wallet_that_was_changed_without_an_event_carries_its_balance_into_the_next_one() {
+    let money = Money::start().await;
+    let member = new_member();
+    money
+        .execute(&format!(
+            "INSERT INTO wallet (membership_id, balance, aggregate_identifier) VALUES ({member}, 500, '')"
+        ))
+        .await;
+    let top_up = new_request_id();
+    let withdrawal = new_request_id();
+
+    money
+        .applied("/money/increase", &top_up, &member, 100)
+        .await;
+    money
+        .execute(&format!(
+            "UPDATE wallet SET balance = balance + 50 WHERE membership_id = {member}"
+        ))
+        .await;
+    money
+        .applied("/money/decrease", &withdrawal, &member, 20)
+        .await;
+
+    assert_eq!(
+        events(&money, &member).await,
+        [
+            WalletEvent::BalanceCarried { balance: 500 },
+            WalletEvent::ToppedUp {
+                request_id: top_up,
+                amount: 100
+            },
+            WalletEvent::BalanceCarried { balance: 650 },
+            WalletEvent::Withdrawn {
+                request_id: withdrawal,
+                amount: 20
+            },
+        ]
+    );
+    assert_eq!(balance_of(&events(&money, &member).await), 630);
+    assert_eq!(money.balance_of(&member).await, 630);
+}
+
+#[tokio::test]
+async fn a_wallet_whose_first_change_creates_it_is_opened_by_that_change() {
+    let money = Money::start().await;
+    let member = new_member();
+
+    money
+        .applied("/money/increase", &new_request_id(), &member, 300)
+        .await;
+    let (status, _) = money
+        .post_json(
+            "/money/create-member-money",
+            &json!({ "membershipId": member }).to_string(),
+        )
+        .await;
+
+    assert!(status.is_success());
+    assert_eq!(
+        names(&money, &member).await,
+        ["wallet-opened", "wallet-topped-up"]
+    );
+}
+
+#[tokio::test]
+async fn the_reconciliation_counts_the_wallets_whose_events_do_not_give_their_balance() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    money.member_with_balance(2000).await;
+    let before = unlike_their_events(&money).await;
+
+    money
+        .execute(&format!(
+            "UPDATE durably_event SET payload = jsonb_set(payload, '{{amount}}', '999') \
+             WHERE stream_kind = 'wallet' AND stream_id = '{member}' AND event_type = 'wallet-topped-up'"
+        ))
+        .await;
+    let after = unlike_their_events(&money).await;
+
+    assert_eq!((before, after), (0, 1));
+}
+
+#[tokio::test]
+async fn the_reconciliation_folds_the_events_as_the_service_does() {
+    let money = Money::start().await;
+    let member = new_member();
+    money
+        .execute(&format!(
+            "INSERT INTO wallet (membership_id, balance, aggregate_identifier) VALUES ({member}, 500, '')"
+        ))
+        .await;
+    let payment = new_request_id();
+    money
+        .applied("/money/increase", &new_request_id(), &member, 4000)
+        .await;
+    money
+        .execute(&format!(
+            "UPDATE wallet SET balance = balance + 50 WHERE membership_id = {member}"
+        ))
+        .await;
+    money.pay(&payment, &member, "77", 3000, "90").await;
+    money.refund(&new_request_id(), &payment).await;
+    money
+        .applied("/money/decrease", &new_request_id(), &member, 20)
+        .await;
+    let remittance = new_request_id();
+    money
+        .applied(
+            "/money/decrease",
+            &format!("remittance-{remittance}-decrease"),
+            &member,
+            30,
+        )
+        .await;
+    money
+        .applied(
+            "/money/increase",
+            &format!("remittance-{remittance}-increase"),
+            &member,
+            30,
+        )
+        .await;
+    let (_, transferred) = money
+        .post_json(
+            "/money/decrease",
+            &json!({"requestId": new_request_id(), "targetMembershipId": member, "amount": 200, "bankTransfer": true})
+                .to_string(),
+        )
+        .await;
+    assert_eq!(transferred["moneyChangingResultStatus"], 1, "{transferred}");
+
+    let unlike = unlike_their_events(&money).await;
+
+    assert_eq!(balance_of(&events(&money, &member).await), 4330);
+    assert_eq!(money.balance_of(&member).await, 4330);
+    assert_eq!(unlike, 0);
+}
+
+#[tokio::test]
+async fn the_event_table_is_the_one_the_durably_crate_creates() {
+    assert_eq!(durably_events::MIGRATIONS.len(), 1);
+    assert!(
+        include_str!("../migrations/0005_wallet_events.sql")
+            .starts_with(durably_events::MIGRATIONS[0])
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn changes_of_one_wallet_at_the_same_time_leave_events_that_give_its_balance() {
+    let money = std::sync::Arc::new(Money::start().await);
+    let member = money.member_with_balance(10000).await;
+
+    let changes: Vec<_> = (0..24)
+        .map(|turn| {
+            let money = money.clone();
+            let member = member.clone();
+            tokio::spawn(async move {
+                let path = if turn % 2 == 0 {
+                    "/money/increase"
+                } else {
+                    "/money/decrease"
+                };
+                money
+                    .applied(path, &new_request_id(), &member, 100 + turn)
+                    .await;
+            })
+        })
+        .collect();
+    for change in changes {
+        change.await.unwrap();
+    }
+
+    let events = events(&money, &member).await;
+    let positions: Vec<_> =
+        durably_events::read_all(money.database.pool(), durably_events::Position::START, 1000)
+            .await
+            .unwrap()
+            .into_iter()
+            .filter(|event| event.stream.id == member)
+            .map(|event| event.version)
+            .collect();
+    assert_eq!(events.len(), 26);
+    assert_eq!(balance_of(&events), money.balance_of(&member).await);
+    assert_eq!(positions, (1..=26).collect::<Vec<u64>>());
+    assert_eq!(unlike_their_events(&money).await, 0);
+}
+
+#[tokio::test]
+async fn a_request_whose_event_is_in_the_stream_does_not_change_the_wallet_again() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    let top_up = new_request_id();
+    money
+        .applied("/money/increase", &top_up, &member, 100)
+        .await;
+    money
+        .execute(&format!(
+            "DELETE FROM wallet_change WHERE request_id = '{top_up}'"
+        ))
+        .await;
+    let before = names(&money, &member).await;
+
+    let (status, _) = money
+        .post_json(
+            "/money/increase",
+            &support::change_body(&top_up, &member, "100"),
+        )
+        .await;
+
+    assert!(status.is_server_error(), "{status}");
+    assert_eq!(names(&money, &member).await, before);
+    assert_eq!(money.balance_of(&member).await, 1100);
+    assert_eq!(unlike_their_events(&money).await, 0);
+}

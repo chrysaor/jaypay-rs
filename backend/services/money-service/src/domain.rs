@@ -508,6 +508,99 @@ impl Reconciliation {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WalletEvent {
+    Opened,
+    BalanceCarried {
+        balance: i64,
+    },
+    Recharged {
+        request_id: String,
+        amount: i64,
+    },
+    ToppedUp {
+        request_id: String,
+        amount: i64,
+    },
+    RemittanceReceived {
+        request_id: String,
+        amount: i64,
+    },
+    Refunded {
+        request_id: String,
+        refunded_request_id: String,
+        amount: i64,
+    },
+    Withdrawn {
+        request_id: String,
+        amount: i64,
+    },
+    TransferredToBank {
+        request_id: String,
+        amount: i64,
+    },
+    Paid {
+        request_id: String,
+        merchant_id: String,
+        amount: i64,
+    },
+}
+
+impl WalletEvent {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Opened => "wallet-opened",
+            Self::BalanceCarried { .. } => "wallet-balance-carried",
+            Self::Recharged { .. } => "wallet-recharged",
+            Self::ToppedUp { .. } => "wallet-topped-up",
+            Self::RemittanceReceived { .. } => "wallet-remittance-received",
+            Self::Refunded { .. } => "wallet-refunded",
+            Self::Withdrawn { .. } => "wallet-withdrawn",
+            Self::TransferredToBank { .. } => "wallet-transferred-to-bank",
+            Self::Paid { .. } => "wallet-paid",
+        }
+    }
+
+    pub fn request_id(&self) -> Option<&str> {
+        match self {
+            Self::Opened | Self::BalanceCarried { .. } => None,
+            Self::Recharged { request_id, .. }
+            | Self::ToppedUp { request_id, .. }
+            | Self::RemittanceReceived { request_id, .. }
+            | Self::Refunded { request_id, .. }
+            | Self::Withdrawn { request_id, .. }
+            | Self::TransferredToBank { request_id, .. }
+            | Self::Paid { request_id, .. } => Some(request_id),
+        }
+    }
+
+    pub fn change(&self) -> i64 {
+        match self {
+            Self::Opened | Self::BalanceCarried { .. } => 0,
+            Self::Recharged { amount, .. }
+            | Self::ToppedUp { amount, .. }
+            | Self::RemittanceReceived { amount, .. }
+            | Self::Refunded { amount, .. } => *amount,
+            Self::Withdrawn { amount, .. }
+            | Self::TransferredToBank { amount, .. }
+            | Self::Paid { amount, .. } => -*amount,
+        }
+    }
+
+    pub fn applied_to(&self, balance: i64) -> i64 {
+        match self {
+            Self::BalanceCarried { balance } => *balance,
+            other => balance + other.change(),
+        }
+    }
+}
+
+pub fn balance_of(events: &[WalletEvent]) -> i64 {
+    events
+        .iter()
+        .fold(0, |balance, event| event.applied_to(balance))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Wallet {
     pub member_money_id: i64,
     pub membership_id: i64,
@@ -544,6 +637,50 @@ mod tests {
         ] {
             assert_eq!(debit_of_the_remittance(other), None, "{other}");
         }
+    }
+
+    #[test]
+    fn a_balance_is_what_its_events_leave_after_the_last_one_that_carried_a_balance() {
+        let change = |amount| ("r".to_owned(), amount);
+        let (request_id, amount) = change(100);
+        let events = [
+            WalletEvent::Opened,
+            WalletEvent::ToppedUp {
+                request_id: request_id.clone(),
+                amount,
+            },
+            WalletEvent::BalanceCarried { balance: 5000 },
+            WalletEvent::Recharged {
+                request_id: request_id.clone(),
+                amount: 700,
+            },
+            WalletEvent::RemittanceReceived {
+                request_id: request_id.clone(),
+                amount: 30,
+            },
+            WalletEvent::Withdrawn {
+                request_id: request_id.clone(),
+                amount: 1,
+            },
+            WalletEvent::TransferredToBank {
+                request_id: request_id.clone(),
+                amount: 20,
+            },
+            WalletEvent::Paid {
+                request_id: request_id.clone(),
+                merchant_id: "5".to_owned(),
+                amount: 300,
+            },
+            WalletEvent::Refunded {
+                request_id,
+                refunded_request_id: "p".to_owned(),
+                amount: 300,
+            },
+        ];
+
+        assert_eq!(balance_of(&events[..2]), 100);
+        assert_eq!(balance_of(&events), 5709);
+        assert_eq!(balance_of(&[]), 0);
     }
 
     #[test]

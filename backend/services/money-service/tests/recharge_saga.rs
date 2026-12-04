@@ -201,6 +201,24 @@ async fn a_recharge_the_bank_confirms_credits_the_wallet_once() {
     assert_eq!(repeat, 1);
     assert_eq!(stack.banking.charges(), 1);
     assert_eq!(stack.membership_checks(), 1);
+    let events: Vec<(String, serde_json::Value)> = sqlx::query_as(
+        "SELECT event_type, payload FROM durably_event \
+         WHERE stream_kind = 'wallet' AND stream_id = $1 ORDER BY version",
+    )
+    .bind(&stack.member)
+    .fetch_all(stack.money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        events,
+        [
+            ("wallet-opened".to_owned(), serde_json::json!({})),
+            (
+                "wallet-recharged".to_owned(),
+                serde_json::json!({"requestId": stack.id, "amount": 700})
+            ),
+        ]
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

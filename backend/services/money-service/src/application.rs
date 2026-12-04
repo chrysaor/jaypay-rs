@@ -2,7 +2,7 @@ use tracing::info;
 
 use crate::domain::{
     Account, ChangeStatus, ChangeType, Entry, Payee, RechargeFailure, Reconciliation,
-    RegisteredAccount, TopUp, Wallet, WalletChange, debit_of_the_remittance,
+    RegisteredAccount, TopUp, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -104,6 +104,8 @@ pub trait Store: Send + Sync {
         &self,
         mismatches_shown: i64,
     ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
+
+    fn wallets_unlike_their_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 }
 
 pub trait Work: Send {
@@ -148,16 +150,10 @@ pub trait Books: Send {
         refunded_request_id: &str,
     ) -> impl Future<Output = Result<Option<String>, StoreFailed>> + Send;
 
-    fn increase_balance(
+    fn apply(
         &mut self,
         membership_id: &str,
-        amount: i64,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
-    fn decrease_balance(
-        &mut self,
-        membership_id: &str,
-        amount: i64,
+        event: &WalletEvent,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn open_wallet(
@@ -238,14 +234,27 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 .is_some_and(|debit| debit.credits_the_bank(amount)),
             None => false,
         };
-        let entry = if credit_of_a_remittance {
-            Entry::bank_to_wallet(request_id, membership_id, amount)
+        let request_id_of_the_event = request_id.to_owned();
+        let (entry, event) = if credit_of_a_remittance {
+            (
+                Entry::bank_to_wallet(request_id, membership_id, amount),
+                WalletEvent::RemittanceReceived {
+                    request_id: request_id_of_the_event,
+                    amount,
+                },
+            )
         } else {
-            Entry::direct_top_up(request_id, membership_id, amount)
+            (
+                Entry::direct_top_up(request_id, membership_id, amount),
+                WalletEvent::ToppedUp {
+                    request_id: request_id_of_the_event,
+                    amount,
+                },
+            )
         };
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
-        let changed = self.change(books, &pending, &entry).await?;
+        let changed = self.change(books, &pending, &entry, &event).await?;
         work.commit().await?;
         Ok(changed)
     }
@@ -261,6 +270,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             membership_id,
             amount,
             Entry::wallet_to_bank(request_id, membership_id, amount),
+            WalletEvent::Withdrawn {
+                request_id: request_id.to_owned(),
+                amount,
+            },
         )
         .await
     }
@@ -276,6 +289,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             membership_id,
             amount,
             Entry::wallet_to_bank_transfer(request_id, membership_id, amount),
+            WalletEvent::TransferredToBank {
+                request_id: request_id.to_owned(),
+                amount,
+            },
         )
         .await
     }
@@ -292,6 +309,11 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             membership_id,
             amount,
             Entry::payment(request_id, membership_id, amount, payee),
+            WalletEvent::Paid {
+                request_id: request_id.to_owned(),
+                merchant_id: payee.merchant_id.clone(),
+                amount,
+            },
         )
         .await
     }
@@ -302,11 +324,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         membership_id: &str,
         amount: i64,
         entry: Entry,
+        event: WalletEvent,
     ) -> Result<WalletChange, ChangeFailed> {
         let mut work = self.store.begin().await?;
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Decrease, amount);
-        let changed = self.change(work.books(), &pending, &entry).await?;
+        let changed = self.change(work.books(), &pending, &entry, &event).await?;
         work.commit().await?;
         Ok(changed)
     }
@@ -316,24 +339,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         books: &mut B,
         pending: &WalletChange,
         entry: &Entry,
+        event: &WalletEvent,
     ) -> Result<WalletChange, ChangeFailed> {
         if let Some(earlier) = earlier(books, pending).await? {
             return Ok(earlier);
         }
         let applied = self.members.is_valid(&pending.membership_id).await?
-            && match pending.change_type {
-                ChangeType::Decrease => {
-                    books
-                        .decrease_balance(&pending.membership_id, pending.amount)
-                        .await?
-                }
-                ChangeType::Increase => {
-                    books
-                        .increase_balance(&pending.membership_id, pending.amount)
-                        .await?;
-                    true
-                }
-            };
+            && books.apply(&pending.membership_id, event).await?;
         if applied {
             books.record(entry).await?;
         }
@@ -383,7 +395,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             return Ok(earlier);
         }
         books
-            .increase_balance(&pending.membership_id, pending.amount)
+            .apply(
+                &pending.membership_id,
+                &WalletEvent::Refunded {
+                    request_id: request_id.to_owned(),
+                    refunded_request_id: refunded.request_id.clone(),
+                    amount: pending.amount,
+                },
+            )
             .await?;
         let entry = match books.find_entry(&refunded.request_id).await? {
             Some(decrease) => decrease.reversed_as(request_id),
@@ -475,6 +494,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {
         self.store.reconcile(MISMATCHES_SHOWN).await
     }
+
+    pub async fn wallets_unlike_their_events(&self) -> Result<i64, StoreFailed> {
+        self.store.wallets_unlike_their_events().await
+    }
 }
 
 async fn earlier<B: Books>(
@@ -498,7 +521,13 @@ pub async fn finish_recharging<B: Books>(
         }
         Some(change) => {
             books
-                .increase_balance(&change.membership_id, change.amount)
+                .apply(
+                    &change.membership_id,
+                    &WalletEvent::Recharged {
+                        request_id: request_id.to_owned(),
+                        amount: change.amount,
+                    },
+                )
                 .await?;
             books
                 .record(&Entry::bank_to_wallet(

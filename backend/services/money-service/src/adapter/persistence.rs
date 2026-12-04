@@ -1,15 +1,19 @@
-use jaypay_common::database::Database;
+use durably_events::{Appended, Expected, NewEvent, Stream, append};
+use jaypay_common::{database::Database, trace_context::carried};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
 use std::{collections::HashMap, time::SystemTime};
 use time::OffsetDateTime;
 use tracing::error;
+use uuid::Uuid;
 
 use crate::{
     adapter::recharge::{Recharge, RechargeOrder},
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, ChangeStatus, ChangeType, Entry, Line, OpenItems, Reconciliation,
-        RegisteredAccount, TopUp, Wallet, WalletChange, WalletMismatch,
+        RegisteredAccount, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
     },
 };
 
@@ -104,6 +108,152 @@ struct MismatchRow {
     wallet_balance: i64,
     ledger_balance: i64,
     mismatched: i64,
+}
+
+#[derive(FromRow)]
+struct ChangedWallet {
+    before: Option<i64>,
+    recorded: Option<i64>,
+}
+
+const WALLET_STREAM: &str = "wallet";
+
+const WALLETS_UNLIKE_THEIR_EVENTS: &str = "\
+    WITH carried AS ( \
+        SELECT stream_id, max(version) AS version FROM durably_event \
+        WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-carried' GROUP BY stream_id \
+    ), folded AS ( \
+        SELECT event.stream_id, sum(CASE \
+            WHEN event.event_type = 'wallet-balance-carried' THEN (event.payload->>'balance')::bigint \
+            WHEN event.event_type IN ('wallet-recharged', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
+                THEN (event.payload->>'amount')::bigint \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+                THEN -(event.payload->>'amount')::bigint \
+            ELSE 0 END)::bigint AS balance \
+        FROM durably_event event LEFT JOIN carried ON carried.stream_id = event.stream_id \
+        WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(carried.version, 0) \
+        GROUP BY event.stream_id \
+    ) \
+    SELECT count(*) FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
+    WHERE wallet.recorded_balance IS NOT NULL AND wallet.recorded_balance <> coalesce(folded.balance, 0)";
+
+fn payload_of(event: &WalletEvent) -> Value {
+    match event {
+        WalletEvent::Opened => json!({}),
+        WalletEvent::BalanceCarried { balance } => json!({ "balance": balance }),
+        WalletEvent::Recharged { request_id, amount }
+        | WalletEvent::ToppedUp { request_id, amount }
+        | WalletEvent::RemittanceReceived { request_id, amount }
+        | WalletEvent::Withdrawn { request_id, amount }
+        | WalletEvent::TransferredToBank { request_id, amount } => {
+            json!({ "requestId": request_id, "amount": amount })
+        }
+        WalletEvent::Refunded {
+            request_id,
+            refunded_request_id,
+            amount,
+        } => json!({
+            "requestId": request_id,
+            "refundedRequestId": refunded_request_id,
+            "amount": amount,
+        }),
+        WalletEvent::Paid {
+            request_id,
+            merchant_id,
+            amount,
+        } => json!({ "requestId": request_id, "merchantId": merchant_id, "amount": amount }),
+    }
+}
+
+pub fn wallet_event(event_type: &str, payload: &Value) -> Option<WalletEvent> {
+    let text = |field: &str| payload.get(field)?.as_str().map(str::to_owned);
+    let number = |field: &str| payload.get(field)?.as_i64();
+    Some(match event_type {
+        "wallet-opened" => WalletEvent::Opened,
+        "wallet-balance-carried" => WalletEvent::BalanceCarried {
+            balance: number("balance")?,
+        },
+        "wallet-recharged" => WalletEvent::Recharged {
+            request_id: text("requestId")?,
+            amount: number("amount")?,
+        },
+        "wallet-topped-up" => WalletEvent::ToppedUp {
+            request_id: text("requestId")?,
+            amount: number("amount")?,
+        },
+        "wallet-remittance-received" => WalletEvent::RemittanceReceived {
+            request_id: text("requestId")?,
+            amount: number("amount")?,
+        },
+        "wallet-refunded" => WalletEvent::Refunded {
+            request_id: text("requestId")?,
+            refunded_request_id: text("refundedRequestId")?,
+            amount: number("amount")?,
+        },
+        "wallet-withdrawn" => WalletEvent::Withdrawn {
+            request_id: text("requestId")?,
+            amount: number("amount")?,
+        },
+        "wallet-transferred-to-bank" => WalletEvent::TransferredToBank {
+            request_id: text("requestId")?,
+            amount: number("amount")?,
+        },
+        "wallet-paid" => WalletEvent::Paid {
+            request_id: text("requestId")?,
+            merchant_id: text("merchantId")?,
+            amount: number("amount")?,
+        },
+        _ => return None,
+    })
+}
+
+fn event_id(membership_id: &str, event: &WalletEvent) -> Uuid {
+    let name = event.name();
+    let source = match (event, event.request_id()) {
+        (_, Some(request_id)) => format!("{name}:{request_id}"),
+        (WalletEvent::Opened, None) => format!("{name}:{membership_id}"),
+        _ => return Uuid::new_v4(),
+    };
+    let digest = Sha256::digest(source.as_bytes());
+    let mut bytes = [0; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    uuid::Builder::from_custom_bytes(bytes).into_uuid()
+}
+
+async fn record_wallet_events(
+    connection: &mut PgConnection,
+    membership_id: &str,
+    events: &[WalletEvent],
+) -> Result<(), StoreFailed> {
+    let trace = carried();
+    let events = events
+        .iter()
+        .map(|event| {
+            NewEvent::new(event.name(), &payload_of(event)).and_then(|new| {
+                new.with_id(event_id(membership_id, event))
+                    .with_metadata(&trace)
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|failure| {
+            error!(error = %failure, "A wallet event could not be written as JSON");
+            StoreFailed
+        })?;
+    let stream = Stream::new(WALLET_STREAM, membership_id);
+    match append(connection, &stream, Expected::Any, &events).await {
+        Ok(Appended::Written { .. }) => Ok(()),
+        Ok(Appended::Repeated { .. }) => {
+            error!(
+                membership_id,
+                "The wallet changed for an event that its stream already holds"
+            );
+            Err(StoreFailed)
+        }
+        Err(failure) => {
+            error!(membership_id, error = %failure, "The events of the wallet were not recorded");
+            Err(StoreFailed)
+        }
+    }
 }
 
 fn member_number(membership_id: &str) -> Result<i64, StoreFailed> {
@@ -275,6 +425,13 @@ impl Store for PgMoney {
                 .collect(),
         ))
     }
+
+    async fn wallets_unlike_their_events(&self) -> Result<i64, StoreFailed> {
+        sqlx::query_scalar(WALLETS_UNLIKE_THEIR_EVENTS)
+            .fetch_one(self.database.pool())
+            .await
+            .map_err(failed)
+    }
 }
 
 impl Work for PgWork {
@@ -399,50 +556,61 @@ impl Books for PgConnection {
             .map_err(failed)
     }
 
-    async fn increase_balance(
+    async fn apply(
         &mut self,
         membership_id: &str,
-        amount: i64,
-    ) -> Result<(), StoreFailed> {
-        sqlx::query(
-            "INSERT INTO wallet (membership_id, balance, aggregate_identifier) VALUES ($1, $2, '') \
-             ON CONFLICT (membership_id) DO UPDATE SET balance = wallet.balance + EXCLUDED.balance",
-        )
-        .bind(member_number(membership_id)?)
-        .bind(amount)
-        .execute(&mut *self)
-        .await
-        .map(drop)
-        .map_err(failed)
-    }
-
-    async fn decrease_balance(
-        &mut self,
-        membership_id: &str,
-        amount: i64,
+        event: &WalletEvent,
     ) -> Result<bool, StoreFailed> {
-        sqlx::query(
-            "UPDATE wallet SET balance = balance - $2 WHERE membership_id = $1 AND balance >= $2",
-        )
-        .bind(member_number(membership_id)?)
-        .bind(amount)
-        .execute(&mut *self)
-        .await
-        .map(|done| done.rows_affected() == 1)
-        .map_err(failed)
+        let change = event.change();
+        let sql = if change < 0 {
+            "UPDATE wallet SET balance = balance + $2, recorded_balance = balance + $2 \
+             WHERE membership_id = $1 AND balance + $2 >= 0 \
+             RETURNING old.balance AS before, old.recorded_balance AS recorded"
+        } else {
+            "INSERT INTO wallet (membership_id, balance, aggregate_identifier, recorded_balance) \
+             VALUES ($1, $2, '', $2) \
+             ON CONFLICT (membership_id) DO UPDATE \
+             SET balance = wallet.balance + EXCLUDED.balance, \
+                 recorded_balance = wallet.balance + EXCLUDED.balance \
+             RETURNING old.balance AS before, old.recorded_balance AS recorded"
+        };
+        let Some(changed) = sqlx::query_as::<_, ChangedWallet>(sql)
+            .bind(member_number(membership_id)?)
+            .bind(change)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(false);
+        };
+        let lead = match changed.before {
+            None => Some(WalletEvent::Opened),
+            Some(balance) if changed.recorded != Some(balance) => {
+                Some(WalletEvent::BalanceCarried { balance })
+            }
+            Some(_) => None,
+        };
+        let events: Vec<WalletEvent> = lead.into_iter().chain([event.clone()]).collect();
+        record_wallet_events(self, membership_id, &events).await?;
+        Ok(true)
     }
 
     async fn open_wallet(&mut self, membership_id: &str) -> Result<(), StoreFailed> {
-        sqlx::query(
-            "INSERT INTO wallet (membership_id, balance, aggregate_identifier) VALUES ($1, 0, gen_random_uuid()::text) \
+        let created: Option<bool> = sqlx::query_scalar(
+            "INSERT INTO wallet (membership_id, balance, aggregate_identifier, recorded_balance) \
+             VALUES ($1, 0, gen_random_uuid()::text, 0) \
              ON CONFLICT (membership_id) DO UPDATE SET aggregate_identifier = EXCLUDED.aggregate_identifier \
-             WHERE wallet.aggregate_identifier = ''",
+             WHERE wallet.aggregate_identifier = '' \
+             RETURNING old.membership_id IS NULL",
         )
         .bind(member_number(membership_id)?)
-        .execute(&mut *self)
+        .fetch_optional(&mut *self)
         .await
-        .map(drop)
-        .map_err(failed)
+        .map_err(failed)?;
+        if created == Some(true) {
+            record_wallet_events(self, membership_id, &[WalletEvent::Opened]).await?;
+        }
+        Ok(())
     }
 
     async fn record(&mut self, entry: &Entry) -> Result<bool, StoreFailed> {
