@@ -11,14 +11,14 @@ terraform {
   backend "s3" {
     bucket       = "example-terraform-state"
     key          = "jaypay/dev/terraform.tfstate"
-    region       = "ap-northeast-2"
+    region       = "ap-northeast-1"
     use_lockfile = true
   }
 }
 
 variable "region" {
   type    = string
-  default = "ap-northeast-2"
+  default = "ap-northeast-1"
 }
 
 provider "aws" {
@@ -31,4 +31,47 @@ provider "aws" {
       ManagedBy   = "terraform"
     }
   }
+}
+
+variable "name" {
+  type    = string
+  default = "jaypay-dev"
+}
+
+variable "api_access" {
+  type    = set(string)
+  default = ["203.0.113.7/32"]
+}
+
+variable "administrators" {
+  type    = set(string)
+  default = []
+}
+
+module "network" {
+  source = "../../modules/network"
+
+  name    = var.name
+  cluster = var.name
+  zones   = ["${var.region}a", "${var.region}c"]
+}
+
+module "cluster" {
+  source = "../../modules/cluster"
+
+  name               = var.name
+  kubernetes_version = "1.32"
+  subnets            = module.network.private_subnets
+  api_access         = var.api_access
+  administrators     = var.administrators
+
+  nodes = {
+    instance_types = ["t4g.large"]
+    ami_type       = "AL2023_ARM_64_STANDARD"
+    count          = 2
+  }
+}
+
+output "cluster" {
+  value = module.cluster.name
 }
