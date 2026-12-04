@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-04
+
 ### Added
 
 - Decision 0033 records that development, staging and production all log at `INFO` and that the level of one service is changed with `RUST_LOG` in the values of its environment. `deploy/README.md` and `docs/services.md` say where ([#143](https://github.com/chrysaor/jaypay-rs/issues/143))
