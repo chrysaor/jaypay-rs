@@ -1376,4 +1376,12 @@ case "$stack" in
     ;;
 esac
 
+log "ClickHouse holds no secret of the stack"
+for table in otel_logs otel_traces; do
+  curl -sS --fail-with-body --max-time 300 -H @"$work/clickhouse-auth" --data-binary "SELECT * FROM $table FORMAT JSONEachRow" \
+    --output "$work/$table.rows" "$clickhouse/?database=otel" || fail "ClickHouse did not return the rows of $table: $(head -c 300 "$work/$table.rows")"
+  held=$(python3 "$root/scripts/stored_secrets.py" "$env_file" "$table" <"$work/$table.rows") ||
+    fail "ClickHouse holds a secret of infra/docker/.env, ${held:-and the check printed nothing}"
+done
+
 log "PASSED"
