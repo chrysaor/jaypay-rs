@@ -70,6 +70,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
         [
             "_sqlx_migrations",
             "durably_deadline",
+            "durably_event",
             "durably_inbox",
             "durably_outbox",
             "durably_saga",
