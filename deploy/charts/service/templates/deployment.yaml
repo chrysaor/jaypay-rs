@@ -13,6 +13,10 @@ spec:
     metadata:
       labels:
         {{- include "service.labels" . | nindent 8 }}
+      {{- if .Values.authority }}
+      annotations:
+        checksum/files: {{ include "service.authority" . | sha256sum }}
+      {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}
       automountServiceAccountToken: false
@@ -75,6 +79,16 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.authority }}
+            - name: authority
+              mountPath: /etc/jaypay/authority
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
+        {{- if .Values.authority }}
+        - name: authority
+          configMap:
+            name: {{ .Release.Name }}-authority
+        {{- end }}

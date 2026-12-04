@@ -21,7 +21,9 @@ for values in deploy/charts/*/ci/*.yaml; do
   [ -e "$values" ] || continue
   chart=${values%/ci/*}
   name=${values##*/}
-  render "${chart##*/}" "$chart" "$out/ci/${chart##*/}-$name" -f "$values"
+  release=${chart##*/}
+  case $name in *--*) release=${name%%--*} ;; esac
+  render "$release" "$chart" "$out/ci/${chart##*/}-$name" -f "$values"
 done
 
 for env_dir in deploy/envs/*; do
@@ -76,7 +78,7 @@ EOF
 mkdir -p "$out/config"
 for env_dir in "$out"/*/; do
   env=$(basename "$env_dir")
-  [ "$env" = ci ] || [ "$env" = config ] || [ "$env" = compose ] && continue
+  [ "$env" = config ] || [ "$env" = compose ] && continue
   rm -rf "$converter/rendered"
   cp -R "$env_dir" "$converter/rendered"
   helm template to-json "$converter" | grep '^{' >"$converter.json"
