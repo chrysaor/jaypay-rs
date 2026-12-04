@@ -77,11 +77,13 @@ Every service keeps a pool of connections open and polls its outbox, its deadlin
 `modules/ci-roles` lets the workflows of the environment repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
 
 - `<name>-plan` is assumed by a pull request and by the branch in `branch`, `main`. It has `ReadOnlyAccess`, reads the state and cannot write it, so its plans run with `-lock=false`.
-- `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which waits for the approval of a reviewer. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
+- `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which the environment repository limits to the main branch. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
 - `repository` is the start of the subject of every job of the repository, `repo:<owner>@<owner id>/<name>@<repository id>` for a repository created after 2026-07-15, as `gh api repos/<owner>/<name>/actions/oidc/customization/sub` shows it. The trust of a role names whole subjects and no pattern, and the module refuses a wildcard.
 - An account has one provider for `token.actions.githubusercontent.com`. A second environment in the same account sets `provider_exists = true`.
 
-The workflows follow three rules. A pull request shows the plan of each environment it changes. A merge into the main branch plans again, saves that plan, and after the approval applies the saved plan, which Terraform refuses when the state changed in between. One run at a time changes an environment.
+The workflows follow three rules. A pull request shows the plan of each environment it changes. A merge into the main branch plans again, saves that plan, and stops. A person reads the plan and starts the run that applies the saved plan of that run, which Terraform refuses when the state changed in between. One run at a time changes an environment.
+
+The run by hand stands where the approval of a reviewer of the GitHub environment would be. GitHub offers required reviewers for the environment of a private repository only from a larger plan than the one of this account.
 
 `ReadOnlyAccess` lets a pull request read every object of the state bucket policy it was given and the settings of the account, which is why the environment repository is private and takes pull requests only from its owner.
 
