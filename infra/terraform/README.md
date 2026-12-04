@@ -6,6 +6,7 @@ infra/terraform/
     state-bucket/   the S3 bucket that holds the Terraform state of every environment
     network/        a VPC over two availability zones with public and private subnets and one NAT gateway
     cluster/        an EKS cluster with one managed node group
+    database/       an Aurora PostgreSQL Serverless v2 cluster that pauses without a connection
   examples/
     bootstrap/      a root module that creates the state bucket
     environment/    a root module of one environment, with its state in that bucket
@@ -13,7 +14,7 @@ infra/terraform/
 
 This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which names the modules here by the full commit of a release, see decision [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md).
 
-`examples/environment` configures the AWS provider and the backend and creates the network and the cluster. The examples name the region Tokyo, `ap-northeast-1`.
+`examples/environment` configures the AWS provider and the backend and creates the network, the cluster and the database. The examples name the region Tokyo, `ap-northeast-1`.
 
 ## Checks without credentials
 
@@ -56,6 +57,20 @@ For each environment the module also creates an IAM policy that allows listing, 
 
 The output `security_group` is the security group of the cluster, for a database that only the nodes may reach.
 
+## The database
+
+`modules/database` creates an Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036](../../docs/decisions/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md):
+
+- the version in `engine_version`, the one the tests and the Compose stack run
+- capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again
+- in the given subnets, without a public address, and reachable on port 5432 only from the security groups in `clients`, which are the nodes of the cluster
+- encrypted storage, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
+- `kept_after_destroy`, true unless the environment says otherwise, protects the cluster against deletion and takes a last snapshot. The environment of a trial sets it to false, so that `terraform destroy` removes the cluster and leaves nothing
+
+The module creates no database inside the cluster. The environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network.
+
+Every service keeps a pool of connections open and polls its outbox, its deadlines and the ledger, so the instance never pauses while the workloads run. Scale the workloads to zero, or destroy the cluster, for the capacity to cost nothing. The storage and the backups cost money while the cluster exists, paused or not.
+
 ## A first run and its end
 
 Only after the owner confirmed the AWS profile and the budget, in the directory of the environment:
@@ -65,7 +80,7 @@ Only after the owner confirmed the AWS profile and the budget, in the directory 
 3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
 4. `terraform destroy`.
 
-While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, and for the NAT gateway with its address, and by the amount for the traffic through the NAT gateway and for the logs. After `destroy` only the key of the secrets is left, for the 7 days in which its deletion can be cancelled, and the state bucket.
+While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs, and for the storage and the secret of the database. After `destroy` only the key of the secrets is left, for the 7 days in which its deletion can be cancelled, and the state bucket.
 
 ## First setup
 
