@@ -266,7 +266,7 @@ expect terraform fail "$dir" "undeclared input variable"
 
 dir=$(copy_repo terraform-test)
 mkdir -p "$dir/infra/terraform/examples/environment/tests"
-printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
+printf 'mock_provider "aws" {\n  mock_data "aws_iam_policy_document" {\n    defaults = {\n      json = "{}"\n    }\n  }\n\n  mock_data "aws_partition" {\n    defaults = {\n      partition = "aws"\n    }\n  }\n}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
 expect terraform fail "$dir" "the planted test fails"
 
 dir=$(copy_repo terraform-module)

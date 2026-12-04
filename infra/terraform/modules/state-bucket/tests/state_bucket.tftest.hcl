@@ -4,7 +4,7 @@ override_resource {
   target          = aws_kms_key.state
   override_during = plan
   values = {
-    arn = "arn:aws:kms:ap-northeast-2:000000000000:key/example"
+    arn = "arn:aws:kms:ap-northeast-1:000000000000:key/example"
   }
 }
 
@@ -36,7 +36,7 @@ run "the_bucket_is_encrypted_and_closed_to_the_public" {
   }
 
   assert {
-    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.state.rule).apply_server_side_encryption_by_default).kms_master_key_id == "arn:aws:kms:ap-northeast-2:000000000000:key/example"
+    condition     = one(one(aws_s3_bucket_server_side_encryption_configuration.state.rule).apply_server_side_encryption_by_default).kms_master_key_id == "arn:aws:kms:ap-northeast-1:000000000000:key/example"
     error_message = "the bucket is not encrypted with the key of the module"
   }
 
@@ -95,7 +95,7 @@ run "each_environment_has_its_own_key_and_a_policy_for_it_alone" {
   assert {
     condition = anytrue([
       for statement in jsondecode(aws_iam_policy.environment["dev"].policy).Statement :
-      contains(flatten([statement.Action]), "kms:GenerateDataKey") && contains(flatten([statement.Resource]), "arn:aws:kms:ap-northeast-2:000000000000:key/example")
+      contains(flatten([statement.Action]), "kms:GenerateDataKey") && contains(flatten([statement.Resource]), "arn:aws:kms:ap-northeast-1:000000000000:key/example")
     ])
     error_message = "the policy of dev does not allow the use of the key"
   }

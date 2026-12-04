@@ -4,6 +4,8 @@
 infra/terraform/
   modules/
     state-bucket/   the S3 bucket that holds the Terraform state of every environment
+    network/        a VPC over two availability zones with public and private subnets and one NAT gateway
+    cluster/        an EKS cluster with one managed node group
   examples/
     bootstrap/      a root module that creates the state bucket
     environment/    a root module of one environment, with its state in that bucket
@@ -11,7 +13,7 @@ infra/terraform/
 
 This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which names the modules here by the full commit of a release, see decision [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md).
 
-No module creates a resource of the application yet. `examples/environment` configures the AWS provider and the backend and holds no resource.
+`examples/environment` configures the AWS provider and the backend and creates the network and the cluster. The examples name the region Tokyo, `ap-northeast-1`.
 
 ## Checks without credentials
 
@@ -31,6 +33,40 @@ Each environment has its own state under the key `jaypay/<environment>/terraform
 
 For each environment the module also creates an IAM policy that allows listing, reading and writing that one state and its lock and the use of the key, and no state of another environment. Attach it to the person or the CI role that applies the environment. The output `policies` holds the ARNs.
 
+## The network
+
+`modules/network` creates a VPC, `10.0.0.0/16` unless `cidr` says otherwise, over the availability zones in `zones`:
+
+- a public and a private subnet in each zone, each a sixteenth of the network, the public ones from the lower half and the private ones from the upper half
+- one internet gateway, and one NAT gateway in the first zone through which every private subnet leaves. When that zone fails, the private subnets reach nothing outside. One gateway is the price of a first run, not of production
+- no subnet gives an instance a public address
+- the default security group without a rule
+- the tags by which the cluster named in `cluster` finds the subnets for its load balancers
+
+## The cluster
+
+`modules/cluster` creates an EKS cluster in the subnets it is given, which are the private ones of the network:
+
+- the API answers inside the network and, from outside, only to the address blocks in `api_access`. `0.0.0.0/0` is refused
+- access through access entries, not the `aws-auth` ConfigMap. The principal that applies is an administrator, and so is every ARN in `administrators`
+- the Kubernetes secrets encrypted with a KMS key of the cluster
+- the `api`, `audit` and `authenticator` logs in a log group of the module, kept for `log_retention_days`, 7
+- one managed node group with a fixed number of on-demand nodes, whose role may only join the cluster, run the network plugin and pull images
+- the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The volume driver gets its rights through pod identity. The cluster has no default storage class: the environment creates one for `ebs.csi.aws.com` before the charts ask for a volume
+
+The output `security_group` is the security group of the cluster, for a database that only the nodes may reach.
+
+## A first run and its end
+
+Only after the owner confirmed the AWS profile and the budget, in the directory of the environment:
+
+1. `terraform plan -out=plan.tfplan`, read what it creates, then `terraform apply plan.tfplan`. The cluster takes about a quarter of an hour.
+2. `aws eks update-kubeconfig --name <name> --region ap-northeast-1`, and reach the stack with `kubectl port-forward`. The first run has no load balancer and no domain.
+3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
+4. `terraform destroy`.
+
+While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, and for the NAT gateway with its address, and by the amount for the traffic through the NAT gateway and for the logs. After `destroy` only the key of the secrets is left, for the 7 days in which its deletion can be cancelled, and the state bucket.
+
 ## First setup
 
 In the environment repository, with credentials of the account, and only after the owner confirmed the AWS profile:
@@ -48,7 +84,7 @@ In the environment repository, with credentials of the account, and only after t
    backend "s3" {
      bucket       = "<state-bucket>"
      key          = "jaypay/bootstrap/terraform.tfstate"
-     region       = "ap-northeast-2"
+     region       = "ap-northeast-1"
      use_lockfile = true
    }
    ```
