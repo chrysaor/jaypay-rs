@@ -419,7 +419,7 @@ async fn reading_everything_in_pages_sees_each_event_once_and_each_stream_in_ord
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn an_append_from_a_transaction_older_than_the_last_event_of_the_stream_is_overtaken() {
+async fn an_append_from_a_transaction_older_than_the_last_event_of_the_stream_goes_after_it() {
     let db = database().await;
     let pool = db.pool().await;
     let stream = book("dune");
@@ -431,26 +431,32 @@ async fn an_append_from_a_transaction_older_than_the_last_event_of_the_stream_is
     append_committed(&pool, &stream, Expected::NoStream, &[pages(2)])
         .await
         .unwrap();
-    let overtaken = append(&mut older, &stream, Expected::Version(1), &[pages(3)]).await;
+    let appended = append(
+        &mut older,
+        &stream,
+        Expected::Version(1),
+        &[pages(3), pages(4)],
+    )
+    .await;
+    let while_open = everything(&pool).await;
     older.commit().await.unwrap();
-    let retried = append_committed(&pool, &stream, Expected::Version(1), &[pages(3)]).await;
 
-    assert!(matches!(overtaken, Err(AppendError::Overtaken)));
-    assert!(overtaken.unwrap_err().should_retry());
-    assert_eq!(retried.unwrap(), Appended::Written { version: 2 });
-    let versions: Vec<(String, u64)> = everything(&pool)
-        .await
-        .into_iter()
-        .map(|event| (event.stream.id, event.version))
-        .collect();
-    assert_eq!(
-        versions,
-        [
-            ("emma".to_owned(), 1),
-            ("dune".to_owned(), 1),
-            ("dune".to_owned(), 2)
-        ]
-    );
+    let mut one_by_one = Vec::new();
+    let mut after = Position::START;
+    while let Some(event) = read_all(&pool, after, 1).await.unwrap().pop() {
+        after = event.position;
+        one_by_one.push((event.stream.id, event.version));
+    }
+    let in_order = [
+        ("emma".to_owned(), 1),
+        ("dune".to_owned(), 1),
+        ("dune".to_owned(), 2),
+        ("dune".to_owned(), 3),
+    ];
+    assert_eq!(appended.unwrap(), Appended::Written { version: 3 });
+    assert!(while_open.is_empty());
+    assert_eq!(one_by_one, in_order);
+    assert_eq!(total(&everything(&pool).await), [1, 2, 3, 4]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

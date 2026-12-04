@@ -36,7 +36,7 @@ The owner picked the second option, and asked for an interface general enough fo
 - `durably-events` is the store. It is three things: `append` at an expected version on the connection of the caller, `read_stream`, and `read_all` from a position. `load` folds a stream with a function. It has no command bus, no handler registry, no aggregate trait and no type of JayPay.
 - A stream is a kind and an id, both text. One thing is one stream. Tags that join several streams into one decision, as `disintegrate` and Axon Framework 5 have them, are left out.
 - Two appends at one version cannot both commit, through a unique constraint and `ON CONFLICT DO NOTHING`, so a conflict is an answer and not a failed statement, and the transaction of the caller stays usable.
-- `read_all` orders the events by the transaction that wrote them and then by a counter, and returns only the events of transactions older than every open one, `pg_snapshot_xmin`. No event can appear behind a reader. An append is refused as `Overtaken` when a younger transaction already appended to the stream, which keeps a stream in order in `read_all`.
+- `read_all` orders the events by the transaction that wrote them and then by a counter, and returns only the events of transactions older than every open one, `pg_snapshot_xmin`. No event can appear behind a reader. An event is stored with the higher of the number of its own transaction and the number of the event before it in its stream, which keeps a stream in order in `read_all` without refusing an append, see [#162](https://github.com/chrysaor/jaypay-rs/issues/162). The first version refused such an append as `Overtaken`, and a request of money-service that asks membership-service between its first write and its change of the wallet would have met that under load.
 - From the crates above it takes the transaction of the caller, as `eventastic` allows it, the id of an event that makes an append idempotent, also `eventastic`, and the line below which a read is safe, as `disintegrate` has it, drawn with the snapshot of PostgreSQL instead of advisory locks.
 
 ## What we gave up
@@ -44,7 +44,6 @@ The owner picked the second option, and asked for an interface general enough fo
 - The users, the tests in production and the maintainers of an existing crate. The store is ours to keep correct.
 - A long transaction anywhere in the database server holds every reader of `read_all` back. A transaction in another database of a PostgreSQL 19 server held the line in a trial on 2026-12-04.
 - The order of `read_all` rests on the transaction counter of the server. A table copied into a new server by dump and restore keeps its numbers while the counter starts again, and that has to be handled before the first append there.
-- `Overtaken` refuses an append whose expected version was right. The caller runs the unit of work again.
 - No snapshots, so a long stream is read from its first event on every command.
 - An event is never rewritten, so a service reads every format it ever wrote.
 

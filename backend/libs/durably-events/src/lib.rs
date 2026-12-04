@@ -198,10 +198,6 @@ pub enum AppendError {
         /// none.
         actual: u64,
     },
-    /// A transaction that began after the caller's already appended to the
-    /// stream. Roll back, and run the whole unit of work again in a new
-    /// transaction.
-    Overtaken,
     /// The store holds an event with this id that is not part of a repeat
     /// of this append: it is in another stream, or only some of the events
     /// are stored, or the append names the id twice.
@@ -212,9 +208,9 @@ pub enum AppendError {
 
 impl AppendError {
     /// Whether the same unit of work can succeed when it is run again:
-    /// true for [`AppendError::Conflict`] and [`AppendError::Overtaken`].
+    /// true for [`AppendError::Conflict`].
     pub fn should_retry(&self) -> bool {
-        matches!(self, AppendError::Conflict { .. } | AppendError::Overtaken)
+        matches!(self, AppendError::Conflict { .. })
     }
 }
 
@@ -225,9 +221,6 @@ impl fmt::Display for AppendError {
                 f,
                 "the append expected {expected:?} and the stream is at version {actual}"
             ),
-            AppendError::Overtaken => {
-                f.write_str("a transaction that began later already appended to the stream")
-            }
             AppendError::EventIdReused(id) => write!(f, "the store already holds the event {id}"),
             AppendError::Database(error) => write!(f, "the database failed: {error}"),
         }
@@ -291,6 +284,7 @@ async fn head(conn: &mut PgConnection, stream: &Stream, ids: &[Uuid]) -> Result<
 async fn insert(
     conn: &mut PgConnection,
     stream: &Stream,
+    order: i64,
     after: i64,
     events: &[NewEvent],
 ) -> Result<u64, sqlx::Error> {
@@ -303,15 +297,16 @@ async fn insert(
     let metadata: Vec<&Value> = events.iter().map(|event| &event.metadata).collect();
     let inserted = sqlx::query(
         "INSERT INTO durably_event \
-             (stream_kind, stream_id, version, event_id, event_type, payload, metadata) \
-         SELECT $1, $2, $3 + e.ordinal, e.event_id, e.event_type, e.payload, e.metadata \
-         FROM unnest($4::uuid[], $5::text[], $6::jsonb[], $7::jsonb[]) \
+             (stream_kind, stream_id, transaction_id, version, event_id, event_type, payload, metadata) \
+         SELECT $1, $2, $3, $4 + e.ordinal, e.event_id, e.event_type, e.payload, e.metadata \
+         FROM unnest($5::uuid[], $6::text[], $7::jsonb[], $8::jsonb[]) \
               WITH ORDINALITY AS e(event_id, event_type, payload, metadata, ordinal) \
          ORDER BY e.ordinal \
          ON CONFLICT DO NOTHING",
     )
     .bind(&stream.kind)
     .bind(&stream.id)
+    .bind(order)
     .bind(after)
     .bind(ids)
     .bind(types)
@@ -373,19 +368,26 @@ pub async fn append(
         if !met {
             return Err(AppendError::Conflict { expected, actual });
         }
-        if head.transaction > head.own_transaction {
-            return Err(AppendError::Overtaken);
-        }
+        let order = head.transaction.max(head.own_transaction);
         let Some((first, rest)) = events.split_first() else {
             return Ok(Appended::Written { version: actual });
         };
-        if insert(conn, stream, head.version, std::slice::from_ref(first)).await? == 0 {
+        if insert(
+            conn,
+            stream,
+            order,
+            head.version,
+            std::slice::from_ref(first),
+        )
+        .await?
+            == 0
+        {
             if attempt == ATTEMPTS {
                 return Err(AppendError::Conflict { expected, actual });
             }
             continue;
         }
-        let written = insert(conn, stream, head.version + 1, rest).await?;
+        let written = insert(conn, stream, order, head.version + 1, rest).await?;
         if usize::try_from(written) != Ok(rest.len()) {
             return Err(AppendError::Database(sqlx::Error::Protocol(format!(
                 "durably-events wrote {written} of the {} events that follow the first",
@@ -447,7 +449,9 @@ pub async fn read_stream<'c>(
 /// of one stream come in the order of their versions.
 ///
 /// To keep that promise it returns only the events of transactions that
-/// began before every transaction that is still open. A transaction that
+/// began before every transaction that is still open. An event of a
+/// transaction older than the one that wrote the event before it in its
+/// stream takes the place right after that event. A transaction that
 /// stays open holds every reader back for as long as it is open, including
 /// the caller's own transaction when it has written.
 pub async fn read_all<'c>(
