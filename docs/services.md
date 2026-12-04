@@ -23,6 +23,18 @@ docker compose -f infra/docker/compose.yaml -f build/log-level.yaml up -d --no-d
 
 On Kubernetes, add the variable to `env` in `deploy/envs/<env>/service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
 
+## Database connections
+
+Every service that has a database reads its address from `DATABASE_URL` and its password from `DATABASE_PASSWORD`. The query of the URL says whether the connection is encrypted:
+
+| `DATABASE_URL` | Connection |
+| --- | --- |
+| no `sslmode` | TLS when the server offers it, without a check of its certificate, and no TLS otherwise. The Compose stack and the local cluster run a PostgreSQL without TLS, so their connections stay as they were |
+| `?sslmode=verify-full&sslrootcert=<file>` | TLS only, and the certificate of the server must come from an authority in `<file>` and name the host of the URL. An environment whose database is outside the cluster uses this, decision [0037](decisions/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) |
+| `?sslmode=disable` | never TLS |
+
+A service whose database presents a certificate that does not pass the check ends its start at once and does not wait as it does for a database that is not up yet.
+
 ## membership-service
 
 Members of the customer site: sign up, look-up, edits and the customer tokens.
