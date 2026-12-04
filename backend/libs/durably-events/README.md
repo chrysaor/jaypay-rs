@@ -16,9 +16,8 @@ It is a store and nothing more. It has no command bus, no handler registry and n
 
 ## What it does not guarantee
 
-- The order of `read_all` is the order in which the transactions began, not the order in which they committed, and it is not the order of `recorded_at`. Use it to follow the log, not to tell which of two streams changed first.
+- The order of `read_all` is the order in which the transactions began, not the order in which they committed, and it is not the order of `recorded_at`. An event of a transaction that began before the one that wrote the event before it in its stream comes right after that event. Use it to follow the log, not to tell which of two streams changed first.
 - `read_all` returns only the events of transactions that began before every transaction that is still open in the database server. A transaction that stays open, in any database of that server, holds every reader back until it ends. Keep transactions short, and set `idle_in_transaction_session_timeout`.
-- `AppendError::Overtaken`: when a transaction that began after yours has appended to the stream and committed before your append, your append is refused although the version you expect is right. It keeps the events of a stream in order for `read_all`. Roll back and run the unit of work again in a new transaction.
 - It has no snapshots. `load` reads a stream from its first event.
 - It does not hand events to consumers, and it keeps no position for a reader. You call `read_all` and store the position.
 - It does not change the format of a stored event. A payload you wrote is the payload you read, so your code must read every format it ever wrote.
@@ -84,7 +83,7 @@ async fn follow(pool: &PgPool, mut after: Position) -> Result<Position, sqlx::Er
 | Column | Meaning |
 | --- | --- |
 | `position` | A number that grows with every event. Second part of the order of `read_all`. |
-| `transaction_id` | The transaction that appended the event. First part of the order of `read_all`. |
+| `transaction_id` | The number of the transaction that appended the event, or the number of the event before it in its stream when that is higher. First part of the order of `read_all`. |
 | `stream_kind`, `stream_id` | The stream of the event. |
 | `version` | The place of the event in its stream, from 1. |
 | `event_id` | The identity of the event, unique in the table. |
