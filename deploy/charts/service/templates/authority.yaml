@@ -1,0 +1,10 @@
+{{- if .Values.authority }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-authority
+  labels:
+    {{- include "service.labels" . | nindent 4 }}
+data:
+  authority.pem: {{ include "service.authority" . | quote }}
+{{- end }}

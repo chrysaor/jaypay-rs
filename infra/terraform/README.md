@@ -67,7 +67,7 @@ The output `security_group` is the security group of the cluster, for a database
 - encrypted storage, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
 - `kept_after_destroy`, true unless the environment says otherwise, protects the cluster against deletion and takes a last snapshot. The environment of a trial sets it to false, so that `terraform destroy` removes the cluster and leaves nothing
 
-The module creates no database inside the cluster. The environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network.
+The module creates no database inside the cluster. The release `databases` of the environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network, see [A database outside the cluster](../../deploy/README.md#a-database-outside-the-cluster). Aurora refuses a connection without TLS, so every workload connects with the certificate authority in `deploy/authorities`.
 
 Every service keeps a pool of connections open and polls its outbox, its deadlines and the ledger, so the instance never pauses while the workloads run. Scale the workloads to zero, or destroy the cluster, for the capacity to cost nothing. The storage and the backups cost money while the cluster exists, paused or not.
 
