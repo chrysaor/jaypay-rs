@@ -72,6 +72,25 @@ module "cluster" {
   }
 }
 
+module "database" {
+  source = "../../modules/database"
+
+  name               = var.name
+  engine_version     = "18.4"
+  network            = module.network.id
+  subnets            = module.network.private_subnets
+  clients            = { nodes = module.cluster.security_group }
+  kept_after_destroy = false
+}
+
+output "database" {
+  value = module.database.endpoint
+}
+
+output "database_administrator_secret" {
+  value = module.database.administrator_secret
+}
+
 output "cluster" {
   value = module.cluster.name
 }
