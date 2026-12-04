@@ -513,7 +513,7 @@ pub enum WalletEvent {
     BalanceImported {
         balance: i64,
     },
-    Recharged {
+    ChargedFromBank {
         request_id: String,
         amount: i64,
     },
@@ -550,7 +550,7 @@ impl WalletEvent {
         match self {
             Self::Opened => "wallet-opened",
             Self::BalanceImported { .. } => "wallet-balance-imported",
-            Self::Recharged { .. } => "wallet-recharged",
+            Self::ChargedFromBank { .. } => "wallet-charged-from-bank",
             Self::ToppedUp { .. } => "wallet-topped-up",
             Self::RemittanceReceived { .. } => "wallet-remittance-received",
             Self::Refunded { .. } => "wallet-refunded",
@@ -563,7 +563,7 @@ impl WalletEvent {
     pub fn request_id(&self) -> Option<&str> {
         match self {
             Self::Opened | Self::BalanceImported { .. } => None,
-            Self::Recharged { request_id, .. }
+            Self::ChargedFromBank { request_id, .. }
             | Self::ToppedUp { request_id, .. }
             | Self::RemittanceReceived { request_id, .. }
             | Self::Refunded { request_id, .. }
@@ -576,7 +576,7 @@ impl WalletEvent {
     pub fn change(&self) -> i64 {
         match self {
             Self::Opened | Self::BalanceImported { .. } => 0,
-            Self::Recharged { amount, .. }
+            Self::ChargedFromBank { amount, .. }
             | Self::ToppedUp { amount, .. }
             | Self::RemittanceReceived { amount, .. }
             | Self::Refunded { amount, .. } => *amount,
@@ -650,7 +650,7 @@ mod tests {
                 amount,
             },
             WalletEvent::BalanceImported { balance: 5000 },
-            WalletEvent::Recharged {
+            WalletEvent::ChargedFromBank {
                 request_id: request_id.clone(),
                 amount: 700,
             },

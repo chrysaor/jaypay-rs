@@ -168,8 +168,8 @@ Every change of a balance takes a JSON body with `requestId`, `targetMembershipI
   | --- | --- | --- |
   | `wallet-opened` | The row of the wallet is created, by `create-member-money` or by the first increase | none |
   | `wallet-balance-imported` | Before the event of a change, when the balance is not the one the last event left, which is the case for every wallet filled before 0.13.0 and after a pod of an earlier release changed it | `balance`, the balance before the change |
-  | `wallet-recharged` | The saga credited a top-up the bank confirmed | `requestId`, `amount` |
-  | `wallet-topped-up` | A direct top-up, `POST /money/increase` | `requestId`, `amount` |
+  | `wallet-charged-from-bank` | The saga credited a top-up that the bank charged to the account of the member | `requestId`, `amount` |
+  | `wallet-topped-up` | A direct top-up, `POST /money/increase`, which charges no bank account | `requestId`, `amount` |
   | `wallet-remittance-received` | The credit of a remittance | `requestId`, `amount` |
   | `wallet-refunded` | `POST /money/refund` | `requestId`, `refundedRequestId`, `amount` |
   | `wallet-withdrawn` | A decrease without a merchant and without `bankTransfer` | `requestId`, `amount` |

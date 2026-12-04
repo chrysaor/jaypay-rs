@@ -214,7 +214,7 @@ async fn a_recharge_the_bank_confirms_credits_the_wallet_once() {
         [
             ("wallet-opened".to_owned(), serde_json::json!({})),
             (
-                "wallet-recharged".to_owned(),
+                "wallet-charged-from-bank".to_owned(),
                 serde_json::json!({"requestId": stack.id, "amount": 700})
             ),
         ]

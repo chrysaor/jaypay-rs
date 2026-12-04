@@ -523,7 +523,7 @@ pub async fn finish_recharging<B: Books>(
             books
                 .apply(
                     &change.membership_id,
-                    &WalletEvent::Recharged {
+                    &WalletEvent::ChargedFromBank {
                         request_id: request_id.to_owned(),
                         amount: change.amount,
                     },

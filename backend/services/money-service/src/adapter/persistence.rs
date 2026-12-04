@@ -125,7 +125,7 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
     ), folded AS ( \
         SELECT event.stream_id, sum(CASE \
             WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
-            WHEN event.event_type IN ('wallet-recharged', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
+            WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
                 THEN (event.payload->>'amount')::bigint \
             WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
                 THEN -(event.payload->>'amount')::bigint \
@@ -141,7 +141,7 @@ fn payload_of(event: &WalletEvent) -> Value {
     match event {
         WalletEvent::Opened => json!({}),
         WalletEvent::BalanceImported { balance } => json!({ "balance": balance }),
-        WalletEvent::Recharged { request_id, amount }
+        WalletEvent::ChargedFromBank { request_id, amount }
         | WalletEvent::ToppedUp { request_id, amount }
         | WalletEvent::RemittanceReceived { request_id, amount }
         | WalletEvent::Withdrawn { request_id, amount }
@@ -173,7 +173,7 @@ pub fn wallet_event(event_type: &str, payload: &Value) -> Option<WalletEvent> {
         "wallet-balance-imported" => WalletEvent::BalanceImported {
             balance: number("balance")?,
         },
-        "wallet-recharged" => WalletEvent::Recharged {
+        "wallet-charged-from-bank" => WalletEvent::ChargedFromBank {
             request_id: text("requestId")?,
             amount: number("amount")?,
         },
