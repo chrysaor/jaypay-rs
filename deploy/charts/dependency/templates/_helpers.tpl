@@ -128,5 +128,43 @@ data:
 {{- range $path, $_ := .Files.Glob (printf "files/%s**" .Release.Name) }}
 {{- $content = printf "%s%s\n%s\n" $content $path ($.Files.Get $path) }}
 {{- end }}
+{{- with .Values.authority }}
+{{- $content = printf "%s%s\n" $content (include "dependency.authority" $) }}
+{{- end }}
 {{- with $content }}{{ sha256sum . }}{{ end }}
+{{- end }}
+
+{{- define "dependency.authority" -}}
+{{- $path := printf "files/authorities/%s.pem" .Values.authority }}
+{{- .Files.Get $path | required (printf "authority: %s is empty or missing" $path) }}
+{{- end }}
+
+{{- define "dependency.authorityConfigMap" -}}
+{{- if .Values.authority }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-authority
+  labels:
+    {{- include "dependency.labels" . | nindent 4 }}
+data:
+  authority.pem: {{ include "dependency.authority" . | quote }}
+{{- end }}
+{{- end }}
+
+{{- define "dependency.authorityMount" -}}
+{{- if .Values.authority }}
+- name: authority
+  mountPath: /etc/jaypay/authority
+  readOnly: true
+{{- end }}
+{{- end }}
+
+{{- define "dependency.authorityVolume" -}}
+{{- if .Values.authority }}
+- name: authority
+  configMap:
+    name: {{ .Release.Name }}-authority
+{{- end }}
 {{- end }}

@@ -1,0 +1,58 @@
+{{- if eq .Release.Name "databases" }}
+{{- if not .Values.env.PGHOST }}
+{{- fail "databases needs env.PGHOST, the PostgreSQL outside the cluster in which it creates the databases" }}
+{{- end }}
+{{ include "dependency.files" (dict "root" . "files" (dict "01-databases.sql" "files/postgres/initdb.d/01-databases.sql" "create-databases.sh" "files/postgres/create-databases.sh")) }}
+{{ include "dependency.authorityConfigMap" . }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: databases-{{ printf "%s\n%s" (include "dependency.filesChecksum" .) (toJson .Values.env) | sha256sum | trunc 10 }}
+  labels:
+    {{- include "dependency.labels" . | nindent 4 }}
+spec:
+  backoffLimit: 3
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        {{- include "dependency.labels" . | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: {{ .Values.user }}
+        runAsGroup: {{ .Values.group }}
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - {{- include "dependency.container" . | nindent 10 }}
+          command: [sh, /scripts/create-databases.sh]
+          volumeMounts:
+            {{- include "dependency.scratchMounts" . | nindent 12 }}
+            {{- include "dependency.authorityMount" . | nindent 12 }}
+            - name: initdb
+              mountPath: /docker-entrypoint-initdb.d
+              readOnly: true
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+      volumes:
+        {{- include "dependency.scratchVolumes" . | nindent 8 }}
+        {{- include "dependency.authorityVolume" . | nindent 8 }}
+        - name: initdb
+          configMap:
+            name: databases-files
+            items:
+              - key: 01-databases.sql
+                path: 01-databases.sql
+        - name: scripts
+          configMap:
+            name: databases-files
+            items:
+              - key: create-databases.sh
+                path: create-databases.sh
+{{- end }}

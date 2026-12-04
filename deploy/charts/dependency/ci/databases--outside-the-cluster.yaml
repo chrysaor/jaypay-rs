@@ -1,0 +1,17 @@
+image: postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+user: 70
+group: 70
+authority: aws-rds-ap-northeast-1
+env:
+  PGHOST: database.example.internal
+  PGUSER: jaypay
+  PGSSLMODE: verify-full
+  PGSSLROOTCERT: /etc/jaypay/authority/authority.pem
+secretEnv:
+  PGPASSWORD: POSTGRES_PASSWORD
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 64Mi

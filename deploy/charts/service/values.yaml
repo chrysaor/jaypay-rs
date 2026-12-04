@@ -7,6 +7,7 @@ replicas: 1
 secretName: jaypay
 env: {}
 secretEnv: {}
+authority: ""
 resources:
   requests:
     cpu: 100m

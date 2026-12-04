@@ -12,3 +12,8 @@ helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- define "service.version" -}}
 {{- .Values.image.tag -}}
 {{- end }}
+
+{{- define "service.authority" -}}
+{{- $path := printf "files/authorities/%s.pem" .Values.authority }}
+{{- .Files.Get $path | required (printf "authority: %s is empty or missing" $path) }}
+{{- end }}

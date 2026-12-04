@@ -289,6 +289,10 @@ dir=$(copy_repo charts-digest)
 perl -ni -e 'print unless /^    frontend: sha256:/' "$dir/deploy/charts/frontend/ci/registry.yaml"
 expect charts fail "$dir" "image.digests pins no digest of frontend"
 
+dir=$(copy_repo charts-authority)
+perl -ni -e 'print unless /^authority:/' "$dir/deploy/charts/service/ci/authority.yaml"
+expect charts fail "$dir" "service names /etc/jaypay/authority in DATABASE_URL but mounts no certificate authority"
+
 dir=$(copy_repo charts-unpulled)
 cp -R "$dir/deploy/envs/development" "$dir/deploy/envs/cloud"
 perl -pi -e 's#^repoURL: .*#repoURL: https://example.invalid/jaypay.git#; s/^environment: .*/environment: cloud/; s/^namespace: .*/namespace: cloud/' "$dir/deploy/envs/cloud/gitops.yaml"
