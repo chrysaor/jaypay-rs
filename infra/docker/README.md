@@ -20,7 +20,7 @@ scripts/smoke.sh
 
 Stop the stack with `docker compose -f infra/docker/compose.yaml down`. Add `-v` to drop the named volumes as well.
 
-`postgres/initdb.d/01-databases.sql` creates one database per service and the `keycloak` database when the `jaypay_postgres-data` volume is new. PostgreSQL runs that directory only on an empty volume, so `postgres/create-databases.sh` runs as the `post_start` hook of the container on every start, waits for the server and creates any database from `01-databases.sql` that the volume lacks. An existing volume therefore gains the `keycloak` database on the next `make up`. The PostgreSQL healthcheck connects to `keycloak`, so Keycloak starts only after that database exists. The `auth` database of earlier versions stays in an old volume unused.
+`postgres/initdb.d/01-databases.sql` creates one database per service and the `keycloak` database when the `jaypay_postgres-18-data` volume is new. PostgreSQL runs that directory only on an empty volume, so `postgres/create-databases.sh` runs as the `post_start` hook of the container on every start, waits for the server and creates any database from `01-databases.sql` that the volume lacks. An existing volume therefore gains the `keycloak` database on the next `make up`. The PostgreSQL healthcheck connects to `keycloak`, so Keycloak starts only after that database exists. The `auth` database of earlier versions stays in an old volume unused.
 
 ## Container privileges
 
@@ -43,7 +43,22 @@ Every container runs as a numeric non-root user, drops every Linux capability, s
 
 Vault dev mode cannot be hardened further: it keeps everything in memory, starts unsealed with the root token from `VAULT_TOKEN` and listens on plain HTTP. `vault/encryption-key.sh` writes `ENCRYPTION_KEY` and creates `VAULT_MEMBERSHIP_TOKEN` with a policy that reads only `kv-v1/data/encrypt/dbkey`, so membership-service never holds the root token. The ClickHouse user `otel` keeps full rights because the Collector creates its tables; the user `grafana` runs with `readonly = 2` and `SELECT` on `otel.*` only. Anonymous Grafana visitors are viewers, and Kafka UI runs with `KAFKA_CLUSTERS_0_READONLY`. Kafka has no authentication on its loopback port.
 
-membership-service encrypts member emails with AES-GCM and cannot read rows written by its earlier ECB-mode code, so looking those members up fails. If your `jaypay_postgres-data` volume holds such rows, run `docker volume rm jaypay_postgres-data` after `make down`.
+The volume of PostgreSQL carries the major version in its name, `jaypay_postgres-18-data`, because a PostgreSQL image does not start on the data of another major version. After a change of the major version the stack starts on a new, empty volume and the old one stays. To move the data, dump it with the old version and restore it into the new one before the services start:
+
+```sh
+make down
+docker run -d --name jaypay-old-postgres -u 70:70 --tmpfs /var/run/postgresql:uid=70,gid=70 \
+  -v jaypay_postgres-data:/var/lib/postgresql postgres:19.0-alpine3.24
+docker exec jaypay-old-postgres pg_dumpall -U jaypay --clean --if-exists > all.sql
+docker rm -f jaypay-old-postgres
+(cd infra/docker && docker compose up -d --wait postgres)
+docker exec -i jaypay-postgres-1 psql -U jaypay -d postgres -q < all.sql
+make up
+```
+
+The restore reports two errors about the role `jaypay`, which exists already and is the current user. The dump holds every row of the stack, so delete `all.sql` afterwards. `docker volume rm jaypay_postgres-data` removes the old data once the new stack is checked.
+
+membership-service encrypts member emails with AES-GCM and cannot read rows written by its earlier ECB-mode code, so looking those members up fails. If your `jaypay_postgres-18-data` volume holds such rows, run `docker volume rm jaypay_postgres-18-data` after `make down`.
 
 ## Addresses
 

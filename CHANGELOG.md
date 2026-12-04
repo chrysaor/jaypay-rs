@@ -9,6 +9,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `durably-events` in `backend/libs` is an event store on PostgreSQL: a service appends events to a stream in its own transaction at the version it expects, and reads every event in one order that never skips one. No service uses it yet. Decision 0034 records that the Rust version is event sourced and that the store is written here ([#157](https://github.com/chrysaor/jaypay-rs/issues/157))
 - money-service records an event for every change of a wallet in `durably_event`, named for its reason, such as `wallet-topped-up`, `wallet-paid` or `wallet-refunded`, in the transaction of the change. The balance is still read from the `wallet` row. `GET /ledger/wallet-events/mismatches` counts the wallets whose events do not add up to their balance, and `make smoke` fails when there is one. The migration adds the table `durably_event` and the nullable column `wallet.recorded_balance`, and 0.12.0 runs on that schema ([#158](https://github.com/chrysaor/jaypay-rs/issues/158))
 
+### Changed
+
+- PostgreSQL is 18.4 instead of 19.0 in the tests, in the Compose stack and in the charts, because the databases on AWS will run on Aurora, which offers 18 and no 19. The Compose volume of PostgreSQL is now `jaypay_postgres-18-data`, so the stack starts with empty databases and leaves `jaypay_postgres-data` as it is. `infra/docker/README.md` says how to move the data of the old volume, or run `make seed`. A cluster that runs the `dependency` chart with a PostgreSQL 19 volume needs a dump and a restore before this version ([#165](https://github.com/chrysaor/jaypay-rs/issues/165))
+
 ### Security
 
 - `make smoke` and `make k8s-smoke` fail when ClickHouse holds a secret of the stack, a value of `infra/docker/.env` whose key is not a user name, in a log line or a span. They name the key, the table and the service, and never print the value ([#154](https://github.com/chrysaor/jaypay-rs/issues/154))
