@@ -7,6 +7,7 @@ infra/terraform/
     network/        a VPC over two availability zones with public and private subnets and one NAT gateway
     cluster/        an EKS cluster with one managed node group
     database/       an Aurora PostgreSQL Serverless v2 cluster that pauses without a connection
+    secrets/        the secrets of the environments in Secrets Manager, and the role with which External Secrets Operator reads them
     ci-roles/       the roles with which GitHub Actions plans and applies an environment, without a stored key
   examples/
     bootstrap/      a root module that creates the state bucket
@@ -15,7 +16,7 @@ infra/terraform/
 
 This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which names the modules here by the full commit of a release, see decision [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md).
 
-`examples/environment` configures the AWS provider and the backend and creates the network, the cluster and the database. The examples name the region Tokyo, `ap-northeast-1`.
+`examples/environment` configures the AWS provider and the backend and creates the network, the cluster, the database and the secrets. The examples name the region Tokyo, `ap-northeast-1`.
 
 ## Checks without credentials
 
@@ -71,6 +72,15 @@ The output `security_group` is the security group of the cluster, for a database
 The module creates no database inside the cluster. The release `databases` of the environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network, see [A database outside the cluster](../../deploy/README.md#a-database-outside-the-cluster). Aurora refuses a connection without TLS, so every workload connects with the certificate authority in `deploy/authorities`.
 
 Every service keeps a pool of connections open and polls its outbox, its deadlines and the ledger, so the instance never pauses while the workloads run. Scale the workloads to zero, or destroy the cluster, for the capacity to cost nothing. The storage and the backups cost money while the cluster exists, paused or not.
+
+## The secrets
+
+`modules/secrets` creates what External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
+
+- one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/staging`. The module creates the secret without a value. Its value is one JSON object with a key for each secret value of the environment, and it reaches Secrets Manager from the machine of the operator, see [Secrets from AWS Secrets Manager](../../deploy/README.md#secrets-from-aws-secrets-manager), so no value is in the configuration or in the state
+- the role `<name>-secrets`, which may read those secrets and the ones in `readable`, such as the password of the database administrator, and nothing else. It cannot write a secret
+- a pod identity association that gives the role to the service account `external-secrets` in the namespace `external-secrets` of the cluster in `cluster`, and to no other pod
+- `kept_after_destroy`, true unless the environment says otherwise, keeps a destroyed secret for 30 days. The environment of a trial sets it to false, because a secret in its recovery window holds its name and the next `terraform apply` fails on it
 
 ## Terraform from GitHub Actions
 
