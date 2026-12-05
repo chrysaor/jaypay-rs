@@ -1,6 +1,6 @@
 env:
-  TRAFFIC_CUSTOMER_SITE_ADDRESS: http://gateway-development.envoy-gateway-system:8090
-  TRAFFIC_ADMIN_CONSOLE_ADDRESS: http://gateway-development.envoy-gateway-system:8091
+  TRAFFIC_CUSTOMER_SITE_ADDRESS: http://gateway-dev.envoy-gateway-system:8090
+  TRAFFIC_ADMIN_CONSOLE_ADDRESS: http://gateway-dev.envoy-gateway-system:8091
   CUSTOMER_SITE_URL: http://localhost:8090
   ADMIN_CONSOLE_URL: http://localhost:8091
   TRAFFIC_INTERVAL_SECONDS: "10"

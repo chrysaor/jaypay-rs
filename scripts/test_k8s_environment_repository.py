@@ -52,10 +52,10 @@ class EnvironmentRepository(unittest.TestCase):
         self.environments = self.work / "environments"
         self.environments.mkdir()
         git(self.environments, "init", "--quiet", "--initial-branch", "main")
-        self.write("staging/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
-        self.write("staging/service.yaml",
+        self.write("dev/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
+        self.write("dev/service.yaml",
                    f"image:\n  tag: 0.8.0-rc.2c97a3a\n  digests:\n    first-service: {DIGEST}\n")
-        self.write("staging/service/first-service.yaml", "env:\n  SPRING_CLOUD_VAULT_HOST: vault\n")
+        self.write("dev/service/first-service.yaml", "env:\n  SPRING_CLOUD_VAULT_HOST: vault\n")
 
     def write(self, path, content):
         target = self.environments / path
@@ -97,62 +97,73 @@ class EnvironmentRepository(unittest.TestCase):
         self.assertIn("argocd.argoproj.io/secret-type=repository", calls)
         self.assertNotIn(PLANTED_CONTENT, calls + result.stdout + result.stderr)
 
-    def test_staging_reads_the_repository_and_production_without_a_directory_stays_on_the_mirror(self):
+    def test_dev_reads_the_repository_and_prod_without_a_directory_stays_on_the_mirror(self):
         result, calls = self.connected()
 
         self.assertEqual(result.returncode, 0, result.stderr)
         renders = [line for line in calls.splitlines() if line.startswith("docker ")]
         self.assertEqual(len(renders), 1, calls)
-        self.assertIn("-f deploy/envs/staging/gitops.yaml", renders[0])
+        self.assertIn("-f deploy/envs/dev/gitops.yaml", renders[0])
         self.assertIn(f"environmentRepoURL=file://{self.environments}", renders[0])
-        self.assertEqual((self.root / "build/charts/staging/gitops.yaml").read_text(), "kind: ApplicationSet\n")
-        self.assertIn("production", result.stdout)
+        self.assertEqual((self.root / "build/charts/dev/gitops.yaml").read_text(), "kind: ApplicationSet\n")
+        self.assertIn("prod reads the local mirror", result.stdout)
+
+    def test_prod_whose_directory_holds_no_values_stays_on_the_mirror(self):
+        self.write("prod/README.md", "nothing runs here yet\n")
+
+        result, calls = self.connected()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        renders = [line for line in calls.splitlines() if line.startswith("docker ")]
+        self.assertEqual(len(renders), 1, calls)
+        self.assertIn("-f deploy/envs/dev/gitops.yaml", renders[0])
+        self.assertIn("prod reads the local mirror", result.stdout)
 
     def test_a_values_file_that_never_pulls_its_image_fails(self):
-        self.write("staging/frontend.yaml", "image:\n  tag: v0.8.0\n  pullPolicy: Never\n")
+        self.write("dev/frontend.yaml", "image:\n  tag: v0.8.0\n  pullPolicy: Never\n")
 
         result, calls = self.connected()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/frontend.yaml", result.stderr)
+        self.assertIn("dev/frontend.yaml", result.stderr)
         self.assertNotIn("docker", calls)
 
     def test_a_working_tree_image_fails(self):
-        self.write("staging/frontend.yaml", "image:\n  tag: working-tree\n")
+        self.write("dev/frontend.yaml", "image:\n  tag: working-tree\n")
 
         result, _ = self.connected()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/frontend.yaml", result.stderr)
+        self.assertIn("dev/frontend.yaml", result.stderr)
 
     def test_a_workload_whose_image_has_no_digest_fails(self):
-        self.write("staging/service/second-service.yaml", "replicas: 1\n")
+        self.write("dev/service/second-service.yaml", "replicas: 1\n")
 
         result, calls = self.connected()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/service.yaml", result.stderr)
+        self.assertIn("dev/service.yaml", result.stderr)
         self.assertIn("second-service", result.stderr)
         self.assertNotIn("first-service", result.stderr)
         self.assertNotIn("docker", calls)
 
     def test_a_chart_revision_that_is_not_a_full_commit_fails(self):
-        self.write("staging/charts.yaml", "chartRevision: v0.8.0\n")
+        self.write("dev/charts.yaml", "chartRevision: v0.8.0\n")
 
         result, calls = self.connected()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/charts.yaml", result.stderr)
+        self.assertIn("dev/charts.yaml", result.stderr)
         self.assertNotIn("docker", calls)
 
     def test_a_repository_with_no_environment_fails(self):
-        git(self.environments, "rm", "--quiet", "-r", "staging")
+        git(self.environments, "rm", "--quiet", "-r", "dev")
         self.write("README.md", "empty\n")
 
         result, _ = self.connected()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging", result.stderr)
+        self.assertIn("dev", result.stderr)
 
 
 if __name__ == "__main__":

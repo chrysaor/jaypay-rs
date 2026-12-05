@@ -9,19 +9,19 @@ mock_provider "aws" {
 variables {
   name    = "jaypay-dev"
   cluster = "jaypay-dev"
-  stored  = ["platform", "staging"]
+  stored  = ["platform", "dev"]
 }
 
 run "each_environment_has_one_secret_named_after_it" {
   command = plan
 
   assert {
-    condition     = { for key, secret in aws_secretsmanager_secret.stored : key => secret.name } == { platform = "jaypay-dev/platform", staging = "jaypay-dev/staging" }
+    condition     = { for key, secret in aws_secretsmanager_secret.stored : key => secret.name } == { platform = "jaypay-dev/platform", dev = "jaypay-dev/dev" }
     error_message = "the secrets are not one per environment under the name of the cluster"
   }
 
   assert {
-    condition     = output.stored == { platform = "jaypay-dev/platform", staging = "jaypay-dev/staging" }
+    condition     = output.stored == { platform = "jaypay-dev/platform", dev = "jaypay-dev/dev" }
     error_message = "the output does not name the secret of each environment"
   }
 }
@@ -30,7 +30,7 @@ run "a_kept_secret_waits_30_days_before_it_is_gone" {
   command = plan
 
   assert {
-    condition     = aws_secretsmanager_secret.stored["staging"].recovery_window_in_days == 30
+    condition     = aws_secretsmanager_secret.stored["dev"].recovery_window_in_days == 30
     error_message = "a kept secret is deleted without a recovery window"
   }
 }
@@ -43,7 +43,7 @@ run "a_secret_that_is_not_kept_frees_its_name_at_once" {
   }
 
   assert {
-    condition     = aws_secretsmanager_secret.stored["staging"].recovery_window_in_days == 0
+    condition     = aws_secretsmanager_secret.stored["dev"].recovery_window_in_days == 0
     error_message = "a secret that is not kept holds its name after the destroy, so the next apply fails"
   }
 }

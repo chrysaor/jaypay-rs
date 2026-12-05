@@ -6,14 +6,14 @@ cd "$root"
 profile=jaypay
 context=kind-$profile
 node=$profile-control-plane
-env_dir=deploy/envs/development
+env_dir=deploy/envs/local
 setting() { sed -n "s/^$1: *//p" "$env_dir/gitops.yaml"; }
 namespace=$(setting namespace)
 revision=$(setting revision)
 repo_path=$(setting repoURL)
 repo_path=${repo_path#file://}
-rendered=build/charts/development
-app_envs=(development staging production)
+rendered=build/charts/local
+app_envs=(local dev prod)
 envs=(platform "${app_envs[@]}")
 env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
 env_namespace() { env_setting "$1" namespace; }
@@ -211,15 +211,15 @@ read_environment_repository() {
     rm -rf "$clone"
     environment_git clone --quiet --depth 1 --branch "$branch" "$K8S_ENV_REPO" "$clone" ||
       fail "could not clone $branch of $K8S_ENV_REPO with the key in K8S_ENV_REPO_KEY"
-    if [ ! -d "$clone/$env" ]; then
-      log "$K8S_ENV_REPO has no directory $env, so $env reads the local mirror"
+    if ! holds_values "$clone/$env"; then
+      log "$K8S_ENV_REPO holds no values of $env, so $env reads the local mirror"
       continue
     fi
     require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
     repository_envs+=("$env")
     log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
   done
-  [ ${#repository_envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO has a directory for none of ${readers[*]-}"
+  [ ${#repository_envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO holds values for none of ${readers[*]-}"
 }
 
 render_repository_gitops() {
@@ -409,13 +409,13 @@ replicas: $scaled")
   started=$SECONDS
   log "committed ${commit:0:12} to $revision, which sets $file to $scaled replicas"
   until_true "the commit reaches the cluster" replicas_are "$workload" "$scaled"
-  until_true "development-$workload is synced to the commit" application_at "development-$workload" "$commit"
+  until_true "local-$workload is synced to the commit" application_at "local-$workload" "$commit"
   log "PASSED: the commit reached the cluster in $((SECONDS - started))s, nothing was applied by hand"
 
   commit=$(commit_to_mirror "Scale $workload back to $replicas replicas" "$file" "$original")
   scaled_file=""
   until_true "the revert commit reaches the cluster" replicas_are "$workload" "$replicas"
-  until_true "development-$workload is synced to the revert commit" application_at "development-$workload" "$commit"
+  until_true "local-$workload is synced to the revert commit" application_at "local-$workload" "$commit"
   log "committed ${commit:0:12}, which restores $file, and the cluster followed"
 
   kube scale deployment "$workload" --replicas "$((replicas + 2))" >/dev/null

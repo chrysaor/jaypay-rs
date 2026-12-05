@@ -1,6 +1,6 @@
 # Services
 
-This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. Every service runs the Rust image that this repository builds from `backend/services`, as `infra/docker/service-images.yaml` names it. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/development/network-policy/calls.yaml` and the code of the services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/server.rs`. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves no OpenAPI pages.
+This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. Every service runs the Rust image that this repository builds from `backend/services`, as `infra/docker/service-images.yaml` names it. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/local/network-policy/calls.yaml` and the code of the services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/server.rs`. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves no OpenAPI pages.
 
 Each service that uses PostgreSQL gets its tables from the migrations in `migrations` of the service under `backend/services`, which the binary carries and sqlx applies when it starts, before it opens its ports, under a PostgreSQL advisory lock, so instances that start at once apply each migration once. Each records them in `_sqlx_migrations`. The first migration of each is the schema of the Java version 0.9.0 with `if not exists`, so it takes over a database the Java version made. Since 0.11.0 a later migration of each drops what only the Java version read, the Axon tables `association_value_entry`, `dead_letter_entry`, `domain_event_entry`, `saga_entry`, `snapshot_event_entry` and `token_entry`, their two sequences and `flyway_schema_history`, so the Java version 0.9.0 no longer starts on such a database, see decision [0023](decisions/0023-0-11-0-drops-what-only-the-java-version-read.md). `make verify` fails when a migration of the last release changed, was removed, or a new one is numbered at or below it, and passes before the first release with nothing to compare. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks such as the `wallet` balance and the `payment` fee stay. See the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
 
@@ -10,7 +10,7 @@ money-service, remittance-service and payment-service hand each flow step to a q
 
 ## Log levels
 
-Every service logs at `INFO` in development, staging and production alike, decision [0033](decisions/0033-every-environment-logs-at-info.md), and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). A service reads its levels from `RUST_LOG`, a list of `target=level` with a bare level for every other target, so `RUST_LOG=money_service=debug,info` turns on the `DEBUG` lines of money-service without a new image. The level decides which lines are written and nothing else: at `RUST_LOG=warn` a service still sends the spans of its requests.
+Every service logs at `INFO` in local, dev and prod alike, decision [0033](decisions/0033-every-environment-logs-at-info.md), and its levels follow the rule in [CONTRIBUTING.md](../CONTRIBUTING.md#logging). A service reads its levels from `RUST_LOG`, a list of `target=level` with a bare level for every other target, so `RUST_LOG=money_service=debug,info` turns on the `DEBUG` lines of money-service without a new image. The level decides which lines are written and nothing else: at `RUST_LOG=warn` a service still sends the spans of its requests.
 
 With Compose, write the variable into a second file for one service and recreate only that container. `build/` is ignored by git:
 
@@ -21,7 +21,7 @@ docker compose -f infra/docker/compose.yaml -f build/log-level.yaml up -d --no-d
 
 `cd infra/docker && docker compose up -d --no-deps money-service` puts the default back.
 
-On Kubernetes, add the variable to `env` in `deploy/envs/<env>/service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/development` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
+On Kubernetes, add the variable to `env` in `deploy/envs/<env>/service/<service>.yaml`. Argo CD syncs the change and replaces the pod. `kubectl set env` does not last, because Argo CD heals what differs from Git. In `deploy/envs/local` the gate requires the same environment as `compose.yaml`, so for the local cluster add the same line to the service's `environment` in `infra/docker/compose.yaml`, run `make k8s-up`, and remove both lines afterwards.
 
 ## Database connections
 
@@ -484,7 +484,7 @@ The receiver `file_log/components` collects the logs of everything else the stac
 | --- | --- | --- |
 | Which containers | those with the label `jaypay.logs=component`, which `compose.yaml` sets on every container but the Collector and the services | every container on the node but the services, the Collector and what `skippedLogs` of `deploy/envs/platform/dependency/otel-collector.yaml` names as `<namespace>/<container>`: Argo CD, the Envoy Gateway controller, `kube-system` and the storage provisioner. `kubectl logs` reads those |
 | `service.name` | the label `com.docker.compose.service` | the container name, so an init container has its own name |
-| `deployment.environment.name` | `compose` | the namespace, such as `platform` or `development`, and `envoy-gateway-system` for the proxies of the gateway |
+| `deployment.environment.name` | `compose` | the namespace, such as `platform` or `local`, and `envoy-gateway-system` for the proxies of the gateway |
 
 The Collector does not collect its own log. A line about a failed export would otherwise be exported again.
 
@@ -804,7 +804,7 @@ On the listener `partner`, port 8094:
 
 ## traffic-generator
 
-Keeps three members of its own topping up, sending money and paying, so that a stack nobody uses still fills its dashboards, logs, traces and the event flow of the admin console. It runs in Compose and in the environments development and staging, not in production.
+Keeps three members of its own topping up, sending money and paying, so that a stack nobody uses still fills its dashboards, logs, traces and the event flow of the admin console. It runs in Compose and in the environments local and dev, not in prod.
 
 | | |
 | --- | --- |

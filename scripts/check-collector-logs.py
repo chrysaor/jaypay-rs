@@ -30,8 +30,8 @@ VAULT_START_LINES = [(f"Unseal Key: {secrets.token_urlsafe(32)}", "stdout", "202
 COMPONENT_LABEL = ("jaypay.logs", "component")
 COLLECTOR = "otel-collector"
 CLUSTER_COMPONENTS = [("platform", "postgres-0", "postgres"), ("platform", "keycloak-5b6c7d8e9f-k2k4z", "wait-for-postgres"),
-                      ("envoy-gateway-system", "gateway-development-7c9d8e6f5-p2p4z", "envoy"),
-                      ("development", "frontend-web-6d5f7c8b9-x2x4z", "frontend-web")]
+                      ("envoy-gateway-system", "gateway-local-7c9d8e6f5-p2p4z", "envoy"),
+                      ("local", "frontend-web-6d5f7c8b9-x2x4z", "frontend-web")]
 CLUSTER_SKIPPED = [("platform", f"{COLLECTOR}-x2x4z", COLLECTOR), ("kube-system", "etcd-jaypay-control-plane", "etcd"),
                    ("argocd", "argocd-application-controller-0", "argocd-application-controller"),
                    ("envoy-gateway-system", "envoy-gateway-5f6d7c8b9-q2q4z", "envoy-gateway"),
@@ -43,7 +43,7 @@ OVERRIDE = {
     "exporters": {"file/check": {"path": "/out/records.json", "flush_interval": "100ms"}},
     "service": {"pipelines": {"logs": {"exporters": ["file/check"]}, "traces": {"exporters": ["file/check"]}}},
 }
-POD_NAMES = {"development": "6d5f7c8b9-x2x4z", "staging": "6d5f7c8b9-abcde"}
+POD_NAMES = {"local": "6d5f7c8b9-x2x4z", "dev": "6d5f7c8b9-abcde"}
 
 
 def read(path):
@@ -187,7 +187,7 @@ def cluster_inputs(work, built):
     for number, service in enumerate(built):
         for environment, pod in POD_NAMES.items():
             directory = os.path.join(work, "pods", f"{environment}_{service}-{pod}_00000000-0000-4000-8000-{number:06d}{len(environment):06d}", service)
-            if environment == "staging":
+            if environment == "dev":
                 write(os.path.join(directory, "0.log"), "".join(docker_line(text, stream, stamp, {}) for text, stream, stamp in rust_lines(number)))
             else:
                 write(os.path.join(directory, "0.log"), "".join(cri_line(text, stream, stamp) for text, stream, stamp in rust_lines(number)))

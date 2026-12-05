@@ -33,6 +33,10 @@ environment_git() {
   GIT_SSH_COMMAND="ssh -i $(printf %q "$K8S_ENV_REPO_KEY") -o IdentitiesOnly=yes -o BatchMode=yes" git "$@"
 }
 
+holds_values() {
+  [ -n "$(find "$1" -mindepth 2 -maxdepth 2 -name '*.yaml' 2>/dev/null | head -n 1)" ]
+}
+
 unpinned_workloads() {
   local file name
   for file in "$1/$2"/*.yaml; do
@@ -89,7 +93,7 @@ require_released_environment() {
   [ -z "$unpulled" ] || fail "${unpulled% } of $K8S_ENV_REPO name an image that only make k8s-up loads, set a released tag and leave pullPolicy out"
   for chart in service frontend; do
     unpinned=$(unpinned_workloads "$clone/$env" "$chart")
-    [ -z "$unpinned" ] || fail "$env/$chart.yaml of $K8S_ENV_REPO pins no digest of ${unpinned% }, which make deploy-staging and make promote-production write"
+    [ -z "$unpinned" ] || fail "$env/$chart.yaml of $K8S_ENV_REPO pins no digest of ${unpinned% }, which make deploy-dev and make promote-prod write"
   done
 }
 

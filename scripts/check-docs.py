@@ -10,7 +10,7 @@ import service_images
 
 DIAGRAM_DIR = os.path.join("docs", "diagrams")
 SERVICES_DOC = os.path.join("docs", "services.md")
-CALLS_FILE = os.path.join("deploy", "envs", "development", "network-policy", "calls.yaml")
+CALLS_FILE = os.path.join("deploy", "envs", "local", "network-policy", "calls.yaml")
 
 CALL_PURPOSES = {
     ("banking-service", "membership-service"): "member check",
