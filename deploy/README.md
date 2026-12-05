@@ -298,12 +298,45 @@ make cluster-up
 ```
 
 - Every `kubectl` call names `K8S_CONTEXT`. The command fails without it and never falls back to the current context of the kubeconfig.
-- `K8S_SECRETS` is a file with the keys of `infra/docker/.env.example` and the values of this cluster. It becomes the Secret `jaypay` of each namespace through `kubectl create secret --from-env-file`, so the values go from the file to the cluster and are never printed. Do not use the file of the local stack for a cluster that others can reach.
+- `K8S_SECRETS` is needed while an environment of the repository has no `secrets` directory, see [Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager). It is a file with the keys of `infra/docker/.env.example` and the values of this cluster. It becomes the Secret `jaypay` of each namespace through `kubectl create secret --from-env-file`, so the values go from the file to the cluster and are never printed. Do not use the file of the local stack for a cluster that others can reach.
 - It reads `platform`, `staging` and `production` from the repository, at `environmentRevision` of `deploy/envs/<env>/gitops.yaml`, and hands over each one that has a directory there. It fails before it changes the cluster when the repository has none of them, and on the conditions [`make k8s-up`](#the-environment-repository) checks: a `chartRevision` that is no full commit, an image that only a local cluster holds, a workload without a digest.
 - A cluster needs a default StorageClass, because the charts ask for volumes without naming one. When the cluster has none and runs the driver `ebs.csi.aws.com`, as the cluster module installs it, the command creates `gp3` from `deploy/cluster/ebs-storage-class.yaml`: encrypted `gp3` volumes that bind when a pod is scheduled. Without that driver it fails and asks for a default StorageClass.
 - It applies Argo CD from `deploy/argocd/cluster`, the pinned core install without the mount of the local mirror, and Envoy Gateway from `deploy/envoy-gateway/local`. It creates the namespaces, the repository Secret of Argo CD and one ApplicationSet for each environment, which polls the repository every `K8S_POLL_SECONDS`, 180 by default.
 - It waits, `K8S_TIMEOUT` seconds at most and 1800 by default, until every Application runs `chartRevision` and the head of the branch and is healthy, then lists the containers that restarted and the address of each `LoadBalancer` Service.
 - Running it again changes nothing that is already there. A new version reaches the cluster through a pull request in the environment repository, not through this command.
+
+### Secrets from AWS Secrets Manager
+
+An environment of the environment repository with the directory `secrets` takes its Secret from AWS Secrets Manager instead of from `K8S_SECRETS`, decision [0040](../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md). The declaration is in Git and no value is.
+
+```yaml
+# <env>/secrets.yaml
+region: ap-northeast-1
+```
+
+```yaml
+# <env>/secrets/jaypay.yaml
+from: jaypay-dev/staging
+keys:
+  POSTGRES_PASSWORD:
+    from: rds!cluster-<id>
+    property: password
+```
+
+- `deploy/charts/secrets` renders a `SecretStore` and an `ExternalSecret`, and the release name, `jaypay`, is the name of the Secret. External Secrets Operator reads the JSON object in the secret `from` and writes each of its keys into the Secret. A key in `keys` comes from the property of another secret instead, such as the password that Aurora keeps and rotates for its administrator.
+- `make cluster-up` installs External Secrets Operator from `deploy/external-secrets/cluster`, the pinned release in the namespace `external-secrets`, when an environment has the directory, and creates no Secret from the file for that environment. With the directory in every environment it needs no `K8S_SECRETS`.
+- The operator has no key of AWS. `infra/terraform/modules/secrets` ties a role that reads only the secrets of this cluster to its service account through pod identity.
+- An environment that ran on the Secret from the file moves by adding the directory: the operator takes the Secret over, removes the keys that Secrets Manager does not hold and becomes its owner. `kubectl get secret jaypay --output 'jsonpath={.metadata.ownerReferences[*].kind}'` then prints `ExternalSecret`.
+- To go back, delete the directory from the environment repository and run `make cluster-up` with `K8S_SECRETS` again. Argo CD removes the `ExternalSecret`, Kubernetes removes the Secret it owned, and the command creates the Secret from the file.
+
+The values reach Secrets Manager from the file of secret values, without a line of them on the screen. `scripts/secret_document.py` turns the file into the JSON object, and `--without` leaves out a key that comes from another secret:
+
+```sh
+python3 scripts/secret_document.py <file> --without POSTGRES_PASSWORD |
+  aws secretsmanager put-secret-value --secret-id jaypay-dev/staging --secret-string file:///dev/stdin --query VersionId
+```
+
+Add a value or rotate one with the same command and the changed file. The operator reads Secrets Manager every `refreshInterval`, one hour unless the values say otherwise, and `kubectl annotate externalsecret jaypay force-sync=$(date +%s) --overwrite` makes it read at once. A pod reads the Secret when it starts, so a changed value reaches a workload when its pods start again.
 
 `make cluster-down` removes what `make cluster-up` put there, in the order that leaves nothing behind outside the cluster:
 
@@ -311,7 +344,7 @@ make cluster-up
 K8S_CONTEXT=<context> K8S_CONFIRM="down <context>" make cluster-down
 ```
 
-It deletes the ApplicationSets and their Applications, then the namespaces of the environments, waits until no `LoadBalancer` Service and no PersistentVolume is left, and only then deletes Envoy Gateway and Argo CD. Run it before `terraform destroy`: a load balancer or a volume that a controller created is not in the Terraform state, so destroying the cluster first leaves it running in the account, and a load balancer keeps the VPC from being deleted. It deletes every volume, and with it the data of the dependencies in the cluster. It does not delete the StorageClass `gp3`.
+It deletes the ApplicationSets and their Applications, then the namespaces of the environments, waits until no `LoadBalancer` Service and no PersistentVolume is left, and only then deletes External Secrets Operator, Envoy Gateway and Argo CD. Run it before `terraform destroy`: a load balancer or a volume that a controller created is not in the Terraform state, so destroying the cluster first leaves it running in the account, and a load balancer keeps the VPC from being deleted. It deletes every volume, and with it the data of the dependencies in the cluster. It does not delete the StorageClass `gp3`.
 
 ## GitOps
 
