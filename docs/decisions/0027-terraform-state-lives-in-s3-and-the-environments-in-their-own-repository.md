@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted. How a root module names a module is replaced by [0042](0042-the-environment-repository-holds-a-copy-of-the-terraform-modules.md)
 
 ## Context
 
