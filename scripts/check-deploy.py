@@ -21,7 +21,7 @@ ENVIRONMENT_FILTERS = {
 UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3}
 
 
-COMPOSE_ENVS = ("development", "platform")
+COMPOSE_ENVS = ("local", "platform")
 AUTHORITY_DIR = "/etc/jaypay/authority"
 DOCKER_LOGS = "/var/lib/docker/containers"
 COLLECTOR_PLACE = "/var/lib/otelcol"
@@ -135,24 +135,24 @@ def compare_security(name, service, pod):
     problems = []
     user = f"{context.get('runAsUser')}:{context.get('runAsGroup')}"
     if user != service.get("user") and not reads_docker_logs(service):
-        problems.append(f"{name}: deploy/envs/development runs it as {user}, compose.yaml as {service.get('user')}")
+        problems.append(f"{name}: deploy/envs/local runs it as {user}, compose.yaml as {service.get('user')}")
     if context.get("runAsNonRoot") is not True:
-        problems.append(f"{name}: deploy/envs/development does not set runAsNonRoot")
+        problems.append(f"{name}: deploy/envs/local does not set runAsNonRoot")
     if (context.get("seccompProfile") or {}).get("type") != "RuntimeDefault":
-        problems.append(f"{name}: deploy/envs/development does not set seccompProfile RuntimeDefault")
+        problems.append(f"{name}: deploy/envs/local does not set seccompProfile RuntimeDefault")
     if context.get("allowPrivilegeEscalation") is not False:
-        problems.append(f"{name}: deploy/envs/development does not set allowPrivilegeEscalation: false")
+        problems.append(f"{name}: deploy/envs/local does not set allowPrivilegeEscalation: false")
     if (context.get("capabilities") or {}).get("drop") != ["ALL"]:
-        problems.append(f"{name}: deploy/envs/development does not drop every capability")
+        problems.append(f"{name}: deploy/envs/local does not drop every capability")
     if bool(context.get("readOnlyRootFilesystem")) != bool(service.get("read_only")):
-        problems.append(f"{name}: readOnlyRootFilesystem is {bool(context.get('readOnlyRootFilesystem'))} in deploy/envs/development, read_only is {bool(service.get('read_only'))} in compose.yaml")
+        problems.append(f"{name}: readOnlyRootFilesystem is {bool(context.get('readOnlyRootFilesystem'))} in deploy/envs/local, read_only is {bool(service.get('read_only'))} in compose.yaml")
     empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume}
     scratch = {mount["mountPath"] for mount in container.get("volumeMounts") or [] if mount["name"] in empty_dirs}
     tmpfs = {entry.split(":", 1)[0] for entry in service.get("tmpfs") or []}
     if reads_docker_logs(service):
         tmpfs |= kept_paths(service)
     if scratch != tmpfs:
-        problems.append(f"{name}: deploy/envs/development mounts emptyDir volumes at {sorted(scratch)}, compose.yaml tmpfs at {sorted(tmpfs)}")
+        problems.append(f"{name}: deploy/envs/local mounts emptyDir volumes at {sorted(scratch)}, compose.yaml tmpfs at {sorted(tmpfs)}")
     return problems
 
 
@@ -167,7 +167,7 @@ def compose_image(service):
 def compare_dependency(name, service, container):
     problems = []
     if service is None:
-        return [f"{name}: deploy/envs/development runs the dependency {name} but compose.yaml does not"]
+        return [f"{name}: deploy/envs/local runs the dependency {name} but compose.yaml does not"]
     image = compose_image(service)
     if container.get("image") != image:
         problems.append(f"{name}: image {container.get('image')} differs from {image} in compose.yaml")
@@ -231,7 +231,7 @@ def repo_server_mount(rendered_dir):
             mounts = {mount["name"] for mount in manifest["spec"]["template"]["spec"]["containers"][0].get("volumeMounts", [])}
             if "jaypay-git" in volumes & mounts:
                 return []
-    return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/development/gitops.yaml points at"]
+    return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/local/gitops.yaml points at"]
 
 
 def compare(name, service, container, secret_keys):
@@ -240,14 +240,14 @@ def compare(name, service, container, secret_keys):
     deployed_env = {}
     for entry in container.get("env") or []:
         if entry["name"] in deployed_env:
-            problems.append(f"{name}: deploy/envs/development sets {entry['name']} twice")
+            problems.append(f"{name}: deploy/envs/local sets {entry['name']} twice")
         deployed_env[entry["name"]] = entry
 
     expected = set(compose_env)
     for key in sorted(expected - set(deployed_env)):
-        problems.append(f"{name}: compose.yaml passes {key} but deploy/envs/development does not")
+        problems.append(f"{name}: compose.yaml passes {key} but deploy/envs/local does not")
     for key in sorted(set(deployed_env) - expected):
-        problems.append(f"{name}: deploy/envs/development passes {key} but compose.yaml does not")
+        problems.append(f"{name}: deploy/envs/local passes {key} but compose.yaml does not")
 
     for key, entry in sorted(deployed_env.items()):
         reference = SECRET_REFERENCE.match(compose_env.get(key, ""))
@@ -413,7 +413,7 @@ def site_urls(root, services, local):
     return [
         ("frontend/apps/partner/src/keycloak.ts: jayPayUrl", partner.group(1) if partner else None, "web"),
         *((f"compose.yaml: keycloak {key}", compose_env.get(key), listener) for key, listener in SITE_URLS.items()),
-        *((f"deploy/envs/development: keycloak {key}", deployed_env.get(key), listener) for key, listener in SITE_URLS.items()),
+        *((f"deploy/envs/local: keycloak {key}", deployed_env.get(key), listener) for key, listener in SITE_URLS.items()),
     ]
 
 
@@ -452,7 +452,7 @@ def main():
     if sys.argv[3:] == ["--write-gateway-config"]:
         report(gateway_config(root, rendered_dir, write=True), "check-deploy: run make verify STEPS=charts to check the result")
         return
-    local = os.path.join(rendered_dir, "development.json")
+    local = os.path.join(rendered_dir, "local.json")
     stack = [os.path.join(rendered_dir, f"{env}.json") for env in COMPOSE_ENVS]
     deployed_pods = {name: pod for path in stack for name, pod in rendered_pods(path, "Deployment").items()}
     dependency_pods = {name: pod for path in stack for kind in ("StatefulSet", "DaemonSet") for name, pod in rendered_pods(path, kind).items()}
@@ -467,12 +467,12 @@ def main():
     for name, service in workloads(root, services):
         expected.add(name)
         if name not in deployed:
-            problems.append(f"{name}: compose.yaml runs it but deploy/envs/development has no workload {name}")
+            problems.append(f"{name}: compose.yaml runs it but deploy/envs/local has no workload {name}")
             continue
         problems += compare(name, service, deployed[name], secret_keys)
         problems += compare_security(name, service, deployed_pods[name])
     for name in sorted(set(deployed) - expected):
-        problems.append(f"{name}: deploy/envs/development has it but compose.yaml does not run it")
+        problems.append(f"{name}: deploy/envs/local has it but compose.yaml does not run it")
     for name, container in sorted(dependencies.items()):
         problems += compare_dependency(name, services.get(name), container)
         if name in services:
@@ -480,7 +480,7 @@ def main():
     for name, pod in sorted(job_pods.items()):
         container = pod["containers"][0]
         if name not in services:
-            problems.append(f"{name}: deploy/envs/development runs the Job {name} but compose.yaml does not")
+            problems.append(f"{name}: deploy/envs/local runs the Job {name} but compose.yaml does not")
             continue
         problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
         problems += compare_security(name, services[name], pod)
@@ -498,7 +498,7 @@ def main():
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
-    report(problems, f"check-deploy: deploy/envs/development and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
+    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
 
 
 if __name__ == "__main__":

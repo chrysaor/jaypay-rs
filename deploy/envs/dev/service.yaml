@@ -4,7 +4,7 @@ image:
   pullPolicy: Never
 env:
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.platform:4318
-  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=development
+  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev
 resources:
   requests:
     cpu: 50m

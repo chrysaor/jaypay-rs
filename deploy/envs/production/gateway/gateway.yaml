@@ -1,4 +1,0 @@
-staff:
-  jwksUri: http://keycloak.production.svc.cluster.local:8080/realms/staff/protocol/openid-connect/certs
-customerSite:
-  jwksUri: http://keycloak.production.svc.cluster.local:8080/realms/customer/protocol/openid-connect/certs

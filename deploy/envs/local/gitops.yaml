@@ -1,5 +1,5 @@
 repoURL: file:///jaypay/git/jaypay.git
 revision: local
-environment: development
-namespace: development
+environment: local
+namespace: local
 pollSeconds: 20

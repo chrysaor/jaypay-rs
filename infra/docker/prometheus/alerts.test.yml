@@ -247,31 +247,31 @@ tests:
   - name: an environment that stops reconciling raises the alert while another still reconciles
     interval: 1m
     input_series:
-      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.development.svc.cluster.local:9080", job="jaypay", namespace="development", service="money-service"}'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.local.svc.cluster.local:9080", job="jaypay", namespace="local", service="money-service"}'
         values: '0+60x5 stale'
-      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.staging.svc.cluster.local:9080", job="jaypay", namespace="staging", service="money-service"}'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="money-service"}'
         values: '0+60x30'
     alert_rule_test:
       - eval_time: 14m
         alertname: LedgerNotReconciled
         exp_alerts:
           - exp_labels:
-              namespace: development
+              namespace: local
             exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
 
   - name: an old bank transfer in one environment names that environment
     interval: 1m
     input_series:
-      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.staging.svc.cluster.local:9080", job="jaypay", namespace="staging", service="money-service"}'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="money-service"}'
         values: '3000+60x20'
-      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.production.svc.cluster.local:9080", job="jaypay", namespace="production", service="money-service"}'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="money-service"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 11m
         alertname: BankTransferNotConfirmed
         exp_alerts:
           - exp_labels:
-              namespace: staging
+              namespace: dev
             exp_annotations:
               summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left

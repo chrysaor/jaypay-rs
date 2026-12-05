@@ -10,15 +10,20 @@ state=build/cluster
 environments=$root/$state/environments
 argocd_install=build/charts/argocd/cluster.yaml
 operator_install=build/charts/external-secrets/cluster.yaml
-candidates=(platform staging production)
+candidates=(platform dev staging prod)
 envs=()
 helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify.sh)
 
 log() { echo "cluster: $*"; }
 fail() { echo "cluster: FAILED: $*" >&2; exit 1; }
 cluster() { kubectl --context "$context" "$@"; }
-env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
-env_namespace() { env_setting "$1" namespace; }
+gitops_values() {
+  if [ -f "deploy/envs/$1/gitops.yaml" ]; then echo "deploy/envs/$1/gitops.yaml"; else echo deploy/envs/platform/gitops.yaml; fi
+}
+env_setting() { sed -n "s/^$2: *//p" "$(gitops_values "$1")"; }
+env_namespace() {
+  if [ -f "deploy/envs/$1/gitops.yaml" ]; then env_setting "$1" namespace; else echo "$1"; fi
+}
 chart_revision() { sed -n 's/^chartRevision: *//p' "$environments/$1/$1/charts.yaml"; }
 . scripts/k8s-lib.sh
 
@@ -61,19 +66,20 @@ read_repository() {
     rm -rf "$clone"
     environment_git clone --quiet --depth 1 --branch "$branch" "$K8S_ENV_REPO" "$clone" ||
       fail "could not clone $branch of $K8S_ENV_REPO with the key in K8S_ENV_REPO_KEY"
-    [ -d "$clone/$env" ] || continue
+    holds_values "$clone/$env" || continue
     require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
     envs+=("$env")
     log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
   done
-  [ ${#envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO has a directory for none of ${candidates[*]}"
+  [ ${#envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO holds values for none of ${candidates[*]}"
 }
 
 render_application_sets() {
   local env
   for env in "${envs[@]}"; do
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo "$helm_image" \
-      template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "deploy/envs/$env/gitops.yaml" \
+      template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "$(gitops_values "$env")" \
+      --set-string "environment=$env" --set-string "namespace=$(env_namespace "$env")" \
       --set-string "environmentRepoURL=$K8S_ENV_REPO" --set "pollSeconds=$poll_seconds" >"$state/$env.yaml"
   done
 }
