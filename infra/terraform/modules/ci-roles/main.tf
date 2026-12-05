@@ -87,8 +87,13 @@ resource "aws_iam_role" "apply" {
 }
 
 resource "aws_iam_role_policy_attachment" "apply" {
-  for_each = toset(concat(var.apply_policies, [var.state_policy]))
+  for_each = toset(var.apply_policies)
 
   role       = aws_iam_role.apply.name
   policy_arn = each.value
+}
+
+resource "aws_iam_role_policy_attachment" "apply_writes_the_state" {
+  role       = aws_iam_role.apply.name
+  policy_arn = var.state_policy
 }

@@ -23,3 +23,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-04 | [A log level above INFO dropped the traces of a service](2026-12-04-a-log-level-above-info-dropped-the-traces.md) | [#142](https://github.com/chrysaor/jaypay-rs/issues/142) |
 | 2026-12-04 | [A self-test failure was reported as a pass](2026-12-04-a-self-test-failure-was-reported-as-a-pass.md) | [#141](https://github.com/chrysaor/jaypay-rs/issues/141) |
 | 2026-12-04 | [The Collector stored the root token that Vault prints at its start](2026-12-04-the-collector-stored-the-root-token-of-vault.md) | [#150](https://github.com/chrysaor/jaypay-rs/issues/150) |
+| 2026-12-05 | [The first real plan refused the roles of GitHub Actions](2026-12-05-the-first-real-plan-refused-the-roles-of-github-actions.md) | [#180](https://github.com/chrysaor/jaypay-rs/issues/180) |

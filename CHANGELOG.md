@@ -19,6 +19,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - PostgreSQL is 18.4 instead of 19.0 in the tests, in the Compose stack and in the charts, because the databases on AWS will run on Aurora, which offers 18 and no 19. The Compose volume of PostgreSQL is now `jaypay_postgres-18-data`, so the stack starts with empty databases and leaves `jaypay_postgres-data` as it is. `infra/docker/README.md` says how to move the data of the old volume, or run `make seed`. A cluster that runs the `dependency` chart with a PostgreSQL 19 volume needs a dump and a restore before this version ([#165](https://github.com/chrysaor/jaypay-rs/issues/165))
 
+### Fixed
+
+- `infra/terraform/modules/ci-roles` can be planned in the apply that also creates the policy of its state: the policy has its own attachment instead of a key in a `for_each`, which Terraform refused with `Invalid for_each argument` ([#180](https://github.com/chrysaor/jaypay-rs/issues/180))
+
 ### Security
 
 - `make smoke` and `make k8s-smoke` fail when ClickHouse holds a secret of the stack, a value of `infra/docker/.env` whose key is not a user name, in a log line or a span. They name the key, the table and the service, and never print the value ([#154](https://github.com/chrysaor/jaypay-rs/issues/154))
