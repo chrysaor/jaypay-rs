@@ -18,6 +18,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Changed
 
 - PostgreSQL is 18.4 instead of 19.0 in the tests, in the Compose stack and in the charts, because the databases on AWS will run on Aurora, which offers 18 and no 19. The Compose volume of PostgreSQL is now `jaypay_postgres-18-data`, so the stack starts with empty databases and leaves `jaypay_postgres-data` as it is. `infra/docker/README.md` says how to move the data of the old volume, or run `make seed`. A cluster that runs the `dependency` chart with a PostgreSQL 19 volume needs a dump and a restore before this version ([#165](https://github.com/chrysaor/jaypay-rs/issues/165))
+- The local kind cluster and the schema check of the charts run on Kubernetes 1.36 instead of 1.32, and the Terraform example names 1.36, because EKS keeps 1.32 only under extended support. `make k8s-up` on a cluster that still runs 1.32 needs `make k8s-down` first ([#182](https://github.com/chrysaor/jaypay-rs/issues/182))
 
 ### Fixed
 

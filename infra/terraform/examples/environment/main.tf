@@ -60,7 +60,7 @@ module "cluster" {
   source = "../../modules/cluster"
 
   name               = var.name
-  kubernetes_version = "1.32"
+  kubernetes_version = "1.36"
   subnets            = module.network.private_subnets
   api_access         = var.api_access
   administrators     = var.administrators
