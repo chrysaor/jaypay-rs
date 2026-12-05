@@ -48,6 +48,16 @@ variable "administrators" {
   default = []
 }
 
+variable "zone" {
+  type    = string
+  default = "jaypay.example.net"
+}
+
+variable "site_access" {
+  type    = list(string)
+  default = ["203.0.113.7/32"]
+}
+
 module "network" {
   source = "../../modules/network"
 
@@ -91,6 +101,26 @@ module "secrets" {
   stored             = ["platform", "staging"]
   readable           = { database = module.database.administrator_secret }
   kept_after_destroy = false
+}
+
+module "sites" {
+  source = "../../modules/sites"
+
+  name = var.name
+  zone = var.zone
+  sites = {
+    web     = { host = "app", node_port = 30090 }
+    admin   = { host = "admin", node_port = 30091 }
+    partner = { host = "partner", node_port = 30094 }
+  }
+  network = module.network.id
+  subnets = module.network.public_subnets
+  nodes   = { security_group = module.cluster.security_group, autoscaling_group = module.cluster.node_autoscaling_group }
+  allowed = var.site_access
+}
+
+output "sites" {
+  value = module.sites.addresses
 }
 
 output "database" {

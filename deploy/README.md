@@ -180,7 +180,7 @@ Decision [0040](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/00
 It comes in two parts, like Argo CD and the workloads:
 
 - `make k8s-up` applies the install. `scripts/verify.sh` pins the version and the SHA-256 of the upstream `install.yaml` and downloads it, and `deploy/envoy-gateway/local` adds four things to it in the namespace `envoy-gateway-system`: the GatewayClass `envoy-gateway`, a Valkey, the controller settings that point the rate limit service at that Valkey and set its memory, and the headless Service `gateway-metrics`, whose DNS name lists the proxies of the Gateway `jaypay/gateway` for Prometheus. The settings file repeats the image of the rate limit service and of the shutdown manager from the install, so the gate fails when the overlay does not run every image that the pinned install names. The overlay adds the digest to each of those images and to the controller's, and the gate fails when it runs an image by tag only. A NetworkPolicy admits only the pods of the rate limit service to Valkey, and `make k8s-policy-check` expects every pod it tests from to find Valkey closed.
-- Argo CD syncs the Gateway. Each file in `deploy/envs/<env>/gateway/` is one Gateway with an `EnvoyProxy` that sets the replicas and the memory of its proxies. Envoy Gateway starts those proxies and their Service in `envoy-gateway-system`, named `gateway-<namespace>` so that traffic-generator reaches the gateway of its environment by name, with the type `ClusterIP`, because a Service of the type `LoadBalancer` never gets an address on kind and the Gateway would never be ready.
+- Argo CD syncs the Gateway. Each file in `deploy/envs/<env>/gateway/` is one Gateway with an `EnvoyProxy` that sets the replicas and the memory of its proxies. Envoy Gateway starts those proxies and their Service in `envoy-gateway-system`, named `gateway-<namespace>` so that traffic-generator reaches the gateway of its environment by name, with the type `ClusterIP`, because a Service of the type `LoadBalancer` never gets an address on kind and the Gateway would never be ready. With `nodePorts` the type is `NodePort`, see [A domain and HTTPS](#a-domain-and-https).
 
 | Key | Meaning |
 | --- | --- |
@@ -337,6 +337,26 @@ python3 scripts/secret_document.py <file> --without POSTGRES_PASSWORD |
 ```
 
 Add a value or rotate one with the same command and the changed file. The operator reads Secrets Manager every `refreshInterval`, one hour unless the values say otherwise, and `kubectl annotate externalsecret jaypay force-sync=$(date +%s) --overwrite` makes it read at once. A pod reads the Secret when it starts, so a changed value reaches a workload when its pods start again.
+
+### A domain and HTTPS
+
+On AWS a load balancer that Terraform owns, `infra/terraform/modules/sites`, ends TLS and sends each host name to the gateway listener of its site on a fixed port of the nodes, decision [0041](../docs/decisions/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md). The environment names those ports and the addresses in its values:
+
+```yaml
+# <env>/gateway.yaml
+nodePorts:
+  web: 30090
+  admin: 30091
+  partner: 30094
+staff:
+  issuer: https://admin.<zone>/realms/staff
+customerSite:
+  issuer: https://app.<zone>/realms/customer
+```
+
+- With `nodePorts` the Service of the gateway has the type `NodePort` and each listener the given port on every node. They are the ports that `sites` of the Terraform module names. Without it the Service stays `ClusterIP`, as in the local cluster, where `make k8s-smoke` fails on any other type.
+- `dependency/keycloak.yaml` sets `KC_HOSTNAME` to `https://admin.<zone>`, and `CUSTOMER_SITE_URL` and `PARTNER_SITE_URL`, in `env` and in `realmConfig.env`, to `https://app.<zone>` and `https://partner.<zone>`. Keycloak then names those addresses in its tokens and redirects, whatever the request looks like behind the load balancer.
+- `service/traffic-generator.yaml` sets `CUSTOMER_SITE_URL` and `ADMIN_CONSOLE_URL` to the same addresses. It still calls the gateway inside the cluster.
 
 `make cluster-down` removes what `make cluster-up` put there, in the order that leaves nothing behind outside the cluster:
 

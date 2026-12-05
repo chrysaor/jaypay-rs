@@ -11,6 +11,7 @@ listeners:
   web: 8090
   admin: 8091
   partner: 8094
+nodePorts: {}
 backendPort: 8080
 connectTimeout: 5s
 dns: {}

@@ -23,7 +23,20 @@ spec:
             {{- toYaml .Values.resources | nindent 12 }}
       envoyService:
         name: {{ .Release.Name }}-{{ .Release.Namespace }}
+        {{- if .Values.nodePorts }}
+        type: NodePort
+        patch:
+          type: StrategicMerge
+          value:
+            spec:
+              ports:
+                {{- range $name, $nodePort := .Values.nodePorts }}
+                - port: {{ get $.Values.listeners $name }}
+                  nodePort: {{ $nodePort }}
+                {{- end }}
+        {{- else }}
         type: ClusterIP
+        {{- end }}
 {{- end }}
 ---
 apiVersion: gateway.networking.k8s.io/v1

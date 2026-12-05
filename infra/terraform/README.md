@@ -8,6 +8,7 @@ infra/terraform/
     cluster/        an EKS cluster with one managed node group
     database/       an Aurora PostgreSQL Serverless v2 cluster that pauses without a connection
     secrets/        the secrets of the environments in Secrets Manager, and the role with which External Secrets Operator reads them
+    sites/          a certificate, a load balancer and the DNS records that put the three sites on a domain over HTTPS
     ci-roles/       the roles with which GitHub Actions plans and applies an environment, without a stored key
   examples/
     bootstrap/      a root module that creates the state bucket
@@ -57,7 +58,7 @@ For each environment the module also creates an IAM policy that allows listing, 
 - one managed node group with a fixed number of on-demand nodes, whose role may only join the cluster, run the network plugin and pull images
 - the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The volume driver gets its rights through pod identity. The cluster has no default storage class: the environment creates one for `ebs.csi.aws.com` before the charts ask for a volume
 
-The output `security_group` is the security group of the cluster, for a database that only the nodes may reach.
+The output `security_group` is the security group of the cluster, for a database that only the nodes may reach, and `node_autoscaling_group` the group of the nodes, for a load balancer whose targets they are.
 
 ## The database
 
@@ -82,6 +83,19 @@ Every service keeps a pool of connections open and polls its outbox, its deadlin
 - a pod identity association that gives the role to the service account `external-secrets` in the namespace `external-secrets` of the cluster in `cluster`, and to no other pod
 - `kept_after_destroy`, true unless the environment says otherwise, keeps a destroyed secret for 30 days. The environment of a trial sets it to false, because a secret in its recovery window holds its name and the next `terraform apply` fails on it
 
+## The sites
+
+`modules/sites` puts the three sites of one environment on a domain over HTTPS, decision [0041](../../docs/decisions/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md):
+
+- `zone` is a public hosted zone of Route 53 that exists, such as a subdomain that its parent delegates. The module looks it up and never creates or deletes it, because a new zone has other name servers and the delegation would have to be made again
+- one certificate of AWS Certificate Manager that names `<host>.<zone>` of every site in `sites`, validated through records in the zone. AWS renews it, and its key never leaves AWS
+- one Application Load Balancer in the given public subnets. It ends TLS 1.2 and newer on 443, answers 404 to a host that is no site, and sends port 80 to HTTPS
+- `allowed` lists the address blocks that reach the load balancer. The environment of a trial names the address of its operator, and `0.0.0.0/0` opens the sites to everyone
+- each host goes to the node port of its site on the nodes in `nodes.autoscaling_group`, and the security group of the nodes accepts those ports only from the load balancer. The gateway of the environment publishes its listeners on the same ports, see [A domain and HTTPS](../../deploy/README.md#a-domain-and-https)
+- an alias record for each host
+
+Nothing in the cluster creates a load balancer or a record, so `terraform destroy` removes all of it and the cluster holds no right to change them. The output `addresses` is the address of each site.
+
 ## Terraform from GitHub Actions
 
 `modules/ci-roles` lets the workflows of the environment repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
@@ -102,7 +116,7 @@ The run by hand stands where the approval of a reviewer of the GitHub environmen
 Only after the owner confirmed the AWS profile and the budget, in the directory of the environment:
 
 1. `terraform plan -out=plan.tfplan`, read what it creates, then `terraform apply plan.tfplan`. The cluster takes about a quarter of an hour.
-2. `aws eks update-kubeconfig --name <name> --region ap-northeast-1`, and reach the stack with `kubectl port-forward`. The first run has no load balancer and no domain.
+2. `aws eks update-kubeconfig --name <name> --region ap-northeast-1`, and reach the stack with `kubectl port-forward`, or at the addresses of `modules/sites` when the environment has them.
 3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
 4. `terraform destroy`.
 
