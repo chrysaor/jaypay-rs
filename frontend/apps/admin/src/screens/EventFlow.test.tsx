@@ -51,6 +51,18 @@ function detailRequests(requests: ReceivedRequest[]) {
   return requests.filter((r) => r.url === detailPath)
 }
 
+function many(count: number, membershipId = '12') {
+  return Array.from({ length: count }, (_, index) => ({ ...running, flowId: `flow-${String(index + 1)}`, membershipId }))
+}
+
+function listRequests(requests: ReceivedRequest[]) {
+  return requests.filter((r) => r.url === '/api/event-flow/flows' || r.url.startsWith('/api/event-flow/flows?'))
+}
+
+function flowRows() {
+  return screen.getAllByRole('row').slice(1)
+}
+
 function timeline() {
   return within(screen.getByRole('list', { name: 'Steps' }))
 }
@@ -272,8 +284,145 @@ describe('event flow', () => {
     await user.click(await screen.findByRole('link', { name: 'saga-2' }))
     await screen.findByRole('list', { name: 'Steps' })
 
-    expect(within(screen.getByRole('main')).queryByRole('button')).not.toBeInTheDocument()
     expect(requests.filter((r) => r.url.startsWith('/api/')).every((r) => r.method === 'GET')).toBe(true)
+  })
+})
+
+describe('the event flow search and pages', () => {
+  test('a search by flow finds it among the rows the server sent, without asking again', async () => {
+    const requests = fakeRoutes({ ...signedInAs(), [listRoute]: { body: [running, failed, succeeded] } })
+    const user = renderApp('/event-flow')
+
+    await user.type(await screen.findByLabelText('Flow or member ID'), 'SAGA-2')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    await vi.waitFor(() => {
+      expect(flowRows()).toHaveLength(1)
+    })
+    expect(screen.getByRole('link', { name: 'saga-2' })).toBeInTheDocument()
+    expect(listRequests(requests)).toHaveLength(1)
+  })
+
+  test('a search link by member ID opens with the flows of that member only', async () => {
+    fakeRoutes({
+      ...signedInAs(),
+      [listRoute]: { body: [running, failed, succeeded, { ...running, flowId: 'saga-4', membershipId: '130' }] },
+    })
+    renderApp('/event-flow?q=13')
+
+    expect(await screen.findByRole('link', { name: 'saga-2' })).toBeInTheDocument()
+    expect(flowRows()).toHaveLength(1)
+    expect(screen.getByLabelText('Flow or member ID')).toHaveValue('13')
+  })
+
+  test('a search that finds no flow says so', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [running, failed] } })
+    renderApp('/event-flow?q=nothing')
+
+    expect(await screen.findByText('No flow matches this search.')).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+    expect(screen.queryByRole('navigation', { name: 'Pages' })).not.toBeInTheDocument()
+  })
+
+  test('the pages hold 20 flows each, move forward and back, and stop at the first and the last', async () => {
+    const requests = fakeRoutes({ ...signedInAs(), [listRoute]: { body: many(25) } })
+    const user = renderApp('/event-flow')
+
+    const pages = within(await screen.findByRole('navigation', { name: 'Pages' }))
+    expect(pages.getByText('Page 1 of 2')).toBeInTheDocument()
+    expect(pages.getByRole('button', { name: 'Previous' })).toBeDisabled()
+    expect(flowRows()).toHaveLength(20)
+    expect(screen.getByRole('link', { name: 'flow-20' })).toBeInTheDocument()
+
+    await user.click(pages.getByRole('button', { name: 'Next' }))
+
+    expect(await pages.findByText('Page 2 of 2')).toBeInTheDocument()
+    expect(pages.getByRole('button', { name: 'Next' })).toBeDisabled()
+    expect(flowRows()).toHaveLength(5)
+    expect(screen.getByRole('link', { name: 'flow-21' })).toBeInTheDocument()
+
+    await user.click(pages.getByRole('button', { name: 'Previous' }))
+
+    expect(await pages.findByText('Page 1 of 2')).toBeInTheDocument()
+    expect(flowRows()).toHaveLength(20)
+    expect(listRequests(requests)).toHaveLength(1)
+  })
+
+  test('a change of a filter returns to the first page and keeps the search', async () => {
+    fakeRoutes({
+      ...signedInAs(),
+      [listRoute]: { body: many(25) },
+      [`${listRoute}?status=IN_PROGRESS`]: { body: many(25) },
+    })
+    const user = renderApp('/event-flow?q=flow&page=2')
+
+    expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument()
+    await user.selectOptions(screen.getByLabelText('Status'), 'In progress')
+
+    expect(await screen.findByText('Page 1 of 2')).toBeInTheDocument()
+    expect(flowRows()).toHaveLength(20)
+    expect(screen.getByLabelText('Flow or member ID')).toHaveValue('flow')
+  })
+
+  test('a new search returns to the first page and keeps the filters', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [`${listRoute}?status=IN_PROGRESS`]: { body: [...many(25, '7'), ...many(20, '8')] },
+    })
+    const user = renderApp('/event-flow?status=IN_PROGRESS&page=3')
+
+    expect(await screen.findByText('Page 3 of 3')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Flow or member ID'), '7')
+    await user.click(screen.getByRole('button', { name: 'Search' }))
+
+    expect(await screen.findByText('Page 1 of 2')).toBeInTheDocument()
+    expect(screen.getByLabelText('Status')).toHaveValue('IN_PROGRESS')
+    expect(listRequests(requests).map((r) => r.url)).toEqual(['/api/event-flow/flows?status=IN_PROGRESS'])
+  })
+
+  test('choosing a flow keeps the search and the page', async () => {
+    fakeRoutes({
+      ...signedInAs(),
+      [listRoute]: { body: many(25) },
+      'GET /api/event-flow/flows/RECHARGE/flow-22': { body: { ...detail(running, failedSteps.slice(0, 2)), flowId: 'flow-22' } },
+    })
+    const user = renderApp('/event-flow?q=flow&page=2')
+
+    await user.click(await screen.findByRole('link', { name: 'flow-22' }))
+
+    expect(await screen.findByRole('list', { name: 'Steps' })).toBeInTheDocument()
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument()
+    expect(flowRows()).toHaveLength(5)
+    expect(screen.getByLabelText('Flow or member ID')).toHaveValue('flow')
+    expect(screen.getByRole('row', { name: /flow-22/ })).toHaveAttribute('aria-current', 'true')
+  })
+
+  test('the pages keep the chosen flow open', async () => {
+    fakeRoutes({
+      ...signedInAs(),
+      [listRoute]: { body: many(25) },
+      [detailRoute]: { body: detail(failed, failedSteps) },
+    })
+    const user = renderApp('/event-flow?flowType=RECHARGE&flowId=saga-2')
+
+    await screen.findByRole('list', { name: 'Steps' })
+    await user.click(await screen.findByRole('button', { name: 'Next' }))
+
+    expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument()
+    expect(screen.getByRole('list', { name: 'Steps' })).toBeInTheDocument()
+  })
+
+  test('a page past the last says so and leads to the last page', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: { body: many(25) } })
+    const user = renderApp('/event-flow?page=5')
+
+    expect(await screen.findByText(/There is no page 5\. The list ends at page 2\./)).toBeInTheDocument()
+    expect(screen.queryByRole('table')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Go to page 2' }))
+
+    expect(await screen.findByText('Page 2 of 2')).toBeInTheDocument()
+    expect(flowRows()).toHaveLength(5)
   })
 })
 
@@ -296,6 +445,21 @@ describe('event flow polling', () => {
     await vi.advanceTimersByTimeAsync(5000)
 
     expect(await screen.findByRole('row', { name: /saga-2/ })).toBeInTheDocument()
+  })
+
+  test('a refresh keeps the page that is open', async () => {
+    const routes: Record<string, Reply> = { ...signedInAs(), [listRoute]: { body: many(25) } }
+    fakeRoutes(routes)
+    renderApp('/event-flow?page=2')
+    expect(await screen.findByRole('link', { name: 'flow-21' })).toBeInTheDocument()
+
+    routes[listRoute] = { body: [{ ...failed, flowId: 'newest' }, ...many(25)] }
+    await vi.advanceTimersByTimeAsync(5000)
+
+    expect(await screen.findByRole('link', { name: 'flow-20' })).toBeInTheDocument()
+    expect(screen.getByText('Page 2 of 2')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'newest' })).not.toBeInTheDocument()
+    expect(flowRows()).toHaveLength(6)
   })
 
   test('a flow in progress shows a new step without a reload', async () => {

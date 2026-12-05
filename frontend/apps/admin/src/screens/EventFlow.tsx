@@ -1,5 +1,6 @@
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router'
@@ -16,6 +17,8 @@ import {
   type FlowType,
   type Outcome,
 } from '../api/eventFlow'
+import { Pager, PastLastPage } from '../Pager'
+import { pageCount, pageOf, rowsOfPage } from '../pages'
 
 const outcomes: Record<Outcome, { label: string; tone: 'warn' | 'ok' | 'danger' }> = {
   IN_PROGRESS: { label: 'In progress', tone: 'warn' },
@@ -30,10 +33,16 @@ const clock = new Intl.DateTimeFormat('en-US', { timeStyle: 'medium' })
 
 type Selection = { flowType: string; flowId: string }
 
-type Filters = { type: FlowType | null; status: Outcome | null }
+type View = { type: FlowType | null; status: Outcome | null; q: string; page: number }
 
-function searchOf({ type, status }: Filters, selection: Selection | null) {
-  return new URLSearchParams({ ...(type ? { type } : {}), ...(status ? { status } : {}), ...selection })
+function searchOf({ type, status, q, page }: View, selection: Selection | null) {
+  return new URLSearchParams({
+    ...(type ? { type } : {}),
+    ...(status ? { status } : {}),
+    ...(q ? { q } : {}),
+    ...(page > 1 ? { page: String(page) } : {}),
+    ...selection,
+  })
 }
 
 function OutcomeBadge({ outcome }: { outcome: Outcome }) {
@@ -104,7 +113,9 @@ export function EventFlow() {
   const [params, setParams] = useSearchParams()
   const status = outcomeSchema.safeParse(params.get('status')).data ?? null
   const type = flowTypeSchema.safeParse(params.get('type')).data ?? null
-  const filters = { type, status }
+  const q = params.get('q') ?? ''
+  const page = pageOf(params.get('page'))
+  const view = { type, status, q, page }
   const flowType = params.get('flowType')
   const flowId = params.get('flowId')
   const selection = flowType && flowId ? { flowType, flowId } : null
@@ -113,17 +124,29 @@ export function EventFlow() {
     queryFn: () => findFlows(status, type),
     refetchInterval: listInterval,
   })
+  const wanted = q.toLowerCase()
+  const found = (flows.data ?? []).filter((flow) => flow.flowId.toLowerCase().includes(wanted) || flow.membershipId === q)
+  const pages = pageCount(found.length)
+  const shown = rowsOfPage(found, page)
+  const open = (nextPage: number) => {
+    setParams(searchOf({ ...view, page: nextPage }, selection))
+  }
   return (
     <>
       <h1>Event flow</h1>
-      <p className="summary">Recent top-ups, remittances, payments and settlements, newest first, step by step across the services. The list refreshes every 5 seconds.</p>
-      <div className="toolbar">
+      <p className="summary">Recent top-ups, remittances, payments and settlements, newest first, step by step across the services. The list refreshes every 5 seconds. The search looks among these recent flows of the chosen type and status, not among every flow.</p>
+      <form
+        className="toolbar"
+        onSubmit={(event) => {
+          setParams(searchOf({ ...view, q: readForm(event).text('q'), page: 1 }, selection))
+        }}
+      >
         <label>
           Type
           <select
             value={type ?? ''}
             onChange={(event) => {
-              setParams(searchOf({ ...filters, type: flowTypeSchema.safeParse(event.target.value).data ?? null }, selection))
+              setParams(searchOf({ ...view, type: flowTypeSchema.safeParse(event.target.value).data ?? null, page: 1 }, selection))
             }}
           >
             <option value="">All</option>
@@ -139,7 +162,7 @@ export function EventFlow() {
           <select
             value={status ?? ''}
             onChange={(event) => {
-              setParams(searchOf({ ...filters, status: outcomeSchema.safeParse(event.target.value).data ?? null }, selection))
+              setParams(searchOf({ ...view, status: outcomeSchema.safeParse(event.target.value).data ?? null, page: 1 }, selection))
             }}
           >
             <option value="">All</option>
@@ -150,47 +173,57 @@ export function EventFlow() {
             ))}
           </select>
         </label>
-      </div>
+        <label className="grow">
+          Flow or member ID
+          <input name="q" defaultValue={q} key={q} />
+        </label>
+        <button className="primary">Search</button>
+      </form>
       <div className="flow-layout">
         <div className="flow-list">
           <ErrorNotice error={flows.error} />
           {flows.data?.length === 0 ? (
             <p className="empty">{type || status ? 'No flows match these filters.' : 'No flows have started yet.'}</p>
           ) : null}
-          {flows.data?.length ? (
-            <table>
-              <thead>
-                <tr>
-                  <th>Status</th>
-                  <th>Type</th>
-                  <th>Flow</th>
-                  <th>Amount</th>
-                  <th>Last step</th>
-                  <th>Started at</th>
-                  <th>Member</th>
-                </tr>
-              </thead>
-              <tbody>
-                {flows.data.map((flow) => {
-                  const chosen = flow.flowType === flowType && flow.flowId === flowId
-                  return (
-                    <tr key={`${flow.flowType}/${flow.flowId}`} aria-current={chosen ? 'true' : undefined}>
-                      <td>
-                        <OutcomeBadge outcome={flow.status} />
-                      </td>
-                      <td>{flowTypeLabel(flow.flowType)}</td>
-                      <td>
-                        <Link to={`?${searchOf(filters, { flowType: flow.flowType, flowId: flow.flowId }).toString()}`}>{flow.flowId}</Link>
-                      </td>
-                      <td>{formatWon(flow.amount)}</td>
-                      <td>{stepLabel(flow.failedStep ?? flow.lastStep)}</td>
-                      <td>{formatDateTime(flow.startedAt)}</td>
-                      <td>{flow.membershipId}</td>
-                    </tr>
-                  )
-                })}
-              </tbody>
-            </table>
+          {flows.data?.length && found.length === 0 ? <p className="empty">No flow matches this search.</p> : null}
+          {found.length > 0 && shown.length === 0 ? <PastLastPage page={page} pages={pages} onOpen={open} /> : null}
+          {shown.length > 0 ? (
+            <>
+              <table>
+                <thead>
+                  <tr>
+                    <th>Status</th>
+                    <th>Type</th>
+                    <th>Flow</th>
+                    <th>Amount</th>
+                    <th>Last step</th>
+                    <th>Started at</th>
+                    <th>Member</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((flow) => {
+                    const chosen = flow.flowType === flowType && flow.flowId === flowId
+                    return (
+                      <tr key={`${flow.flowType}/${flow.flowId}`} aria-current={chosen ? 'true' : undefined}>
+                        <td>
+                          <OutcomeBadge outcome={flow.status} />
+                        </td>
+                        <td>{flowTypeLabel(flow.flowType)}</td>
+                        <td>
+                          <Link to={`?${searchOf(view, { flowType: flow.flowType, flowId: flow.flowId }).toString()}`}>{flow.flowId}</Link>
+                        </td>
+                        <td>{formatWon(flow.amount)}</td>
+                        <td>{stepLabel(flow.failedStep ?? flow.lastStep)}</td>
+                        <td>{formatDateTime(flow.startedAt)}</td>
+                        <td>{flow.membershipId}</td>
+                      </tr>
+                    )
+                  })}
+                </tbody>
+              </table>
+              <Pager page={page} pages={pages} onOpen={open} />
+            </>
           ) : null}
         </div>
         {selection ? (
