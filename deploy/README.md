@@ -16,6 +16,8 @@ deploy/
     gateway/                 the Gateway of one environment and the settings of its Envoy proxies
   argocd/
     local/                   the patches that the local cluster applies to the pinned Argo CD install
+    cluster/                 the pinned Argo CD install as a cluster that exists gets it, without those patches
+  cluster/                   the default StorageClass that `make cluster-up` gives a cluster with the EBS driver and none
   envoy-gateway/
     local/                   the settings, the GatewayClass, the Valkey and the metrics Service that the local cluster adds to the pinned Envoy Gateway install
   envs/
@@ -282,6 +284,34 @@ To look around, point kubectl at the cluster's own kubeconfig:
 KUBECONFIG=build/k8s/kubeconfig kubectl --namespace development get pods
 KUBECONFIG=build/k8s/kubeconfig kubectl --namespace argocd get applications
 ```
+
+## A cluster that exists
+
+`make cluster-up` hands a cluster that something else created, such as the EKS cluster of `infra/terraform/modules/cluster`, to Argo CD and the [environment repository](#the-environment-repository). It creates no cluster, loads no image and publishes no working tree. Everything the cluster runs comes from the environment repository and the registry.
+
+```sh
+export K8S_CONTEXT=<context of the cluster in the kubeconfig>
+export K8S_ENV_REPO=git@github.com:<owner>/<environment-repository>.git
+export K8S_ENV_REPO_KEY=<path of the private key of its read-only deploy key>
+export K8S_SECRETS=<path of the file of secret values of this cluster>
+make cluster-up
+```
+
+- Every `kubectl` call names `K8S_CONTEXT`. The command fails without it and never falls back to the current context of the kubeconfig.
+- `K8S_SECRETS` is a file with the keys of `infra/docker/.env.example` and the values of this cluster. It becomes the Secret `jaypay` of each namespace through `kubectl create secret --from-env-file`, so the values go from the file to the cluster and are never printed. Do not use the file of the local stack for a cluster that others can reach.
+- It reads `platform`, `staging` and `production` from the repository, at `environmentRevision` of `deploy/envs/<env>/gitops.yaml`, and hands over each one that has a directory there. It fails before it changes the cluster when the repository has none of them, and on the conditions [`make k8s-up`](#the-environment-repository) checks: a `chartRevision` that is no full commit, an image that only a local cluster holds, a workload without a digest.
+- A cluster needs a default StorageClass, because the charts ask for volumes without naming one. When the cluster has none and runs the driver `ebs.csi.aws.com`, as the cluster module installs it, the command creates `gp3` from `deploy/cluster/ebs-storage-class.yaml`: encrypted `gp3` volumes that bind when a pod is scheduled. Without that driver it fails and asks for a default StorageClass.
+- It applies Argo CD from `deploy/argocd/cluster`, the pinned core install without the mount of the local mirror, and Envoy Gateway from `deploy/envoy-gateway/local`. It creates the namespaces, the repository Secret of Argo CD and one ApplicationSet for each environment, which polls the repository every `K8S_POLL_SECONDS`, 180 by default.
+- It waits, `K8S_TIMEOUT` seconds at most and 1800 by default, until every Application runs `chartRevision` and the head of the branch and is healthy, then lists the containers that restarted and the address of each `LoadBalancer` Service.
+- Running it again changes nothing that is already there. A new version reaches the cluster through a pull request in the environment repository, not through this command.
+
+`make cluster-down` removes what `make cluster-up` put there, in the order that leaves nothing behind outside the cluster:
+
+```sh
+K8S_CONTEXT=<context> K8S_CONFIRM="down <context>" make cluster-down
+```
+
+It deletes the ApplicationSets and their Applications, then the namespaces of the environments, waits until no `LoadBalancer` Service and no PersistentVolume is left, and only then deletes Envoy Gateway and Argo CD. Run it before `terraform destroy`: a load balancer or a volume that a controller created is not in the Terraform state, so destroying the cluster first leaves it running in the account, and a load balancer keeps the VPC from being deleted. It deletes every volume, and with it the data of the dependencies in the cluster. It does not delete the StorageClass `gp3`.
 
 ## GitOps
 
