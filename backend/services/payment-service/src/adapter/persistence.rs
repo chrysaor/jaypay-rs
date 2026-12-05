@@ -5,10 +5,13 @@ use sqlx::{Row, migrate::Migrator, postgres::PgRow};
 use tracing::error;
 
 use crate::{
-    application::{Merchants, Payments, PayoutStops, Payouts, StoreFailed, Swept},
+    application::{
+        ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
+    },
     domain::{
-        BankAccount, Charge, FeeRate, Lift, MembershipId, Merchant, MerchantStatus, NewPayment,
-        Payment, PaymentStatus, PayoutAttempt, PayoutStatus, PayoutStop, Price, RequestId,
+        BankAccount, Charge, CheckoutSession, FeeRate, IssuedKey, KeyDigest, Lift, MembershipId,
+        Merchant, MerchantStatus, NewPayment, NewSession, OrderId, Payment, PaymentStatus,
+        PayoutAttempt, PayoutStatus, PayoutStop, Price, RequestId, ReturnUrl, SessionId,
     },
 };
 
@@ -30,6 +33,22 @@ macro_rules! columns {
 macro_rules! select_where {
     ($condition:literal) => {
         concat!("SELECT ", columns!(), " FROM payment WHERE ", $condition)
+    };
+}
+
+macro_rules! key_columns {
+    () => {
+        "key_id, merchant_id, key_prefix, created_at, revoked_at"
+    };
+}
+
+macro_rules! select_session_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT session_id, merchant_id, order_id, order_name, amount, return_url, created_at, \
+             expires_at, expires_at <= now() AS lapsed FROM checkout_session WHERE ",
+            $condition
+        )
     };
 }
 
@@ -153,6 +172,153 @@ fn payout_stop(row: &PgRow) -> Result<PayoutStop, StoreFailed> {
         stopped_at: row.try_get("stopped_at").map_err(failed)?,
         lift,
     })
+}
+
+fn issued_key(row: &PgRow) -> Result<IssuedKey, StoreFailed> {
+    Ok(IssuedKey {
+        id: row.try_get("key_id").map_err(failed)?,
+        merchant: member(row, "merchant_id")?,
+        prefix: row.try_get("key_prefix").map_err(failed)?,
+        created_at: row.try_get("created_at").map_err(failed)?,
+        revoked_at: row.try_get("revoked_at").map_err(failed)?,
+    })
+}
+
+fn checkout_session(row: &PgRow) -> Result<CheckoutSession, StoreFailed> {
+    let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
+    Ok(CheckoutSession {
+        id: SessionId::parse(&text("session_id")?).ok_or_else(|| unreadable("session_id"))?,
+        order: NewSession {
+            merchant: member(row, "merchant_id")?,
+            order_id: OrderId::parse(&text("order_id")?).ok_or_else(|| unreadable("order_id"))?,
+            order_name: text("order_name")?,
+            price: Price::new(row.try_get("amount").map_err(failed)?)
+                .ok_or_else(|| unreadable("amount"))?,
+            return_url: ReturnUrl::parse(&text("return_url")?)
+                .ok_or_else(|| unreadable("return_url"))?,
+        },
+        created_at: row.try_get("created_at").map_err(failed)?,
+        expires_at: row.try_get("expires_at").map_err(failed)?,
+        lapsed: row.try_get("lapsed").map_err(failed)?,
+    })
+}
+
+impl ApiKeys for PgStore {
+    async fn issue(
+        &self,
+        merchant: &MembershipId,
+        prefix: &str,
+        digest: &KeyDigest,
+    ) -> Result<IssuedKey, StoreFailed> {
+        self.row(
+            sqlx::query(concat!(
+                "INSERT INTO merchant_api_key (merchant_id, key_prefix, key_hash, created_at) \
+                 VALUES ($1, $2, $3, now()) RETURNING ",
+                key_columns!()
+            ))
+            .bind(merchant.number())
+            .bind(prefix)
+            .bind(digest.as_bytes()),
+        )
+        .await?
+        .as_ref()
+        .map(issued_key)
+        .transpose()?
+        .ok_or_else(|| unreadable("key_id"))
+    }
+
+    async fn keys_of(&self, merchant: &MembershipId) -> Result<Vec<IssuedKey>, StoreFailed> {
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT ",
+                key_columns!(),
+                " FROM merchant_api_key WHERE merchant_id = $1 ORDER BY key_id"
+            ))
+            .bind(merchant.number()),
+        )
+        .await?
+        .iter()
+        .map(issued_key)
+        .collect()
+    }
+
+    async fn revoke(
+        &self,
+        merchant: &MembershipId,
+        key_id: i64,
+    ) -> Result<Option<IssuedKey>, StoreFailed> {
+        self.row(
+            sqlx::query(concat!(
+                "UPDATE merchant_api_key SET revoked_at = coalesce(revoked_at, now()) \
+                 WHERE key_id = $1 AND merchant_id = $2 RETURNING ",
+                key_columns!()
+            ))
+            .bind(key_id)
+            .bind(merchant.number()),
+        )
+        .await?
+        .as_ref()
+        .map(issued_key)
+        .transpose()
+    }
+
+    async fn holder(&self, digest: &KeyDigest) -> Result<Option<MembershipId>, StoreFailed> {
+        self.row(
+            sqlx::query(
+                "SELECT merchant_id FROM merchant_api_key \
+                 WHERE key_hash = $1 AND revoked_at IS NULL",
+            )
+            .bind(digest.as_bytes()),
+        )
+        .await?
+        .as_ref()
+        .map(|row| member(row, "merchant_id"))
+        .transpose()
+    }
+}
+
+impl Sessions for PgStore {
+    async fn open(
+        &self,
+        id: &SessionId,
+        order: &NewSession,
+        lifetime: Duration,
+    ) -> Result<CheckoutSession, StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "INSERT INTO checkout_session (session_id, merchant_id, order_id, order_name, amount, \
+                 return_url, created_at, expires_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, now(), now() + make_interval(secs => $7)) \
+                 ON CONFLICT (merchant_id, order_id) DO NOTHING",
+            )
+            .bind(id.as_str())
+            .bind(order.merchant.number())
+            .bind(order.order_id.as_str())
+            .bind(&order.order_name)
+            .bind(order.price.amount())
+            .bind(order.return_url.as_str())
+            .bind(lifetime.as_secs_f64()),
+        )
+        .await?;
+        self.row(
+            sqlx::query(select_session_where!("merchant_id = $1 AND order_id = $2"))
+                .bind(order.merchant.number())
+                .bind(order.order_id.as_str()),
+        )
+        .await?
+        .as_ref()
+        .map(checkout_session)
+        .transpose()?
+        .ok_or_else(|| unreadable("session_id"))
+    }
+
+    async fn session(&self, id: &SessionId) -> Result<Option<CheckoutSession>, StoreFailed> {
+        self.row(sqlx::query(select_session_where!("session_id = $1")).bind(id.as_str()))
+            .await?
+            .as_ref()
+            .map(checkout_session)
+            .transpose()
+    }
 }
 
 impl Payments for PgStore {

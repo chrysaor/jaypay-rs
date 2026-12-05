@@ -335,7 +335,7 @@ Takes payments from member wallets to merchants and pays each merchant its payou
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m`. The process held 3 MiB after the smoke test |
-| Database | PostgreSQL `payment`, tables `payment`, `merchant`, `payout`, `payout_payment` and `payout_stop` |
+| Database | PostgreSQL `payment`, tables `payment`, `merchant`, `payout`, `payout_payment`, `payout_stop`, `merchant_api_key` and `checkout_session` |
 | Calls | `banking-service`, `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a payment and of its settlement |
@@ -368,6 +368,26 @@ The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` t
 - `POST /payment/finish-settlement` takes `{"paymentId":"<id>"}`. For a `PAID` payment it first records the payout with `POST /ledger/payouts` on money-service, with the payment id, the request id of its debit, the merchant and the `payout`, and confirms it with `POST /ledger/payouts/confirm`. When money-service does not confirm either, the call answers 503 with `{"error":"PAYOUT_NOT_RECORDED"}` and the payment stays `PAID`, so the next settlement run sends the payout under the same request id, which banking-service answers as a repeat, and records it again, which money-service records once. Then it runs one `UPDATE ... SET payment_status = 'SETTLED' WHERE payment_id = $1 AND payment_status = 'PAID'`. The call that changes the row answers `{"paymentId":<id>,"paymentStatus":"SETTLED","alreadySettled":false}`. A payment that is already settled answers the same with `"alreadySettled":true` and changes nothing. A `REQUESTED` or `FAILED` payment answers 409 with `{"error":"PAYMENT_NOT_PAID"}`, and an unknown id answers 404 with `{"error":"PAYMENT_NOT_FOUND"}`. The settlement of payment-service does the same steps in process and does not call it. It stays for a settlement-service of 0.7.0 that runs during a rollout or a rollback. The admin console has no button for it, and auth-service refuses it to every staff role.
 
 Every answer with a payment carries `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `requestedAt` and `approvedAt`, in that order. `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again.
+
+### API keys and checkout sessions
+
+A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes none of these endpoints yet, and no screen calls them.
+
+- `POST /merchants/{merchantId}/api-keys` creates a key for a corporate member and answers `keyId`, `key`, `prefix` and `createdAt`. The key is `jp_` and 64 hex digits, from 32 bytes of the operating system's random source, and this answer is the only place it is ever shown. The table `merchant_api_key` stores its SHA-256 hash, its first 11 characters as `prefix`, and the times it was created and revoked. A merchant holds any number of keys. A member that is not a corporate member answers 404 `MERCHANT_NOT_FOUND`, as `PUT /merchants/{merchantId}` does.
+- `GET /merchants/{merchantId}/api-keys` lists `keyId`, `prefix`, `createdAt` and `revokedAt` of each key, oldest first, and never the key or its hash.
+- `DELETE /merchants/{merchantId}/api-keys/{keyId}` revokes a key and answers it with `revokedAt`. Sent again, it answers the same time. A key of another merchant or an unknown `keyId` answers 404 `API_KEY_NOT_FOUND`. The next request with a revoked key is refused, because each request reads the key.
+- The three answer 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member than the one signed in, and a request without the mark of the site passes, the rule of `GET /payment/history/{membershipId}`.
+- `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` take the key as `Authorization: Bearer <key>`. A request without one, with one that is malformed, unknown or revoked, or with more than one `Authorization` header answers 401 `INVALID_API_KEY`, the same for each. The key and its hash are in no log line, span or error body: the log names a key by its `keyId`.
+- `POST /checkout/sessions` takes `orderId`, 1 to 64 letters, digits, `-` or `_`, `amount`, a whole number of won from 1 to 10000000 as in `POST /payment/request`, `orderName`, 1 to 100 characters, and `returnUrl`, and stores a row of `checkout_session` that expires 15 minutes later. Its `sessionId` is `cs_` and 32 hex digits from 16 random bytes. `returnUrl` is at most 2048 printable ASCII characters and starts with `https://` and a host, or with `http://localhost` or `http://127.0.0.1`, each with or without a port, for development. Anything else, and a URL with a user name before the host or a backslash, answers 400 `INVALID_RETURN_URL`. The other fields answer 400 `INVALID_ORDER_ID`, `INVALID_AMOUNT` and `INVALID_ORDER_NAME`.
+- A merchant has one session for an `orderId`, through `INSERT ... ON CONFLICT (merchant_id, order_id) DO NOTHING`. The same `orderId` with the same amount answers the first session as it is now, whatever its status and whatever the other fields say, and with another amount 409 `ORDER_ID_REUSED`. Two merchants may use the same `orderId`.
+- A merchant that is switched off answers 400 `MERCHANT_SUSPENDED` and gets no session, as it gets no payment. The first session of a corporate member without a record stores the record, as its first payment does.
+- `GET /checkout/sessions/{sessionId}` answers the session of the merchant the key belongs to. A session of another merchant, an unknown id and a malformed id answer the same 404 `SESSION_NOT_FOUND`.
+- `GET /payment/checkout/{sessionId}` answers the same fields to whoever holds the id, for the checkout screen. It takes no key.
+- `POST /payment/checkout/{sessionId}/approve` takes `{"membershipId":"<the paying member>"}` and answers 403 `NOT_YOUR_MEMBERSHIP` the way `POST /payment/request` does. It then is that request: the payment has the `sessionId` as its `requestId`, the merchant and the amount of the session and the paying member, so the checks, the fee, the debit, the 503 `PAYMENT_NOT_CONFIRMED` and the sweep are those above, and a second approval by the same member answers the stored payment and takes nothing. A member who approves a session another member approved, or one whose id a payment of something else took, answers 409 `SESSION_ALREADY_APPROVED`. A session that expired before any approval answers 409 `SESSION_EXPIRED` and stores no payment.
+- A session stores no status. Each read takes it from the payment under its id: no payment is `OPEN`, or `EXPIRED` once the 15 minutes are over, a `REQUESTED` payment is `OPEN` even after them, `PAID` and `SETTLED` are `PAID`, and `FAILED` is `FAILED`. So the status of a session and its payment cannot differ, and a payment the sweep finishes shows on the session at the next read. A payment under the id that went to another merchant or took another amount, which `POST /payment/request` accepts from a member who knows the id, reads `FAILED` without a `paymentId` and never `PAID`.
+- A `FAILED` session stays failed, as a failed `requestId` does: a balance below the amount ends it, and the merchant opens a session under another `orderId` for the next attempt.
+
+Every answer with a session carries `sessionId`, `merchantId`, `orderId`, `orderName`, `amount`, `returnUrl`, `status`, `paymentId`, which is null until a payment of the session exists, `createdAt` and `expiresAt`, in that order.
 
 ### Settlement
 
@@ -410,6 +430,13 @@ The service logs, traces and serves `http_server_requests_seconds`, `http_client
 - `POST /payment/finish-settlement` marks one paid payment as settled. Nothing in this release calls it.
 - `GET /merchants/{merchantId}` returns the fee rate and the status of a merchant.
 - `PUT /merchants/{merchantId}` changes the fee rate and the status of a merchant.
+- `POST /merchants/{merchantId}/api-keys` creates an API key of a merchant and shows it once.
+- `GET /merchants/{merchantId}/api-keys` lists the keys of a merchant without the keys themselves.
+- `DELETE /merchants/{merchantId}/api-keys/{keyId}` revokes a key.
+- `POST /checkout/sessions` opens a checkout session for an order of the merchant the key belongs to.
+- `GET /checkout/sessions/{sessionId}` returns a session to its merchant.
+- `GET /payment/checkout/{sessionId}` returns a session to the checkout screen.
+- `POST /payment/checkout/{sessionId}/approve` pays a session from the wallet of the member who approves it.
 - `GET /settlement/payout-stop` returns the newest payout stop and whether it is in force.
 - `POST /settlement/payout-stop/lift` lifts the payout stop in force with a reason.
 
@@ -431,7 +458,13 @@ The service logs, traces and serves `http_server_requests_seconds`, `http_client
 - No admin console screen shows or lifts the payout stop yet ([#315](https://github.com/chrysaor/JayPay/issues/315)). An admin calls the routes of the console directly.
 - The gauge keeps its last value while the `payment` database does not answer, and an instance learns of a stop or a lift that another instance stored only at its next settlement run.
 - A payment that money-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `payment` table by the status `REQUESTED` and `sweep_attempts` at five.
-- The price limit, the default fee rate and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `PAYMENT_AMOUNT_MAX`, `PAYMENT_FEE_RATE_BASIS_POINTS` and `payment.*`.
+- The gateway routes no endpoint of the API keys and the checkout sessions, and payment-service itself does not check who creates, lists or revokes a key beyond the mark of the customer site, as it does not check who changes a merchant. The routes, the checkout screen, the SDK and the shop are the next steps of [#201](https://github.com/chrysaor/jaypay-rs/issues/201).
+- A member whose balance is below the amount of a session cannot try the same session again. The merchant opens another one under another `orderId`.
+- A session whose payment money-service never confirmed stays `OPEN` after its 15 minutes, with a `paymentId`, until the same member approves it again or an operator finishes the payment.
+- A member who holds the id of a session can end it as `FAILED` by sending `POST /payment/request` with that id for another merchant or amount. It costs that member the payment and pays the session nothing.
+- Nothing calls the merchant when a session is paid. The merchant reads the session, and the webhook is a later step of #201.
+- The rows of `merchant_api_key` and `checkout_session` are never deleted.
+- The price limit, the default fee rate, the lifetime of a checkout session and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `PAYMENT_AMOUNT_MAX`, `PAYMENT_FEE_RATE_BASIS_POINTS` and `payment.*`.
 
 ## money-aggregation-service
 

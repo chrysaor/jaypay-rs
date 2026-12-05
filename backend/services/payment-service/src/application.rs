@@ -4,9 +4,10 @@ use time::format_description::well_known::Rfc3339;
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    BankAccount, Charge, Debit, FeeRate, Membership, MembershipId, Merchant, NewPayment, Payment,
+    API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
+    IssuedKey, KeyDigest, Membership, MembershipId, Merchant, NewPayment, NewSession, Payment,
     PaymentStatus, PayoutAttempt, PayoutStatus, PayoutStop, RECONCILIATION_UNREAD, Reconciliation,
-    Refusal, RequestId,
+    Refusal, RequestId, SESSION_RANDOM_BYTES, SessionId,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -83,6 +84,46 @@ pub enum LiftRefused {
 impl From<StoreFailed> for LiftRefused {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum KeyRefused {
+    NotFound,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for KeyRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum SessionRefused {
+    NotFound,
+    MerchantSuspended,
+    OrderIdReused,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for SessionRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ApprovalRefused {
+    NotFound,
+    Expired,
+    AlreadyApproved,
+    Payment(PaymentRefused),
+}
+
+impl From<StoreFailed> for ApprovalRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::Payment(PaymentRefused::StoreFailed)
     }
 }
 
@@ -198,6 +239,45 @@ pub trait PayoutStops {
     ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 }
 
+pub trait ApiKeys {
+    fn issue(
+        &self,
+        merchant: &MembershipId,
+        prefix: &str,
+        digest: &KeyDigest,
+    ) -> impl Future<Output = Result<IssuedKey, StoreFailed>> + Send;
+
+    fn keys_of(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
+
+    fn revoke(
+        &self,
+        merchant: &MembershipId,
+        key_id: i64,
+    ) -> impl Future<Output = Result<Option<IssuedKey>, StoreFailed>> + Send;
+
+    fn holder(
+        &self,
+        digest: &KeyDigest,
+    ) -> impl Future<Output = Result<Option<MembershipId>, StoreFailed>> + Send;
+}
+
+pub trait Sessions {
+    fn open(
+        &self,
+        id: &SessionId,
+        order: &NewSession,
+        lifetime: Duration,
+    ) -> impl Future<Output = Result<CheckoutSession, StoreFailed>> + Send;
+
+    fn session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Option<CheckoutSession>, StoreFailed>> + Send;
+}
+
 pub trait Members {
     fn membership(
         &self,
@@ -273,6 +353,43 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         merchant: Merchant,
     ) -> impl Future<Output = Result<Merchant, MerchantRefused>> + Send;
 
+    fn issue_key(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<(ApiKey, IssuedKey), MerchantRefused>> + Send;
+
+    fn keys(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<Vec<IssuedKey>, StoreFailed>> + Send;
+
+    fn revoke_key(
+        &self,
+        merchant: &MembershipId,
+        key_id: i64,
+    ) -> impl Future<Output = Result<IssuedKey, KeyRefused>> + Send;
+
+    fn key_holder(
+        &self,
+        key: &ApiKey,
+    ) -> impl Future<Output = Result<Option<MembershipId>, StoreFailed>> + Send;
+
+    fn open_session(
+        &self,
+        order: NewSession,
+    ) -> impl Future<Output = Result<Checkout, SessionRefused>> + Send;
+
+    fn session(
+        &self,
+        id: &SessionId,
+    ) -> impl Future<Output = Result<Checkout, SessionRefused>> + Send;
+
+    fn approve_session(
+        &self,
+        id: &SessionId,
+        payer: MembershipId,
+    ) -> impl Future<Output = Result<Checkout, ApprovalRefused>> + Send;
+
     fn payout_stop(&self) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 
     fn lift_payout_stop(
@@ -288,9 +405,15 @@ pub struct SweepPolicy {
     pub attempts: i32,
 }
 
-pub trait Store: Payments + Merchants + Payouts + PayoutStops {}
+pub trait Store: Payments + Merchants + Payouts + PayoutStops + ApiKeys + Sessions {}
 
-impl<T: Payments + Merchants + Payouts + PayoutStops> Store for T {}
+impl<T: Payments + Merchants + Payouts + PayoutStops + ApiKeys + Sessions> Store for T {}
+
+fn random<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).expect("the operating system gives random bytes");
+    bytes
+}
 
 pub struct PaymentService<S, M, W, B, F> {
     store: S,
@@ -538,6 +661,14 @@ where
         }
         Ok(Ok(merchant))
     }
+
+    async fn checkout(&self, session: CheckoutSession) -> Result<Checkout, StoreFailed> {
+        let taken_by = self
+            .store
+            .find_by_request_id(&session.id.request_id())
+            .await?;
+        Ok(Checkout { session, taken_by })
+    }
 }
 
 impl<S, M, W, B, F> PaymentUseCases for PaymentService<S, M, W, B, F>
@@ -610,6 +741,106 @@ where
             return Err(MerchantRefused::NotFound);
         }
         Ok(self.store.save_merchant(&merchant).await?)
+    }
+
+    async fn issue_key(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<(ApiKey, IssuedKey), MerchantRefused> {
+        if !self.members.membership(merchant).await?.corp {
+            return Err(MerchantRefused::NotFound);
+        }
+        let key = ApiKey::from_random(random::<API_KEY_RANDOM_BYTES>());
+        let issued = self
+            .store
+            .issue(merchant, key.prefix(), &key.digest())
+            .await?;
+        info!(
+            merchant_id = merchant.as_str(),
+            key_id = issued.id,
+            "Merchant {} got the API key {}",
+            merchant.as_str(),
+            issued.id
+        );
+        Ok((key, issued))
+    }
+
+    async fn keys(&self, merchant: &MembershipId) -> Result<Vec<IssuedKey>, StoreFailed> {
+        self.store.keys_of(merchant).await
+    }
+
+    async fn revoke_key(
+        &self,
+        merchant: &MembershipId,
+        key_id: i64,
+    ) -> Result<IssuedKey, KeyRefused> {
+        let revoked = self
+            .store
+            .revoke(merchant, key_id)
+            .await?
+            .ok_or(KeyRefused::NotFound)?;
+        info!(
+            merchant_id = merchant.as_str(),
+            key_id,
+            "The API key {} of merchant {} is revoked",
+            key_id,
+            merchant.as_str()
+        );
+        Ok(revoked)
+    }
+
+    async fn key_holder(&self, key: &ApiKey) -> Result<Option<MembershipId>, StoreFailed> {
+        self.store.holder(&key.digest()).await
+    }
+
+    async fn open_session(&self, order: NewSession) -> Result<Checkout, SessionRefused> {
+        let merchant = self.store.enroll(&order.merchant, self.fee_rate).await?;
+        if !merchant.switched_on() {
+            return Err(SessionRefused::MerchantSuspended);
+        }
+        let id = SessionId::from_random(random::<SESSION_RANDOM_BYTES>());
+        let session = self
+            .store
+            .open(&id, &order, CheckoutSession::LIFETIME)
+            .await?;
+        if session.order.price != order.price {
+            return Err(SessionRefused::OrderIdReused);
+        }
+        Ok(self.checkout(session).await?)
+    }
+
+    async fn session(&self, id: &SessionId) -> Result<Checkout, SessionRefused> {
+        let session = self
+            .store
+            .session(id)
+            .await?
+            .ok_or(SessionRefused::NotFound)?;
+        Ok(self.checkout(session).await?)
+    }
+
+    async fn approve_session(
+        &self,
+        id: &SessionId,
+        payer: MembershipId,
+    ) -> Result<Checkout, ApprovalRefused> {
+        let session = self
+            .store
+            .session(id)
+            .await?
+            .ok_or(ApprovalRefused::NotFound)?;
+        let requested = session.payment_by(payer);
+        let taken = self.store.find_by_request_id(&requested.request_id).await?;
+        if taken.is_none() && session.lapsed {
+            return Err(ApprovalRefused::Expired);
+        }
+        match self.request(requested).await {
+            Ok(payment) => Ok(Checkout {
+                session,
+                taken_by: Some(payment),
+            }),
+            Err(PaymentRefused::RequestIdReused) => Err(ApprovalRefused::AlreadyApproved),
+            Err(refused) => Err(ApprovalRefused::Payment(refused)),
+        }
     }
 
     async fn payout_stop(&self) -> Result<Option<PayoutStop>, StoreFailed> {

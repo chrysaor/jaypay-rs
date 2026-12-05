@@ -2103,10 +2103,12 @@ name = "payment-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "getrandom 0.4.3",
  "jaypay-common",
  "reqwest",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "sqlx",
  "testcontainers",
  "time",
