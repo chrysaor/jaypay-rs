@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
 ### Added
 
 - `durably-events` in `backend/libs` is an event store on PostgreSQL: a service appends events to a stream in its own transaction at the version it expects, and reads every event in one order that never skips one. No service uses it yet. Decision 0034 records that the Rust version is event sourced and that the store is written here ([#157](https://github.com/chrysaor/jaypay-rs/issues/157))
