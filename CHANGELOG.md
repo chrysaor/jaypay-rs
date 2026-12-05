@@ -26,6 +26,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- A dependency with a volume starts on EKS: its pods set `fsGroup` to their group, so Kubernetes gives a volume that root owns to that group. ClickHouse, Grafana, Prometheus and Kafka could not write to their data directory, and `make verify` now fails when a StatefulSet that claims a volume sets no such `fsGroup` ([#196](https://github.com/chrysaor/jaypay-rs/issues/196))
 - `infra/terraform/modules/ci-roles` can be planned in the apply that also creates the policy of its state: the policy has its own attachment instead of a key in a `for_each`, which Terraform refused with `Invalid for_each argument` ([#180](https://github.com/chrysaor/jaypay-rs/issues/180))
 
 ### Security

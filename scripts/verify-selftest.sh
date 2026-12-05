@@ -380,6 +380,10 @@ dir=$(copy_repo charts-files-checksum)
 perl -0pi -e 's/      \{\{- with include "dependency.filesChecksum" \. \}\}\n      annotations:\n        checksum\/files: \{\{ \. \}\}\n      \{\{- end \}\}\n//' "$dir/deploy/charts/dependency/templates/_helpers.tpl"
 expect charts fail "$dir" "prometheus: mounts the ConfigMap prometheus-files without a checksum/files annotation"
 
+dir=$(copy_repo charts-volume-group)
+perl -ni -e 'print unless /^        fsGroup: /' "$dir/deploy/charts/dependency/templates/_helpers.tpl"
+expect charts fail "$dir" "prometheus: claims a volume and its pods set fsGroup None, not their group 65534"
+
 dir=$(copy_repo charts-policy-management)
 perl -0pi -e 's/(\n  banking-service:\n(?:    .*\n)*?    management: \[)platform\/prometheus/$1frontend-web, platform\/prometheus/' "$dir/deploy/envs/development/network-policy/calls.yaml"
 expect charts fail "$dir" "lets frontend-web reach the management port of banking-service, which only prometheus may reach"
