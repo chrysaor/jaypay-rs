@@ -25,3 +25,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-04 | [The Collector stored the root token that Vault prints at its start](2026-12-04-the-collector-stored-the-root-token-of-vault.md) | [#150](https://github.com/chrysaor/jaypay-rs/issues/150) |
 | 2026-12-05 | [The first real plan refused the roles of GitHub Actions](2026-12-05-the-first-real-plan-refused-the-roles-of-github-actions.md) | [#180](https://github.com/chrysaor/jaypay-rs/issues/180) |
 | 2026-12-05 | [A dependency could not write to its volume on EKS](2026-12-05-a-dependency-could-not-write-to-its-volume-on-eks.md) | [#196](https://github.com/chrysaor/jaypay-rs/issues/196) |
+| 2026-12-06 | [The EKS cluster enforced no NetworkPolicy](2026-12-06-eks-enforced-no-network-policy.md) | [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
