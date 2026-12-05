@@ -547,6 +547,30 @@ async fn a_debit_money_service_fails_with_5xx_takes_nothing_and_the_repeat_debit
 }
 
 #[tokio::test]
+async fn a_payment_requested_before_the_clock_of_the_database_stepped_back_is_paid_by_the_sweep() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let request_id = request_id();
+    service
+        .jaypay
+        .with(|ledger| ledger.lose_next_debit_answer.insert(payer.clone()));
+    assert_eq!(
+        service
+            .post(&payment(&request_id, &payer, &merchant, "3000"))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    service.clock_steps_back().await;
+
+    service.sweep().await;
+
+    assert_eq!(stored_status(&service, &request_id).await, "PAID");
+    assert_eq!(service.jaypay.balance(&payer), 7000);
+}
+
+#[tokio::test]
 async fn a_payment_whose_debit_answer_was_lost_is_paid_by_the_sweep_without_a_repeat() {
     let service = Payment::start().await;
     let payer = service.jaypay.member_with_balance(10000);

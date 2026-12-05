@@ -1242,6 +1242,29 @@ async fn a_debit_without_an_answer_reports_each_step_once_after_the_retry_finish
 }
 
 #[tokio::test]
+async fn a_debit_requested_before_the_clock_of_the_database_stepped_back_is_completed_by_the_sweep()
+{
+    let remittance = Remittance::start().await;
+    let sender = remittance.jaypay.member_with_balance(10000);
+    let receiver = remittance.jaypay.member_with_balance(0);
+    let request_id = request_id();
+    remittance.jaypay.unanswered("-decrease", 1);
+    assert_eq!(
+        remittance
+            .post(&to_member(&request_id, &sender, &receiver, "2500"))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    remittance.clock_steps_back().await;
+
+    remittance.sweep().await;
+
+    assert_eq!(remittance.stored_status(&request_id).await, "COMPLETED");
+    assert_eq!(remittance.jaypay.balance(&receiver), 2500);
+}
+
+#[tokio::test]
 async fn a_debit_whose_answer_was_lost_is_completed_by_the_sweep_without_a_repeat() {
     let remittance = Remittance::start().await;
     let sender = remittance.jaypay.member_with_balance(10000);
