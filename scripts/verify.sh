@@ -104,7 +104,8 @@ step_render() {
       "https://github.com/envoyproxy/gateway/releases/download/$ENVOY_GATEWAY_VERSION/install.yaml" "$out/envoy-gateway" &&
     scripts/pull-image.sh "$HELM_IMAGE" &&
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
-      --entrypoint sh "$HELM_IMAGE" scripts/render-charts.sh "$out"
+      --entrypoint sh "$HELM_IMAGE" scripts/render-charts.sh "$out" &&
+    mkdir -p "$out/cluster" && cp deploy/cluster/*.yaml "$out/cluster/"
 }
 
 step_charts() {
