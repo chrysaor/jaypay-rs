@@ -22,7 +22,7 @@ override_resource {
 
 variables {
   name               = "jaypay-dev"
-  kubernetes_version = "1.32"
+  kubernetes_version = "1.36"
   subnets            = ["subnet-a", "subnet-c"]
   api_access         = ["203.0.113.7/32"]
   administrators     = ["arn:aws:iam::000000000000:role/operator"]

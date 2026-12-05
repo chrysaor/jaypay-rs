@@ -18,7 +18,7 @@ envs=(platform "${app_envs[@]}")
 env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
 env_namespace() { env_setting "$1" namespace; }
 platform_namespace=$(env_namespace platform)
-kubernetes_version=v1.32.0
+kubernetes_version=v1.36.4
 open_files=1048576
 cluster_disk_gib=12
 timeout=${K8S_TIMEOUT:-1200}
