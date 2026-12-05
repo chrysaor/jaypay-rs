@@ -1,15 +1,21 @@
+use std::{fmt, time::Duration};
+
+use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(String);
 
+fn is_an_id(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+}
+
 impl RequestId {
     pub fn parse(value: &str) -> Option<Self> {
-        let usable = (1..=64).contains(&value.len())
-            && value
-                .bytes()
-                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_');
-        usable.then(|| Self(value.to_owned()))
+        is_an_id(value).then(|| Self(value.to_owned()))
     }
 
     pub fn as_str(&self) -> &str {
@@ -221,6 +227,227 @@ impl Merchant {
     }
 }
 
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+fn is_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+const API_KEY_MARK: &str = "jp_";
+const API_KEY_SHOWN: usize = 8;
+pub const API_KEY_RANDOM_BYTES: usize = 32;
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct ApiKey(String);
+
+impl ApiKey {
+    pub fn from_random(random: [u8; API_KEY_RANDOM_BYTES]) -> Self {
+        Self(format!("{API_KEY_MARK}{}", hex(&random)))
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        value
+            .strip_prefix(API_KEY_MARK)
+            .is_some_and(|random| is_lower_hex(random, API_KEY_RANDOM_BYTES * 2))
+            .then(|| Self(value.to_owned()))
+    }
+
+    pub fn reveal(&self) -> &str {
+        &self.0
+    }
+
+    pub fn prefix(&self) -> &str {
+        &self.0[..API_KEY_MARK.len() + API_KEY_SHOWN]
+    }
+
+    pub fn digest(&self) -> KeyDigest {
+        KeyDigest(Sha256::digest(self.0.as_bytes()).into())
+    }
+}
+
+impl fmt::Debug for ApiKey {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "ApiKey({}…)", self.prefix())
+    }
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct KeyDigest([u8; 32]);
+
+impl KeyDigest {
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.0
+    }
+}
+
+impl fmt::Debug for KeyDigest {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str("KeyDigest")
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct IssuedKey {
+    pub id: i64,
+    pub merchant: MembershipId,
+    pub prefix: String,
+    pub created_at: OffsetDateTime,
+    pub revoked_at: Option<OffsetDateTime>,
+}
+
+const SESSION_MARK: &str = "cs_";
+pub const SESSION_RANDOM_BYTES: usize = 16;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SessionId(String);
+
+impl SessionId {
+    pub fn from_random(random: [u8; SESSION_RANDOM_BYTES]) -> Self {
+        Self(format!("{SESSION_MARK}{}", hex(&random)))
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        value
+            .strip_prefix(SESSION_MARK)
+            .is_some_and(|random| is_lower_hex(random, SESSION_RANDOM_BYTES * 2))
+            .then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+
+    pub fn request_id(&self) -> RequestId {
+        RequestId(self.0.clone())
+    }
+}
+
+const LONGEST_RETURN_URL: usize = 2048;
+const LOCAL_HOSTS: [&str; 2] = ["localhost", "127.0.0.1"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReturnUrl(String);
+
+impl ReturnUrl {
+    pub fn parse(value: &str) -> Option<Self> {
+        let readable = value.len() <= LONGEST_RETURN_URL
+            && value
+                .bytes()
+                .all(|byte| byte.is_ascii_graphic() && byte != b'\\');
+        let (scheme, rest) = value.split_once("://")?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+        let (host, port) = match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        let addressed = !host.is_empty()
+            && !authority.contains('@')
+            && port.is_none_or(|port| {
+                !port.is_empty() && port.bytes().all(|byte| byte.is_ascii_digit())
+            });
+        let allowed = scheme.eq_ignore_ascii_case("https")
+            || scheme.eq_ignore_ascii_case("http") && LOCAL_HOSTS.contains(&host);
+        (readable && addressed && allowed).then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OrderId(String);
+
+impl OrderId {
+    pub fn parse(value: &str) -> Option<Self> {
+        is_an_id(value).then(|| Self(value.to_owned()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewSession {
+    pub merchant: MembershipId,
+    pub order_id: OrderId,
+    pub order_name: String,
+    pub price: Price,
+    pub return_url: ReturnUrl,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CheckoutSession {
+    pub id: SessionId,
+    pub order: NewSession,
+    pub created_at: OffsetDateTime,
+    pub expires_at: OffsetDateTime,
+    pub lapsed: bool,
+}
+
+impl CheckoutSession {
+    pub const LIFETIME: Duration = Duration::from_secs(15 * 60);
+
+    pub fn payment_by(&self, payer: MembershipId) -> NewPayment {
+        NewPayment {
+            request_id: self.id.request_id(),
+            payer,
+            merchant: self.order.merchant.clone(),
+            price: self.order.price,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionStatus {
+    Open,
+    Paid,
+    Failed,
+    Expired,
+}
+
+impl SessionStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SessionStatus::Open => "OPEN",
+            SessionStatus::Paid => "PAID",
+            SessionStatus::Failed => "FAILED",
+            SessionStatus::Expired => "EXPIRED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Checkout {
+    pub session: CheckoutSession,
+    pub taken_by: Option<Payment>,
+}
+
+impl Checkout {
+    pub fn payment(&self) -> Option<&Payment> {
+        self.taken_by.as_ref().filter(|payment| {
+            payment.request.merchant == self.session.order.merchant
+                && payment.request.price == self.session.order.price
+        })
+    }
+
+    pub fn status(&self) -> SessionStatus {
+        match (&self.taken_by, self.payment().map(|payment| payment.status)) {
+            (_, Some(PaymentStatus::Paid | PaymentStatus::Settled)) => SessionStatus::Paid,
+            (_, Some(PaymentStatus::Requested)) => SessionStatus::Open,
+            (_, Some(PaymentStatus::Failed)) | (Some(_), None) => SessionStatus::Failed,
+            (None, None) if self.session.lapsed => SessionStatus::Expired,
+            (None, None) => SessionStatus::Open,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
     InvalidPayer,
@@ -378,6 +605,170 @@ mod tests {
         for unusable in ["", "has spaces", "é", &"x".repeat(65)] {
             assert_eq!(RequestId::parse(unusable), None, "{unusable}");
         }
+    }
+
+    fn session(lapsed: bool) -> CheckoutSession {
+        CheckoutSession {
+            id: SessionId::from_random([7; SESSION_RANDOM_BYTES]),
+            order: NewSession {
+                merchant: MembershipId::parse("9").unwrap(),
+                order_id: OrderId::parse("order-1").unwrap(),
+                order_name: "Coffee".into(),
+                price: Price::new(3000).unwrap(),
+                return_url: ReturnUrl::parse("https://shop.example/done").unwrap(),
+            },
+            created_at: OffsetDateTime::UNIX_EPOCH,
+            expires_at: OffsetDateTime::UNIX_EPOCH + CheckoutSession::LIFETIME,
+            lapsed,
+        }
+    }
+
+    fn taken(session: &CheckoutSession, status: PaymentStatus) -> Payment {
+        Payment {
+            id: 1,
+            request: session.payment_by(MembershipId::parse("7").unwrap()),
+            fee_rate: FeeRate::new(300).unwrap(),
+            charge: Charge {
+                fee: 90,
+                payout: 2910,
+            },
+            status,
+            requested_at: OffsetDateTime::UNIX_EPOCH,
+            approved_at: None,
+        }
+    }
+
+    #[test]
+    fn a_key_is_a_mark_and_32_random_bytes_and_prints_only_its_prefix() {
+        let key = ApiKey::from_random([0xab; API_KEY_RANDOM_BYTES]);
+
+        assert_eq!(key.reveal().len(), 3 + 64);
+        assert_eq!(key.prefix(), "jp_abababab");
+        assert_eq!(ApiKey::parse(key.reveal()), Some(key.clone()));
+        assert_eq!(format!("{key:?}"), "ApiKey(jp_abababab…)");
+        assert_eq!(format!("{:?}", key.digest()), "KeyDigest");
+        assert_eq!(key.digest(), key.digest());
+        assert_ne!(
+            key.digest(),
+            ApiKey::from_random([0xac; API_KEY_RANDOM_BYTES]).digest()
+        );
+        for malformed in [
+            "",
+            "jp_",
+            &key.reveal()[..66],
+            &key.reveal().to_uppercase(),
+            &key.reveal().replace("jp_", "cs_"),
+        ] {
+            assert_eq!(ApiKey::parse(malformed), None, "{malformed}");
+        }
+    }
+
+    #[test]
+    fn a_session_pays_its_merchant_its_price_under_its_own_id() {
+        let session = session(false);
+
+        let payment = session.payment_by(MembershipId::parse("7").unwrap());
+
+        assert_eq!(payment.request_id.as_str(), session.id.as_str());
+        assert_eq!(session.id.as_str().len(), 3 + 32);
+        assert_eq!(
+            SessionId::parse(session.id.as_str()),
+            Some(session.id.clone())
+        );
+        assert_eq!(SessionId::parse("cs_07"), None);
+        assert_eq!(payment.merchant, session.order.merchant);
+        assert_eq!(payment.price, session.order.price);
+    }
+
+    #[test]
+    fn a_session_reads_its_status_from_the_payment_that_took_its_id() {
+        let status = |lapsed, payment: Option<PaymentStatus>| {
+            let session = session(lapsed);
+            let taken_by = payment.map(|status| taken(&session, status));
+            Checkout { session, taken_by }.status()
+        };
+        for lapsed in [false, true] {
+            assert_eq!(
+                status(lapsed, Some(PaymentStatus::Paid)),
+                SessionStatus::Paid
+            );
+            assert_eq!(
+                status(lapsed, Some(PaymentStatus::Settled)),
+                SessionStatus::Paid
+            );
+            assert_eq!(
+                status(lapsed, Some(PaymentStatus::Failed)),
+                SessionStatus::Failed
+            );
+            assert_eq!(
+                status(lapsed, Some(PaymentStatus::Requested)),
+                SessionStatus::Open
+            );
+        }
+        assert_eq!(status(false, None), SessionStatus::Open);
+        assert_eq!(status(true, None), SessionStatus::Expired);
+    }
+
+    #[test]
+    fn a_payment_to_another_merchant_or_of_another_price_does_not_pay_a_session() {
+        let session = session(false);
+        let mut elsewhere = taken(&session, PaymentStatus::Paid);
+        elsewhere.request.merchant = MembershipId::parse("10").unwrap();
+        let mut cheaper = taken(&session, PaymentStatus::Paid);
+        cheaper.request.price = Price::new(1).unwrap();
+
+        for other in [elsewhere, cheaper] {
+            let checkout = Checkout {
+                session: session.clone(),
+                taken_by: Some(other),
+            };
+            assert_eq!(checkout.status(), SessionStatus::Failed);
+            assert_eq!(checkout.payment(), None);
+        }
+    }
+
+    #[test]
+    fn a_return_url_is_https_or_plain_http_on_this_machine() {
+        for taken in [
+            "https://shop.example",
+            "https://shop.example:8443/orders/7?paid=1#top",
+            "HTTPS://SHOP.EXAMPLE/done?next=http://other.example",
+            "http://localhost",
+            "http://localhost:5173/done",
+            "http://127.0.0.1:3000/done",
+        ] {
+            assert_eq!(ReturnUrl::parse(taken).unwrap().as_str(), taken);
+        }
+        for refused in [
+            "",
+            "shop.example/done",
+            "/done",
+            "//shop.example/done",
+            "http://shop.example/done",
+            "http://localhost.shop.example",
+            "http://localhost@shop.example",
+            "http://127.0.0.1.shop.example",
+            "http://localhost:5173@shop.example",
+            "http://localhost:/done",
+            "http://[::1]/done",
+            "https://",
+            "https:///done",
+            "https://:443/done",
+            "https://user@shop.example",
+            "https://shop.example\\@other.example",
+            "https://shop.example/a b",
+            "https://shop.example/\n",
+            "https://shop.example/caf\u{e9}",
+            "javascript:alert(1)",
+            "data://text/html,x",
+        ] {
+            assert_eq!(ReturnUrl::parse(refused), None, "{refused}");
+        }
+        assert!(ReturnUrl::parse(&format!("https://a/{}", "a".repeat(2038))).is_some());
+        assert_eq!(
+            ReturnUrl::parse(&format!("https://a/{}", "a".repeat(2039))),
+            None
+        );
     }
 
     #[test]
