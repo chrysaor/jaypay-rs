@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -49,10 +49,17 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/money/increase-eda` |
 | money-service | POST | `/money/member-money` |
 | money-service | POST | `/money/refund` |
+| payment-service | DELETE | `/merchants/{merchantId}/api-keys/{keyId}` |
+| payment-service | GET | `/checkout/sessions/{sessionId}` |
 | payment-service | GET | `/merchants/{merchantId}` |
+| payment-service | GET | `/merchants/{merchantId}/api-keys` |
+| payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/settlement/payout-stop` |
+| payment-service | POST | `/checkout/sessions` |
+| payment-service | POST | `/merchants/{merchantId}/api-keys` |
+| payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
@@ -60,7 +67,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
 
-39 endpoints.
+46 endpoints.
 
 ## banking-service
 
@@ -594,6 +601,38 @@ Response body: `object`
 
 ## payment-service
 
+### DELETE `/merchants/{merchantId}/api-keys/{keyId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `keyId` | `int64` |
+| `prefix` | `string` |
+| `revokedAt` | `instant` |
+
+### GET `/checkout/sessions/{sessionId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
+
 ### GET `/merchants/{merchantId}`
 
 Request body: none
@@ -605,6 +644,38 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+
+### GET `/merchants/{merchantId}/api-keys`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].createdAt` | `instant` |
+| `[].keyId` | `int64` |
+| `[].prefix` | `string` |
+| `[].revokedAt` | `instant` |
+
+### GET `/payment/checkout/{sessionId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### GET `/payment/history/{membershipId}`
 
@@ -660,6 +731,68 @@ Response body: `object`
 | `reason` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+
+### POST `/checkout/sessions`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `returnUrl` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
+
+### POST `/merchants/{merchantId}/api-keys`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `key` | `string` |
+| `keyId` | `int64` |
+| `prefix` | `string` |
+
+### POST `/payment/checkout/{sessionId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `membershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### POST `/payment/finish-settlement`
 

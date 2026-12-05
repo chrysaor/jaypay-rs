@@ -5,12 +5,15 @@ use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode, Uri, header::CONTENT_TYPE},
+    http::{
+        HeaderMap, StatusCode, Uri,
+        header::{AUTHORIZATION, CONTENT_TYPE},
+    },
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
 use jaypay_common::{
-    customer::may_act_for,
+    customer::{NotYourMembership, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
 };
@@ -19,17 +22,30 @@ use serde_json::value::RawValue;
 
 use crate::{
     application::{
-        LiftRefused, MerchantRefused, PaymentRefused, PaymentUseCases, SettlementRefused,
+        ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused, PaymentUseCases,
+        SessionRefused, SettlementRefused,
     },
     domain::{
-        FeeRate, MembershipId, Merchant, MerchantStatus, NewPayment, Payment, PayoutStop, Price,
-        Refusal, RequestId,
+        ApiKey, Checkout, FeeRate, IssuedKey, MembershipId, Merchant, MerchantStatus, NewPayment,
+        NewSession, OrderId, Payment, PayoutStop, Price, Refusal, RequestId, ReturnUrl, SessionId,
     },
 };
 
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_LIFT_REASON: usize = 1000;
 const FEE_RATE_MAX: i64 = 10_000;
+const LONGEST_ORDER_NAME: usize = 100;
+const BEARER: &str = "Bearer ";
+
+const INVALID_API_KEY: Answer = Answer {
+    error: "INVALID_API_KEY",
+    message: "Send an API key of the merchant that is not revoked as Authorization: Bearer <key>.",
+};
+
+const SESSION_NOT_FOUND: Answer = Answer {
+    error: "SESSION_NOT_FOUND",
+    message: "No checkout session has this id.",
+};
 
 const INVALID_REQUEST: Answer = Answer {
     error: "INVALID_REQUEST",
@@ -50,6 +66,24 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/merchants/{merchantId}",
             get(merchant::<S>).put(change_merchant::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/api-keys",
+            get(keys::<S>).post(issue_key::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/api-keys/{keyId}",
+            delete(revoke_key::<S>),
+        )
+        .route("/checkout/sessions", post(open_session::<S>))
+        .route(
+            "/checkout/sessions/{sessionId}",
+            get(session_of_merchant::<S>),
+        )
+        .route("/payment/checkout/{sessionId}", get(session::<S>))
+        .route(
+            "/payment/checkout/{sessionId}/approve",
+            post(approve_session::<S>),
         )
         .route("/settlement/payout-stop", get(payout_stop::<S>))
         .route("/settlement/payout-stop/lift", post(lift::<S>))
@@ -168,6 +202,314 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
             lift_reason: lift.map(|lift| lift.reason.as_str()),
             lifted_at: lift.map(|lift| instant(&lift.lifted_at)),
         }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyDetail<'a> {
+    key_id: i64,
+    prefix: &'a str,
+    created_at: String,
+    revoked_at: Option<String>,
+}
+
+impl<'a> From<&'a IssuedKey> for KeyDetail<'a> {
+    fn from(key: &'a IssuedKey) -> Self {
+        Self {
+            key_id: key.id,
+            prefix: &key.prefix,
+            created_at: instant(&key.created_at),
+            revoked_at: key.revoked_at.as_ref().map(instant),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShownKey<'a> {
+    key_id: i64,
+    key: &'a str,
+    prefix: &'a str,
+    created_at: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionDetail<'a> {
+    session_id: &'a str,
+    merchant_id: &'a str,
+    order_id: &'a str,
+    order_name: &'a str,
+    amount: i64,
+    return_url: &'a str,
+    status: &'static str,
+    payment_id: Option<i64>,
+    created_at: String,
+    expires_at: String,
+}
+
+impl<'a> From<&'a Checkout> for SessionDetail<'a> {
+    fn from(checkout: &'a Checkout) -> Self {
+        let session = &checkout.session;
+        Self {
+            session_id: session.id.as_str(),
+            merchant_id: session.order.merchant.as_str(),
+            order_id: session.order.order_id.as_str(),
+            order_name: &session.order.order_name,
+            amount: session.order.price.amount(),
+            return_url: session.order.return_url.as_str(),
+            status: checkout.status().as_str(),
+            payment_id: checkout.payment().map(|payment| payment.id),
+            created_at: instant(&session.created_at),
+            expires_at: instant(&session.expires_at),
+        }
+    }
+}
+
+enum NotTheMerchant {
+    AnotherMember(NotYourMembership),
+    NoMerchant(Rejected),
+}
+
+impl IntoResponse for NotTheMerchant {
+    fn into_response(self) -> Response {
+        match self {
+            NotTheMerchant::AnotherMember(not_yours) => not_yours.into_response(),
+            NotTheMerchant::NoMerchant(rejection) => rejection.into_response(),
+        }
+    }
+}
+
+fn of_merchant(headers: &HeaderMap, merchant: &str) -> Result<MembershipId, NotTheMerchant> {
+    may_act_for(headers, Some(merchant)).map_err(NotTheMerchant::AnotherMember)?;
+    merchant_id(merchant).map_err(NotTheMerchant::NoMerchant)
+}
+
+async fn issue_key<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match of_merchant(&headers, &merchant) {
+        Ok(merchant) => merchant,
+        Err(refused) => return refused.into_response(),
+    };
+    match web.payments.issue_key(&merchant).await {
+        Ok((key, issued)) => Json(ShownKey {
+            key_id: issued.id,
+            key: key.reveal(),
+            prefix: &issued.prefix,
+            created_at: instant(&issued.created_at),
+        })
+        .into_response(),
+        Err(refused) => merchant_refused(refused, uri.path()),
+    }
+}
+
+async fn keys<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match of_merchant(&headers, &merchant) {
+        Ok(merchant) => merchant,
+        Err(refused) => return refused.into_response(),
+    };
+    match web.payments.keys(&merchant).await {
+        Ok(keys) => Json(keys.iter().map(KeyDetail::from).collect::<Vec<_>>()).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn revoke_key<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path((merchant, key_id)): Path<(String, String)>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match of_merchant(&headers, &merchant) {
+        Ok(merchant) => merchant,
+        Err(refused) => return refused.into_response(),
+    };
+    let revoked = match member_number(&key_id) {
+        Some(key_id) => web.payments.revoke_key(&merchant, key_id).await,
+        None => Err(KeyRefused::NotFound),
+    };
+    match revoked {
+        Ok(revoked) => Json(KeyDetail::from(&revoked)).into_response(),
+        Err(KeyRefused::NotFound) => Answer {
+            error: "API_KEY_NOT_FOUND",
+            message: "The merchant has no API key with this keyId.",
+        }
+        .answer(StatusCode::NOT_FOUND),
+        Err(KeyRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+fn presented_key(headers: &HeaderMap) -> Option<ApiKey> {
+    let mut sent = headers.get_all(AUTHORIZATION).iter();
+    let (Some(only), None) = (sent.next(), sent.next()) else {
+        return None;
+    };
+    let only = only.to_str().ok()?;
+    let (scheme, key) = only.split_at_checked(BEARER.len())?;
+    scheme
+        .eq_ignore_ascii_case(BEARER)
+        .then(|| ApiKey::parse(key))
+        .flatten()
+}
+
+enum KeyNotTaken {
+    Invalid,
+    StoreFailed,
+}
+
+impl KeyNotTaken {
+    fn answer(self, path: &str) -> Response {
+        match self {
+            KeyNotTaken::Invalid => INVALID_API_KEY.answer(StatusCode::UNAUTHORIZED),
+            KeyNotTaken::StoreFailed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
+        }
+    }
+}
+
+async fn key_holder<S: PaymentUseCases>(
+    web: &Web<S>,
+    headers: &HeaderMap,
+) -> Result<MembershipId, KeyNotTaken> {
+    let key = presented_key(headers).ok_or(KeyNotTaken::Invalid)?;
+    web.payments
+        .key_holder(&key)
+        .await
+        .map_err(|_| KeyNotTaken::StoreFailed)?
+        .ok_or(KeyNotTaken::Invalid)
+}
+
+async fn open_session<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let merchant = match key_holder(&web, &headers).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let Ok(body) = SessionBody::read(&fields) else {
+        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
+    };
+    let order = match body.parse(merchant, web.amount_max) {
+        Ok(order) => order,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.open_session(order).await {
+        Ok(checkout) => Json(SessionDetail::from(&checkout)).into_response(),
+        Err(refused) => session_refused(refused, uri.path()),
+    }
+}
+
+async fn session_of_merchant<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(session_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match key_holder(&web, &headers).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    match read_session(&web, &session_id).await {
+        Ok(checkout) if checkout.session.order.merchant == merchant => {
+            Json(SessionDetail::from(&checkout)).into_response()
+        }
+        Ok(_) => SESSION_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        Err(refused) => session_refused(refused, uri.path()),
+    }
+}
+
+async fn session<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(session_id): Path<String>,
+    uri: Uri,
+) -> Response {
+    match read_session(&web, &session_id).await {
+        Ok(checkout) => Json(SessionDetail::from(&checkout)).into_response(),
+        Err(refused) => session_refused(refused, uri.path()),
+    }
+}
+
+async fn read_session<S: PaymentUseCases>(
+    web: &Web<S>,
+    session_id: &str,
+) -> Result<Checkout, SessionRefused> {
+    let id = SessionId::parse(session_id).ok_or(SessionRefused::NotFound)?;
+    web.payments.session(&id).await
+}
+
+async fn approve_session<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(session_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let Ok(member) = fields.text("membershipId") else {
+        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
+    };
+    if let Err(not_yours) = may_act_for(&headers, member.as_deref()) {
+        return not_yours.into_response();
+    }
+    let Some(payer) = member.as_deref().and_then(MembershipId::parse) else {
+        return rejected("INVALID_PAYER", "Send the membershipId as a member number.")
+            .into_response();
+    };
+    let Some(id) = SessionId::parse(&session_id) else {
+        return SESSION_NOT_FOUND.answer(StatusCode::NOT_FOUND);
+    };
+    match web.payments.approve_session(&id, payer).await {
+        Ok(checkout) => Json(SessionDetail::from(&checkout)).into_response(),
+        Err(ApprovalRefused::NotFound) => SESSION_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        Err(ApprovalRefused::Expired) => Answer {
+            error: "SESSION_EXPIRED",
+            message: "The checkout session expired before it was approved. The merchant opens another one.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ApprovalRefused::AlreadyApproved) => Answer {
+            error: "SESSION_ALREADY_APPROVED",
+            message: "Another payment already took this checkout session.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ApprovalRefused::Payment(refused)) => payment_refused(refused, uri.path()),
+    }
+}
+
+fn session_refused(refused: SessionRefused, path: &str) -> Response {
+    match refused {
+        SessionRefused::NotFound => SESSION_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        SessionRefused::MerchantSuspended => Answer {
+            error: "MERCHANT_SUSPENDED",
+            message: "The merchant is switched off and takes no payments.",
+        }
+        .answer(StatusCode::BAD_REQUEST),
+        SessionRefused::OrderIdReused => Answer {
+            error: "ORDER_ID_REUSED",
+            message: "This orderId already has a checkout session with another amount.",
+        }
+        .answer(StatusCode::CONFLICT),
+        SessionRefused::StoreFailed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
     }
 }
 
@@ -574,6 +916,76 @@ impl PaymentBody {
             payer,
             merchant,
             price,
+        })
+    }
+}
+
+struct SessionBody {
+    order_id: Option<String>,
+    amount: Option<Decimal>,
+    order_name: Option<String>,
+    return_url: Option<String>,
+}
+
+impl SessionBody {
+    fn read(fields: &Fields) -> Result<Self, Unreadable> {
+        Ok(Self {
+            order_id: fields.text("orderId")?,
+            amount: fields.decimal("amount")?,
+            order_name: fields.text("orderName")?,
+            return_url: fields.text("returnUrl")?,
+        })
+    }
+
+    fn parse(self, merchant: MembershipId, amount_max: i64) -> Result<NewSession, Rejected> {
+        let order_id = self
+            .order_id
+            .as_deref()
+            .and_then(OrderId::parse)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_ORDER_ID",
+                    "Send an orderId of 1 to 64 letters, digits, '-' or '_'.",
+                )
+            })?;
+        let price = self
+            .amount
+            .and_then(|amount| amount.whole_within(1, amount_max))
+            .and_then(Price::new)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_AMOUNT",
+                    format!("Send an amount that is a whole number from 1 to {amount_max}."),
+                )
+            })?;
+        let order_name = self
+            .order_name
+            .as_deref()
+            .map(java::strip)
+            .filter(|name| !name.is_empty() && java::length(name) <= LONGEST_ORDER_NAME)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_ORDER_NAME",
+                    "Send an orderName of 1 to 100 characters.",
+                )
+            })?
+            .to_owned();
+        let return_url = self
+            .return_url
+            .as_deref()
+            .and_then(ReturnUrl::parse)
+            .ok_or_else(|| {
+                rejected(
+                    "INVALID_RETURN_URL",
+                    "Send a returnUrl that starts with https://, or with http://localhost or http://127.0.0.1 for development.",
+                )
+            })?;
+        Ok(NewSession {
+            merchant,
+            order_id,
+            order_name,
+            price,
+            return_url,
         })
     }
 }
