@@ -2,12 +2,9 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Link, useNavigate, useSearchParams } from 'react-router'
-import { findMemberships, pageSize } from '../api/membership'
-
-function pageOf(value: string | null) {
-  const page = Number(value)
-  return Number.isInteger(page) && page > 1 ? page : 1
-}
+import { findMemberships } from '../api/membership'
+import { Pager, PastLastPage } from '../Pager'
+import { pageCount, pageOf } from '../pages'
 
 function count(total: number) {
   return `${String(total)} ${total === 1 ? 'member' : 'members'}`
@@ -23,7 +20,7 @@ export function Members() {
     queryFn: () => findMemberships(q, page - 1),
     placeholderData: keepPreviousData,
   })
-  const pages = Math.max(1, Math.ceil((members.data?.total ?? 0) / pageSize))
+  const pages = pageCount(members.data?.total ?? 0)
   const open = (nextPage: number) => {
     setParams({ ...(q ? { q } : {}), ...(nextPage > 1 ? { page: String(nextPage) } : {}) })
   }
@@ -52,18 +49,7 @@ export function Members() {
         <p className="empty">{q ? 'No member matches this search.' : 'No member has signed up yet.'}</p>
       ) : null}
       {members.data && members.data.total > 0 && members.data.members.length === 0 ? (
-        <p className="empty">
-          There is no page {page}. The list ends at page {pages}.{' '}
-          <button
-            type="button"
-            className="link-button"
-            onClick={() => {
-              open(pages)
-            }}
-          >
-            Go to page {pages}
-          </button>
-        </p>
+        <PastLastPage page={page} pages={pages} onOpen={open} />
       ) : null}
       {members.data?.members.length ? (
         <>
@@ -105,29 +91,7 @@ export function Members() {
               ))}
             </tbody>
           </table>
-          <nav className="pager" aria-label="Pages">
-            <button
-              type="button"
-              disabled={page <= 1 || members.isFetching}
-              onClick={() => {
-                open(page - 1)
-              }}
-            >
-              Previous
-            </button>
-            <span>
-              Page {page} of {pages}
-            </span>
-            <button
-              type="button"
-              disabled={page >= pages || members.isFetching}
-              onClick={() => {
-                open(page + 1)
-              }}
-            >
-              Next
-            </button>
-          </nav>
+          <Pager page={page} pages={pages} busy={members.isFetching} onOpen={open} />
         </>
       ) : null}
     </>
