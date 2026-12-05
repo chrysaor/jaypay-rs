@@ -16,7 +16,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy gateway-config diagrams lock release-branch cluster-up cluster-down
+.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy gateway-config diagrams lock release-branch cluster-up cluster-down
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -29,6 +29,7 @@ help:
 	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
+	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
 	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
 	@echo "make deploy-dev ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin dev in the environment repository to the digests of <rc>"
 	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository"
@@ -104,6 +105,12 @@ push-manifest:
 	  docker buildx imagetools create --tag $(REGISTRY)/jaypay-rs-$$name:$(TAG) \
 	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-rs-$$name:$(TAG)-$(arch)) || exit 1; \
 	done
+
+CHARTS := $(sort $(filter-out deploy/charts/gitops,$(wildcard deploy/charts/*)))
+
+push-charts:
+	@test -n "$(TAG)" || { echo "usage: make push-charts TAG=<version>"; exit 2; }
+	scripts/push-charts.sh $(REGISTRY) $(TAG) $(CHARTS)
 
 promote:
 	@test -n "$(FROM)" && test -n "$(TAG)" || { echo "usage: make promote FROM=<release candidate tag> TAG=<tag>"; exit 2; }

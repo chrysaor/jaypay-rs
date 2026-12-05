@@ -104,6 +104,9 @@ jobs:
       - run: make push-manifest TAG="$IMAGE_TAG"
         env:
           IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
+      - run: make push-charts TAG="$IMAGE_TAG"
+        env:
+          IMAGE_TAG: ${{ needs.version.outputs.image-tag }}
 
   release:
     if: github.ref_type == 'tag'
