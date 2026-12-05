@@ -48,6 +48,7 @@ resource "aws_vpc_security_group_ingress_rule" "open" {
   for_each = local.open
 
   security_group_id = aws_security_group.balancer.id
+  description       = "Port ${each.value.port} from ${each.value.block}"
   cidr_ipv4         = each.value.block
   ip_protocol       = "tcp"
   from_port         = each.value.port
@@ -58,6 +59,7 @@ resource "aws_vpc_security_group_egress_rule" "to_the_nodes" {
   for_each = var.sites
 
   security_group_id            = aws_security_group.balancer.id
+  description                  = "The node port of ${each.key}"
   referenced_security_group_id = var.nodes.security_group
   ip_protocol                  = "tcp"
   from_port                    = each.value.node_port
@@ -68,6 +70,7 @@ resource "aws_vpc_security_group_ingress_rule" "from_the_balancer" {
   for_each = var.sites
 
   security_group_id            = var.nodes.security_group
+  description                  = "The node port of ${each.key} from the load balancer"
   referenced_security_group_id = aws_security_group.balancer.id
   ip_protocol                  = "tcp"
   from_port                    = each.value.node_port
