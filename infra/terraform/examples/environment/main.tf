@@ -83,12 +83,26 @@ module "database" {
   kept_after_destroy = false
 }
 
+module "secrets" {
+  source = "../../modules/secrets"
+
+  name               = var.name
+  cluster            = module.cluster.name
+  stored             = ["platform", "staging"]
+  readable           = { database = module.database.administrator_secret }
+  kept_after_destroy = false
+}
+
 output "database" {
   value = module.database.endpoint
 }
 
 output "database_administrator_secret" {
   value = module.database.administrator_secret
+}
+
+output "secrets" {
+  value = module.secrets.stored
 }
 
 output "cluster" {

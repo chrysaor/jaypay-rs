@@ -57,7 +57,7 @@ class AClusterThatExists(unittest.TestCase):
         for path in copied:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
-        for name in ("argocd/cluster.yaml", "envoy-gateway/local.yaml"):
+        for name in ("argocd/cluster.yaml", "envoy-gateway/local.yaml", "external-secrets/cluster.yaml"):
             rendered = self.root / "build/charts" / name
             rendered.parent.mkdir(parents=True, exist_ok=True)
             rendered.write_text("kind: Installed\n")
@@ -87,10 +87,16 @@ class AClusterThatExists(unittest.TestCase):
         git(self.environments, "add", path)
         git(self.environments, "commit", "--quiet", "-m", f"change {path}")
 
-    def synced(self, state="Synced Healthy"):
+    def synced(self, state="Synced Healthy", more=()):
         head = git(self.environments, "rev-parse", "HEAD")
-        (self.work / "applications").write_text(
-            f"platform-grafana {CHART_REVISION} {head} {state}\nstaging-first-service {CHART_REVISION} {head} {state}\n")
+        (self.work / "applications").write_text("".join(
+            f"{name} {CHART_REVISION} {head} {state}\n" for name in ("platform-grafana", "staging-first-service", *more)))
+
+    def stored_secrets(self, *envs):
+        for env in envs:
+            self.write(f"{env}/secrets.yaml", "region: ap-northeast-1\n")
+            self.write(f"{env}/secrets/jaypay.yaml", f"from: a-cluster/{env}\n")
+        self.synced(more=[f"{env}-jaypay" for env in envs])
 
     def run_command(self, command="hand-over", **variables):
         env = {key: value for key, value in os.environ.items() if not key.startswith("K8S_")}
@@ -127,6 +133,52 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("K8S_SECRETS", result.stderr)
         self.assertEqual(calls, "")
+
+    def test_without_a_file_an_environment_that_stores_no_secrets_is_refused_before_the_cluster_is_touched(self):
+        self.stored_secrets("staging")
+
+        result, calls = self.handed_over(K8S_SECRETS=None)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("K8S_SECRETS", result.stderr)
+        self.assertIn("platform", result.stderr)
+        self.assertEqual(calls, "")
+
+    def test_an_environment_that_stores_its_secrets_gets_no_secret_from_the_file(self):
+        self.stored_secrets("staging")
+
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"--namespace platform create secret generic jaypay --from-env-file={self.secrets}", calls)
+        self.assertNotIn("--namespace staging create secret generic jaypay", calls)
+        self.assertIn("create namespace staging ", calls)
+
+    def test_when_every_environment_stores_its_secrets_no_file_is_needed(self):
+        self.stored_secrets("platform", "staging")
+
+        result, calls = self.handed_over(K8S_SECRETS=None)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("create secret generic jaypay", calls)
+
+    def test_external_secrets_operator_runs_before_the_application_sets_when_an_environment_stores_its_secrets(self):
+        self.stored_secrets("staging")
+
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        operator = calls.index("--filename build/charts/external-secrets/cluster.yaml")
+        ready = calls.index("--namespace external-secrets wait ")
+        first_set = calls.index("--filename build/cluster/platform.yaml")
+        self.assertLess(operator, ready)
+        self.assertLess(ready, first_set)
+
+    def test_without_stored_secrets_external_secrets_operator_is_not_installed(self):
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("external-secrets", calls)
 
     def test_every_call_names_the_context_and_nothing_starts_a_cluster_or_loads_an_image(self):
         result, calls = self.handed_over()
@@ -251,10 +303,12 @@ class AClusterThatExists(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         sets = calls.index("delete applicationsets")
         staging = calls.index("delete namespace staging")
+        operator = calls.index("delete namespace external-secrets")
         gateway = calls.index("delete namespace envoy-gateway-system")
         argocd = calls.index("delete namespace argocd")
         self.assertLess(sets, staging)
-        self.assertLess(staging, gateway)
+        self.assertLess(staging, operator)
+        self.assertLess(operator, gateway)
         self.assertLess(gateway, argocd)
         self.assertEqual([line for line in calls.splitlines() if f"--context {CONTEXT} " not in line], [])
 

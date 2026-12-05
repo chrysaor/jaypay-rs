@@ -9,6 +9,7 @@ poll_seconds=${K8S_POLL_SECONDS:-180}
 state=build/cluster
 environments=$root/$state/environments
 argocd_install=build/charts/argocd/cluster.yaml
+operator_install=build/charts/external-secrets/cluster.yaml
 candidates=(platform staging production)
 envs=()
 helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify.sh)
@@ -31,8 +32,24 @@ require_inputs() {
   [ -n "${K8S_ENV_REPO:-}" ] && [ -n "${K8S_ENV_REPO_KEY:-}" ] ||
     fail "set K8S_ENV_REPO, the environment repository, and K8S_ENV_REPO_KEY, the path of its read-only deploy key"
   [ -f "$K8S_ENV_REPO_KEY" ] && [ -r "$K8S_ENV_REPO_KEY" ] || fail "K8S_ENV_REPO_KEY is $K8S_ENV_REPO_KEY, which is no readable file"
-  [ -n "${K8S_SECRETS:-}" ] && [ -f "$K8S_SECRETS" ] && [ -r "$K8S_SECRETS" ] ||
-    fail "set K8S_SECRETS to the file of secret values of this cluster, with the keys of infra/docker/.env.example"
+  [ -z "${K8S_SECRETS:-}" ] || { [ -f "$K8S_SECRETS" ] && [ -r "$K8S_SECRETS" ]; } ||
+    fail "K8S_SECRETS is $K8S_SECRETS, which is no readable file"
+}
+
+stores_secrets() { [ -d "$environments/$1/$1/secrets" ]; }
+
+from_a_file() {
+  local env
+  for env in "${envs[@]}"; do
+    stores_secrets "$env" || printf '%s ' "$env"
+  done
+}
+
+require_secrets() {
+  local needing
+  needing=$(from_a_file)
+  [ -z "$needing" ] || [ -n "${K8S_SECRETS:-}" ] ||
+    fail "set K8S_SECRETS to the file of secret values of this cluster, with the keys of infra/docker/.env.example: ${needing}has no secrets directory in $K8S_ENV_REPO, so its Secret comes from that file"
 }
 
 read_repository() {
@@ -84,9 +101,25 @@ namespaces_and_secrets() {
   for env in "${envs[@]}"; do
     namespace=$(env_namespace "$env")
     cluster create namespace "$namespace" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+    stores_secrets "$env" && continue
     cluster --namespace "$namespace" create secret generic jaypay --from-env-file="$K8S_SECRETS" --dry-run=client --output yaml |
       cluster --namespace "$namespace" apply --server-side --filename - >/dev/null
   done
+}
+
+operator() { cluster --namespace external-secrets "$@"; }
+
+install_operator() {
+  cluster apply --server-side --force-conflicts --filename "$operator_install" >/dev/null
+}
+
+secrets_operator() {
+  [ "$(from_a_file | wc -w)" -lt ${#envs[@]} ] || return 0
+  log "installing External Secrets Operator"
+  with_retries install_operator
+  operator wait --for=condition=Available deployment/external-secrets deployment/external-secrets-webhook \
+    deployment/external-secrets-cert-controller --timeout=600s >/dev/null
+  log "External Secrets Operator ready"
 }
 
 converged() {
@@ -111,9 +144,11 @@ hand_over() {
   local started=$SECONDS env
   require_inputs
   mkdir -p "$state"
-  [ -f "$argocd_install" ] && [ -f build/charts/envoy-gateway/local.yaml ] || fail "the installs are not rendered, run make cluster-up"
-  cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
+  [ -f "$argocd_install" ] && [ -f build/charts/envoy-gateway/local.yaml ] && [ -f "$operator_install" ] ||
+    fail "the installs are not rendered, run make cluster-up"
   read_repository
+  require_secrets
+  cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
   render_application_sets
   storage_class
   namespaces_and_secrets
@@ -126,6 +161,7 @@ hand_over() {
   log "Argo CD ready after $((SECONDS - started))s"
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
+  secrets_operator
   for env in "${envs[@]}"; do
     cluster apply --server-side --filename "$state/$env.yaml" >/dev/null
   done
@@ -163,6 +199,7 @@ down() {
     cluster delete namespace "$(env_namespace "$env")" --ignore-not-found --wait >/dev/null
   done
   until_true "the load balancers and the volumes of $context are gone" nothing_left_outside
+  cluster delete namespace external-secrets --ignore-not-found --wait >/dev/null
   cluster delete namespace envoy-gateway-system --ignore-not-found --wait >/dev/null
   cluster delete namespace argocd --ignore-not-found --wait >/dev/null
   log "$context runs nothing of JayPay and holds no load balancer and no volume. It is safe to destroy"
