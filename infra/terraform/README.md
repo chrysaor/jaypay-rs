@@ -15,7 +15,7 @@ infra/terraform/
     environment/    a root module of one environment, with its state in that bucket
 ```
 
-This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which holds a copy of the modules here in its `modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/0042-the-environment-repository-holds-a-copy-of-the-terraform-modules.md).
+This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which holds a copy of the modules here in its `terraform/modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/0042-the-environment-repository-holds-a-copy-of-the-terraform-modules.md).
 
 `examples/environment` configures the AWS provider and the backend and creates the network, the cluster, the database and the secrets. The examples name the region Tokyo, `ap-northeast-1`.
 
@@ -126,7 +126,7 @@ While it runs, the environment costs by the hour for the control plane of the cl
 
 In the environment repository, with credentials of the account, and only after the owner confirmed the AWS profile:
 
-1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, bring the modules with `./modules.sh take <full commit>`, and point `source` at the copy:
+1. Copy `examples/bootstrap` as `terraform/bootstrap/`, set the bucket name and the environments, bring the modules with `./terraform/modules.sh take <full commit>`, and point `source` at the copy:
 
    ```hcl
    source = "../modules/state-bucket"
@@ -149,6 +149,6 @@ In the environment repository, with credentials of the account, and only after t
 ## Daily use
 
 - Change an environment through a pull request in the environment repository, and run `terraform plan` and `terraform apply` in its directory.
-- To take a module change into an environment, run `./modules.sh take <full commit>` in the environment repository and open a pull request. It shows first what the copy holds that its commit does not.
+- To take a module change into an environment, run `./terraform/modules.sh take <full commit>` in the environment repository and open a pull request. It shows first what the copy holds that its commit does not.
 - To add an environment, add its name to `environments` in `bootstrap/`, apply, and attach the new policy.
 - To restore an earlier state, restore the earlier version of the object in the bucket.

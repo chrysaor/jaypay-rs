@@ -24,9 +24,9 @@ Since decision [0027](0027-terraform-state-lives-in-s3-and-the-environments-in-t
 The owner picked the last option on 2026-12-05.
 
 - This repository keeps `infra/terraform/modules`, their tests and the `terraform` step of `make verify`. It stays public and names no account.
-- The environment repository holds a copy in `modules/`. `modules/SOURCE` names this repository and the full commit the copy came from, and the root modules read `../modules/<name>`.
-- `./modules.sh take <commit>` in the environment repository brings the modules of a commit, through a pull request that shows the changed lines.
-- A change made in the copy is allowed, because there is one environment repository. The owner settles it when a new version comes in: `./modules.sh status` shows what the copy holds that its commit does not, and `take` shows the same and stops before it replaces the copy, unless it is told to discard the change.
+- The environment repository holds everything Terraform in `terraform/`, with a copy of the modules in `terraform/modules/`. `terraform/modules/SOURCE` names this repository and the full commit the copy came from, and the root modules read `../modules/<name>`.
+- `./terraform/modules.sh take <commit>` in the environment repository brings the modules of a commit, through a pull request that shows the changed lines.
+- A change made in the copy is allowed, because there is one environment repository. The owner settles it when a new version comes in: `./terraform/modules.sh status` shows what the copy holds that its commit does not, and `take` shows the same and stops before it replaces the copy, unless it is told to discard the change.
 
 This replaces one line of 0027, that a root module names a module by the full commit of a release. The rest of 0027 stands.
 
