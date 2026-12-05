@@ -8,6 +8,7 @@
     "replicas",
     "resources",
     "listeners",
+    "nodePorts",
     "backendPort",
     "connectTimeout",
     "dns",
@@ -29,6 +30,11 @@
     "limit": {
       "type": "string",
       "pattern": "^[a-z][A-Za-z]*$"
+    },
+    "nodePort": {
+      "type": "integer",
+      "minimum": 30000,
+      "maximum": 32767
     }
   },
   "properties": {
@@ -81,6 +87,21 @@
         },
         "partner": {
           "$ref": "#/definitions/port"
+        }
+      }
+    },
+    "nodePorts": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "web": {
+          "$ref": "#/definitions/nodePort"
+        },
+        "admin": {
+          "$ref": "#/definitions/nodePort"
+        },
+        "partner": {
+          "$ref": "#/definitions/nodePort"
         }
       }
     },
