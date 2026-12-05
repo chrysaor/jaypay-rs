@@ -39,6 +39,7 @@ CONSUMERS = {
     "consume_wallet_recharges": "jaypay.wallet.recharged",
 }
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site"}
+SITES_NOT_DEPLOYED = {"frontend-shop"}
 GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite"}
@@ -228,11 +229,13 @@ def kafka_facts(root, name):
 def model(root):
     compose = compose_services(root)
     services = sorted(service_images.load(root))
-    sites = [f"frontend-{app}" for app in sorted(os.listdir(os.path.join(root, "frontend", "apps")))]
+    apps = [f"frontend-{app}" for app in sorted(os.listdir(os.path.join(root, "frontend", "apps")))]
+    sites = [site for site in apps if site in compose or site not in SITES_NOT_DEPLOYED]
     workloads = services + sites + [GATEWAY]
     calls = read_calls(os.path.join(root, CALLS_FILE))
     http = {(a, b) for a, b, port in calls if port == "http" and a in workloads and b in workloads}
-    facts, problems = {}, []
+    facts = {}
+    problems = [f"scripts/check-docs.py: compose.yaml runs {site}, remove it from SITES_NOT_DEPLOYED" for site in sorted(SITES_NOT_DEPLOYED) if site in compose]
     for name in services:
         facts[name], found = kafka_facts(root, name)
         problems += found

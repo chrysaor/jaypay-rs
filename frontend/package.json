@@ -13,6 +13,7 @@
     "dev:web": "npm run dev --workspace @jaypay/web",
     "dev:admin": "npm run dev --workspace @jaypay/admin",
     "dev:partner": "npm run dev --workspace @jaypay/partner",
+    "dev:shop": "npm run dev --workspace @jaypay/shop",
     "lint": "eslint . --max-warnings 0",
     "test": "npm test --workspaces --if-present",
     "build": "npm run build --workspaces --if-present"

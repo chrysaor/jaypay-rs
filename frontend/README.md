@@ -1,14 +1,16 @@
 # JayPay frontend
 
-Three sites in one npm workspace:
+Four sites and three packages in one npm workspace:
 
 | Workspace | Path | What it is |
 | --- | --- | --- |
 | `@jaypay/web` | `apps/web` | Customer site: sign up, sign in, wallet balance and top-up, bank account, sending money, paying a merchant |
 | `@jaypay/admin` | `apps/admin` | Admin console for staff: Keycloak sign-in, member search and edits, regional money totals, settlement queue |
 | `@jaypay/partner` | `apps/partner` | Partner test site: signs a visitor in with their JayPay account over OIDC or over SAML and shows the claims it received |
+| `@jaypay/shop` | `apps/shop` | Demo shop: a shelf, a basket, a Pay with JayPay button, the return from the checkout and the orders. It stands for a company outside JayPay, see [Demo shop](#demo-shop) |
 | `@jaypay/api` | `packages/api` | Typed fetch client that parses responses with zod, the schemas the sites read, the Keycloak sign-in flow, and the fake server tests use |
 | `@jaypay/ui` | `packages/ui` | Form reader, money and date formatting, and the card and error notice both sites render |
+| `@jaypay/checkout` | `packages/checkout` | The SDK a merchant takes JayPay payments with: the redirect to the checkout screen for the browser, and the checkout sessions for the server that holds the API key. See [its README](packages/checkout/README.md) |
 
 The customer site and the admin console only call same-origin `/api/<service>/...`. The nginx image strips `/api/<service>` and forwards the rest to that service. The Vite dev servers forward `/api` unchanged to the site of the running stack, so a request from a dev server passes the gateway as one from the site does.
 
@@ -21,6 +23,7 @@ npm ci
 npm run dev:web      # http://localhost:5173
 npm run dev:admin    # http://localhost:5174
 npm run dev:partner  # http://localhost:5175
+npm run dev:shop     # http://localhost:5176
 npm run lint
 npm test
 npm run build
@@ -30,14 +33,15 @@ npm run build
 
 ## Environment
 
-Copy `.env.example` to `.env` to point the dev servers somewhere else. Both dev servers read `frontend/.env`, and variables set in the shell win over the file. Only the dev servers read these variables. The images read none: they serve files, and the gateway forwards the API requests of both sites and the sign-in of the admin console. Each dev server reads only the variables of the services its site calls.
+Copy `.env.example` to `.env` to point the dev servers somewhere else. The dev servers read `frontend/.env`, and variables set in the shell win over the file. Only the dev servers read these variables. The images read none: they serve files, and the gateway forwards the API requests of both sites and the sign-in of the admin console. Each dev server reads only the variables of the services its site calls.
 
 | Variable | Read by | Dev default |
 | --- | --- | --- |
 | `JAYPAY_WEB_URL` | web | `http://localhost:8090` |
 | `JAYPAY_ADMIN_URL` | admin | `http://localhost:8091` |
+| `SHOP_SERVER_URL` | shop | `http://localhost:8080` |
 
-The dev defaults are the site ports in `infra/docker/compose.yaml`. Compose publishes no service port, so a dev server reaches a service only through the gateway. Keycloak accepts the sign-in redirect of the site addresses only, so a page that needs a signed-in user does not load from a dev server.
+The dev defaults of the first two are the site ports in `infra/docker/compose.yaml`, and the third is the port of a shop-server started with `cargo run -p shop-server`. Compose publishes no service port, so a dev server reaches a service only through the gateway. Keycloak accepts the sign-in redirect of the site addresses only, so a page that needs a signed-in user does not load from a dev server.
 
 ## Admin roles
 
@@ -69,6 +73,20 @@ Over SAML, the browser still speaks OIDC to the `partner` realm. That realm is a
 Each button keeps its own `state` and code verifier in `sessionStorage`, so a callback is accepted only by the button that started it in this tab. After the callback the site shows which way the visitor came in and every claim of the ID token, with the issuer, name, email and membership ID first. The tokens stay in memory, so a reload signs the visitor out of the site. Sign out ends the session of the realm the visitor signed in to and returns to `/signed-out`. `apps/partner/src/keycloak.ts` holds the realm, client and extra parameter of each button.
 
 The Vite dev server of the partner site cannot sign in, for the same reason as the admin console: Keycloak accepts only the callbacks of the site behind the gateway.
+
+## Demo shop
+
+The demo shop, Third Shelf Coffee Goods, stands for a company outside JayPay that takes JayPay payments on its own site. It uses `@jaypay/checkout` and nothing else of JayPay: not the client of `@jaypay/api`, not `@jaypay/ui`, and no sign-in. It calls only its own server, `backend/services/shop-server`, at same-origin `/api`.
+
+| Screen | Path | What it does |
+| --- | --- | --- |
+| Shop | `/` | Lists the products of `GET /api/products` and keeps a basket. Pay with JayPay sends the product ids and quantities to `POST /api/orders`, never a price, and `redirectToCheckout` of the SDK goes to the `checkoutUrl` of the answer |
+| Return | `/orders/return?orderId=<orderId>&sessionId=<sessionId>` | Reads `sessionId` with `returnedSessionId` of the SDK and asks `POST /api/orders/{orderId}/confirm`. It shows the order as complete only when the server answers `PAID`. `PENDING`, when the member came back without approving, `FAILED` and `EXPIRED` each show what happened and a Pay again button, which places a new order of the same items under a new order number |
+| Orders | `/orders` | Lists the orders the server remembers |
+
+The return address only tells the page to ask. Whether the order is paid is decided by the server, which reads the session from JayPay with its API key. The page holds no key. An address without an `orderId` or without a session id asks nothing.
+
+The basket lives in the memory of the page, and the server keeps the orders in memory, so a restart of the server empties the Orders screen. No image of the shop is built and no stack runs it yet: `frontend/Dockerfile` copies the manifests of the other workspaces only, and `make images` does not name it.
 
 ## Images
 
