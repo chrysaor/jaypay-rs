@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0039](0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md), which raises the 30 seconds to 120 and keeps the rest
 
 ## Context
 
