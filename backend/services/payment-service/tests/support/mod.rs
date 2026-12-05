@@ -321,7 +321,21 @@ impl Payment {
     }
 
     pub async fn sweep(&self) {
+        self.requested("- interval '1 second'").await;
         self.payments.sweep().await.unwrap();
+    }
+
+    pub async fn clock_steps_back(&self) {
+        self.requested("+ interval '500 milliseconds'").await;
+    }
+
+    async fn requested(&self, shift: &'static str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE payment SET requested_at = requested_at {shift}"
+        )))
+        .execute(self.database.pool())
+        .await
+        .unwrap();
     }
 
     pub async fn settle(&self) {

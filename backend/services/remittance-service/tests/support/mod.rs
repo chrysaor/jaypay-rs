@@ -245,7 +245,21 @@ impl Remittance {
     }
 
     pub async fn sweep(&self) {
+        self.requested("- interval '1 second'").await;
         self.remittances.sweep().await.unwrap();
+    }
+
+    pub async fn clock_steps_back(&self) {
+        self.requested("+ interval '500 milliseconds'").await;
+    }
+
+    async fn requested(&self, shift: &'static str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE remittance SET requested_at = requested_at {shift}"
+        )))
+        .execute(self.database.pool())
+        .await
+        .unwrap();
     }
 
     pub async fn stored_status(&self, request_id: &str) -> String {
