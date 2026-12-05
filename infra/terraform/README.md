@@ -15,7 +15,7 @@ infra/terraform/
     environment/    a root module of one environment, with its state in that bucket
 ```
 
-This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which holds a copy of the modules here in its `terraform/modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/0042-the-environment-repository-holds-a-copy-of-the-terraform-modules.md).
+This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private Terraform repository, chrysaor/jaypay-rs-infra, which holds a copy of the modules here in its `modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/0042-a-terraform-repository-holds-the-environments-and-a-copy-of-the-modules.md).
 
 `examples/environment` configures the AWS provider and the backend and creates the network, the cluster, the database and the secrets. The examples name the region Tokyo, `ap-northeast-1`.
 
@@ -98,10 +98,10 @@ Nothing in the cluster creates a load balancer or a record, so `terraform destro
 
 ## Terraform from GitHub Actions
 
-`modules/ci-roles` lets the workflows of the environment repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
+`modules/ci-roles` lets the workflows of the Terraform repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
 
 - `<name>-plan` is assumed by a pull request and by the branch in `branch`, `main`. It has `ReadOnlyAccess`, reads the state and cannot write it, so its plans run with `-lock=false`.
-- `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which the environment repository limits to the main branch. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
+- `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which the Terraform repository limits to the main branch. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
 - `repository` is the start of the subject of every job of the repository, `repo:<owner>@<owner id>/<name>@<repository id>` for a repository created after 2026-07-15, as `gh api repos/<owner>/<name>/actions/oidc/customization/sub` shows it. The trust of a role names whole subjects and no pattern, and the module refuses a wildcard.
 - An account has one provider for `token.actions.githubusercontent.com`. A second environment in the same account sets `provider_exists = true`.
 
@@ -109,7 +109,7 @@ The workflows follow three rules. A pull request shows the plan of each environm
 
 The run by hand stands where the approval of a reviewer of the GitHub environment would be. GitHub offers required reviewers for the environment of a private repository only from a larger plan than the one of this account.
 
-`ReadOnlyAccess` lets a pull request read every object of the state bucket policy it was given and the settings of the account, which is why the environment repository is private and takes pull requests only from its owner.
+`ReadOnlyAccess` lets a pull request read every object of the state bucket policy it was given and the settings of the account, which is why the Terraform repository is private and takes pull requests only from its owner.
 
 ## A first run and its end
 
@@ -124,9 +124,9 @@ While it runs, the environment costs by the hour for the control plane of the cl
 
 ## First setup
 
-In the environment repository, with credentials of the account, and only after the owner confirmed the AWS profile:
+In the Terraform repository, with credentials of the account, and only after the owner confirmed the AWS profile:
 
-1. Copy `examples/bootstrap` as `terraform/bootstrap/`, set the bucket name and the environments, bring the modules with `./terraform/modules.sh take <full commit>`, and point `source` at the copy:
+1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, bring the modules with `./modules.sh take <full commit>`, and point `source` at the copy:
 
    ```hcl
    source = "../modules/state-bucket"
@@ -148,7 +148,7 @@ In the environment repository, with credentials of the account, and only after t
 
 ## Daily use
 
-- Change an environment through a pull request in the environment repository, and run `terraform plan` and `terraform apply` in its directory.
-- To take a module change into an environment, run `./terraform/modules.sh take <full commit>` in the environment repository and open a pull request. It shows first what the copy holds that its commit does not.
+- Change an environment through a pull request in the Terraform repository, and run `terraform plan` and `terraform apply` in its directory.
+- To take a module change into an environment, run `./modules.sh take <full commit>` in the Terraform repository and open a pull request. It shows first what the copy holds that its commit does not.
 - To add an environment, add its name to `environments` in `bootstrap/`, apply, and attach the new policy.
 - To restore an earlier state, restore the earlier version of the object in the bucket.
