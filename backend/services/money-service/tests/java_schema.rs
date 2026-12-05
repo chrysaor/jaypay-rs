@@ -685,7 +685,7 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
             "select version::text from _sqlx_migrations order by version"
         )
         .await,
-        ["1", "2", "3"]
+        ["1", "2", "3", "5"]
     );
     assert_eq!(
         texts(

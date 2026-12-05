@@ -46,6 +46,10 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
+        .route(
+            "/ledger/wallet-events/mismatches",
+            get(wallet_event_mismatches),
+        )
         .with_state(money)
 }
 
@@ -629,6 +633,21 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .collect(),
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WalletEventMismatches {
+    mismatched_wallet_count: i64,
+}
+
+async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
+    let answer = async {
+        Ok(WalletEventMismatches {
+            mismatched_wallet_count: money.wallets_not_matching_events().await?,
+        })
+    };
+    answered(uri.path(), answer.await)
 }
 
 async fn reconcile(State(money): Service, uri: Uri) -> Response {

@@ -3,3 +3,5 @@ revision: local
 environment: platform
 namespace: platform
 pollSeconds: 20
+chartRepoURL: https://github.com/chrysaor/jaypay-rs.git
+environmentRevision: main

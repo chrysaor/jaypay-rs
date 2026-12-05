@@ -132,7 +132,9 @@ async fn answering(options: &PgConnectOptions, wait: Duration) -> Result<(), sql
                 }
                 return connection.close().await;
             }
-            Ok(Err(sqlx::Error::Io(failure))) if started.elapsed() < wait => {
+            Ok(Err(sqlx::Error::Io(failure)))
+                if failure.kind() != ErrorKind::InvalidData && started.elapsed() < wait =>
+            {
                 warn!(%failure, "The database does not answer yet, trying again");
                 sleep(START_RETRY).await;
             }

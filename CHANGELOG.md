@@ -4,6 +4,27 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
+### Added
+
+- `durably-events` in `backend/libs` is an event store on PostgreSQL: a service appends events to a stream in its own transaction at the version it expects, and reads every event in one order that never skips one. No service uses it yet. Decision 0034 records that the Rust version is event sourced and that the store is written here ([#157](https://github.com/chrysaor/jaypay-rs/issues/157))
+- money-service records an event for every change of a wallet in `durably_event`, named for its reason, such as `wallet-topped-up`, `wallet-paid` or `wallet-refunded`, in the transaction of the change. The balance is still read from the `wallet` row. `GET /ledger/wallet-events/mismatches` counts the wallets whose events do not add up to their balance, and `make smoke` fails when there is one. The migration adds the table `durably_event` and the nullable column `wallet.recorded_balance`, and 0.12.0 runs on that schema ([#158](https://github.com/chrysaor/jaypay-rs/issues/158))
+- `infra/terraform/modules/network` creates a VPC over two availability zones with public and private subnets and one NAT gateway, and `modules/cluster` an EKS cluster with one managed node group, whose API answers only to named address blocks and whose secrets are encrypted with a key of its own. `examples/environment` uses both, the examples name Tokyo, `ap-northeast-1`, and `infra/terraform/README.md` says how a first run starts and ends. Nothing is applied yet ([#168](https://github.com/chrysaor/jaypay-rs/issues/168))
+- `infra/terraform/modules/database` creates an Aurora PostgreSQL Serverless v2 cluster that scales down to 0 ACU and pauses without a connection, that only the nodes of the cluster reach, and whose administrator password AWS keeps in Secrets Manager. `examples/environment` uses it. Nothing is applied yet ([#165](https://github.com/chrysaor/jaypay-rs/issues/165))
+- A service connects to PostgreSQL over TLS when `DATABASE_URL` asks for it: `?sslmode=verify-full&sslrootcert=<file>` checks the certificate of the server against the authorities in the file, and a certificate that fails the check ends the start at once. A URL without `sslmode` connects to the PostgreSQL of the Compose stack and of the local cluster as before ([#171](https://github.com/chrysaor/jaypay-rs/issues/171))
+- The charts run against a PostgreSQL outside the cluster: `authority` mounts a certificate authority from `deploy/authorities` into a service and into Keycloak, and the new release `databases` of the dependency chart is a Job that creates the database of each service on that server over verified TLS. The gate fails when a workload names the authority and does not mount it ([#165](https://github.com/chrysaor/jaypay-rs/issues/165))
+- `infra/terraform/modules/ci-roles` creates the roles with which GitHub Actions plans and applies an environment through OpenID Connect, without a stored key: one that pull requests and the main branch plan with and that cannot change anything, and one that only a job of one GitHub environment assumes ([#173](https://github.com/chrysaor/jaypay-rs/issues/173))
+- `make cluster-up` hands a cluster that exists, named by `K8S_CONTEXT`, to Argo CD and the environment repository: it installs Argo CD and Envoy Gateway, creates the namespaces, the Secret `jaypay` from the file in `K8S_SECRETS` and a default StorageClass `gp3` on a cluster with the EBS driver and none, and waits until every Application of `platform`, `staging` and `production` that the repository holds is synced and healthy. `make cluster-down` deletes the workloads, then waits until no load balancer and no volume is left, so that `terraform destroy` leaves nothing running ([#178](https://github.com/chrysaor/jaypay-rs/issues/178))
+
+### Changed
+
+- PostgreSQL is 18.4 instead of 19.0 in the tests, in the Compose stack and in the charts, because the databases on AWS will run on Aurora, which offers 18 and no 19. The Compose volume of PostgreSQL is now `jaypay_postgres-18-data`, so the stack starts with empty databases and leaves `jaypay_postgres-data` as it is. `infra/docker/README.md` says how to move the data of the old volume, or run `make seed`. A cluster that runs the `dependency` chart with a PostgreSQL 19 volume needs a dump and a restore before this version ([#165](https://github.com/chrysaor/jaypay-rs/issues/165))
+
+### Security
+
+- `make smoke` and `make k8s-smoke` fail when ClickHouse holds a secret of the stack, a value of `infra/docker/.env` whose key is not a user name, in a log line or a span. They name the key, the table and the service, and never print the value ([#154](https://github.com/chrysaor/jaypay-rs/issues/154))
+
 ## [0.12.0] - 2026-12-04
 
 ### Added

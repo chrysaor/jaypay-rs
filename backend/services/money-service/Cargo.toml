@@ -8,6 +8,7 @@ publish.workspace = true
 [dependencies]
 axum.workspace = true
 durably-deadline.workspace = true
+durably-events.workspace = true
 durably-outbox.workspace = true
 durably-saga.workspace = true
 jaypay-common.workspace = true
@@ -15,6 +16,7 @@ prometheus-client.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 sqlx.workspace = true
 time.workspace = true
 tokio.workspace = true

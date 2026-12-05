@@ -104,6 +104,15 @@ The rules per stage:
 - A release branch only adds the migrations that a fix needs.
 - The release PR lists the schema changes and the oldest release it can go back to.
 
+## Events
+
+An event in `durably_event` is never rewritten or deleted, so a service reads every format it ever wrote.
+
+- A new fact is a new event name. A name that a release contains keeps its meaning for good.
+- A field may be added to an event when the code reads the events without it. A field is never renamed, removed or given another meaning: write a new event name.
+- An event holds what happened, in the words of the service, and no state after it. It holds no personal data, because it cannot be erased.
+- The table of the events of a service is in [docs/services.md](docs/services.md), and a PR that adds an event adds a row.
+
 ## Logging
 
 Each backend log line takes the level of what it tells the operator:

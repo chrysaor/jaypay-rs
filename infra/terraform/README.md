@@ -4,6 +4,10 @@
 infra/terraform/
   modules/
     state-bucket/   the S3 bucket that holds the Terraform state of every environment
+    network/        a VPC over two availability zones with public and private subnets and one NAT gateway
+    cluster/        an EKS cluster with one managed node group
+    database/       an Aurora PostgreSQL Serverless v2 cluster that pauses without a connection
+    ci-roles/       the roles with which GitHub Actions plans and applies an environment, without a stored key
   examples/
     bootstrap/      a root module that creates the state bucket
     environment/    a root module of one environment, with its state in that bucket
@@ -11,7 +15,7 @@ infra/terraform/
 
 This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private environment repository, which names the modules here by the full commit of a release, see decision [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md).
 
-No module creates a resource of the application yet. `examples/environment` configures the AWS provider and the backend and holds no resource.
+`examples/environment` configures the AWS provider and the backend and creates the network, the cluster and the database. The examples name the region Tokyo, `ap-northeast-1`.
 
 ## Checks without credentials
 
@@ -31,6 +35,69 @@ Each environment has its own state under the key `jaypay/<environment>/terraform
 
 For each environment the module also creates an IAM policy that allows listing, reading and writing that one state and its lock and the use of the key, and no state of another environment. Attach it to the person or the CI role that applies the environment. The output `policies` holds the ARNs.
 
+## The network
+
+`modules/network` creates a VPC, `10.0.0.0/16` unless `cidr` says otherwise, over the availability zones in `zones`:
+
+- a public and a private subnet in each zone, each a sixteenth of the network, the public ones from the lower half and the private ones from the upper half
+- one internet gateway, and one NAT gateway in the first zone through which every private subnet leaves. When that zone fails, the private subnets reach nothing outside. One gateway is the price of a first run, not of production
+- no subnet gives an instance a public address
+- the default security group without a rule
+- the tags by which the cluster named in `cluster` finds the subnets for its load balancers
+
+## The cluster
+
+`modules/cluster` creates an EKS cluster in the subnets it is given, which are the private ones of the network:
+
+- the API answers inside the network and, from outside, only to the address blocks in `api_access`. `0.0.0.0/0` is refused
+- access through access entries, not the `aws-auth` ConfigMap. The principal that applies is an administrator, and so is every ARN in `administrators`
+- the Kubernetes secrets encrypted with a KMS key of the cluster
+- the `api`, `audit` and `authenticator` logs in a log group of the module, kept for `log_retention_days`, 7
+- one managed node group with a fixed number of on-demand nodes, whose role may only join the cluster, run the network plugin and pull images
+- the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The volume driver gets its rights through pod identity. The cluster has no default storage class: the environment creates one for `ebs.csi.aws.com` before the charts ask for a volume
+
+The output `security_group` is the security group of the cluster, for a database that only the nodes may reach.
+
+## The database
+
+`modules/database` creates an Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036](../../docs/decisions/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md):
+
+- the version in `engine_version`, the one the tests and the Compose stack run
+- capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again
+- in the given subnets, without a public address, and reachable on port 5432 only from the security groups in `clients`, which are the nodes of the cluster
+- encrypted storage, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
+- `kept_after_destroy`, true unless the environment says otherwise, protects the cluster against deletion and takes a last snapshot. The environment of a trial sets it to false, so that `terraform destroy` removes the cluster and leaves nothing
+
+The module creates no database inside the cluster. The release `databases` of the environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network, see [A database outside the cluster](../../deploy/README.md#a-database-outside-the-cluster). Aurora refuses a connection without TLS, so every workload connects with the certificate authority in `deploy/authorities`.
+
+Every service keeps a pool of connections open and polls its outbox, its deadlines and the ledger, so the instance never pauses while the workloads run. Scale the workloads to zero, or destroy the cluster, for the capacity to cost nothing. The storage and the backups cost money while the cluster exists, paused or not.
+
+## Terraform from GitHub Actions
+
+`modules/ci-roles` lets the workflows of the environment repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
+
+- `<name>-plan` is assumed by a pull request and by the branch in `branch`, `main`. It has `ReadOnlyAccess`, reads the state and cannot write it, so its plans run with `-lock=false`.
+- `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which the environment repository limits to the main branch. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
+- `repository` is the start of the subject of every job of the repository, `repo:<owner>@<owner id>/<name>@<repository id>` for a repository created after 2026-07-15, as `gh api repos/<owner>/<name>/actions/oidc/customization/sub` shows it. The trust of a role names whole subjects and no pattern, and the module refuses a wildcard.
+- An account has one provider for `token.actions.githubusercontent.com`. A second environment in the same account sets `provider_exists = true`.
+
+The workflows follow three rules. A pull request shows the plan of each environment it changes. A merge into the main branch plans again, saves that plan, and stops. A person reads the plan and starts the run that applies the saved plan of that run, which Terraform refuses when the state changed in between. One run at a time changes an environment.
+
+The run by hand stands where the approval of a reviewer of the GitHub environment would be. GitHub offers required reviewers for the environment of a private repository only from a larger plan than the one of this account.
+
+`ReadOnlyAccess` lets a pull request read every object of the state bucket policy it was given and the settings of the account, which is why the environment repository is private and takes pull requests only from its owner.
+
+## A first run and its end
+
+Only after the owner confirmed the AWS profile and the budget, in the directory of the environment:
+
+1. `terraform plan -out=plan.tfplan`, read what it creates, then `terraform apply plan.tfplan`. The cluster takes about a quarter of an hour.
+2. `aws eks update-kubeconfig --name <name> --region ap-northeast-1`, and reach the stack with `kubectl port-forward`. The first run has no load balancer and no domain.
+3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
+4. `terraform destroy`.
+
+While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs, and for the storage and the secret of the database. After `destroy` only the key of the secrets is left, for the 7 days in which its deletion can be cancelled, and the state bucket.
+
 ## First setup
 
 In the environment repository, with credentials of the account, and only after the owner confirmed the AWS profile:
@@ -48,7 +115,7 @@ In the environment repository, with credentials of the account, and only after t
    backend "s3" {
      bucket       = "<state-bucket>"
      key          = "jaypay/bootstrap/terraform.tfstate"
-     region       = "ap-northeast-2"
+     region       = "ap-northeast-1"
      use_lockfile = true
    }
    ```

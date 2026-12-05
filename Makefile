@@ -16,7 +16,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest promote deploy-staging promote-production up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy gateway-config diagrams lock release-branch
+.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest promote deploy-staging promote-production up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy gateway-config diagrams lock release-branch cluster-up cluster-down
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -40,6 +40,8 @@ help:
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
+	@echo "make cluster-up                hand the cluster in K8S_CONTEXT to Argo CD and the environment repository, see deploy/README.md"
+	@echo "make cluster-down              delete what JayPay runs in the cluster in K8S_CONTEXT, its load balancers and volumes"
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
 	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
 	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
@@ -124,7 +126,7 @@ up: infra/docker/.env
 	cd infra/docker && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 
-SEED_VOLUMES := postgres-data kafka-data clickhouse-data
+SEED_VOLUMES := postgres-18-data kafka-data clickhouse-data
 
 seed: infra/docker/.env
 	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --build --wait --remove-orphans
@@ -154,6 +156,12 @@ k8s-policy-check:
 
 k8s-down:
 	scripts/k8s.sh down
+
+cluster-up:
+	scripts/cluster.sh up
+
+cluster-down:
+	scripts/cluster.sh down
 
 network-policy:
 	scripts/verify.sh render

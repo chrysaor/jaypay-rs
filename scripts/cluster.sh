@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+context=${K8S_CONTEXT:-}
+timeout=${K8S_TIMEOUT:-1800}
+poll_seconds=${K8S_POLL_SECONDS:-180}
+state=build/cluster
+environments=$root/$state/environments
+argocd_install=build/charts/argocd/cluster.yaml
+candidates=(platform staging production)
+envs=()
+helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify.sh)
+
+log() { echo "cluster: $*"; }
+fail() { echo "cluster: FAILED: $*" >&2; exit 1; }
+cluster() { kubectl --context "$context" "$@"; }
+env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
+env_namespace() { env_setting "$1" namespace; }
+chart_revision() { sed -n 's/^chartRevision: *//p' "$environments/$1/$1/charts.yaml"; }
+. scripts/k8s-lib.sh
+
+require_context() {
+  [ -n "$context" ] ||
+    fail "set K8S_CONTEXT to the kubeconfig context of the cluster, kubectl config get-contexts lists them. This never falls back to the current context"
+}
+
+require_inputs() {
+  require_context
+  [ -n "${K8S_ENV_REPO:-}" ] && [ -n "${K8S_ENV_REPO_KEY:-}" ] ||
+    fail "set K8S_ENV_REPO, the environment repository, and K8S_ENV_REPO_KEY, the path of its read-only deploy key"
+  [ -f "$K8S_ENV_REPO_KEY" ] && [ -r "$K8S_ENV_REPO_KEY" ] || fail "K8S_ENV_REPO_KEY is $K8S_ENV_REPO_KEY, which is no readable file"
+  [ -n "${K8S_SECRETS:-}" ] && [ -f "$K8S_SECRETS" ] && [ -r "$K8S_SECRETS" ] ||
+    fail "set K8S_SECRETS to the file of secret values of this cluster, with the keys of infra/docker/.env.example"
+}
+
+read_repository() {
+  local env clone branch
+  mkdir -p "$environments"
+  for env in "${candidates[@]}"; do
+    clone=$environments/$env
+    branch=$(env_setting "$env" environmentRevision)
+    rm -rf "$clone"
+    environment_git clone --quiet --depth 1 --branch "$branch" "$K8S_ENV_REPO" "$clone" ||
+      fail "could not clone $branch of $K8S_ENV_REPO with the key in K8S_ENV_REPO_KEY"
+    [ -d "$clone/$env" ] || continue
+    require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
+    envs+=("$env")
+    log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
+  done
+  [ ${#envs[@]} -gt 0 ] || fail "$K8S_ENV_REPO has a directory for none of ${candidates[*]}"
+}
+
+render_application_sets() {
+  local env
+  for env in "${envs[@]}"; do
+    docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo "$helm_image" \
+      template gitops deploy/charts/gitops --namespace "$(env_namespace "$env")" -f "deploy/envs/$env/gitops.yaml" \
+      --set-string "environmentRepoURL=$K8S_ENV_REPO" --set "pollSeconds=$poll_seconds" >"$state/$env.yaml"
+  done
+}
+
+default_storage_class() {
+  cluster get storageclass \
+    --output 'jsonpath={range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}'
+}
+
+storage_class() {
+  local found
+  found=$(default_storage_class)
+  if [ -n "$found" ]; then
+    log "the default storage class is $(tr '\n' ' ' <<<"$found")"
+  elif cluster get csidriver ebs.csi.aws.com >/dev/null 2>&1; then
+    cluster apply --server-side --filename deploy/cluster/ebs-storage-class.yaml >/dev/null
+    log "created the default storage class gp3 for ebs.csi.aws.com"
+  else
+    fail "the cluster has no default storage class and no driver ebs.csi.aws.com, create a default storage class before the charts ask for a volume"
+  fi
+}
+
+namespaces_and_secrets() {
+  local env namespace
+  for env in "${envs[@]}"; do
+    namespace=$(env_namespace "$env")
+    cluster create namespace "$namespace" --dry-run=client --output yaml | cluster apply --server-side --filename - >/dev/null
+    cluster --namespace "$namespace" create secret generic jaypay --from-env-file="$K8S_SECRETS" --dry-run=client --output yaml |
+      cluster --namespace "$namespace" apply --server-side --filename - >/dev/null
+  done
+}
+
+converged() {
+  local listing env clone expected=0 ready=0 total=0
+  listing=$(applications "")
+  for env in "${envs[@]}"; do
+    clone=$environments/$env
+    expected=$((expected + $(find "$clone/$env" -mindepth 2 -maxdepth 2 -name '*.yaml' | wc -l | tr -d ' ')))
+    ready=$((ready + $(grep -c "^$env-[^ ]* $(chart_revision "$env") $(git -C "$clone" rev-parse HEAD) Synced Healthy$" <<<"$listing" || true)))
+    total=$((total + $(grep -c "^$env-" <<<"$listing" || true)))
+  done
+  echo "$ready of $expected applications of ${envs[*]} synced and healthy, $total generated" >"$state/last"
+  [ "$total" -eq "$expected" ] && [ "$ready" -eq "$expected" ]
+}
+
+load_balancers() {
+  cluster get services --all-namespaces \
+    --output 'jsonpath={range .items[?(@.spec.type=="LoadBalancer")]}{.metadata.namespace}/{.metadata.name} {.status.loadBalancer.ingress[*].hostname}{.status.loadBalancer.ingress[*].ip}{"\n"}{end}'
+}
+
+hand_over() {
+  local started=$SECONDS env
+  require_inputs
+  mkdir -p "$state"
+  [ -f "$argocd_install" ] && [ -f build/charts/envoy-gateway/local.yaml ] || fail "the installs are not rendered, run make cluster-up"
+  cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
+  read_repository
+  render_application_sets
+  storage_class
+  namespaces_and_secrets
+  log "installing Argo CD on $context"
+  with_retries install_argocd
+  connect_repository
+  log "installing Envoy Gateway"
+  with_retries install_envoy_gateway
+  wait_for_argocd
+  log "Argo CD ready after $((SECONDS - started))s"
+  wait_for_envoy_gateway
+  log "Envoy Gateway ready after $((SECONDS - started))s"
+  for env in "${envs[@]}"; do
+    cluster apply --server-side --filename "$state/$env.yaml" >/dev/null
+  done
+  until_true "every application of ${envs[*]} runs what $K8S_ENV_REPO holds" converged
+  log "$(cat "$state/last") after $((SECONDS - started))s"
+  report_restarts
+  load_balancers | sed 's/^/cluster: load balancer /'
+}
+
+up() {
+  require_inputs
+  scripts/verify.sh charts
+  hand_over
+}
+
+nothing_left_outside() {
+  local left
+  left=$({ load_balancers | sed 's/^/the load balancer of /'; cluster get persistentvolumes --output name; } | tr '\n' ' ')
+  echo "${left:-nothing}" >"$state/last"
+  [ -z "$left" ]
+}
+
+down() {
+  local sets env
+  require_context
+  [ "${K8S_CONFIRM:-}" = "down $context" ] ||
+    fail "this deletes every workload, load balancer and volume of $context. Set K8S_CONFIRM=\"down $context\" to do it"
+  mkdir -p "$state"
+  sets=$(argocd get applicationsets --selector app.kubernetes.io/part-of=jaypay --ignore-not-found \
+    --output 'jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null || true)
+  argocd delete applicationsets --selector app.kubernetes.io/part-of=jaypay --ignore-not-found --wait >/dev/null 2>&1 || true
+  argocd delete applications --selector app.kubernetes.io/part-of=jaypay --ignore-not-found --wait >/dev/null 2>&1 || true
+  for env in $sets; do
+    log "deleting the namespace $(env_namespace "$env")"
+    cluster delete namespace "$(env_namespace "$env")" --ignore-not-found --wait >/dev/null
+  done
+  until_true "the load balancers and the volumes of $context are gone" nothing_left_outside
+  cluster delete namespace envoy-gateway-system --ignore-not-found --wait >/dev/null
+  cluster delete namespace argocd --ignore-not-found --wait >/dev/null
+  log "$context runs nothing of JayPay and holds no load balancer and no volume. It is safe to destroy"
+}
+
+case "${1:-}" in
+  up) up ;;
+  hand-over) hand_over ;;
+  down) down ;;
+  *) echo "usage: $0 up|hand-over|down" >&2; exit 2 ;;
+esac

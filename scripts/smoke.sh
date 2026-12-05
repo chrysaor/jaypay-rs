@@ -1157,6 +1157,10 @@ assert ledger["wallets"] == ledger["walletBalances"] and ledger["difference"] ==
 assert ledger["unbalancedEntries"] == 0 and ledger["mismatchedWalletCount"] == 0, ledger
 PY
 
+log "the events of each wallet give the balance that the wallet recorded with them"
+request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
+[ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
+
 log "settlement pays out because no payout stop is in force, and only an admin may lift one"
 as_staff VIEWER request "the payout stop for a viewer" GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
 [ "$(json_field stopped)" = False ] || fail "settlement stopped its payouts on a ledger that reconciles: $(response)"
@@ -1375,5 +1379,13 @@ case "$stack" in
     [ -z "$limited_after" ] || fail "the gateway refused a sign-up after $limited_after, but Compose has no rate limit"
     ;;
 esac
+
+log "ClickHouse holds no secret of the stack"
+for table in otel_logs otel_traces; do
+  curl -sS --fail-with-body --max-time 300 -H @"$work/clickhouse-auth" --data-binary "SELECT * FROM $table FORMAT JSONEachRow" \
+    --output "$work/$table.rows" "$clickhouse/?database=otel" || fail "ClickHouse did not return the rows of $table: $(head -c 300 "$work/$table.rows")"
+  held=$(python3 "$root/scripts/stored_secrets.py" "$env_file" "$table" <"$work/$table.rows") ||
+    fail "ClickHouse holds a secret of infra/docker/.env, ${held:-and the check printed nothing}"
+done
 
 log "PASSED"
