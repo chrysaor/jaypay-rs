@@ -20,6 +20,7 @@ CHECKS = (
     ("The smoke test", "make smoke"),
     ("The end to end test", "make e2e"),
     ("The image list", "make push-manifest"),
+    ("The charts", "make push-charts"),
 )
 MANIFEST_TYPES = ", ".join((
     "application/vnd.oci.image.index.v1+json",
@@ -33,6 +34,10 @@ class PromotionError(Exception):
     pass
 
 
+class Missing(PromotionError):
+    pass
+
+
 class Registry:
     def __init__(self, registry):
         self.host, _, self.owner = registry.partition("/")
@@ -42,8 +47,23 @@ class Registry:
     def repository(self, name):
         return f"{self.host}/{self.owner}/jaypay-rs-{name}"
 
+    def chart_repository(self, name):
+        return f"{self.host}/{self.owner}/jaypay-rs-charts/{name}"
+
     def image_list(self, name, tag):
-        url = f"{self.scheme}://{self.host}/v2/{self.owner}/jaypay-rs-{name}/manifests/{tag}"
+        digest, body = self.manifest(self.repository(name), tag)
+        platforms = [f"{m['platform']['os']}/{m['platform']['architecture']}"
+                     for m in json.loads(body).get("manifests", []) if m.get("platform", {}).get("os") != "unknown"]
+        return digest, platforms
+
+    def chart(self, name, tag):
+        try:
+            return self.manifest(self.chart_repository(name), tag)[0]
+        except Missing:
+            return None
+
+    def manifest(self, repository, tag):
+        url = f"{self.scheme}://{self.host}/v2/{repository.partition('/')[2]}/manifests/{tag}"
         headers = {"Accept": MANIFEST_TYPES}
         try:
             try:
@@ -55,14 +75,13 @@ class Registry:
                 response = urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=30)
             body = response.read()
         except urllib.error.HTTPError as error:
-            raise PromotionError(f"cannot read {self.repository(name)}:{tag}: HTTP {error.code}") from None
+            kind = Missing if error.code == 404 else PromotionError
+            raise kind(f"cannot read {repository}:{tag}: HTTP {error.code}") from None
         digest = "sha256:" + hashlib.sha256(body).hexdigest()
         served = response.headers.get("Docker-Content-Digest")
         if served and served != digest:
-            raise PromotionError(f"{self.repository(name)}:{tag} is served as {served} but its content is {digest}")
-        platforms = [f"{m['platform']['os']}/{m['platform']['architecture']}"
-                     for m in json.loads(body).get("manifests", []) if m.get("platform", {}).get("os") != "unknown"]
-        return digest, platforms
+            raise PromotionError(f"{repository}:{tag} is served as {served} but its content is {digest}")
+        return digest, body
 
     @staticmethod
     def token(challenge):
@@ -139,18 +158,23 @@ def image_text(path, tag, digests):
     return "\n".join([*lines[:start], *block, *lines[end:]]) + "\n"
 
 
-def charts_text(path, revision):
-    lines = [line for line in path.read_text().splitlines() if not line.startswith("chartRevision:")]
-    return "\n".join([f"chartRevision: {revision}", *lines]) + "\n"
+def charts_text(path, revision, version):
+    lines = [line for line in path.read_text().splitlines() if not line.startswith(("chartRevision:", "chartVersion:"))]
+    named = [f"chartRevision: {revision}", *([f"chartVersion: {version}"] if version else [])]
+    return "\n".join([*named, *lines]) + "\n"
 
 
-def chart_revision(env_dir):
+def charts_setting(env_dir, key):
     return next((line.split(":", 1)[1].strip() for line in (env_dir / "charts.yaml").read_text().splitlines()
-                 if line.startswith("chartRevision:")), "")
+                 if line.startswith(f"{key}:")), "")
 
 
-def write_version(env_dir, revision, tag, digests):
-    changes = {env_dir / "charts.yaml": charts_text(env_dir / "charts.yaml", revision)}
+def charts_of(env_dir):
+    return sorted(path.name for path in env_dir.iterdir() if path.is_dir())
+
+
+def write_version(env_dir, revision, version, tag, digests):
+    changes = {env_dir / "charts.yaml": charts_text(env_dir / "charts.yaml", revision, version)}
     for chart in CHARTS:
         path = env_dir / f"{chart}.yaml"
         changes[path] = image_text(path, tag, {name: digests[name] for name in workloads(env_dir, chart)})
@@ -186,13 +210,17 @@ def check_rows(run, jobs):
     return rows, problems
 
 
-def body(summary, registry, tag, commit, revision, digests, served, github):
+def body(summary, registry, tag, commit, revision, digests, served, charts, env, github):
     run, jobs = github.release_run(commit)
     rows, problems = check_rows(run, jobs)
     if revision != commit:
         problems.append(f"The charts are of [{revision[:12]}]({github.commit_url(revision)}), not of "
                         f"[{commit[:12]}]({github.commit_url(commit)}) that built the images. "
                         f"No check ran these images with those charts.")
+    else:
+        problems += [f"No chart `{registry.chart_repository(name)}` of version `{tag}` is published, "
+                     f"so `{env}` reads its charts by commit only."
+                     for name in sorted(charts) if charts[name] is None]
     images = []
     for name in sorted(digests):
         current, platforms = served[name]
@@ -204,6 +232,9 @@ def body(summary, registry, tag, commit, revision, digests, served, github):
     if problems:
         text += ["## Not checked", "", *(f"- {problem}" for problem in problems), ""]
     text += ["## Images", "", "| Image | Digest | Platforms |", "| --- | --- | --- |", *images, ""]
+    if charts and all(charts.values()):
+        text += ["## Charts", "", "| Chart | Version | Digest |", "| --- | --- | --- |",
+                 *(f"| `{registry.chart_repository(name)}` | `{tag}` | `{charts[name]}` |" for name in sorted(charts)), ""]
     text += ["## Checks", ""]
     if run is not None:
         text += [f"[The release run]({run['html_url']}), attempt {run['run_attempt']}, of `{run['head_branch']}` "
@@ -225,16 +256,18 @@ def deploy(args, registry, github):
         raise PromotionError(f"{env_dir} has no workload of {' or '.join(CHARTS)}")
     served = {name: registry.image_list(name, args.candidate) for name in names}
     digests = {name: digest for name, (digest, _) in served.items()}
+    charts = {name: registry.chart(name, args.candidate) for name in charts_of(env_dir)} if revision == commit else {}
+    version = args.candidate if charts and all(charts.values()) else ""
     summary = (f"Deploys the release candidate `{args.candidate}` to `{args.env}`: each image by the digest of its image list, "
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
-    text, problems = body(summary, registry, args.candidate, commit, revision, digests, served, github)
-    write_version(env_dir, revision, args.candidate, digests)
+    text, problems = body(summary, registry, args.candidate, commit, revision, digests, served, charts, args.env, github)
+    write_version(env_dir, revision, version, args.candidate, digests)
     return text, problems
 
 
 def promote(args, registry, github):
     source, target = args.environments / args.source, args.environments / args.target
-    revision = chart_revision(source)
+    revision = charts_setting(source, "chartRevision")
     if not FULL_COMMIT.fullmatch(revision):
         raise PromotionError(f"{source / 'charts.yaml'} sets no full commit")
     tags, digests = set(), {}
@@ -253,8 +286,18 @@ def promote(args, registry, github):
                f"and the charts of [{revision[:12]}]({github.commit_url(revision)}).")
     names = [name for chart in CHARTS for name in workloads(target, chart)]
     served = {name: registry.image_list(name, tag) for name in names}
-    text, problems = body(summary, registry, tag, commit, revision, {name: digests[name] for name in names}, served, github)
-    write_version(target, revision, tag, digests)
+    version = charts_setting(source, "chartVersion")
+    if version and version != tag:
+        raise PromotionError(f"{source / 'charts.yaml'} names the charts of {version} and the images of {tag}")
+    charts = {name: registry.chart(name, tag) if version else None for name in charts_of(target)}
+    lost = [registry.chart_repository(name) for name in sorted(charts) if version and charts[name] is None]
+    if lost:
+        raise PromotionError(f"{args.source} runs the charts of version {version}, and the registry has no {', '.join(lost)} of it")
+    if revision != commit:
+        charts = {}
+    text, problems = body(summary, registry, tag, commit, revision, {name: digests[name] for name in names}, served,
+                          charts, args.target, github)
+    write_version(target, revision, version, tag, digests)
     return text, problems
 
 

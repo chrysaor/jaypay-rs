@@ -401,6 +401,7 @@ The repository has a directory per environment with the files of `deploy/envs/<e
 ```
 dev/
   charts.yaml              chartRevision: the full commit of this repository whose charts dev runs
+                           chartVersion: the version under which the registry holds those charts
   service.yaml             image.tag and image.digests of the eight services
   frontend.yaml            image.tag and image.digests of the three sites
   dependency.yaml, gateway.yaml, network-policy.yaml
@@ -424,6 +425,8 @@ image:
 ```
 
 The node pulls `ghcr.io/chrysaor/jaypay-rs-<workload>:<tag>@<digest>` with `IfNotPresent`, which is the digest of the image list of `linux/amd64` and `linux/arm64`, so each node takes the image of its architecture. The tag is a release `vX.Y.Z` or a candidate `X.Y.Z-rc.<sha>` and only names the version for a person and for the promotion tool. The chart revision is a full commit, because a tag or a branch can move. It is the commit the images were built from, unless the charts of that commit no longer fit, as for the 0.8.0 candidates, whose charts predate the namespace `platform` and `image.digests`. The other values differ between the environments in their namespace only, such as the `jwksUri` of the gateway and `OTEL_RESOURCE_ATTRIBUTES`.
+
+Each release candidate also publishes its charts. `make push-charts TAG=<version>`, which `release.yml` runs after the image lists, packages every chart of `deploy/charts` but `gitops` with that version and pushes it as an OCI artifact to `ghcr.io/chrysaor/jaypay-rs-charts/<chart>`, with the sign-in of Docker. `helm template <release> oci://ghcr.io/chrysaor/jaypay-rs-charts/service --version 0.14.0-rc.1a2b3c4` renders what `deploy/charts/service` of that commit renders. `chartVersion` in `charts.yaml` names that version. The ApplicationSet of this repository still reads the charts at `chartRevision`: the environment repository reads them by version once it holds its own ApplicationSets, see [#194](https://github.com/chrysaor/jaypay-rs/issues/194). A candidate from before 0.14.0 published no chart.
 
 `make k8s-up` connects the cluster when both variables are set, and fails when only one is:
 
@@ -457,7 +460,7 @@ git -C ../environments push -u origin HEAD
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
-`make deploy-dev` reads the digest of the image list of every workload of `dev` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `dev/service.yaml` and `dev/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It then writes `build/promotion/dev.md`, which lists each image with its digest and platforms and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e` or `make push-manifest`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
+`make deploy-dev` reads the digest of the image list of every workload of `dev` from the registry, anonymously, and fails before it writes anything when one is missing. It sets `image.tag` and `image.digests` in `dev/service.yaml` and `dev/frontend.yaml`, and `chartRevision` to the commit the candidate was built from, or to `CHART_REVISION` when that is set. It sets `chartVersion` to the candidate when the registry holds a chart of that version for every directory of `dev`, and removes it otherwise and with `CHART_REVISION`. It then writes `build/promotion/dev.md`, which lists each image with its digest and platforms, each chart with its version and digest, and links each step of the newest `release.yml` run of that commit that ran `make verify`, `make scan-images`, `make smoke`, `make e2e`, `make push-manifest` or `make push-charts`, with its result. It needs `gh` signed in to read the runs. The body starts with `Not checked` when that run is missing or failed, a check has no step or one that did not pass, the charts are not of the commit that built the images, the registry lacks a chart of the candidate, or the tag now names another digest. The change is written anyway, so the reviewer of the pull request sees it and decides. Read that section before you merge.
 
 After the merge, in this repository with the two variables set, wait until `dev` runs it and test it:
 
