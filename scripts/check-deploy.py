@@ -97,6 +97,18 @@ def pods_blind_to_their_files(manifests_path):
     return problems
 
 
+def volumes_their_pods_cannot_write(manifests_path):
+    problems = []
+    for line in read(manifests_path).splitlines():
+        manifest = json.loads(line)
+        if manifest.get("kind") != "StatefulSet" or not manifest["spec"].get("volumeClaimTemplates"):
+            continue
+        context = manifest["spec"]["template"]["spec"].get("securityContext") or {}
+        if context.get("fsGroup") is None or context.get("fsGroup") != context.get("runAsGroup"):
+            problems.append(f"{manifest['metadata']['name']}: claims a volume and its pods set fsGroup {context.get('fsGroup')}, not their group {context.get('runAsGroup')}, so they could not write to a volume that root owns, as on EKS")
+    return problems
+
+
 def rendered_containers(manifests_path, kind):
     return {name: pod["containers"][0] for name, pod in rendered_pods(manifests_path, kind).items()}
 
@@ -474,6 +486,7 @@ def main():
         problems += compare_security(name, services[name], pod)
     problems += compose_hardening(services)
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
+    problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)
