@@ -54,6 +54,7 @@ For each environment the module also creates an IAM policy that allows listing, 
 - the API answers inside the network and, from outside, only to the address blocks in `api_access`. `0.0.0.0/0` is refused
 - access through access entries, not the `aws-auth` ConfigMap. The principal that applies is an administrator, and so is every ARN in `administrators`
 - the Kubernetes secrets encrypted with a KMS key of the cluster
+- the `vpc-cni` add-on with `enableNetworkPolicy`, because the add-on enforces no NetworkPolicy by default and a cluster then lets every pod reach every other
 - the `api`, `audit` and `authenticator` logs in a log group of the module, kept for `log_retention_days`, 7
 - one managed node group with a fixed number of on-demand nodes, whose role may only join the cluster, run the network plugin and pull images
 - the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The volume driver gets its rights through pod identity. The cluster has no default storage class: the environment creates one for `ebs.csi.aws.com` before the charts ask for a volume

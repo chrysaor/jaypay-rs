@@ -26,6 +26,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- An EKS cluster of the module `cluster` enforces NetworkPolicy: the `vpc-cni` add-on gets `enableNetworkPolicy`. Until now the add-on ran with its default, which enforces none, so every pod reached every other pod and any address, while the same policies were enforced on kind ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 - `infra/terraform/modules/ci-roles` can be planned in the apply that also creates the policy of its state: the policy has its own attachment instead of a key in a `for_each`, which Terraform refused with `Invalid for_each argument` ([#180](https://github.com/chrysaor/jaypay-rs/issues/180))
 
 ### Security
