@@ -39,3 +39,11 @@ app.kubernetes.io/part-of: jaypay
 {{- end }}
 {{- toJson $names }}
 {{- end }}
+
+{{- define "gateway.merchantRoutes" -}}
+{{- $names := dict }}
+{{- range .Values.customerSite.merchantRoutes }}
+{{- $_ := set $names (printf "web-merchant-%s" .service) .service }}
+{{- end }}
+{{- toJson $names }}
+{{- end }}

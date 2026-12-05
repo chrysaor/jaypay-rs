@@ -1,7 +1,7 @@
 import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
-import { member, region, renderApp, signedInAs } from '../test/render'
+import { heldByQueries, member, region, renderApp, signedInAs } from '../test/render'
 
 const findRoute = 'GET /api/membership/memberships/1'
 const modifyRoute = 'PUT /api/membership/memberships/1'
@@ -12,6 +12,25 @@ const remittancesRoute = 'GET /api/remittance/remittance/1'
 const paymentsRoute = 'GET /api/payment/payment/history/1'
 const merchantRoute = 'GET /api/payment/merchants/1'
 const changeMerchantRoute = 'PUT /api/payment/merchants/1'
+const keysRoute = 'GET /api/payment/merchants/1/api-keys'
+const issueKeyRoute = 'POST /api/payment/merchants/1/api-keys'
+const revokeKeyRoute = 'DELETE /api/payment/merchants/1/api-keys/4'
+
+const liveKey = { keyId: 4, prefix: 'jp_4a1b2c3d', createdAt: '2026-12-01T09:00:00.000Z', revokedAt: null }
+const revokedKey = { keyId: 3, prefix: 'jp_9f8e7d6c', createdAt: '2026-11-20T09:00:00.000Z', revokedAt: '2026-11-30T09:00:00.000Z' }
+
+function generatedKey() {
+  return `jp_${crypto.randomUUID().replaceAll('-', '')}${crypto.randomUUID().replaceAll('-', '')}`
+}
+
+function merchantWithKeys(role: 'OPERATOR' | 'VIEWER', keys: object[]) {
+  return { ...signedInAs(role), [findRoute]: { body: { ...member, corp: true } }, [keysRoute]: { body: keys } }
+}
+
+function everythingKept() {
+  const stores = [localStorage, sessionStorage].map((store) => JSON.stringify(Object.entries(store)))
+  return [...stores, window.location.href, document.cookie].join('\n')
+}
 
 function remittance(overrides: object) {
   return {
@@ -268,5 +287,131 @@ describe('member detail', () => {
     expect(form.getByLabelText('Active')).toBeDisabled()
     expect(form.getByLabelText('Corporate account')).toBeDisabled()
     expect(form.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
+  })
+
+  test('lists the API keys of a merchant by prefix, with the time each was created and revoked', async () => {
+    fakeRoutes(merchantWithKeys('VIEWER', [revokedKey, liveKey]))
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    const rows = (await card.findAllByRole('row')).slice(1).map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent))
+    expect(rows).toEqual([
+      ['jp_9f8e7d6c...', expect.stringContaining('Nov 20, 2026'), expect.stringContaining('Nov 30, 2026'), ''],
+      ['jp_4a1b2c3d...', expect.stringContaining('Dec 1, 2026'), 'Active', ''],
+    ])
+  })
+
+  test('a viewer sees the API keys without a way to create or revoke one', async () => {
+    fakeRoutes(merchantWithKeys('VIEWER', [liveKey]))
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    await card.findByText('jp_4a1b2c3d...')
+    expect(card.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  test('a merchant without a key says so', async () => {
+    fakeRoutes(merchantWithKeys('OPERATOR', []))
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    expect(await card.findByText('No API key yet.')).toBeInTheDocument()
+    expect(card.getByRole('button', { name: 'Create API key' })).toBeEnabled()
+  })
+
+  test('an operator creates a key, sees it once with a warning, and it is gone after closing', async () => {
+    const key = generatedKey()
+    const issued = { keyId: 5, key, prefix: key.slice(0, 11), createdAt: '2026-12-06T09:00:00.000Z' }
+    const routes: Record<string, { body: unknown }> = { ...merchantWithKeys('OPERATOR', [liveKey]), [issueKeyRoute]: { body: issued } }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/members/1')
+
+    const card = await region('API keys')
+    await card.findByText('jp_4a1b2c3d...')
+    routes[keysRoute] = { body: [liveKey, { keyId: 5, prefix: issued.prefix, createdAt: issued.createdAt, revokedAt: null }] }
+    await user.click(card.getByRole('button', { name: 'Create API key' }))
+
+    const shown = await card.findByRole('status')
+    expect(shown).toHaveTextContent(key)
+    expect(shown).toHaveTextContent('Copy this key now. It is shown once and cannot be read again.')
+    expect(await card.findByText(`${issued.prefix}...`)).toBeInTheDocument()
+    expect(requests.find((request) => request.method === 'POST' && request.url.endsWith('/api-keys'))?.body).toBeNull()
+    expect(everythingKept()).not.toContain(key)
+
+    await user.click(card.getByRole('button', { name: 'I copied the key' }))
+
+    expect(card.queryByRole('status')).not.toBeInTheDocument()
+    expect(document.body.innerHTML).not.toContain(key)
+    expect(everythingKept()).not.toContain(key)
+  })
+
+  test('the key that was created is not kept where another screen or a later visit could read it', async () => {
+    const key = generatedKey()
+    const issued = { keyId: 5, key, prefix: key.slice(0, 11), createdAt: '2026-12-06T09:00:00.000Z' }
+    fakeRoutes({ ...merchantWithKeys('OPERATOR', []), [issueKeyRoute]: { body: issued } })
+    const user = renderApp('/members/1')
+
+    const card = await region('API keys')
+    await user.click(await card.findByRole('button', { name: 'Create API key' }))
+    expect(await card.findByRole('status')).toHaveTextContent(key)
+    await user.click(screen.getByRole('link', { name: 'Back to members' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('region', { name: 'API keys' })).not.toBeInTheDocument()
+    })
+    expect(JSON.stringify(heldByQueries())).not.toContain(key)
+  })
+
+  test('an operator revokes a key only after confirming', async () => {
+    const routes: Record<string, { body: unknown }> = {
+      ...merchantWithKeys('OPERATOR', [revokedKey, liveKey]),
+      [revokeKeyRoute]: { body: { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' } },
+    }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/members/1')
+    const revocations = () => requests.filter((request) => request.method === 'DELETE')
+
+    const card = await region('API keys')
+    expect(await card.findAllByRole('button', { name: /^Revoke/ })).toHaveLength(1)
+    await user.click(card.getByRole('button', { name: 'Revoke jp_4a1b2c3d...' }))
+    expect(card.getByText('Revoke jp_4a1b2c3d...? Requests with this key are refused at once.')).toBeInTheDocument()
+    await user.click(card.getByRole('button', { name: 'Keep the key' }))
+    expect(revocations()).toHaveLength(0)
+
+    await user.click(card.getByRole('button', { name: 'Revoke jp_4a1b2c3d...' }))
+    routes[keysRoute] = { body: [revokedKey, { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' }] }
+    await user.click(card.getByRole('button', { name: 'Revoke the key' }))
+
+    await waitFor(() => {
+      expect(card.queryByRole('button', { name: /^Revoke/ })).not.toBeInTheDocument()
+    })
+    expect(revocations().map((request) => request.url)).toEqual(['/api/payment/merchants/1/api-keys/4'])
+    expect(card.queryByText('Active')).not.toBeInTheDocument()
+  })
+
+  test('a key that could not be created or revoked shows the server error', async () => {
+    fakeRoutes({ ...merchantWithKeys('OPERATOR', [liveKey]), [issueKeyRoute]: { status: 500 }, [revokeKeyRoute]: { status: 500 } })
+    const user = renderApp('/members/1')
+
+    const card = await region('API keys')
+    await user.click(await card.findByRole('button', { name: 'Create API key' }))
+    expect(await card.findByRole('alert')).toHaveTextContent('HTTP 500')
+    await user.click(card.getByRole('button', { name: 'Revoke jp_4a1b2c3d...' }))
+    await user.click(card.getByRole('button', { name: 'Revoke the key' }))
+
+    await waitFor(() => {
+      expect(card.getAllByRole('alert')).toHaveLength(1)
+    })
+    expect(card.getByRole('alert')).toHaveTextContent('HTTP 500')
+    expect(card.queryByRole('status')).not.toBeInTheDocument()
+  })
+
+  test('a member that is not corporate has no API keys card', async () => {
+    const requests = fakeRoutes({ ...signedInAs('OPERATOR'), [findRoute]: { body: member } })
+    renderApp('/members/1')
+
+    await region('Profile')
+    expect(screen.queryByRole('region', { name: 'API keys' })).not.toBeInTheDocument()
+    expect(requests.filter((request) => request.url.includes('api-keys'))).toEqual([])
   })
 })

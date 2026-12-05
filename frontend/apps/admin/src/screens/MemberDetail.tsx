@@ -2,12 +2,13 @@ import { findMembership, type Membership } from '@jaypay/api/membership'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
-import { formatWon } from '@jaypay/ui/format'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { findBankAccount, findWallet } from '../api/member'
 import { modifyMembership } from '../api/membership'
-import { changeMerchant, findMerchant } from '../api/merchant'
+import { changeMerchant, findApiKeys, findMerchant, issueApiKey, revokeApiKey, type ApiKey, type IssuedApiKey } from '../api/merchant'
 import { useAccess } from '../permissions'
 import { MemberHistory } from './MemberHistory'
 
@@ -173,6 +174,127 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
   )
 }
 
+function ApiKeys({ membershipId }: { membershipId: string }) {
+  const { manageApiKeys } = useAccess()
+  const queryClient = useQueryClient()
+  const [created, setCreated] = useState<IssuedApiKey | null>(null)
+  const [revoking, setRevoking] = useState<ApiKey | null>(null)
+  const keys = useQuery({ queryKey: ['api-keys', membershipId], queryFn: () => findApiKeys(membershipId) })
+  const listAgain = () => queryClient.invalidateQueries({ queryKey: ['api-keys', membershipId] })
+  const create = useMutation({
+    mutationFn: async () => {
+      setCreated(await issueApiKey(membershipId))
+    },
+    onSuccess: listAgain,
+  })
+  const revoke = useMutation({
+    mutationFn: async (key: ApiKey) => {
+      await revokeApiKey(membershipId, key.keyId)
+    },
+    onMutate: () => {
+      setRevoking(null)
+    },
+    onSuccess: listAgain,
+  })
+  const shown = (key: { prefix: string }) => `${key.prefix}...`
+  return (
+    <Card title="API keys">
+      <p className="muted">The server of the merchant opens checkout sessions with a key.</p>
+      {keys.isPending ? <p className="muted">Loading...</p> : null}
+      <ErrorNotice error={keys.error} />
+      {keys.data?.length === 0 ? <p className="muted">No API key yet.</p> : null}
+      {keys.data?.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>Created</th>
+                <th>Revoked</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {keys.data.map((key) => (
+                <tr key={key.keyId}>
+                  <td>{shown(key)}</td>
+                  <td>{formatDateTime(key.createdAt)}</td>
+                  <td>{key.revokedAt ? formatDateTime(key.revokedAt) : <span className="badge badge-ok">Active</span>}</td>
+                  <td>
+                    {manageApiKeys && !key.revokedAt ? (
+                      <button
+                        type="button"
+                        disabled={revoke.isPending}
+                        onClick={() => {
+                          setRevoking(key)
+                        }}
+                      >
+                        Revoke {shown(key)}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {revoking ? (
+        <div className="notice notice-info">
+          <p>Revoke {shown(revoking)}? Requests with this key are refused at once.</p>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              revoke.mutate(revoking)
+            }}
+          >
+            Revoke the key
+          </button>{' '}
+          <button
+            type="button"
+            onClick={() => {
+              setRevoking(null)
+            }}
+          >
+            Keep the key
+          </button>
+        </div>
+      ) : null}
+      {created ? (
+        <div className="notice notice-success" role="status">
+          <p>Copy this key now. It is shown once and cannot be read again.</p>
+          <p>
+            <code className="secret">{created.key}</code>
+          </p>
+          <button
+            type="button"
+            className="primary"
+            onClick={() => {
+              setCreated(null)
+            }}
+          >
+            I copied the key
+          </button>
+        </div>
+      ) : null}
+      {manageApiKeys && !created ? (
+        <button
+          type="button"
+          className="primary"
+          disabled={create.isPending}
+          onClick={() => {
+            create.mutate()
+          }}
+        >
+          Create API key
+        </button>
+      ) : null}
+      <ErrorNotice error={create.error ?? revoke.error} />
+    </Card>
+  )
+}
+
 export function MemberDetail() {
   const { membershipId = '' } = useParams()
   const member = useQuery({ queryKey: ['membership', membershipId], queryFn: () => findMembership(membershipId) })
@@ -191,6 +313,7 @@ export function MemberDetail() {
             <Wallet membershipId={membershipId} />
             <BankAccount membershipId={membershipId} />
             {member.data.corp ? <MerchantTerms membershipId={membershipId} /> : null}
+            {member.data.corp ? <ApiKeys key={membershipId} membershipId={membershipId} /> : null}
           </div>
           <div className="member-history">
             <MemberHistory membershipId={membershipId} />

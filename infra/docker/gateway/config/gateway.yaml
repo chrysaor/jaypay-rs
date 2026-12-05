@@ -255,6 +255,24 @@ spec:
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:
+  name: web-merchant
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: web-merchant-payment
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: 5s
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
   name: web-api
   labels:
     app.kubernetes.io/name: gateway
@@ -508,6 +526,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-keys
+        - method: DELETE
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-keys/[0-9]+
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -741,6 +767,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-keys
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/payout-stop
       filters:
         - type: ExtensionRef
@@ -971,6 +1001,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/history/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/checkout/cs_[0-9a-f]{32}
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/checkout/cs_[0-9a-f]{32}/approve
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1045,6 +1083,40 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: membership-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: web-merchant-payment
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: web
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/checkout/sessions
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/checkout/sessions/cs_[0-9a-f]{32}
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: web-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1

@@ -1,6 +1,7 @@
 import { Link, Route, Routes } from 'react-router'
 import { MemberLayout } from './MemberLayout'
 import { BankAccount } from './screens/BankAccount'
+import { Checkout } from './screens/Checkout'
 import { History } from './screens/History'
 import { Pay } from './screens/Pay'
 import { Send } from './screens/Send'
@@ -30,6 +31,7 @@ export function App() {
         <Route path="account" element={<BankAccount />} />
         <Route path="send" element={<Send />} />
         <Route path="pay" element={<Pay />} />
+        <Route path="checkout/:sessionId" element={<Checkout />} />
       </Route>
       <Route path="*" element={<NotFound />} />
     </Routes>

@@ -53,6 +53,9 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-keys" }
+    - { role: operator, service: payment, method: POST, path: "/merchants/[0-9]+/api-keys" }
+    - { role: operator, service: payment, method: DELETE, path: "/merchants/[0-9]+/api-keys/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
@@ -88,9 +91,15 @@ customerSite:
     - { service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { service: payment, method: POST, path: /payment/request }
     - { service: payment, method: GET, path: "/payment/history/[0-9]+" }
+    - { service: payment, method: GET, path: "/payment/checkout/cs_[0-9a-f]{32}" }
+    - { service: payment, method: POST, path: "/payment/checkout/cs_[0-9a-f]{32}/approve" }
+  merchantRoutes:
+    - { service: payment, method: POST, path: /checkout/sessions }
+    - { service: payment, method: GET, path: "/checkout/sessions/cs_[0-9a-f]{32}" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }
+  merchantLimit: { requests: 120, unit: Minute }
 partnerSite:
   site: frontend-partner
   identity:

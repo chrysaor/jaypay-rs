@@ -5,6 +5,7 @@ import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as auth from './auth'
 import * as banking from './banking'
+import * as checkout from './checkout'
 import * as members from './members'
 import * as money from './money'
 import * as payment from './payment'
@@ -31,18 +32,26 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       amount: 1,
     }),
   requestPayment: () => payment.requestPayment({ requestId: 'r', requestMembershipId: '1', franchiseId: '2', requestPrice: 1 }),
+  findCheckout: () => checkout.findCheckout(sessionId),
+  approveCheckout: () => checkout.approveCheckout(sessionId, '1'),
 }
+
+const sessionId = `cs_${'0a'.repeat(16)}`
+const sessionIdPattern = 'cs_[0-9a-f]{32}'
 
 type Route = { key: string; service: string; pattern: RegExp }
 
-function routes(): Route[] {
+function routes(list = 'routes'): Route[] {
   const values = readFileSync(resolve(import.meta.dirname, '../../../../../deploy/charts/gateway/values.yaml'), 'utf8')
   const site = /^customerSite:\n((?: .*\n)*)/m.exec(values)?.[1] ?? ''
-  return [...site.matchAll(/^ {4}- \{ service: ([a-z-]+), method: ([A-Z]+), path: "?([^",}]+)"?[ ,]/gm)].map(([, service = '', method = '', path = '']) => ({
-    key: `${method} ${path}`,
-    service,
-    pattern: new RegExp(`^${method} /api/${service}${path}$`),
-  }))
+  const listed = new RegExp(`^ {2}${list}:\\n((?: {4}- .*\\n)*)`, 'm').exec(site)?.[1] ?? ''
+  return [...listed.matchAll(/^ {4}- \{ service: ([a-z-]+), method: ([A-Z]+), path: (?:"([^"]+)"|([^ ,}]+))[ ,]/gm)].map(
+    ([, service = '', method = '', quoted, bare = '']) => ({
+      key: `${method} ${quoted ?? bare}`,
+      service,
+      pattern: new RegExp(`^${method} /api/${service}${quoted ?? bare}$`),
+    }),
+  )
 }
 
 function functionsOf(...modules: object[]) {
@@ -57,7 +66,7 @@ async function screenRequests() {
 
 describe('the customer site routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    expect(Object.keys(screenCalls).sort()).toEqual(functionsOf(auth, banking, members, membership, money, payment, remittance).sort())
+    expect(Object.keys(screenCalls).sort()).toEqual(functionsOf(auth, banking, checkout, members, membership, money, payment, remittance).sort())
   })
 
   it('has exactly one route for each screen request, to the service its path names', async () => {
@@ -74,9 +83,20 @@ describe('the customer site routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual([])
   })
 
-  it('lets a path variable be digits only', () => {
-    const table = routes()
+  it('lets a path variable be digits only, or the id of a checkout session', () => {
+    const table = [...routes(), ...routes('merchantRoutes')]
     expect(table.length).toBeGreaterThan(0)
-    for (const { key } of table) expect(key, key).toMatch(/^[A-Z]+ (\/[a-z-]+|\/\[0-9\]\+)+$/)
+    for (const { key } of table) expect(key.replaceAll(sessionIdPattern, '[0-9]+'), key).toMatch(/^[A-Z]+ (\/[a-z-]+|\/\[0-9\]\+)+$/)
+  })
+
+  it('opens the checkout sessions to the server of a merchant on routes that no screen requests', async () => {
+    const table = routes('merchantRoutes')
+    expect(table.map((route) => `${route.service} ${route.key}`)).toEqual([
+      'payment POST /checkout/sessions',
+      `payment GET /checkout/sessions/${sessionIdPattern}`,
+    ])
+    const requests = await screenRequests()
+    expect(requests.filter((request) => table.some((route) => route.pattern.test(request)))).toEqual([])
+    expect(table.filter((route) => routes().some((other) => other.key === route.key))).toEqual([])
   })
 })

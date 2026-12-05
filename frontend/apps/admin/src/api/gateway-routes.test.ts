@@ -21,6 +21,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findPayments: () => member.findPayments('12'),
   findMerchant: () => merchant.findMerchant('12'),
   changeMerchant: () => merchant.changeMerchant({ merchantId: '12', feeRateBasisPoints: 300, merchantStatus: 'SUSPENDED' }),
+  findApiKeys: () => merchant.findApiKeys('12'),
+  issueApiKey: () => merchant.issueApiKey('12'),
+  revokeApiKey: () => merchant.revokeApiKey('12', 3),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
@@ -78,12 +81,14 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member, a merchant or its API keys, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
       'operator PUT /merchants/[0-9]+',
+      'operator POST /merchants/[0-9]+/api-keys',
+      'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',
       'admin POST /settlement/payout-stop/lift',
     ])
   })

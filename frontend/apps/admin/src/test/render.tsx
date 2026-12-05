@@ -68,8 +68,17 @@ function startOf(path: string) {
   return `/callback?code=${testCode}&state=${testState}`
 }
 
+let queryClient = new QueryClient()
+
+export function heldByQueries() {
+  return {
+    queries: queryClient.getQueryCache().getAll().map((query) => query.state),
+    mutations: queryClient.getMutationCache().getAll().map((mutation) => mutation.state),
+  }
+}
+
 export function renderApp(path: string) {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const user = userEvent.setup()
   render(
     <QueryClientProvider client={queryClient}>

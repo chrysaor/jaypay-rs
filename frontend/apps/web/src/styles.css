@@ -375,6 +375,13 @@ select {
   color: var(--ok);
 }
 
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 16px 0 0;
+}
+
 .auth {
   min-height: 100vh;
   display: grid;

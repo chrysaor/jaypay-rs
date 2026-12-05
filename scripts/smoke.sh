@@ -1145,6 +1145,59 @@ as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/ap
   "$(shop_payment on)"
 [ "$(json_field fee)/$(json_field payout)" = 10/990 ] || fail "a payment to a merchant at 1% answered $(response)"
 
+log "an operator creates an API key of a merchant, the server of the merchant opens a checkout session with it, the member approves it, and a revoked key opens nothing"
+keys_url="$admin/api/payment/merchants/$shop/api-keys"
+sessions_url="$web/api/payment/checkout/sessions"
+checkout_order() {
+  printf '{"orderId":"smoke-order-%s-%s","amount":700,"orderName":"Smoke order","returnUrl":"https://shop.example.com/orders/done"}' "$1" "$run"
+}
+approval='{"membershipId":"'$membership_id'"}'
+expect "a checkout session without an API key" 401 POST "$sessions_url" "$(hex 16)" "$(checkout_order first)"
+[ "$(json_field error)" = INVALID_API_KEY ] || fail "a checkout session without an API key answered $(response)"
+as_member "$membership_id" expect "a checkout session with a customer token in place of an API key" 401 POST "$sessions_url" "$(hex 16)" "$(checkout_order first)"
+[ "$(json_field error)" = INVALID_API_KEY ] || fail "a checkout session with a customer token answered $(response)"
+as_staff VIEWER expect "creating an API key as a viewer" 403 POST "$keys_url" "$(hex 16)"
+[ "$(json_field error)" = FORBIDDEN ] || fail "creating an API key as a viewer answered $(response)"
+as_member "$shop" expect "creating an API key on the customer site" 404 POST "$web/api/payment/merchants/$shop/api-keys" "$(hex 16)"
+as_staff OPERATOR request "creating an API key" POST "$keys_url" "$(hex 16)"
+api_key=$(json_field key)
+api_key_id=$(json_field keyId)
+: >"$work/body"
+case "$api_key" in
+  jp_?*) ;;
+  *) fail "creating an API key answered without a key" ;;
+esac
+[ -n "$api_key_id" ] || fail "creating an API key answered without a keyId"
+as_staff VIEWER request "the API keys of the merchant for a viewer" GET "$keys_url" "$(hex 16)"
+! grep -q -F "$api_key" "$work/body" || fail "the list of API keys shows a key"
+[ "$(json_field 0.keyId)/$(json_field 0.revokedAt)" = "$api_key_id/" ] || fail "the list of API keys answered $(response)"
+as "$api_key" request "a checkout session" POST "$sessions_url" "$(hex 16)" "$(checkout_order first)"
+session_id=$(json_field sessionId)
+[ "$(json_field status)/$(json_field merchantId)/$(json_field amount)" = "OPEN/$shop/700" ] || fail "a checkout session answered $(response)"
+session_url="$web/api/payment/payment/checkout/$session_id"
+expect "the checkout session without a customer token" 401 GET "$session_url" "$(hex 16)"
+[ "$(json_field error)" = UNAUTHENTICATED ] || fail "the checkout session without a customer token answered $(response)"
+as_member "$membership_id" request "the checkout session for the checkout screen" GET "$session_url" "$(hex 16)"
+[ "$(json_field status)/$(json_field orderName)" = "OPEN/Smoke order" ] || fail "the checkout screen read $(response)"
+as_member "$receiver" expect "approving a checkout session in the name of another member" 403 POST "$session_url/approve" "$(hex 16)" "$approval"
+[ "$(json_field error)" = NOT_YOUR_MEMBERSHIP ] || fail "approving in the name of another member answered $(response)"
+call POST "$money/money/member-money" "$(hex 16)" '{"targetMembershipIds":["'"$membership_id"'"]}'
+before_checkout=$(json_field 0.balance)
+[ -n "$before_checkout" ] || fail "the wallet before the checkout answered HTTP $http_status: $(response)"
+as_member "$membership_id" request "approving the checkout session" POST "$session_url/approve" "$(hex 16)" "$approval"
+checkout_payment=$(json_field paymentId)
+[ "$(json_field status)" = PAID ] && [ -n "$checkout_payment" ] || fail "approving the checkout session answered $(response)"
+as_member "$membership_id" request "approving the checkout session again" POST "$session_url/approve" "$(hex 16)" "$approval"
+[ "$(json_field status)/$(json_field paymentId)" = "PAID/$checkout_payment" ] || fail "approving the checkout session again answered $(response)"
+eventually 30 "the checkout never took 700 from the wallet once" wallet_balance_is "$membership_id" $((before_checkout - 700))
+as "$api_key" request "the checkout session for the server of the merchant" GET "$sessions_url/$session_id" "$(hex 16)"
+[ "$(json_field status)/$(json_field paymentId)" = "PAID/$checkout_payment" ] || fail "the server of the merchant read $(response)"
+as_staff OPERATOR request "revoking the API key" DELETE "$keys_url/$api_key_id" "$(hex 16)"
+[ -n "$(json_field revokedAt)" ] || fail "revoking the API key answered $(response)"
+as "$api_key" expect "a checkout session with a revoked key" 401 POST "$sessions_url" "$(hex 16)" "$(checkout_order second)"
+[ "$(json_field error)" = INVALID_API_KEY ] || fail "a checkout session with a revoked key answered $(response)"
+as "$api_key" expect "reading a checkout session with a revoked key" 401 GET "$sessions_url/$session_id" "$(hex 16)"
+
 log "the bank and the clearing accounts hold the wallets, the payables of the merchants and the fee revenue, by the ledger of money-service"
 request "the ledger reconciliation" GET "$money/ledger/reconciliation" "$(hex 16)"
 python3 - "$work/body" <<'PY' || fail "the ledger does not reconcile the wallets with the bank: $(response)"
@@ -1386,6 +1439,7 @@ for table in otel_logs otel_traces; do
     --output "$work/$table.rows" "$clickhouse/?database=otel" || fail "ClickHouse did not return the rows of $table: $(head -c 300 "$work/$table.rows")"
   held=$(python3 "$root/scripts/stored_secrets.py" "$env_file" "$table" <"$work/$table.rows") ||
     fail "ClickHouse holds a secret of infra/docker/.env, ${held:-and the check printed nothing}"
+  ! grep -q -F "$api_key" "$work/$table.rows" || fail "ClickHouse holds the API key of the checkout in $table"
 done
 
 log "PASSED"
