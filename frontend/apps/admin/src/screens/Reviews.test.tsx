@@ -17,6 +17,7 @@ const review = {
   ageSeconds: 3600,
   attempts: 14,
   lastError: 'The bank has not confirmed the refund',
+  deadlineId: null,
 }
 
 const remittances = {
@@ -95,5 +96,17 @@ describe('reviews', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('The bank has not confirmed the refund yet.')
     const sent = received.find((request) => `${request.method} ${request.url}` === askRoute)
     expect(jsonBody(sent)).toEqual({ reason: 'The bank is back', reasonCode: 'SYSTEM_FAULT' })
+  })
+
+  test('a top-up whose deadline failed is listed with that state and points at the deadline instead of the bank', async () => {
+    const failed = { ...review, state: 'DEADLINE_FAILED', attempts: 10, lastError: 'The money store failed', deadlineId: 'd-2' }
+    fakeRoutes({ ...signedInAs('OPERATOR'), ...remittances, [listRoute]: { body: [failed] } })
+    renderApp('/reviews')
+
+    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    expect(row.getByText('Deadline failed')).toBeInTheDocument()
+    expect(row.getByText('The money store failed')).toBeInTheDocument()
+    expect(row.getByText(/Run its deadline again under Late deadlines/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
   })
 })

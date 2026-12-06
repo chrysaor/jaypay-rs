@@ -57,7 +57,7 @@ groups:
       - alert: DeadlineFailed
         expr: max by (namespace, service) (jaypay_deadlines_failed) > 0
         annotations:
-          summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and never run again'
+          summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and wait for a person to run them again'
       - alert: RemittanceSweepGaveUp
         expr: max by (namespace) (jaypay_remittance_sweeps_given_up) > 0
         annotations:

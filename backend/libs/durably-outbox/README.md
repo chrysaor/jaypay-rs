@@ -15,12 +15,14 @@ A transactional outbox in PostgreSQL. You publish a message in the transaction t
 - Every message carries the id that `publish` returned, the same on every attempt. Consumers use it to drop repeats, for example with `durably-inbox`.
 - `waiting` counts the messages that are not sent yet and measures how long the oldest has waited since it was published, by the clock of the database. A retry does not make a message younger, so the age shows a message that never gets through.
 - `late` lists the messages that were published longer ago than an age and are not sent yet, the oldest at the head and no more than a limit, each with its attempts, its last error and the time since it was published.
+- `cancel` deletes a message that is not sent yet, in your transaction, so it is never sent and the next message of its key goes. It returns `false` and changes nothing for a message that is gone and for one a dispatcher is sending right now.
 
 ## What it does not guarantee
 
 - A message can be sent more than once: after a crash between the send and the delete, or after a lease ends.
 - Order holds only while each send finishes within its lease. A dispatcher whose send outlives its lease can deliver a message after the dispatcher that took it over has sent later messages of the key.
-- A message that never succeeds blocks its key. The crate has no limit on attempts and no dead-letter table. `last_error` and `attempts` in the table show the cause.
+- A message that never succeeds blocks its key until you `cancel` it. The crate has no limit on attempts and no dead-letter table, and a cancelled message is gone: keep your own record of it. `last_error` and `attempts` in the table show the cause.
+- A cancelled message may have reached the receiver in a send that failed before.
 - Two transactions that publish for the same two keys in opposite orders can deadlock, as with any two row locks. PostgreSQL aborts one of them.
 
 ## Use it

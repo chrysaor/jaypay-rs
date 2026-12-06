@@ -649,10 +649,51 @@ pub struct Review {
     pub request_id: String,
     pub membership_id: String,
     pub amount: i64,
-    pub status: ChangeStatus,
+    pub state: ReviewState,
     pub review_needed_at: SystemTime,
     pub attempts: i32,
     pub last_error: Option<String>,
+    pub deadline_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewState {
+    RollbackUnconfirmed,
+    DeadlineFailed,
+}
+
+impl ReviewState {
+    pub const ALL: [ReviewState; 2] = [
+        ReviewState::RollbackUnconfirmed,
+        ReviewState::DeadlineFailed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::DeadlineFailed => "DEADLINE_FAILED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeadlineRunAgain {
+    Scheduled { request_id: String },
+    NotFailed,
+    NamesNoTopUp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageCancelled {
+    Cancelled { request_id: String, kind: String },
+    NotWaiting,
+    BeingSent,
+    NoCall,
+    TopUpHasNoDeadline,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -735,6 +776,8 @@ impl RefundAsked {
 pub enum ReviewActionKind {
     AskAgain,
     Resolve,
+    RunDeadlineAgain,
+    CancelMessage,
 }
 
 impl ReviewActionKind {
@@ -742,6 +785,8 @@ impl ReviewActionKind {
         match self {
             Self::AskAgain => "ASK_AGAIN",
             Self::Resolve => "RESOLVE",
+            Self::RunDeadlineAgain => "RUN_DEADLINE_AGAIN",
+            Self::CancelMessage => "CANCEL_MESSAGE",
         }
     }
 }
@@ -790,6 +835,7 @@ pub struct ReviewAction {
     pub action: ReviewActionKind,
     pub outcome: &'static str,
     pub reason: Reason,
+    pub subject: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

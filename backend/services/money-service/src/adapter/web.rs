@@ -25,7 +25,10 @@ use crate::{
     adapter::{
         banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
     },
-    application::{ChangeFailed, MoneyService, PayoutFailed, ReviewFailed, StoreFailed},
+    application::{
+        ChangeFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED, MoneyService,
+        PayoutFailed, ReviewFailed, StoreFailed,
+    },
     domain::{
         Clearing, LateDeadline, LateMessage, LateWork, Payee, Reason, ReasonCode, Reconciliation,
         Resolution, Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
@@ -52,6 +55,14 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/top-ups/{membershipId}", get(top_ups))
         .route("/money/reviews", get(reviews))
         .route("/money/late-work", get(late_work))
+        .route(
+            "/money/late-work/deadlines/{deadlineId}/run-again",
+            post(run_deadline_again),
+        )
+        .route(
+            "/money/late-work/messages/{messageId}/cancel",
+            post(cancel_message),
+        )
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
@@ -177,6 +188,39 @@ impl From<ReviewFailed> for Refused {
             )),
             ReviewFailed::StoreFailed => Self::Failed,
         }
+    }
+}
+
+impl From<LateWorkFailed> for Refused {
+    fn from(failed: LateWorkFailed) -> Self {
+        let (error, message) = match failed {
+            LateWorkFailed::DeadlineNotFailed => (
+                "DEADLINE_NOT_FAILED",
+                "No deadline with this id is failed, so nothing changed.",
+            ),
+            LateWorkFailed::DeadlineNamesNoTopUp => (
+                "DEADLINE_NAMES_NO_TOP_UP",
+                "This deadline names no top-up, so another run would fail the same way. Nothing changed.",
+            ),
+            LateWorkFailed::MessageNotWaiting => (
+                "MESSAGE_NOT_WAITING",
+                "No message with this id waits to be sent, so nothing changed.",
+            ),
+            LateWorkFailed::MessageBeingSent => (
+                "MESSAGE_BEING_SENT",
+                "A sender has this message right now, so it was not cancelled. Send the request again in a minute.",
+            ),
+            LateWorkFailed::MessageIsNoCall => (
+                "MESSAGE_IS_NO_CALL",
+                "Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed.",
+            ),
+            LateWorkFailed::TopUpHasNoDeadline => (
+                "TOP_UP_HAS_NO_DEADLINE",
+                "The top-up of this message runs and has no deadline, so nothing would end it once the call is cancelled. Nothing changed.",
+            ),
+            LateWorkFailed::StoreFailed => return Self::Failed,
+        };
+        Self::Conflict(Rejection::new(error, message))
     }
 }
 
@@ -518,6 +562,7 @@ struct ReviewDetail {
     age_seconds: u64,
     attempts: i32,
     last_error: Option<String>,
+    deadline_id: Option<String>,
 }
 
 impl From<Review> for ReviewDetail {
@@ -526,7 +571,7 @@ impl From<Review> for ReviewDetail {
             request_id: review.request_id,
             membership_id: review.membership_id,
             amount: review.amount,
-            state: review.status.name(),
+            state: review.state.name(),
             review_needed_at: instant(review.review_needed_at),
             age_seconds: review
                 .review_needed_at
@@ -535,6 +580,7 @@ impl From<Review> for ReviewDetail {
                 .as_secs(),
             attempts: review.attempts,
             last_error: review.last_error,
+            deadline_id: review.deadline_id,
         }
     }
 }
@@ -735,6 +781,62 @@ async fn resolve_review(
         Ok(ReviewActed {
             request_id,
             outcome: resolution.name(),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeadlineRunsAgain {
+    deadline_id: String,
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn run_deadline_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(deadline_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let request_id = money
+            .run_deadline_again(&deadline_id, &acting.reason)
+            .await?;
+        Ok(DeadlineRunsAgain {
+            deadline_id,
+            request_id,
+            outcome: DEADLINE_SCHEDULED,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageCancelled {
+    message_id: String,
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn cancel_message(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let request_id = money.cancel_message(&message_id, &acting.reason).await?;
+        Ok(MessageCancelled {
+            message_id,
+            request_id,
+            outcome: MESSAGE_CANCELLED,
         })
     };
     answered(uri.path(), answer.await)

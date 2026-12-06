@@ -68,7 +68,31 @@ pub async fn cancel<'c>(
     Ok(result.rows_affected() == 1)
 }
 
-/// A deadline that used all its attempts and will not run again.
+/// Makes a failed deadline due now with all its attempts, and returns
+/// whether it was failed. A deadline that did not fail, or is gone, is left
+/// as it is and returns `false`, so of two calls for one failed deadline
+/// only the first returns `true`.
+///
+/// The deadline keeps its last error and the time it was first due. Pass
+/// the caller's transaction as `executor` to commit the new run with a
+/// record of who asked for it.
+pub async fn run_again<'c>(
+    executor: impl PgExecutor<'c>,
+    id: DeadlineId,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE durably_deadline \
+         SET failed_at = NULL, attempts = 0, due_at = now(), \
+             lease_token = NULL, lease_until = NULL \
+         WHERE id = $1 AND failed_at IS NOT NULL",
+    )
+    .bind(id.0)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// A deadline that used all its attempts and does not run again by itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FailedDeadline {
     /// The deadline.
@@ -156,9 +180,9 @@ pub struct LateDeadline {
 
 type LateRow = (Uuid, String, Value, i32, Option<String>, f64, bool);
 
-/// Lists the deadlines that were first due more than `longer_than` ago,
-/// the one that was due first at the head, at most `limit` of them. A retry
-/// does not take a deadline off the list.
+/// Lists the deadlines that were first due more than `longer_than` ago and
+/// the failed ones of any age, the one that was due first at the head, at
+/// most `limit` of them. A retry does not take a deadline off the list.
 pub async fn late<'c>(
     executor: impl PgExecutor<'c>,
     longer_than: Duration,
@@ -169,7 +193,8 @@ pub async fn late<'c>(
                 extract(epoch FROM now() - LEAST(first_due_at, due_at))::float8, \
                 failed_at IS NOT NULL \
          FROM durably_deadline \
-         WHERE LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1) \
+         WHERE failed_at IS NOT NULL \
+            OR LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1) \
          ORDER BY LEAST(first_due_at, due_at), id LIMIT $2",
     )
     .bind(longer_than.as_secs_f64())

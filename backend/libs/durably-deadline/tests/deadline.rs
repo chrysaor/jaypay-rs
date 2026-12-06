@@ -5,7 +5,7 @@ use std::time::Duration;
 use durably_deadline::{
     Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, FailedDeadline,
     LateDeadline, Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, late, overdue,
-    schedule,
+    run_again, schedule,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
@@ -903,4 +903,71 @@ async fn a_handler_that_panics_is_retried_like_one_that_failed_and_the_worker_go
         vec![(next.0, 1), (first.0, 2)]
     );
     assert!(failed(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_deadline_that_is_run_again_is_due_at_once_with_all_its_attempts() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    let waiting = schedule(&pool, "reminder", "later", Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let twice = WorkerConfig {
+        max_attempts: 2,
+        ..config(Duration::from_secs(30))
+    };
+    let refusing = DeadlineWorker::new(pool.clone(), Probe::new("refusing").failing(), twice);
+    assert!(matches!(
+        refusing.run_once().await.unwrap(),
+        Some(Outcome::Retrying { .. })
+    ));
+    make_due_now(&pool, id).await;
+    assert_eq!(
+        refusing.run_once().await.unwrap(),
+        Some(Outcome::Failed(id))
+    );
+    let stays_failed = refusing.run_once().await.unwrap();
+    let late_however_young = late(&pool, Duration::from_secs(3600), 10).await.unwrap();
+
+    let ran_again = run_again(&pool, id).await.unwrap();
+    let a_second_time = run_again(&pool, id).await.unwrap();
+    let one_that_did_not_fail = run_again(&pool, waiting).await.unwrap();
+    let one_that_is_gone = run_again(&pool, DeadlineId(uuid::Uuid::new_v4()))
+        .await
+        .unwrap();
+    let listed = failed(&pool).await.unwrap();
+    let first = refusing.run_once().await.unwrap();
+    let healthy = Probe::new("healthy");
+    make_due_now(&pool, id).await;
+    let second = DeadlineWorker::new(pool.clone(), healthy.clone(), twice)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(stays_failed, None);
+    assert_eq!(late_however_young.len(), 1);
+    assert_eq!(late_however_young[0].id, id);
+    assert!(late_however_young[0].failed);
+    assert!(ran_again);
+    assert!(!a_second_time);
+    assert!(!one_that_did_not_fail);
+    assert!(!one_that_is_gone);
+    assert!(listed.is_empty());
+    assert!(
+        matches!(first, Some(Outcome::Retrying { id: retried, attempt: 1, .. }) if retried == id),
+        "{first:?}"
+    );
+    assert_eq!(second, Some(Outcome::Completed(id)));
+    assert_eq!(*healthy.attempts.lock().unwrap(), vec![2]);
+}
+
+async fn make_due_now(pool: &PgPool, id: DeadlineId) {
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 second' WHERE id = $1")
+        .bind(id.0)
+        .execute(pool)
+        .await
+        .unwrap();
 }

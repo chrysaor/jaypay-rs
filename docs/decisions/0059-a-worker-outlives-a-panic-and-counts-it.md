@@ -27,7 +27,7 @@ What each does, read from the code:
 | The open transaction of a deadline handler | Rolled back by the worker, as after an error | Rolled back by PostgreSQL when the connection closes |
 | Advisory locks | The crates take only `pg_advisory_xact_lock`, which goes with the transaction | The same |
 | A message that panics every time | It blocks its key, with a growing delay, `attempts` and `last_error` in its row. The other keys and the deadlines go on | Every instance that takes it ends. The outbox has no limit on attempts, so the instances restart in a loop and stop serving requests, sagas and deadlines with them |
-| A deadline that panics every time | It is retried with a growing delay and marked failed after `max_attempts`, and the next deadline runs meanwhile | Each attempt ends an instance and waits for the lease. It is marked failed after `max_attempts`, which money-service sets to no limit |
+| A deadline that panics every time | It is retried with a growing delay and marked failed after `max_attempts`, and the next deadline runs meanwhile | Each attempt ends an instance and waits for the lease. It is marked failed after `max_attempts`, which money-service sets to 10, decision [0061](0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) |
 | What the panic left in memory | Stays: a poisoned lock or a half-changed value of the transport or the handler is used again | Gone with the process |
 
 ## Decision

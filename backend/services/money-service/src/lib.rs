@@ -80,6 +80,7 @@ pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
+pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEP_SENDERS: usize = 4;
 pub const RESTART_AFTER: Duration = Duration::from_secs(5);
 
@@ -91,6 +92,7 @@ pub struct Settings {
     pub banking: Url,
     pub request_timeout: Duration,
     pub recharge: RechargeTiming,
+    pub deadline_attempts: u32,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -102,6 +104,7 @@ impl Settings {
             banking: config::url("SERVICE_BANKING_URL")?,
             request_timeout: REQUEST_TIMEOUT,
             recharge: RechargeTiming::default(),
+            deadline_attempts: config::count_or("RECHARGE_DEADLINE_ATTEMPTS", DEADLINE_ATTEMPTS)?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -251,7 +254,7 @@ pub fn recharge_deadlines(
         pool,
         Timeouts::new(recharge(settings, Flow::new(flow))),
         WorkerConfig {
-            max_attempts: u32::MAX,
+            max_attempts: settings.deadline_attempts,
             backoff: Backoff {
                 first: Duration::from_secs(1),
                 max: SWEEP_EVERY,

@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use durably_outbox::{
     Backoff, BoxError, Dispatcher, DispatcherConfig, LateMessage, MIGRATIONS, Message, Outcome,
-    Transport, Waiting, late, publish, waiting,
+    Transport, Waiting, cancel, late, publish, waiting,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
@@ -716,4 +716,61 @@ async fn a_transport_that_panics_is_retried_like_one_that_failed_and_the_dispatc
     assert_eq!(panics.count(), 1);
     assert_eq!(wire.payloads(), vec!["other", "poison", "after"]);
     assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_message_is_never_sent_and_the_rest_of_its_key_goes_on() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let a1 = publish(&pool, "a", "note", "a1").await.unwrap();
+    let a2 = publish(&pool, "a", "note", "a2").await.unwrap();
+    make_available(&pool).await;
+    let wire = Wire::new("wire").failing("a1", u32::MAX);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let failed = dispatcher.run_once().await.unwrap();
+    let held_back = drain(&dispatcher).await;
+
+    let cancelled = cancel(&pool, a1).await.unwrap();
+    let a_second_time = cancel(&pool, a1).await.unwrap();
+    let one_that_is_gone = cancel(&pool, Uuid::new_v4()).await.unwrap();
+    let rest = drain(&dispatcher).await;
+
+    assert!(matches!(failed, Some(Outcome::Retrying { id, .. }) if id == a1));
+    assert!(held_back.is_empty());
+    assert!(cancelled);
+    assert!(!a_second_time);
+    assert!(!one_that_is_gone);
+    assert_eq!(rest, vec![Outcome::Delivered(a2)]);
+    assert_eq!(wire.payloads(), vec!["a2"]);
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_a_dispatcher_is_sending_is_not_cancelled() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let a1 = publish(&pool, "a", "note", "a1").await.unwrap();
+    make_available(&pool).await;
+    let release = Arc::new(Notify::new());
+    let wire = Wire::new("wire").held_until(&release);
+    let entered = wire.entered.clone();
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let sending = tokio::spawn(async move { dispatcher.run_once().await });
+    within("the dispatcher to start sending", entered.notified()).await;
+
+    let cancelled = cancel(&pool, a1).await.unwrap();
+    release.notify_one();
+    let sent = sending.await.unwrap().unwrap();
+
+    assert!(!cancelled);
+    assert_eq!(sent, Some(Outcome::Delivered(a1)));
+    assert_eq!(wire.payloads(), vec!["a1"]);
 }

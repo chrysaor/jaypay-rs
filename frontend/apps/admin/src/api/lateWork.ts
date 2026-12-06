@@ -1,5 +1,6 @@
-import { call } from '@jaypay/api/client'
+import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
+import type { ReasonCode } from './remittanceReview'
 
 const lateDeadlineSchema = z.object({
   deadlineId: z.string(),
@@ -32,4 +33,22 @@ export type LateMessage = z.output<typeof lateMessageSchema>
 
 export function findLateWork() {
   return call('money', '/money/late-work', lateWorkSchema)
+}
+
+const actedSchema = z.object({ requestId: z.string(), outcome: z.string() })
+
+export type LateWorkAction = {
+  work: { deadlineId: string } | { messageId: string }
+  reasonCode: ReasonCode
+  reason: string
+  reference: string
+}
+
+export function actOnLateWork({ work, reasonCode, reason, reference }: LateWorkAction) {
+  const path =
+    'deadlineId' in work
+      ? `/money/late-work/deadlines/${encodeURIComponent(work.deadlineId)}/run-again`
+      : `/money/late-work/messages/${encodeURIComponent(work.messageId)}/cancel`
+  const evidence = reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
+  return call('money', path, actedSchema, postJson(evidence))
 }

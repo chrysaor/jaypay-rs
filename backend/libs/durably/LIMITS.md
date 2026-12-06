@@ -9,7 +9,7 @@ Each limit is read from the source or shown by a test. [What no test covers](#wh
 `durably-outbox` retries a message until it is sent. It has no limit on attempts.
 
 - A dispatcher takes only the oldest message of a key. While that message fails, the later messages of its key wait, and the other keys keep going. `durably-outbox/tests/outbox.rs`: `a_failing_message_is_retried_with_growing_delays_and_holds_back_the_rest_of_its_key`.
-- A message that can never be sent, such as one its receiver always refuses, blocks its key for good. The crate has no call that skips or removes it. An operator who decides to drop it deletes its row.
+- A message that can never be sent, such as one its receiver always refuses, blocks its key until someone calls `cancel`, which deletes it unless a dispatcher is sending it. The crate never calls it by itself: the application decides who may drop a message, what else finishes its work, and records it. A send that failed before may have reached the receiver.
 - A message whose send panics every time is such a message. Inside `Dispatcher::run` it is retried like one that fails, so it blocks its key and no other.
 - You see it through `durably_outbox::waiting`, whose age does not go back when the message is retried, and through `durably_outbox::late`, which lists it with `attempts` and `last_error`.
 
@@ -18,7 +18,7 @@ Each limit is read from the source or shown by a test. [What no test covers](#wh
 No crate moves work it gave up on to another table.
 
 - `durably-outbox` never gives up, see above.
-- `durably-deadline` gives up after `WorkerConfig::max_attempts`. The deadline stays in `durably_deadline` with `failed_at` set and never runs again. `failed` lists these deadlines, and `cancel` deletes one. The crate has no call that runs a failed deadline again. With `max_attempts` at `u32::MAX` a deadline is never marked failed and is retried for good, as the top-up of JayPay does. `overdue` and `late` then show the deadline that keeps failing, since the time it was first due.
+- `durably-deadline` gives up after `WorkerConfig::max_attempts`. The deadline stays in `durably_deadline` with `failed_at` set and does not run by itself. `failed` and `late` list these deadlines, `run_again` makes one due at once with all its attempts, and `cancel` deletes one. Nothing calls `run_again` for you: the application decides who may, and records it. With `max_attempts` at `u32::MAX` a deadline is never marked failed and is retried for good, and `overdue` and `late` then show the deadline that keeps failing, since the time it was first due.
 - `durably-saga` does not park a message. A message for an instance in a state this version cannot read fails with `Error::UnknownState`, and the caller must not acknowledge it, so it waits in the broker it came from.
 - An instance of a saga that waits with no deadline, or whose deadline failed, waits until a message arrives. Nothing ends it.
 

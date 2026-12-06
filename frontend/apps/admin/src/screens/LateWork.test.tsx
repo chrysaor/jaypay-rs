@@ -1,6 +1,7 @@
-import { fakeRoutes } from '@jaypay/api/testing'
+import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
 import { screen, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test, vi } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
 const reviews = {
@@ -9,6 +10,8 @@ const reviews = {
   'GET /api/payment/payment/reviews': { body: [] },
 }
 const listRoute = 'GET /api/money/money/late-work'
+const runAgainRoute = 'POST /api/money/money/late-work/deadlines/d-2/run-again'
+const cancelRoute = `POST /api/money/money/late-work/messages/5d0c1b1e-0d6a-4d0b-8a57-6f3d5a0f7c22/cancel`
 
 const deadline = {
   deadlineId: '0b0e7c7e-6f0a-4a43-9d39-1d6b0c1f2a11',
@@ -50,7 +53,7 @@ describe('late work of the top-ups', () => {
     expect(late.getByText('14 times, tried again')).toBeInTheDocument()
     expect(late.getByText('the wallet change is missing')).toBeInTheDocument()
     const failed = within(screen.getByRole('row', { name: /d-2/ }))
-    expect(failed.getByText('5 times, never runs again')).toBeInTheDocument()
+    expect(failed.getByText('5 times, stopped')).toBeInTheDocument()
     const waiting = within(screen.getByRole('row', { name: /r-2/ }))
     expect(waiting.getByText('request-firm-banking')).toBeInTheDocument()
     expect(waiting.getByText('9 times')).toBeInTheDocument()
@@ -63,5 +66,78 @@ describe('late work of the top-ups', () => {
 
     expect(await screen.findByText('No deadline of a top-up is late.')).toBeInTheDocument()
     expect(screen.getByText('No message of a top-up waits.')).toBeInTheDocument()
+  })
+
+  test('an operator runs a failed deadline again with a reason, and a deadline that still runs has no action', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...reviews,
+      [listRoute]: { body: { deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: 'r-9', failed: true }], messages: [] } },
+      [runAgainRoute]: { body: { deadlineId: 'd-2', requestId: 'r-9', outcome: 'SCHEDULED' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const runAgain = await screen.findByRole('button', { name: 'Run again' })
+    expect(screen.getAllByRole('button', { name: 'Run again' })).toHaveLength(1)
+    expect(runAgain).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for the deadline of r-9'), ' The books are open again ')
+    await user.type(screen.getByLabelText('Reference for the deadline of r-9'), ' CASE-7 ')
+    await user.click(runAgain)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The deadline of r-9 runs again')
+    const sent = received.find((request) => `${request.method} ${request.url}` === runAgainRoute)
+    expect(jsonBody(sent)).toEqual({ reason: 'The books are open again', reasonCode: 'SYSTEM_FAULT', reference: 'CASE-7' })
+  })
+
+  test('an operator cancels a call with a reason, and a credited top-up on its way to Kafka has no action', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('ADMIN'),
+      ...reviews,
+      [listRoute]: { body: { deadlines: [], messages: [message, { ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }] } },
+      [cancelRoute]: { body: { messageId: message.messageId, requestId: 'r-2', outcome: 'CANCELLED' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const cancel = await screen.findByRole('button', { name: 'Cancel the call' })
+    expect(screen.getAllByRole('button', { name: 'Cancel the call' })).toHaveLength(1)
+    expect(cancel).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for request-firm-banking of r-2'), 'The bank never got it')
+    await user.selectOptions(screen.getByLabelText('Reason code for request-firm-banking of r-2'), 'CONFIRMED_WITH_THE_OTHER_SIDE')
+    await user.click(cancel)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('request-firm-banking of r-2 is cancelled')
+    const sent = received.find((request) => `${request.method} ${request.url}` === cancelRoute)
+    expect(jsonBody(sent)).toEqual({ reason: 'The bank never got it', reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE' })
+  })
+
+  test('a viewer gets no action', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      ...reviews,
+      [listRoute]: { body: { deadlines: [{ ...deadline, failed: true }], messages: [message] } },
+    })
+    renderApp('/reviews')
+
+    await screen.findByRole('row', { name: /r-1/ })
+    expect(screen.queryByRole('button', { name: 'Run again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Cancel the call' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Action' })).not.toBeInTheDocument()
+  })
+
+  test('Refresh reads the late work again', async () => {
+    const received = fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [] } } })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+    await screen.findByText('No deadline of a top-up is late.')
+    const read = () => received.filter((request) => `${request.method} ${request.url}` === listRoute).length
+    const before = read()
+
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+
+    await vi.waitFor(() => {
+      expect(read()).toBe(before + 1)
+    })
   })
 })

@@ -144,6 +144,25 @@ pub async fn late<'c>(
         .collect())
 }
 
+/// Deletes a message that is not sent yet, so that it is never sent and the
+/// next message of its key can go, and returns whether it did.
+///
+/// A message that a dispatcher is sending is left as it is and returns
+/// `false`, like a message that is gone: cancel it once its send failed or
+/// its lease ended. Sends that failed before may have reached the receiver.
+/// Pass the caller's transaction as `executor` to commit the cancellation
+/// with a record of who asked for it.
+pub async fn cancel<'c>(executor: impl PgExecutor<'c>, id: Uuid) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM durably_outbox \
+         WHERE message_id = $1 AND (lease_until IS NULL OR lease_until <= now())",
+    )
+    .bind(id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
 /// Stores a message of `kind` for `key` and returns its message id.
 ///
 /// Pass the caller's transaction as `executor` so that the message commits

@@ -381,7 +381,7 @@ tests:
           - exp_labels:
               service: money-service
             exp_annotations:
-              summary: 1 deadlines of money-service used all their attempts and never run again
+              summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
 
   - name: a remittance the sweep gave up raises the alert
     interval: 1m

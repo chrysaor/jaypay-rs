@@ -50,6 +50,8 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: /money/late-work }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
+    - { role: operator, service: money, method: POST, path: "/money/late-work/deadlines/[^/]+/run-again" }
+    - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/cancel" }
     - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/reviews }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }
