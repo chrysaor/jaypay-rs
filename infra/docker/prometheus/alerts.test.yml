@@ -825,3 +825,61 @@ tests:
       - eval_time: 30m
         alertname: WorkerPanicked
         exp_alerts: []
+
+  - name: an action of staff that waits more than four hours for approval raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_approval_oldest_age_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service", status="WAITING"}'
+        values: '0+3600x6'
+      - series: 'jaypay_approval_oldest_age_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service", status="APPROVED"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: ApprovalWaitsLong
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: ApprovalWaitsLong
+        exp_alerts:
+          - exp_labels:
+              service: remittance-service
+            exp_annotations:
+              summary: An action of staff on money in remittance-service has waited 5h 0m 0s for approval. Approve, refuse or cancel it on the Approvals page before it expires
+      - eval_time: 5h
+        alertname: ApprovalNotCarriedOut
+        exp_alerts: []
+
+  - name: an approved action that has not run ten minutes after its approval raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_approval_oldest_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service", status="APPROVED"}'
+        values: '0+60x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ApprovalNotCarriedOut
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ApprovalNotCarriedOut
+        exp_alerts:
+          - exp_labels:
+              service: payment-service
+            exp_annotations:
+              summary: An approved action of staff on money in payment-service was approved 11m 0s ago and has not run, because the sweep that carries it out keeps failing
+
+  - name: open claims on the bank that differ from the money paid ahead of the bank raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_bank_claims_difference{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 5000'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BankClaimsDoNotReconcile
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BankClaimsDoNotReconcile
+        exp_alerts:
+          - exp_labels:
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim

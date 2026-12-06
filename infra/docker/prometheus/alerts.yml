@@ -76,6 +76,10 @@ groups:
         expr: jaypay_ledger_difference != 0 or jaypay_ledger_mismatched_wallets != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled does not match the wallets, because money moved past the ledger or a wallet differs from its account in it
+      - alert: BankClaimsDoNotReconcile
+        expr: jaypay_ledger_bank_claims_difference != 0
+        annotations:
+          summary: The open claims on the bank that {{ $labels.instance }} reconciled differ by {{ $value }} won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
       - alert: LedgerEntryUnbalanced
         expr: jaypay_ledger_unbalanced_entries != 0
         annotations:
@@ -143,6 +147,14 @@ groups:
         expr: max by (namespace) (jaypay_bank_transfers_refused_but_moved) > 0
         annotations:
           summary: '{{ $value }} bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid'
+      - alert: ApprovalWaitsLong
+        expr: max by (namespace, service) (jaypay_approval_oldest_age_seconds{status="WAITING"}) > 14400
+        annotations:
+          summary: An action of staff on money in {{ $labels.service }} has waited {{ $value | humanizeDuration }} for approval. Approve, refuse or cancel it on the Approvals page before it expires
+      - alert: ApprovalNotCarriedOut
+        expr: max by (namespace, service) (jaypay_approval_oldest_age_seconds{status="APPROVED"}) > 600
+        annotations:
+          summary: An approved action of staff on money in {{ $labels.service }} was approved {{ $value | humanizeDuration }} ago and has not run, because the sweep that carries it out keeps failing
       - alert: FlowStepsDropped
         expr: sum by (namespace, service, reason) (increase(flow_steps_dropped_total[10m])) > 0
         annotations:

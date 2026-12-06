@@ -22,6 +22,7 @@ import {
 import { reasonCodes, type ReasonCode } from "../api/remittanceReview";
 import { Pager, PastLastPage } from "../Pager";
 import { pageCount, pageOf, rowsOfPage } from "../pages";
+import { isApproval, waitingFor } from "../api/approval";
 import { useAccess } from "../permissions";
 
 const reasons: Record<string, string> = {
@@ -446,8 +447,9 @@ function Act({ payout, actions }: { payout: Payout; actions: PayoutAction[] }) {
       />
       {act.data ? (
         <p className="notice notice-success" role="status">
-          {answers[act.data.payoutStatus] ?? act.data.payoutStatus} The payment
-          is {act.data.paymentStatus}.
+          {isApproval(act.data)
+            ? waitingFor(act.data)
+            : `${answers[act.data.payoutStatus] ?? act.data.payoutStatus} The payment is ${act.data.paymentStatus}.`}
         </p>
       ) : null}
       <ErrorNotice error={act.error} />

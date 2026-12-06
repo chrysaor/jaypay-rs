@@ -178,7 +178,13 @@ spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-admin-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-admin-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-membership
@@ -441,6 +447,36 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-admin-money
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/approvals/[0-9]+/approve-as-admin
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-admin-payment
   labels:
     app.kubernetes.io/name: gateway
@@ -455,6 +491,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/payment/settlement/approvals/[0-9]+/approve-as-admin
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/payout-stop/lift
       filters:
         - type: ExtensionRef
@@ -466,6 +506,36 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-admin-remittance
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/approvals/[0-9]+/approve-as-admin
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-remittance
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: remittance-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -520,6 +590,22 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/reviews/[^/]+/resolve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/adjustments
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/approvals/[0-9]+/approve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/approvals/[0-9]+/refuse
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/approvals/[0-9]+/cancel
         - method: POST
           path:
             type: RegularExpression
@@ -586,6 +672,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payouts/[0-9]+/close-as-not-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/approvals/[0-9]+/approve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/approvals/[0-9]+/refuse
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/approvals/[0-9]+/cancel
         - method: POST
           path:
             type: RegularExpression
@@ -680,6 +778,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/reviews/[^/]+/acknowledge-refunded-but-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/approvals/[0-9]+/approve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/approvals/[0-9]+/refuse
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/approvals/[0-9]+/cancel
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -828,6 +938,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/late-work
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/approvals
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -969,6 +1083,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/settlement/approvals
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/merchant-reconciliation
         - method: GET
           path:
@@ -1056,6 +1174,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/approvals
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1696,7 +1818,13 @@ spec:
   targetRefs:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-admin-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-admin-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-admin-remittance
   jwt:
     providers:
       - name: staff
