@@ -26,6 +26,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 - A bank transfer, a bank remittance or a payout that the bank does not answer waits until the same request is sent again or the next settlement run. Nothing retries a remittance in the background.
 - A remittance to a bank account whose transfer the bank did not answer cannot be refunded by hand until the bank answers a repeat: banking-service cannot say that the transfer never reaches the bank, and no person can end it ([#256](https://github.com/chrysaor/jaypay-rs/issues/256)).
 - A payout the bank refuses keeps its payment unsettled until the merchant registers another account, and the next settlement run then pays it to that account.
+- A merchant record that was stored with a fee rate of 10000 basis points before the limit of 1000 keeps it. A payment of such a merchant has a payout of 0, which the ledger does not record, so it stays `PAID` and no list shows it. Set the rate of the merchant to 1000 or less: payments taken after that settle, the ones taken before keep the rate they were taken at.
 
 **Local dependencies**
 
