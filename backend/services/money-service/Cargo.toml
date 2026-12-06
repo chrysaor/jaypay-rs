@@ -37,6 +37,8 @@ durably-inbox.workspace = true
 money-service = { workspace = true, features = ["failpoints"] }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
+proptest.workspace = true
+proptest-state-machine.workspace = true
 rskafka.workspace = true
 testcontainers.workspace = true
 tracing-opentelemetry.workspace = true
