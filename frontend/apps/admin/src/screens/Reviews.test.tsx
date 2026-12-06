@@ -1,0 +1,85 @@
+import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test } from 'vitest'
+import { renderApp, signedInAs } from '../test/render'
+
+const listRoute = 'GET /api/money/money/reviews'
+const askRoute = 'POST /api/money/money/reviews/r-1/ask-again'
+const resolveRoute = 'POST /api/money/money/reviews/r-1/resolve'
+
+const review = {
+  requestId: 'r-1',
+  membershipId: '7',
+  amount: 700,
+  state: 'ROLLBACK_UNCONFIRMED',
+  reviewNeededAt: '2026-12-06T01:00:00.000Z',
+  ageSeconds: 3600,
+  attempts: 14,
+  lastError: 'The bank has not confirmed the refund',
+}
+
+describe('reviews', () => {
+  test('lists the top-ups that need review with what the bank last said', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [listRoute]: { body: [review] } })
+    renderApp('/reviews')
+
+    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    expect(row.getByRole('link', { name: '7' })).toHaveAttribute('href', '/members/7')
+    expect(row.getByText('₩700')).toBeInTheDocument()
+    expect(row.getByText('14 times')).toBeInTheDocument()
+    expect(row.getByText('The bank has not confirmed the refund')).toBeInTheDocument()
+  })
+
+  test('says when nothing needs review', async () => {
+    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [] } })
+    renderApp('/reviews')
+
+    expect(await screen.findByText('Nothing needs review.')).toBeInTheDocument()
+  })
+
+  test('a viewer gets no action', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [listRoute]: { body: [review] } })
+    renderApp('/reviews')
+
+    await screen.findByRole('row', { name: /r-1/ })
+    expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('columnheader', { name: 'Action' })).not.toBeInTheDocument()
+  })
+
+  test('an action waits for a reason and sends it', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [listRoute]: { body: [review] },
+      [resolveRoute]: { body: { requestId: 'r-1', outcome: 'CHARGED' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const resolve = await screen.findByRole('button', { name: 'Resolve as charged' })
+    expect(resolve).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for r-1'), ' The bank kept the charge ')
+    await user.click(resolve)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The wallet got the amount')
+    const sent = received.find((request) => `${request.method} ${request.url}` === resolveRoute)
+    expect(jsonBody(sent)).toEqual({ outcome: 'CHARGED', reason: 'The bank kept the charge' })
+  })
+
+  test('asking the bank again shows what it answered', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('ADMIN'),
+      [listRoute]: { body: [review] },
+      [askRoute]: { body: { requestId: 'r-1', outcome: 'UNCONFIRMED' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for r-1'), 'The bank is back')
+    await user.click(screen.getByRole('button', { name: 'Ask the bank again' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The bank has not confirmed the refund yet.')
+    const sent = received.find((request) => `${request.method} ${request.url}` === askRoute)
+    expect(jsonBody(sent)).toEqual({ reason: 'The bank is back' })
+  })
+})

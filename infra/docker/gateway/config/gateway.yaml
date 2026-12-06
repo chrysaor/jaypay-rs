@@ -184,6 +184,9 @@ spec:
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-payment
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -493,6 +496,40 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-operator-money
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+/ask-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+/resolve
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-operator-payment
   labels:
     app.kubernetes.io/name: gateway
@@ -640,6 +677,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/top-ups/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1415,6 +1456,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-membership
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-money
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-payment

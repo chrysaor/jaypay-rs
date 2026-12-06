@@ -1,0 +1,144 @@
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link } from 'react-router'
+import { actOnReview, findReviews, type Review, type ReviewAction } from '../api/review'
+import { useAccess } from '../permissions'
+
+const outcomes: Record<string, string> = {
+  REFUNDED: 'The bank confirmed the refund, so the top-up failed and left this list.',
+  CHARGED: 'The wallet got the amount, and the top-up left this list.',
+  UNCONFIRMED: 'The bank has not confirmed the refund yet.',
+  REFUSED: 'The bank refused the refund.',
+  NOT_ANSWERED: 'The bank did not answer.',
+}
+
+function Actions({ review }: { review: Review }) {
+  const queryClient = useQueryClient()
+  const [reason, setReason] = useState('')
+  const act = useMutation({
+    mutationFn: actOnReview,
+    onSuccess: () => {
+      setReason('')
+      void queryClient.invalidateQueries({ queryKey: ['reviews'] })
+    },
+  })
+  const send = (action: ReviewAction['action']) => {
+    act.mutate({ requestId: review.requestId, reason: reason.trim(), action })
+  }
+  const blocked = act.isPending || reason.trim() === ''
+  return (
+    <div className="stack">
+      <label>
+        Reason for {review.requestId}
+        <input
+          value={reason}
+          maxLength={1000}
+          onChange={(event) => {
+            setReason(event.target.value)
+          }}
+        />
+      </label>
+      <div className="toolbar">
+        <button
+          type="button"
+          disabled={blocked}
+          onClick={() => {
+            send('ask-again')
+          }}
+        >
+          Ask the bank again
+        </button>
+        <button
+          type="button"
+          disabled={blocked}
+          onClick={() => {
+            send('REFUNDED')
+          }}
+        >
+          Resolve as refunded
+        </button>
+        <button
+          type="button"
+          disabled={blocked}
+          onClick={() => {
+            send('CHARGED')
+          }}
+        >
+          Resolve as charged
+        </button>
+      </div>
+      {act.data ? (
+        <p className="notice notice-success" role="status">
+          {outcomes[act.data.outcome] ?? act.data.outcome}
+        </p>
+      ) : null}
+      <ErrorNotice error={act.error} />
+    </div>
+  )
+}
+
+export function Reviews() {
+  const { editMembers } = useAccess()
+  const reviews = useQuery({ queryKey: ['reviews'], queryFn: findReviews })
+  const rows = reviews.data ?? []
+  return (
+    <>
+      <div className="heading-row">
+        <h1>Reviews</h1>
+        <button
+          type="button"
+          onClick={() => {
+            void reviews.refetch()
+          }}
+          disabled={reviews.isFetching}
+        >
+          Refresh
+        </button>
+      </div>
+      <p className="summary">
+        Top-ups whose charge nobody can place: the bank never said whether it refunded them. Their amount waits in the
+        ledger until someone settles them here, and every action is recorded with its reason.
+      </p>
+      <ErrorNotice error={reviews.error} />
+      {reviews.data?.length === 0 ? <p className="empty">Nothing needs review.</p> : null}
+      {rows.length > 0 ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Top-up</th>
+              <th>Member</th>
+              <th>Amount</th>
+              <th>Waiting since</th>
+              <th>Asked</th>
+              <th>Last answer</th>
+              {editMembers ? <th>Action</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((review) => (
+              <tr key={review.requestId}>
+                <td>{review.requestId}</td>
+                <td>
+                  <Link to={`/members/${encodeURIComponent(review.membershipId)}`}>{review.membershipId}</Link>
+                </td>
+                <td>{formatWon(review.amount)}</td>
+                <td>{formatDateTime(review.reviewNeededAt)}</td>
+                <td>
+                  {review.attempts} {review.attempts === 1 ? 'time' : 'times'}
+                </td>
+                <td>{review.lastError ?? 'None'}</td>
+                {editMembers ? (
+                  <td>
+                    <Actions review={review} />
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </>
+  )
+}

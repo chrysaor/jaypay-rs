@@ -224,9 +224,20 @@ async fn a_recharge_that_needs_review_is_held_in_suspense_even_when_it_was_not_h
     fail(&money, &failed).await;
 
     let mut transaction = money.database.pool().begin().await.unwrap();
-    need_review(&mut *transaction, &failed).await.unwrap();
-    need_review(&mut *transaction, &failed).await.unwrap();
-    need_review(&mut *transaction, &pending).await.unwrap();
+    need_review(&mut *transaction, &failed, 5, "The bank refused the refund")
+        .await
+        .unwrap();
+    need_review(&mut *transaction, &failed, 5, "The bank refused the refund")
+        .await
+        .unwrap();
+    need_review(
+        &mut *transaction,
+        &pending,
+        5,
+        "The bank refused the refund",
+    )
+    .await
+    .unwrap();
     transaction.commit().await.unwrap();
 
     assert_eq!(status_of(&money, &failed).await, "ROLLBACK_UNCONFIRMED");

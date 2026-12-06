@@ -642,6 +642,90 @@ pub struct Wallet {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub status: ChangeStatus,
+    pub review_needed_at: SystemTime,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Refunded,
+    Charged,
+}
+
+impl Resolution {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Refunded => "REFUNDED",
+            Self::Charged => "CHARGED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Refunded, Self::Charged]
+            .into_iter()
+            .find(|resolution| resolution.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundAsked {
+    Finished,
+    Unconfirmed,
+    Refused,
+    NotAnswered,
+}
+
+impl RefundAsked {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Finished => "REFUNDED",
+            Self::Unconfirmed => "UNCONFIRMED",
+            Self::Refused => "REFUSED",
+            Self::NotAnswered => "NOT_ANSWERED",
+        }
+    }
+
+    pub fn error(self) -> &'static str {
+        match self {
+            Self::Finished => "The bank confirmed the refund",
+            Self::Unconfirmed => "The bank has not confirmed the refund",
+            Self::Refused => "The bank refused the refund",
+            Self::NotAnswered => "banking-service did not answer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewActionKind {
+    AskAgain,
+    Resolve,
+}
+
+impl ReviewActionKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AskAgain => "ASK_AGAIN",
+            Self::Resolve => "RESOLVE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewAction {
+    pub request_id: String,
+    pub action: ReviewActionKind,
+    pub outcome: &'static str,
+    pub reason: String,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TopUp {
     pub request_id: String,
     pub amount: i64,

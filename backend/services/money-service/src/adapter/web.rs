@@ -22,16 +22,19 @@ use crate::{
     adapter::{
         banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
     },
-    application::{ChangeFailed, MoneyService, PayoutFailed, StoreFailed},
+    application::{ChangeFailed, MoneyService, PayoutFailed, ReviewFailed, StoreFailed},
     domain::{
-        Clearing, Payee, Reconciliation, TopUp, Wallet, WalletChange, WalletMismatch,
-        well_formed_number, well_formed_request_id,
+        Clearing, Payee, Reconciliation, Resolution, Review, TopUp, Wallet, WalletChange,
+        WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
 pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
 type Service = State<Arc<Money>>;
+
+pub const STAFF_HEADER: &str = "x-jaypay-staff";
+const LONGEST_REVIEW_REASON: usize = 1000;
 
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
@@ -42,6 +45,9 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/create-member-money", post(create_member_money))
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
+        .route("/money/reviews", get(reviews))
+        .route("/money/reviews/{requestId}/ask-again", post(ask_again))
+        .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
@@ -71,6 +77,7 @@ impl Rejection {
 enum Refused {
     Rejected(Rejection),
     Conflict(Rejection),
+    Forbidden(Rejection),
     Unavailable(Rejection),
     NotYours(NotYourMembership),
     Body(BodyRefused),
@@ -82,6 +89,7 @@ impl Refused {
         match self {
             Self::Rejected(rejection) => (StatusCode::BAD_REQUEST, Json(rejection)).into_response(),
             Self::Conflict(rejection) => (StatusCode::CONFLICT, Json(rejection)).into_response(),
+            Self::Forbidden(rejection) => (StatusCode::FORBIDDEN, Json(rejection)).into_response(),
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
@@ -150,6 +158,18 @@ impl From<ChangeFailed> for Refused {
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
             ChangeFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<ReviewFailed> for Refused {
+    fn from(failed: ReviewFailed) -> Self {
+        match failed {
+            ReviewFailed::NotInReview => Self::Conflict(Rejection::new(
+                "NOT_IN_REVIEW",
+                "No top-up with this requestId waits for review, so nothing changed.",
+            )),
+            ReviewFailed::StoreFailed => Self::Failed,
         }
     }
 }
@@ -477,6 +497,145 @@ async fn top_ups(
             .into_iter()
             .map(TopUpDetail::from)
             .collect::<Vec<_>>())
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    state: &'static str,
+    review_needed_at: String,
+    age_seconds: u64,
+    attempts: i32,
+    last_error: Option<String>,
+}
+
+impl From<Review> for ReviewDetail {
+    fn from(review: Review) -> Self {
+        Self {
+            request_id: review.request_id,
+            membership_id: review.membership_id,
+            amount: review.amount,
+            state: review.status.name(),
+            review_needed_at: instant(review.review_needed_at),
+            age_seconds: review
+                .review_needed_at
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs(),
+            attempts: review.attempts,
+            last_error: review.last_error,
+        }
+    }
+}
+
+async fn reviews(State(money): Service, uri: Uri) -> Response {
+    let answer = async {
+        Ok(money
+            .reviews()
+            .await?
+            .into_iter()
+            .map(ReviewDetail::from)
+            .collect::<Vec<_>>())
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewActed {
+    request_id: String,
+    outcome: &'static str,
+}
+
+struct Acting {
+    staff: String,
+    reason: String,
+    fields: Fields,
+}
+
+fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
+    let fields = Fields::json(headers, body)?;
+    let reason = fields
+        .text("reason")?
+        .map(|reason| reason.trim().to_owned())
+        .filter(|reason| !reason.is_empty() && reason.chars().count() <= LONGEST_REVIEW_REASON)
+        .ok_or_else(|| {
+            Rejection::new(
+                "REVIEW_REASON_REQUIRED",
+                "Send the reason for this action, 1 to 1000 characters.",
+            )
+        })?;
+    let staff = headers
+        .get(STAFF_HEADER)
+        .and_then(|staff| staff.to_str().ok())
+        .map(str::trim)
+        .filter(|staff| !staff.is_empty())
+        .ok_or_else(|| {
+            Refused::Forbidden(Rejection::new(
+                "STAFF_NOT_NAMED",
+                "Act through the admin console, which names the staff member who acts.",
+            ))
+        })?
+        .to_owned();
+    Ok(Acting {
+        staff,
+        reason,
+        fields,
+    })
+}
+
+async fn ask_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let asked = money
+            .ask_again(&request_id, &acting.reason, &acting.staff)
+            .await?;
+        Ok(ReviewActed {
+            request_id,
+            outcome: asked.name(),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn resolve_review(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let resolution = acting
+            .fields
+            .text("outcome")?
+            .as_deref()
+            .and_then(Resolution::named)
+            .ok_or_else(|| {
+                Rejection::new(
+                    "REVIEW_OUTCOME_UNKNOWN",
+                    "Send the outcome REFUNDED, when the bank refunded the charge or never made it, or CHARGED, when the bank kept it.",
+                )
+            })?;
+        money
+            .resolve_review(&request_id, resolution, &acting.reason, &acting.staff)
+            .await?;
+        Ok(ReviewActed {
+            request_id,
+            outcome: resolution.name(),
+        })
     };
     answered(uri.path(), answer.await)
 }
