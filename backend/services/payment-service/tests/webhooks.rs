@@ -372,6 +372,7 @@ async fn a_refund_is_told_to_the_merchant_signed_and_a_500_is_tried_again_with_t
     assert_eq!(told["data"]["payment"]["refundedAmount"], 4_000);
     assert!(told["data"]["refund"].get("reference").is_none());
     assert!(told["data"]["refund"].get("requester").is_none());
+    assert!(told["data"]["refund"].get("payerId").is_none(), "{told}");
     let after = deliveries(&service, &shop).await;
     assert_eq!(
         after.iter().map(status_and_attempts).collect::<Vec<_>>(),

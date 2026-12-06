@@ -86,7 +86,6 @@ pub(super) async fn publish_refund_event(
                 "refundId": refund.id,
                 "paymentId": refund.payment_id,
                 "merchantId": refund.merchant.as_str(),
-                "payerId": refund.payer.as_str(),
                 "amount": refund.split.amount,
                 "feeBack": refund.split.fee_back,
                 "merchantShare": refund.split.merchant_share,
