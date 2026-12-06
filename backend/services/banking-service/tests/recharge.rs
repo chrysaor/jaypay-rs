@@ -259,6 +259,10 @@ async fn a_rollback_before_the_charge_stops_the_charge_from_being_sent() {
             .unwrap(),
         "CANCELLED - - - - 0"
     );
+    assert_eq!(
+        banking.asks_of(&charge_id(&recharge_id)).await,
+        Some((0, false))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
