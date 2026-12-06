@@ -173,7 +173,7 @@ step_backend() {
   docker_host
   bash scripts/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
-  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-1800}" cargo test --locked --workspace)
+  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --no-run && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked --workspace)
 }
 
 steps=("$@")
