@@ -161,13 +161,29 @@ pub struct WalletRecharged {
 pub struct Recharge {
     timing: RechargeTiming,
     flow: Flow,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
 type RechargeStep = Step<RechargeState, RechargeEffect>;
 
 impl Recharge {
     pub fn new(timing: RechargeTiming, flow: Flow) -> Self {
-        Self { timing, flow }
+        Self {
+            timing,
+            flow,
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
+        }
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn with_failpoints(
+        mut self,
+        registry: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = registry;
+        self
     }
 
     pub async fn start(
@@ -439,6 +455,11 @@ impl Saga for Recharge {
         }
         Ok(())
     }
+
+    #[cfg(feature = "failpoints")]
+    fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
+        self.failpoints.clone()
+    }
 }
 
 fn store(_: StoreFailed) -> BoxError {
@@ -538,10 +559,14 @@ impl Transport for Calls {
             &order.trace,
         );
         async {
+            failpoint!(self.saga, RECHARGE_BEFORE_CALL);
             let reply = self.call(&message.kind, &order).await?;
+            failpoint!(self.saga, RECHARGE_AFTER_CALL);
             let mut transaction = self.pool.begin().await?;
             let delivery = deliver(&mut transaction, &self.saga, message.id, &reply).await?;
+            failpoint!(self.saga, RECHARGE_BEFORE_COMMIT);
             transaction.commit().await?;
+            failpoint!(self.saga, RECHARGE_AFTER_COMMIT);
             if delivery == Delivery::Ended {
                 info!(
                     recharge_id = order.recharge_id,

@@ -8,12 +8,17 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 durably-core.workspace = true
+fail-parallel = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[features]
+failpoints = ["dep:fail-parallel", "fail-parallel/failpoints"]
+
 [dev-dependencies]
+durably-outbox = { workspace = true, features = ["failpoints"] }
 durably-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
