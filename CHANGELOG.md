@@ -23,6 +23,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Security
 
+- `infra/terraform/modules/database` encrypts the storage with a KMS key of its own and keeps the backups of 7 days by default, 1 before, and Performance Insights for 7 days, `modules/cluster` writes the `controllerManager` and `scheduler` logs of the control plane too, `modules/network` writes a flow log of all traffic to a log group kept for 7 days, and both log groups are encrypted with a KMS key of their module. The other Trivy alerts on the modules are named in `.trivyignore.yaml` with their reason, see decision 0046 ([#217](https://github.com/chrysaor/jaypay-rs/issues/217))
 - `make smoke` and `make k8s-smoke` fail when ClickHouse holds a secret of the stack, a value of `infra/docker/.env` whose key is not a user name, in a log line or a span. They name the key, the table and the service, and never print the value ([#154](https://github.com/chrysaor/jaypay-rs/issues/154))
 
 ## [0.12.0] - 2026-12-04

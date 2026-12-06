@@ -59,5 +59,5 @@ variable "kept_after_destroy" {
 
 variable "backup_days" {
   type    = number
-  default = 1
+  default = 7
 }
