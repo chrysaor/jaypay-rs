@@ -9,7 +9,6 @@ import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
 import * as paymentReview from './paymentReview'
-import * as payout from './payout'
 import * as remittanceReview from './remittanceReview'
 import * as review from './review'
 import * as settlement from './settlement'
@@ -70,18 +69,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findUnpaidPayments: () => payout.findUnpaidPayments(),
-  findPayouts: () => payout.findPayouts('UNCONFIRMED'),
-  actOnPayout: async () => {
-    for (const action of payout.payoutActions) {
-      await payout.actOnPayout({ payoutId: 5, action, reasonCode: 'OTHER', reason: 'Checked', reference: '' }).catch(() => undefined)
-    }
-  },
-  settleAgain: () => payout.settleAgain({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findReconcileSchedule: () => payout.findReconcileSchedule(),
-  findReconcileScheduleChanges: () => payout.findReconcileScheduleChanges(),
-  changeReconcileSchedule: () =>
-    payout.changeReconcileSchedule({ everySeconds: 600, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -93,10 +80,6 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
   'GET /merchants/[0-9]+/reconciliation',
-  'GET /settlement/payout-stop',
-  'GET /settlement/merchant-reconciliation',
-  'POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
-  'POST /settlement/payout-stop/lift',
 ]
 
 type Route = { key: string; role: string; pattern: RegExp }
@@ -125,7 +108,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, paymentReview, payout, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -145,9 +128,10 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member, a merchant or the reconciliation schedule, act on a review or reconcile a merchant again, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
+    expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
       'operator POST /money/reviews/[^/]+/ask-again',
@@ -160,16 +144,6 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/reviews/[^/]+/acknowledge-refunded-but-paid',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
-      'operator POST /settlement/payouts/[0-9]+/ask-again',
-      'operator POST /settlement/payouts/[0-9]+/new-attempt',
-      'operator POST /settlement/payouts/[0-9]+/acknowledge',
-      'operator POST /settlement/payouts/[0-9]+/acknowledge-closed-but-paid',
-      'operator POST /settlement/payouts/[0-9]+/close-as-paid',
-      'operator POST /settlement/payouts/[0-9]+/close-as-not-paid',
-      'operator POST /settlement/unpaid-payments/[0-9]+/settle-again',
-      'operator POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
-      'operator PUT /settlement/merchant-reconciliation/schedule',
-      'admin POST /settlement/payout-stop/lift',
     ])
   })
 })

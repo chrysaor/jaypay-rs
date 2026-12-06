@@ -4,9 +4,10 @@ variables {
   name = "jaypay-dev"
   zone = "jaypay.example.net"
   sites = {
-    web     = { host = "app", node_port = 30090 }
-    admin   = { host = "admin", node_port = 30091 }
-    partner = { host = "partner", node_port = 30094 }
+    web        = { host = "app", node_port = 30090 }
+    admin      = { host = "admin", node_port = 30091 }
+    partner    = { host = "partner", node_port = 30094 }
+    settlement = { host = "settlement", node_port = 30097 }
   }
   network = "vpc-example"
   subnets = ["subnet-a", "subnet-c"]
@@ -18,12 +19,12 @@ run "each_site_has_an_address_under_the_zone_over_https" {
   command = plan
 
   assert {
-    condition     = output.addresses == { admin = "https://admin.jaypay.example.net", partner = "https://partner.jaypay.example.net", web = "https://app.jaypay.example.net" }
+    condition     = output.addresses == { admin = "https://admin.jaypay.example.net", partner = "https://partner.jaypay.example.net", settlement = "https://settlement.jaypay.example.net", web = "https://app.jaypay.example.net" }
     error_message = "the addresses are not one host per site under the zone"
   }
 
   assert {
-    condition     = { for key, record in aws_route53_record.site : key => record.name } == { admin = "admin.jaypay.example.net", partner = "partner.jaypay.example.net", web = "app.jaypay.example.net" }
+    condition     = { for key, record in aws_route53_record.site : key => record.name } == { admin = "admin.jaypay.example.net", partner = "partner.jaypay.example.net", settlement = "settlement.jaypay.example.net", web = "app.jaypay.example.net" }
     error_message = "a site has no DNS record of its host"
   }
 }
@@ -32,12 +33,12 @@ run "one_certificate_names_every_host_and_is_validated_through_the_zone" {
   command = plan
 
   assert {
-    condition     = setunion([aws_acm_certificate.this.domain_name], aws_acm_certificate.this.subject_alternative_names) == toset(["admin.jaypay.example.net", "app.jaypay.example.net", "partner.jaypay.example.net"])
-    error_message = "the certificate does not name the three hosts"
+    condition     = setunion([aws_acm_certificate.this.domain_name], aws_acm_certificate.this.subject_alternative_names) == toset(["admin.jaypay.example.net", "app.jaypay.example.net", "partner.jaypay.example.net", "settlement.jaypay.example.net"])
+    error_message = "the certificate does not name the four hosts"
   }
 
   assert {
-    condition     = aws_acm_certificate.this.validation_method == "DNS" && length(aws_route53_record.validation) == 3
+    condition     = aws_acm_certificate.this.validation_method == "DNS" && length(aws_route53_record.validation) == 4
     error_message = "the certificate is not validated with a record for each host"
   }
 }
@@ -70,7 +71,7 @@ run "each_host_goes_to_the_node_port_of_its_site" {
   command = plan
 
   assert {
-    condition     = { for key, group in aws_lb_target_group.site : key => group.port } == { admin = 30091, partner = 30094, web = 30090 }
+    condition     = { for key, group in aws_lb_target_group.site : key => group.port } == { admin = 30091, partner = 30094, settlement = 30097, web = 30090 }
     error_message = "a target group does not point at the node port of its site"
   }
 

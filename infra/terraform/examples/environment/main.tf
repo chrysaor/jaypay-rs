@@ -109,9 +109,10 @@ module "sites" {
   name = var.name
   zone = var.zone
   sites = {
-    web     = { host = "app", node_port = 30090 }
-    admin   = { host = "admin", node_port = 30091 }
-    partner = { host = "partner", node_port = 30094 }
+    web        = { host = "app", node_port = 30090 }
+    admin      = { host = "admin", node_port = 30091 }
+    partner    = { host = "partner", node_port = 30094 }
+    settlement = { host = "settlement", node_port = 30097 }
   }
   network = module.network.id
   subnets = module.network.public_subnets

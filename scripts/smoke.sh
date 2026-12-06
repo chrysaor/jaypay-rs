@@ -7,6 +7,7 @@ env_file="$root/infra/docker/.env"
 web=${SMOKE_WEB_URL:-http://localhost:8090}
 admin=${SMOKE_ADMIN_URL:-http://localhost:8091}
 partner=${SMOKE_PARTNER_URL:-http://localhost:8094}
+settlement=${SMOKE_SETTLEMENT_URL:-http://localhost:8097}
 keycloak=${SMOKE_KEYCLOAK_URL:-http://localhost:8092}
 banking=${SMOKE_BANKING_URL:-http://banking-service:8080}
 money=${SMOKE_MONEY_URL:-http://money-service:8080}
@@ -212,7 +213,7 @@ every_namespace() {
   done
 }
 
-sites=("web $web" "admin $admin" "partner $partner")
+sites=("web $web" "admin $admin" "partner $partner" "settlement $settlement")
 
 replace_site_containers() {
   local site app url old scale=() services=()
@@ -476,8 +477,8 @@ printf 'X-Vault-Token: %s\n' "$(sed -n 's/^VAULT_MEMBERSHIP_TOKEN=//p' "$env_fil
 run=$(date +%s)
 region="Smoke-$run"
 
-log "both sites answer"
-for site in "$web" "$admin"; do
+log "the customer site, the admin console and the settlement site answer"
+for site in "$web" "$admin" "$settlement"; do
   request "GET $site/" GET "$site/" "$(hex 16)"
 done
 
@@ -522,6 +523,24 @@ as_staff() {
   local role=$1
   shift
   sign_in_default_staff "$role"
+  as "$signed_in" "$@"
+}
+
+sign_in_settlement() {
+  python3 "$root/scripts/sign_in.py" "$settlement" staff jaypay-settlement-site "$(staff_setting "$1_USERNAME")" <<<"$(staff_setting "$1_PASSWORD")" \
+    >"$work/settlement-tokens" 2>"$work/settlement-refusal" ||
+    fail "sign in of the default $1 account to the settlement site was refused: $(cat "$work/settlement-refusal")"
+  signed_in=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["access_token"])' "$work/settlement-tokens")
+  [ "$(token_claim "$signed_in" azp)" = jaypay-settlement-site ] ||
+    fail "the settlement site sign in of the default $1 account gave a token of $(token_claim "$signed_in" azp)"
+  [ "$(token_claim "$signed_in" iss)" = "$admin/realms/staff" ] ||
+    fail "the settlement site token of the default $1 account was issued by $(token_claim "$signed_in" iss)"
+}
+
+as_settlement() {
+  local role=$1
+  shift
+  sign_in_settlement "$role"
   as "$signed_in" "$@"
 }
 
@@ -1190,12 +1209,26 @@ log "the events of each wallet give the balance that the wallet recorded with th
 request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
 [ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
 
-log "settlement pays out because no payout stop is in force, and only an admin may lift one"
-as_staff VIEWER request "the payout stop for a viewer" GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
+log "the settlement site opens each view to its role and groups, and only a settlement manager lifts the payout stop"
+request "the settlement site" GET "$settlement/" "$(hex 16)"
+as_settlement SETTLEMENT_VIEWER request "the payout stop for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 [ "$(json_field stopped)" = False ] || fail "settlement stopped its payouts on a ledger that reconciles: $(response)"
-as_staff OPERATOR expect "lifting the payout stop as an operator" 403 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
-as_staff ADMIN expect "lifting the payout stop while none is in force" 409 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
-[ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop as an admin answered $(response)"
+[ "$(token_claim "$signed_in" groups)" = finance ] || fail "the default settlement viewer is in the groups $(token_claim "$signed_in" groups)"
+as "$signed_in" expect "the payouts for a settlement viewer" 403 GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
+[ "$(json_field error)" = FORBIDDEN ] || fail "the payouts for a settlement viewer answered $(response)"
+as "$signed_in" expect "lifting the payout stop as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
+as_settlement SETTLEMENT_OPERATOR request "the payouts for a settlement operator in merchant operations" GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
+as "$signed_in" expect "the payout stop for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+as "$signed_in" expect "the reconciliation schedule for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/merchant-reconciliation/schedule" "$(hex 16)"
+as_settlement SETTLEMENT_MANAGER expect "lifting the payout stop while none is in force" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
+[ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop as a settlement manager answered $(response)"
+expect "the payout stop without a token" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+for role in ADMIN OPERATOR VIEWER; do
+  as_settlement "$role" expect "the payout stop for the admin console role $role" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+done
+as_staff ADMIN expect "the payout stop with a token of the admin console" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+as "$signed_in" expect "the payout stop through the admin console" 404 GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
+as "$signed_in" expect "lifting the payout stop through the admin console" 404 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
 
 log "signing out ends the Keycloak session and its refresh token"
 call GET "$admin/realms/staff/protocol/openid-connect/logout?client_id=jaypay-admin-console&id_token_hint=$viewer_id_token&post_logout_redirect_uri=$admin%2Fsigned-out" "$(hex 16)"

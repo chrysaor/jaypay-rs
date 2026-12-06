@@ -42,8 +42,15 @@ x-realm-env: &realm-env
   STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/init-env.py}
   STAFF_VIEWER_USERNAME: ${STAFF_VIEWER_USERNAME:?run scripts/init-env.py}
   STAFF_VIEWER_PASSWORD: ${STAFF_VIEWER_PASSWORD:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_VIEWER_USERNAME: ${STAFF_SETTLEMENT_VIEWER_USERNAME:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_VIEWER_PASSWORD: ${STAFF_SETTLEMENT_VIEWER_PASSWORD:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_OPERATOR_USERNAME: ${STAFF_SETTLEMENT_OPERATOR_USERNAME:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_OPERATOR_PASSWORD: ${STAFF_SETTLEMENT_OPERATOR_PASSWORD:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_MANAGER_USERNAME: ${STAFF_SETTLEMENT_MANAGER_USERNAME:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_MANAGER_PASSWORD: ${STAFF_SETTLEMENT_MANAGER_PASSWORD:?run scripts/init-env.py}
   CUSTOMER_SITE_URL: http://localhost:8090
   PARTNER_SITE_URL: http://localhost:8094
+  SETTLEMENT_SITE_URL: http://localhost:8097
   CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
 
 services:
@@ -550,6 +557,24 @@ services:
     mem_limit: 64m
     logging: *logging
 
+  frontend-settlement:
+    labels:
+      jaypay.logs: component
+    image: jaypay/frontend-settlement
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: settlement
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
   gateway-certificates:
     labels:
       jaypay.logs: component
@@ -582,6 +607,7 @@ services:
       - "127.0.0.1:8090:8090"
       - "127.0.0.1:8091:8091"
       - "127.0.0.1:8094:8094"
+      - "127.0.0.1:8097:8097"
     volumes:
       - gateway-state:/home/nonroot
     depends_on:

@@ -328,10 +328,11 @@ smoke() {
 }
 
 smoke_environment() {
-  local web_port admin_port partner_port clickhouse prometheus banking money grafana vault
+  local web_port admin_port partner_port settlement_port clickhouse prometheus banking money grafana vault
   web_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="web")].port}')
   admin_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="admin")].port}')
   partner_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="partner")].port}')
+  settlement_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="settlement")].port}')
   trap stop_forwards EXIT
   forward clickhouse "$platform_namespace" service/clickhouse :8123
   clickhouse=$forwarded_port
@@ -349,10 +350,12 @@ smoke_environment() {
   forward gateway envoy-gateway-system "$(gateway_service)" "$admin_port:$admin_port"
   forward gateway-web envoy-gateway-system "$(gateway_service)" "$web_port:$web_port"
   forward gateway-partner envoy-gateway-system "$(gateway_service)" "$partner_port:$partner_port"
+  forward gateway-settlement envoy-gateway-system "$(gateway_service)" "$settlement_port:$settlement_port"
   until_true "the gateway answers through the port-forward" curl -s -o /dev/null "http://localhost:$admin_port/"
   until_true "the partner site answers through the port-forward" curl -s -o /dev/null "http://localhost:$partner_port/"
+  until_true "the settlement site answers through the port-forward" curl -s -o /dev/null "http://localhost:$settlement_port/"
   until_true "the gateway answers for the customer site" curl -s -o /dev/null "http://localhost:$web_port/"
-  SMOKE_STACK=kubernetes SMOKE_CONTEXT=$context SMOKE_NAMESPACE=$namespace SMOKE_NAMESPACES="$platform_namespace $namespace" SMOKE_WEB_URL="http://localhost:$web_port" SMOKE_ADMIN_URL="http://localhost:$admin_port" SMOKE_PARTNER_URL="http://localhost:$partner_port" \
+  SMOKE_STACK=kubernetes SMOKE_CONTEXT=$context SMOKE_NAMESPACE=$namespace SMOKE_NAMESPACES="$platform_namespace $namespace" SMOKE_WEB_URL="http://localhost:$web_port" SMOKE_ADMIN_URL="http://localhost:$admin_port" SMOKE_PARTNER_URL="http://localhost:$partner_port" SMOKE_SETTLEMENT_URL="http://localhost:$settlement_port" \
     SMOKE_CLICKHOUSE_URL="http://127.0.0.1:$clickhouse" SMOKE_PROMETHEUS_URL="http://127.0.0.1:$prometheus" \
     SMOKE_BANKING_URL="http://127.0.0.1:$banking" SMOKE_KEYCLOAK_URL=http://localhost:8092 SMOKE_MONEY_URL="http://127.0.0.1:$money" \
     SMOKE_GRAFANA_URL="http://127.0.0.1:$grafana" SMOKE_VAULT_URL="http://127.0.0.1:$vault" \

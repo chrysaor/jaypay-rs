@@ -39,3 +39,15 @@ app.kubernetes.io/part-of: jaypay
 {{- end }}
 {{- toJson $names }}
 {{- end }}
+
+{{- define "gateway.settlementRoutes" -}}
+{{- $site := .Values.settlementSite }}
+{{- $names := dict }}
+{{- range $site.routes }}
+{{- if not (hasKey $site.views .view) }}{{ fail (printf "the route %s %s belongs to the view %s, which settlementSite.views does not list" .method .path .view) }}{{ end }}
+{{- if not (hasKey $site.roles .role) }}{{ fail (printf "the route %s %s needs the role %s, which settlementSite.roles does not list" .method .path .role) }}{{ end }}
+{{- if not (hasKey $site.services .service) }}{{ fail (printf "the route %s %s goes to %s, which settlementSite.services does not list" .method .path .service) }}{{ end }}
+{{- $_ := set $names (printf "settlement-%s-%s" .view (trimPrefix "settlement-" .role)) (dict "view" .view "role" .role "service" .service) }}
+{{- end }}
+{{- toJson $names }}
+{{- end }}

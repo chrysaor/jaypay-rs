@@ -16,7 +16,8 @@
     "staff",
     "adminConsole",
     "customerSite",
-    "partnerSite"
+    "partnerSite",
+    "settlementSite"
   ],
   "definitions": {
     "name": {
@@ -77,7 +78,8 @@
       "required": [
         "web",
         "admin",
-        "partner"
+        "partner",
+        "settlement"
       ],
       "properties": {
         "web": {
@@ -87,6 +89,9 @@
           "$ref": "#/definitions/port"
         },
         "partner": {
+          "$ref": "#/definitions/port"
+        },
+        "settlement": {
           "$ref": "#/definitions/port"
         }
       }
@@ -102,6 +107,9 @@
           "$ref": "#/definitions/nodePort"
         },
         "partner": {
+          "$ref": "#/definitions/nodePort"
+        },
+        "settlement": {
           "$ref": "#/definitions/nodePort"
         }
       }
@@ -420,6 +428,121 @@
               "items": {
                 "type": "string",
                 "pattern": "^/.+/$"
+              }
+            }
+          }
+        }
+      }
+    },
+    "settlementSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "site",
+        "audience",
+        "groupsClaim",
+        "roles",
+        "identity",
+        "services",
+        "views",
+        "routes"
+      ],
+      "properties": {
+        "site": {
+          "$ref": "#/definitions/name"
+        },
+        "audience": {
+          "$ref": "#/definitions/name"
+        },
+        "groupsClaim": {
+          "type": "string",
+          "pattern": "^[a-z][a-z_.]*$"
+        },
+        "roles": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/definitions/name"
+            }
+          }
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "backend",
+            "paths"
+          ],
+          "properties": {
+            "backend": {
+              "$ref": "#/definitions/name"
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^/.+/$"
+              }
+            }
+          }
+        },
+        "services": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/definitions/name"
+          }
+        },
+        "views": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/definitions/name"
+            }
+          }
+        },
+        "routes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "view",
+              "role",
+              "service",
+              "method",
+              "path"
+            ],
+            "properties": {
+              "view": {
+                "$ref": "#/definitions/name"
+              },
+              "role": {
+                "$ref": "#/definitions/name"
+              },
+              "service": {
+                "$ref": "#/definitions/name"
+              },
+              "method": {
+                "enum": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
               }
             }
           }

@@ -38,10 +38,10 @@ CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
     "consume_wallet_recharges": "jaypay.wallet.recharged",
 }
-SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site"}
+SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site", "frontend-settlement": "settlement site"}
 GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
-GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite"}
+GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite", "settlement": "settlementSite"}
 REQUEST_PATH = "request-path.svg"
 OVERVIEW = "overview.svg"
 ARCHITECTURE_DOC = os.path.join("docs", "architecture.md")
@@ -272,12 +272,12 @@ def short(name):
 
 def request_path(m):
     info = m["info"]
-    web, admin, partner = m["gateway"]["web"], m["gateway"]["admin"], m["gateway"]["partner"]
+    web, admin, partner, settlement = (m["gateway"][key] for key in ("web", "admin", "partner", "settlement"))
     web_targets, admin_targets = set(web["services"]), set(admin["services"])
     row = request_order(m)
     box_w, gap, x0, side_w, right_w = 140, 12, 16, 150, 210
     row_width = x0 * 2 + len(row) * box_w + (len(row) - 1) * gap
-    width, height = row_width + right_w + 60, 424
+    width, height = row_width + right_w + 90, 424
     cx = {name: x0 + i * (box_w + gap) + box_w / 2 for i, name in enumerate(row)}
     lane, top, sy, sh, web_bus, admin_bus = 30, 48, 234, 48, 148, 180
     middle, bottom, sign_in_y = top + 26, top + 52, top + 72
@@ -287,7 +287,9 @@ def request_path(m):
               f"{', '.join(sorted(web_targets))}. On port {admin['port']} it serves the admin console from {admin['site']}, "
               f"passes the sign-in of the realm {admin['realm']} to Keycloak, checks the staff token and the role of every call against the realm keys, "
               f"and then forwards to {', '.join(sorted(admin_targets))}. On port {partner['port']} it serves the partner test site from "
-              f"{partner['site']} and passes the sign-in of the realm {partner['realm']} to Keycloak.")
+              f"{partner['site']} and passes the sign-in of the realm {partner['realm']} to Keycloak. On port {settlement['port']} it serves the "
+              f"settlement site from {settlement['site']}, passes the sign-in of the realm {settlement['realm']} to Keycloak, checks the staff token, "
+              f"its role and its groups for the view of every call, and then forwards to {', '.join(settlement['services'])}.")
 
     def site_center(targets):
         return cx[row[round(sum(row.index(t) for t in targets) / len(targets) - 0.01)]]
@@ -344,19 +346,33 @@ def request_path(m):
     svg.box(keycloak_c - side_w / 2, bus_y + 30, side_w, sh, partner["site"], "static files")
     svg.arrow([(keycloak_c, sy + sh), (keycloak_c, bus_y + 30)], "purple", "purplef")
     svg.label(keycloak_c + 8, (sy + sh + bus_y + 30) / 2 + 4, "site", "purplef")
+    settlement_c = cx[settlement["services"][0]]
+    settlement_y = bus_y + 30
+    svg.box(settlement_c - 100, settlement_y, 200, sh, GATEWAY, f"{SITE_ROLES[settlement['site']]}, port {settlement['port']}", "greenbox")
+    svg.arrow([(settlement_c, settlement_y), (settlement_c, sy + sh)], "green", "greenf")
+    svg.label(settlement_c + 8, (sy + sh + settlement_y) / 2 + 4, "forwarded when the role and a group open the view", "greenf")
+    svg.box(settlement_c - 100 - 40 - side_w, settlement_y, side_w, sh, settlement["site"], "static files")
+    svg.arrow([(settlement_c - 100, settlement_y + sh / 2), (settlement_c - 100 - 40, settlement_y + sh / 2)], "green", "greenf")
+    svg.label(settlement_c - 120, settlement_y + sh / 2 - 8, "site", "greenf", "middle")
+    outside = width - 8
+    low = settlement_y + sh + 18
+    svg.path([(settlement_c + 60, settlement_y + sh), (settlement_c + 60, low), (outside, low), (outside, top + 40)], "green")
+    svg.arrow([(outside, top + 40), (keycloak_x + right_w, top + 40)], "green", "greenf")
+    svg.label(outside - 8, low - 6, f"sign-in and keys, /realms/{settlement['realm']}/", "greenf", "end")
+    svg.height = low + 16
     return svg
 
 
 def overview(m):
     info = m["info"]
     sites = [m["gateway"][key] for key in GATEWAY_SITES]
-    classes = ["bluebox", "orangebox", "purplebox"]
+    classes = ["bluebox", "orangebox", "purplebox", "greenbox"]
     services = request_order(m)
     with_db = [s for s in services if info[s]["database"]]
     writers = [s for s in services if info[s]["produces"]]
     readers = [s for s in services if info[s]["consumes"]]
     vault_users = [s for s in services if "vault" in info[s]["stores"]]
-    realms = ", ".join(site["realm"] for site in sites)
+    realms = ", ".join(dict.fromkeys(site["realm"] for site in sites))
     width, margin, gap = 880, 16, 12
     svg = Svg(width, 520, "JayPay overview",
               f"A browser opens one of the {len(sites)} sites of the gateway: "
@@ -367,7 +383,8 @@ def overview(m):
               "Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, "
               "and Grafana shows all three.")
     inner = width - margin * 2
-    site_w, gate_w, key_w = 170, 12 * 2 + 170 * 3 + gap * 2, 180
+    site_w, key_w = 136, 160
+    gate_w = 12 * 2 + site_w * len(sites) + gap * (len(sites) - 1)
     key_x = width - margin - key_w
     svg.box(margin + (gate_w - 220) / 2, 16, 220, 36, "browser")
     gate_y, gate_h = 80, 86
