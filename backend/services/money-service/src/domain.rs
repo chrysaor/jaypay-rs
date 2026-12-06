@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
@@ -650,6 +653,33 @@ pub struct Review {
     pub review_needed_at: SystemTime,
     pub attempts: i32,
     pub last_error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateDeadline {
+    pub deadline_id: String,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub late: Duration,
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateMessage {
+    pub message_id: String,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub waited: Duration,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateWork {
+    pub deadlines: Vec<LateDeadline>,
+    pub messages: Vec<LateMessage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

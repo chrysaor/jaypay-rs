@@ -89,6 +89,61 @@ pub async fn waiting<'c>(executor: impl PgExecutor<'c>) -> Result<Waiting, sqlx:
     })
 }
 
+/// A message that was published some time ago and is not sent yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LateMessage {
+    /// The id that [`publish`] returned.
+    pub id: Uuid,
+    /// The key it was published for.
+    pub key: String,
+    /// The kind it was published with.
+    pub kind: String,
+    /// The payload it was published with.
+    pub payload: Value,
+    /// The number of sends that were tried.
+    pub attempts: u32,
+    /// The error of the last send that failed.
+    pub last_error: Option<String>,
+    /// The time since it was published, by the clock of the database.
+    pub waited: Duration,
+}
+
+type LateRow = (Uuid, String, String, Value, i32, Option<String>, f64);
+
+/// Lists the messages that were published more than `longer_than` ago and
+/// are not sent yet, the oldest at the head, at most `limit` of them.
+pub async fn late<'c>(
+    executor: impl PgExecutor<'c>,
+    longer_than: Duration,
+    limit: u32,
+) -> Result<Vec<LateMessage>, sqlx::Error> {
+    let rows: Vec<LateRow> = sqlx::query_as(
+        "SELECT message_id, key, kind, payload, attempts, last_error, \
+                extract(epoch FROM now() - published_at)::float8 \
+         FROM durably_outbox \
+         WHERE published_at <= now() - make_interval(secs => $1) \
+         ORDER BY published_at, id LIMIT $2",
+    )
+    .bind(longer_than.as_secs_f64())
+    .bind(i64::from(limit))
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, key, kind, payload, attempts, last_error, waited)| LateMessage {
+                id,
+                key,
+                kind,
+                payload,
+                attempts: attempts.unsigned_abs(),
+                last_error,
+                waited: Duration::from_secs_f64(waited.max(0.0)),
+            },
+        )
+        .collect())
+}
+
 /// Stores a message of `kind` for `key` and returns its message id.
 ///
 /// Pass the caller's transaction as `executor` so that the message commits

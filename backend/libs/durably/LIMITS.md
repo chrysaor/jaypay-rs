@@ -11,14 +11,14 @@ Each limit is read from the source or shown by a test. [What no test covers](#wh
 - A dispatcher takes only the oldest message of a key. While that message fails, the later messages of its key wait, and the other keys keep going. `durably-outbox/tests/outbox.rs`: `a_failing_message_is_retried_with_growing_delays_and_holds_back_the_rest_of_its_key`.
 - A message that can never be sent, such as one its receiver always refuses, blocks its key for good. The crate has no call that skips or removes it. An operator who decides to drop it deletes its row.
 - A message whose send panics every time is such a message. Inside `Dispatcher::run` it is retried like one that fails, so it blocks its key and no other.
-- You see it through `durably_outbox::waiting`, whose age does not go back when the message is retried, and through `attempts` and `last_error` in its row.
+- You see it through `durably_outbox::waiting`, whose age does not go back when the message is retried, and through `durably_outbox::late`, which lists it with `attempts` and `last_error`.
 
 ## No dead letter
 
 No crate moves work it gave up on to another table.
 
 - `durably-outbox` never gives up, see above.
-- `durably-deadline` gives up after `WorkerConfig::max_attempts`. The deadline stays in `durably_deadline` with `failed_at` set and never runs again. `failed` lists these deadlines, and `cancel` deletes one. The crate has no call that runs a failed deadline again.
+- `durably-deadline` gives up after `WorkerConfig::max_attempts`. The deadline stays in `durably_deadline` with `failed_at` set and never runs again. `failed` lists these deadlines, and `cancel` deletes one. The crate has no call that runs a failed deadline again. With `max_attempts` at `u32::MAX` a deadline is never marked failed and is retried for good, as the top-up of JayPay does. `overdue` and `late` then show the deadline that keeps failing, since the time it was first due.
 - `durably-saga` does not park a message. A message for an instance in a state this version cannot read fails with `Error::UnknownState`, and the caller must not acknowledge it, so it waits in the broker it came from.
 - An instance of a saga that waits with no deadline, or whose deadline failed, waits until a message arrives. Nothing ends it.
 

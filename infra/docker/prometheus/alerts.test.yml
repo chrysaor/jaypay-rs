@@ -349,7 +349,7 @@ tests:
             exp_annotations:
               summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
 
-  - name: a deadline that is due for more than five minutes raises the alert
+  - name: a deadline that was first due more than five minutes ago raises the alert
     interval: 1m
     input_series:
       - series: 'jaypay_deadline_oldest_overdue_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
@@ -364,7 +364,7 @@ tests:
           - exp_labels:
               service: money-service
             exp_annotations:
-              summary: A deadline of money-service has been due for 6m 0s and did not run
+              summary: A deadline of money-service was first due 6m 0s ago and has not completed, because no worker ran it or it keeps failing
 
   - name: a deadline that used all its attempts raises the alert
     interval: 1m

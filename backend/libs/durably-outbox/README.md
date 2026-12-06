@@ -14,6 +14,7 @@ A transactional outbox in PostgreSQL. You publish a message in the transaction t
 - A dispatcher takes only the kinds that its transport names. During a rolling deployment, an old dispatcher leaves a message of a new kind, and the later messages of its key, for a new dispatcher.
 - Every message carries the id that `publish` returned, the same on every attempt. Consumers use it to drop repeats, for example with `durably-inbox`.
 - `waiting` counts the messages that are not sent yet and measures how long the oldest has waited since it was published, by the clock of the database. A retry does not make a message younger, so the age shows a message that never gets through.
+- `late` lists the messages that were published longer ago than an age and are not sent yet, the oldest at the head and no more than a limit, each with its attempts, its last error and the time since it was published.
 
 ## What it does not guarantee
 
@@ -90,6 +91,7 @@ With the feature `failpoints` a dispatcher stops where a test tells it to, so th
 | `attempts` | The attempts started so far. |
 | `lease_token`, `lease_until` | The dispatcher that holds the message, and until when. |
 | `last_error` | The error of the last failed attempt. |
+| `published_at` | When `publish` stored the message, which a retry does not move. |
 
 ## License
 

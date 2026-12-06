@@ -201,7 +201,7 @@ impl Collector for GaveUpGauges {
         gauge(
             &mut encoder,
             "jaypay_deadline_oldest_overdue_seconds",
-            "Time since the oldest deadline that can still run was due, 0 when none is due",
+            "Time since the oldest deadline that can still run was first due, which a retry does not reset, 0 when none was due yet",
             seconds(found.deadlines.oldest),
         )
     }

@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as eventFlow from './eventFlow'
+import * as lateWork from './lateWork'
 import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
@@ -28,6 +29,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
   findReviews: () => review.findReviews(),
+  findLateWork: () => lateWork.findLateWork(),
   actOnReview: async () => {
     const evidence = { requestId: 'r-1', reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
     await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
@@ -76,7 +78,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())

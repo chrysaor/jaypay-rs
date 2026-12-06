@@ -438,6 +438,30 @@ Response body: `object`
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
+### GET `/money/late-work`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deadlines[].ageSeconds` | `int64` |
+| `deadlines[].attempts` | `int32` |
+| `deadlines[].deadlineId` | `string` |
+| `deadlines[].dueAt` | `instant` |
+| `deadlines[].failed` | `boolean` |
+| `deadlines[].kind` | `string` |
+| `deadlines[].lastError` | `string` |
+| `deadlines[].requestId` | `string` |
+| `messages[].ageSeconds` | `int64` |
+| `messages[].attempts` | `int32` |
+| `messages[].kind` | `string` |
+| `messages[].lastError` | `string` |
+| `messages[].messageId` | `string` |
+| `messages[].publishedAt` | `instant` |
+| `messages[].requestId` | `string` |
+
 ### GET `/money/reviews`
 
 Request body: none

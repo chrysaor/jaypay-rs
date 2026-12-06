@@ -3,18 +3,23 @@ use jaypay_common::{database::Database, trace_context::carried};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    adapter::recharge::{Recharge, RechargeOrder, tell_recharged},
+    adapter::recharge::{
+        Recharge, RechargeOrder, WALLET_RECHARGED, WalletRecharged, tell_recharged,
+    },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, ChangeStatus, ChangeType, Entry, Line, OpenItems, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, TopUp, Wallet, WalletChange, WalletEvent,
-        WalletMismatch,
+        Account, AccountType, ChangeStatus, ChangeType, Entry, LateDeadline, LateMessage, LateWork,
+        Line, OpenItems, Reconciliation, RegisteredAccount, Review, ReviewAction, TopUp, Wallet,
+        WalletChange, WalletEvent, WalletMismatch,
     },
 };
 
@@ -342,6 +347,47 @@ impl Store for PgMoney {
                 })
             })
             .collect()
+    }
+
+    async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
+        let pool = self.database.pool();
+        let deadlines = durably_deadline::late(pool, longer_than, shown)
+            .await
+            .map_err(failed)?;
+        let messages = durably_outbox::late(pool, longer_than, shown)
+            .await
+            .map_err(failed)?;
+        Ok(LateWork {
+            deadlines: deadlines
+                .into_iter()
+                .map(|deadline| LateDeadline {
+                    deadline_id: deadline.id.0.to_string(),
+                    request_id: deadline.payload.as_str().map(str::to_owned),
+                    kind: deadline.kind,
+                    attempts: deadline.attempts,
+                    last_error: deadline.last_error,
+                    late: deadline.late,
+                    failed: deadline.failed,
+                })
+                .collect(),
+            messages: messages
+                .into_iter()
+                .map(|message| LateMessage {
+                    message_id: message.id.to_string(),
+                    request_id: if message.kind == WALLET_RECHARGED {
+                        serde_json::from_value::<WalletRecharged>(message.payload)
+                            .ok()
+                            .map(|recharged| recharged.recharging_request_id)
+                    } else {
+                        Some(message.key)
+                    },
+                    kind: message.kind,
+                    attempts: message.attempts,
+                    last_error: message.last_error,
+                    waited: message.waited,
+                })
+                .collect(),
+        })
     }
 
     async fn top_ups(&self, membership_id: &str, shown: i64) -> Result<Vec<TopUp>, StoreFailed> {

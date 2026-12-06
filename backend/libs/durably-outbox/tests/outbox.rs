@@ -3,8 +3,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use durably_outbox::{
-    Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
-    Waiting, publish, waiting,
+    Backoff, BoxError, Dispatcher, DispatcherConfig, LateMessage, MIGRATIONS, Message, Outcome,
+    Transport, Waiting, late, publish, waiting,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
@@ -529,6 +529,83 @@ async fn a_message_that_keeps_failing_waits_since_it_was_published_however_often
         oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_lists_the_messages_published_longer_ago_than_an_age_oldest_first_and_no_more_than_the_limit()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let oldest = publish(&pool, "wallet-3", "note", "wallet-3")
+        .await
+        .unwrap();
+    let failing = Wire::new("failing").failing("wallet-3", 1);
+    let dispatcher = Dispatcher::new(db.pool().await, failing, config(Duration::from_secs(30)));
+    let retried = dispatcher.run_once().await.unwrap();
+    publish(&pool, "wallet-1", "note", "wallet-1")
+        .await
+        .unwrap();
+    publish(&pool, "wallet-2", "note", "wallet-2")
+        .await
+        .unwrap();
+    for (key, seconds) in [("wallet-1", 30.0), ("wallet-2", 200.0), ("wallet-3", 300.0)] {
+        sqlx::query(
+            "UPDATE durably_outbox SET published_at = now() - make_interval(secs => $2) \
+             WHERE key = $1",
+        )
+        .bind(key)
+        .bind(seconds)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
+    let one = late(&pool, Duration::from_secs(60), 1).await.unwrap();
+
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { .. })),
+        "{retried:?}"
+    );
+    let waited: Vec<Duration> = listed.iter().map(|message| message.waited).collect();
+    assert!(
+        waited[0] >= Duration::from_secs(300)
+            && waited[0] < Duration::from_secs(330)
+            && waited[1] >= Duration::from_secs(200),
+        "{waited:?}"
+    );
+    assert_eq!(
+        listed
+            .into_iter()
+            .map(|message| LateMessage {
+                id: Uuid::nil(),
+                waited: Duration::ZERO,
+                ..message
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            LateMessage {
+                id: Uuid::nil(),
+                key: "wallet-3".to_owned(),
+                kind: "note".to_owned(),
+                payload: serde_json::json!("wallet-3"),
+                attempts: 1,
+                last_error: Some("the broker refused".to_owned()),
+                waited: Duration::ZERO,
+            },
+            LateMessage {
+                id: Uuid::nil(),
+                key: "wallet-2".to_owned(),
+                kind: "note".to_owned(),
+                payload: serde_json::json!("wallet-2"),
+                attempts: 0,
+                last_error: None,
+                waited: Duration::ZERO,
+            },
+        ]
+    );
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].id, oldest);
 }
 
 #[derive(Clone, Default)]

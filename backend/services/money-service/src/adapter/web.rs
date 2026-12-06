@@ -1,5 +1,8 @@
 use jaypay_common::instant::text;
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 
 use axum::{
@@ -24,8 +27,9 @@ use crate::{
     },
     application::{ChangeFailed, MoneyService, PayoutFailed, ReviewFailed, StoreFailed},
     domain::{
-        Clearing, Payee, Reason, ReasonCode, Reconciliation, Resolution, Review, TopUp, Wallet,
-        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        Clearing, LateDeadline, LateMessage, LateWork, Payee, Reason, ReasonCode, Reconciliation,
+        Resolution, Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
+        well_formed_request_id,
     },
 };
 
@@ -47,6 +51,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
         .route("/money/reviews", get(reviews))
+        .route("/money/late-work", get(late_work))
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
@@ -543,6 +548,85 @@ async fn reviews(State(money): Service, uri: Uri) -> Response {
             .map(ReviewDetail::from)
             .collect::<Vec<_>>())
     };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateDeadlineDetail {
+    deadline_id: String,
+    request_id: Option<String>,
+    kind: String,
+    attempts: u32,
+    last_error: Option<String>,
+    due_at: String,
+    age_seconds: u64,
+    failed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateMessageDetail {
+    message_id: String,
+    request_id: Option<String>,
+    kind: String,
+    attempts: u32,
+    last_error: Option<String>,
+    published_at: String,
+    age_seconds: u64,
+}
+
+#[derive(Serialize)]
+struct LateWorkDetail {
+    deadlines: Vec<LateDeadlineDetail>,
+    messages: Vec<LateMessageDetail>,
+}
+
+fn ago(age: Duration) -> String {
+    let now = SystemTime::now();
+    instant(now.checked_sub(age).unwrap_or(now))
+}
+
+impl From<LateDeadline> for LateDeadlineDetail {
+    fn from(deadline: LateDeadline) -> Self {
+        Self {
+            deadline_id: deadline.deadline_id,
+            request_id: deadline.request_id,
+            kind: deadline.kind,
+            attempts: deadline.attempts,
+            last_error: deadline.last_error,
+            due_at: ago(deadline.late),
+            age_seconds: deadline.late.as_secs(),
+            failed: deadline.failed,
+        }
+    }
+}
+
+impl From<LateMessage> for LateMessageDetail {
+    fn from(message: LateMessage) -> Self {
+        Self {
+            message_id: message.message_id,
+            request_id: message.request_id,
+            kind: message.kind,
+            attempts: message.attempts,
+            last_error: message.last_error,
+            published_at: ago(message.waited),
+            age_seconds: message.waited.as_secs(),
+        }
+    }
+}
+
+impl From<LateWork> for LateWorkDetail {
+    fn from(work: LateWork) -> Self {
+        Self {
+            deadlines: work.deadlines.into_iter().map(Into::into).collect(),
+            messages: work.messages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+async fn late_work(State(money): Service, uri: Uri) -> Response {
+    let answer = async { Ok(LateWorkDetail::from(money.late_work().await?)) };
     answered(uri.path(), answer.await)
 }
 

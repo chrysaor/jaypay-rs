@@ -722,6 +722,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work
       filters:
         - type: ExtensionRef
           extensionRef:

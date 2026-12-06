@@ -1,13 +1,17 @@
+use std::time::Duration;
+
 use tracing::info;
 
 use crate::domain::{
-    Account, ChangeStatus, ChangeType, Entry, Payee, Reason, RechargeFailure, Reconciliation,
-    RefundAsked, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
-    Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    Account, ChangeStatus, ChangeType, Entry, LateWork, Payee, Reason, RechargeFailure,
+    Reconciliation, RefundAsked, RegisteredAccount, Resolution, Review, ReviewAction,
+    ReviewActionKind, TopUp, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 pub const TOP_UPS_SHOWN: i64 = 50;
+pub const LATE_AFTER: Duration = Duration::from_secs(60);
+pub const LATE_WORK_SHOWN: u32 = 100;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
@@ -118,6 +122,12 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
     fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn late_work(
+        &self,
+        longer_than: Duration,
+        shown: u32,
+    ) -> impl Future<Output = Result<LateWork, StoreFailed>> + Send;
 
     fn reconcile(
         &self,
@@ -540,6 +550,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
 
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         self.store.reviews().await
+    }
+
+    pub async fn late_work(&self) -> Result<LateWork, StoreFailed> {
+        self.store.late_work(LATE_AFTER, LATE_WORK_SHOWN).await
     }
 
     pub async fn resolve_review(

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use durably_deadline::{
     Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, FailedDeadline,
-    Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, overdue, schedule,
+    LateDeadline, Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, late, overdue,
+    schedule,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
@@ -14,7 +15,7 @@ use tokio::task::JoinSet;
 const EFFECT: &str = "CREATE TABLE effect (deadline_id uuid NOT NULL, worker text NOT NULL, attempt integer NOT NULL)";
 
 async fn database() -> Postgres {
-    Postgres::start(&[MIGRATIONS[0], EFFECT]).await
+    Postgres::start(&[MIGRATIONS[0], MIGRATIONS[1], EFFECT]).await
 }
 
 #[derive(Clone)]
@@ -661,6 +662,167 @@ async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due
     assert!(
         oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
         "{oldest:?}"
+    );
+}
+
+async fn first_due_ago(pool: &PgPool, id: DeadlineId, seconds: f64) {
+    sqlx::query(
+        "UPDATE durably_deadline SET due_at = now() - make_interval(secs => $2), \
+                first_due_at = now() - make_interval(secs => $2) WHERE id = $1",
+    )
+    .bind(id.0)
+    .bind(seconds)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_that_keeps_failing_is_overdue_since_it_was_first_due_however_often_it_is_retried()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    first_due_ago(&pool, id, 90.0).await;
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        Probe::new("worker").failing(),
+        config(Duration::from_secs(30)),
+    );
+
+    let retried = worker.run_once().await.unwrap();
+    let waits = seconds_until_due(&pool, id).await;
+    let found = overdue(&pool).await.unwrap();
+
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { .. })),
+        "{retried:?}"
+    );
+    assert!(waits > 0.0, "{waits}");
+    assert_eq!(found.failed, 0);
+    let oldest = found.oldest.unwrap();
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_written_before_its_first_due_time_was_kept_is_overdue_since_its_due_time() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE durably_deadline SET first_due_at = NULL, due_at = now() - interval '90 seconds' \
+         WHERE id = $1",
+    )
+    .bind(id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let oldest = overdue(&pool).await.unwrap().oldest.unwrap();
+    let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
+
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_lists_the_deadlines_first_due_longer_ago_than_an_age_oldest_first_and_no_more_than_the_limit()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut ids = Vec::new();
+    for (payload, seconds) in [("young", 30.0), ("old", 200.0), ("older", 300.0)] {
+        let id = schedule(&pool, "reminder", payload, Duration::ZERO)
+            .await
+            .unwrap();
+        first_due_ago(&pool, id, seconds).await;
+        ids.push(id);
+    }
+    schedule(&pool, "reminder", "later", Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let failing = schedule(&pool, "other", "failing", Duration::ZERO)
+        .await
+        .unwrap();
+    first_due_ago(&pool, failing, 400.0).await;
+    let once = WorkerConfig {
+        max_attempts: 1,
+        ..config(Duration::from_secs(30))
+    };
+    let probe = Probe::new("worker").failing();
+    let gives_up = DeadlineWorker::new(db.pool().await, probe.clone().knowing(&["other"]), once);
+    let retries = DeadlineWorker::new(db.pool().await, probe, config(Duration::from_secs(30)));
+    let failed = gives_up.run_once().await.unwrap();
+    let retried = retries.run_once().await.unwrap();
+
+    let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
+    let two = late(&pool, Duration::from_secs(60), 2).await.unwrap();
+
+    assert_eq!(failed, Some(Outcome::Failed(failing)), "{failed:?}");
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { id, .. }) if id == ids[2]),
+        "{retried:?}"
+    );
+    let waited: Vec<Duration> = listed.iter().map(|deadline| deadline.late).collect();
+    assert!(
+        waited[0] >= Duration::from_secs(400)
+            && waited[1] >= Duration::from_secs(300)
+            && waited[1] < Duration::from_secs(330)
+            && waited[2] >= Duration::from_secs(200),
+        "{waited:?}"
+    );
+    assert_eq!(
+        listed
+            .into_iter()
+            .map(|deadline| LateDeadline {
+                late: Duration::ZERO,
+                ..deadline
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            LateDeadline {
+                id: failing,
+                kind: "other".to_owned(),
+                payload: serde_json::json!("failing"),
+                attempts: 1,
+                last_error: Some("the handler refused".to_owned()),
+                late: Duration::ZERO,
+                failed: true,
+            },
+            LateDeadline {
+                id: ids[2],
+                kind: "reminder".to_owned(),
+                payload: serde_json::json!("older"),
+                attempts: 1,
+                last_error: Some("the handler refused".to_owned()),
+                late: Duration::ZERO,
+                failed: false,
+            },
+            LateDeadline {
+                id: ids[1],
+                kind: "reminder".to_owned(),
+                payload: serde_json::json!("old"),
+                attempts: 0,
+                last_error: None,
+                late: Duration::ZERO,
+                failed: false,
+            },
+        ]
+    );
+    assert_eq!(
+        two.iter().map(|deadline| deadline.id).collect::<Vec<_>>(),
+        vec![failing, ids[2]]
     );
 }
 

@@ -15,9 +15,10 @@ use uuid::Uuid;
 /// The SQL that creates the tables of this crate, oldest first. Apply each
 /// once, in order, with the migration tool of the application. The tables
 /// are created in the first schema of the connection's `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!(
-    "../migrations/0001_create_durably_deadline.sql"
-)];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_create_durably_deadline.sql"),
+    include_str!("../migrations/0002_durably_deadline_first_due_at.sql"),
+];
 
 /// The identifier of a scheduled deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,8 +40,8 @@ where
 {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO durably_deadline (id, kind, payload, due_at) \
-         VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
+        "INSERT INTO durably_deadline (id, kind, payload, due_at, first_due_at) \
+         VALUES ($1, $2, $3, now() + make_interval(secs => $4), now() + make_interval(secs => $4))",
     )
     .bind(id)
     .bind(kind)
@@ -87,19 +88,21 @@ pub struct FailedDeadline {
 pub struct Overdue {
     /// The number of deadlines that used all their attempts.
     pub failed: u64,
-    /// The time since the oldest deadline that can still run was due, by the
-    /// clock of the database. `None` when none is due.
+    /// The time since the oldest deadline that can still run was first due,
+    /// by the clock of the database. `None` when none was due yet.
     pub oldest: Option<Duration>,
 }
 
-/// Counts the failed deadlines and measures how long the oldest deadline
-/// that can still run has been due. A retry moves a deadline into the
-/// future, so a deadline that waits for its next attempt is not due.
+/// Counts the failed deadlines and measures how long ago the oldest deadline
+/// that can still run was first due. A retry does not make a deadline
+/// younger, so a deadline that keeps failing is overdue since the time it
+/// was scheduled for.
 pub async fn overdue<'c>(executor: impl PgExecutor<'c>) -> Result<Overdue, sqlx::Error> {
     let (failed, oldest): (i64, Option<f64>) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE failed_at IS NOT NULL), \
-                extract(epoch FROM now() - min(due_at) \
-                    FILTER (WHERE failed_at IS NULL AND due_at <= now()))::float8 \
+                extract(epoch FROM now() - min(LEAST(first_due_at, due_at)) \
+                    FILTER (WHERE failed_at IS NULL \
+                        AND LEAST(first_due_at, due_at) <= now()))::float8 \
          FROM durably_deadline",
     )
     .fetch_one(executor)
@@ -127,6 +130,65 @@ pub async fn failed<'c>(executor: impl PgExecutor<'c>) -> Result<Vec<FailedDeadl
             attempts: attempts.unsigned_abs(),
             last_error,
         })
+        .collect())
+}
+
+/// A deadline that was first due some time ago and is still in the table:
+/// one that no worker took, one that waits for its next attempt, or one that
+/// used all its attempts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LateDeadline {
+    /// The deadline.
+    pub id: DeadlineId,
+    /// The kind it was scheduled with.
+    pub kind: String,
+    /// The payload it was scheduled with.
+    pub payload: Value,
+    /// The number of attempts made.
+    pub attempts: u32,
+    /// The error of the last attempt that failed.
+    pub last_error: Option<String>,
+    /// The time since it was first due, by the clock of the database.
+    pub late: Duration,
+    /// Whether it used all its attempts and will not run again.
+    pub failed: bool,
+}
+
+type LateRow = (Uuid, String, Value, i32, Option<String>, f64, bool);
+
+/// Lists the deadlines that were first due more than `longer_than` ago,
+/// the one that was due first at the head, at most `limit` of them. A retry
+/// does not take a deadline off the list.
+pub async fn late<'c>(
+    executor: impl PgExecutor<'c>,
+    longer_than: Duration,
+    limit: u32,
+) -> Result<Vec<LateDeadline>, sqlx::Error> {
+    let rows: Vec<LateRow> = sqlx::query_as(
+        "SELECT id, kind, payload, attempts, last_error, \
+                extract(epoch FROM now() - LEAST(first_due_at, due_at))::float8, \
+                failed_at IS NOT NULL \
+         FROM durably_deadline \
+         WHERE LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1) \
+         ORDER BY LEAST(first_due_at, due_at), id LIMIT $2",
+    )
+    .bind(longer_than.as_secs_f64())
+    .bind(i64::from(limit))
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, kind, payload, attempts, last_error, late, failed)| LateDeadline {
+                id: DeadlineId(id),
+                kind,
+                payload,
+                attempts: attempts.unsigned_abs(),
+                last_error,
+                late: Duration::from_secs_f64(late.max(0.0)),
+                failed,
+            },
+        )
         .collect())
 }
 
