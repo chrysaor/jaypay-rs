@@ -590,6 +590,12 @@ fn attempt_of(payment_id: i64, row: &PgRow) -> Result<(PayoutAttempt, PayoutStat
     ))
 }
 
+#[derive(Default)]
+struct Closed {
+    outcome: Option<CloseOutcome>,
+    approval: Option<i64>,
+}
+
 async fn insert_action(
     transaction: &mut sqlx::PgConnection,
     payment_id: i64,
@@ -597,9 +603,9 @@ async fn insert_action(
     action: &str,
     status_before: &str,
     reason: &Reason,
-    outcome: Option<CloseOutcome>,
-    approval: Option<i64>,
+    closed: Option<Closed>,
 ) -> Result<(), StoreFailed> {
+    let Closed { outcome, approval } = closed.unwrap_or_default();
     sqlx::query(
         "INSERT INTO review_action \
          (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff, outcome, approval_id) \
@@ -1765,7 +1771,6 @@ impl Payouts for PgStore {
             status.as_str(),
             reason,
             None,
-            None,
         )
         .await?;
         transaction.commit().await.map_err(failed)?;
@@ -1837,7 +1842,6 @@ impl Payouts for PgStore {
             "NEW_ATTEMPT",
             PayoutStatus::Refused.as_str(),
             reason,
-            None,
             None,
         )
         .await?;
@@ -1922,8 +1926,7 @@ impl Payouts for PgStore {
             action,
             PayoutStatus::NeedsReview.as_str(),
             reason,
-            outcome,
-            approval,
+            Some(Closed { outcome, approval }),
         )
         .await?;
         if let Some(approval) = approval {
@@ -2033,7 +2036,6 @@ impl Payouts for PgStore {
             "SETTLE_AGAIN",
             &held,
             reason,
-            None,
             None,
         )
         .await?;
