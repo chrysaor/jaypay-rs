@@ -62,6 +62,8 @@ struct World {
 pub struct Banking {
     world: Arc<Mutex<World>>,
     held: watch::Sender<bool>,
+    lookups_held: watch::Sender<bool>,
+    lookups_waiting: watch::Sender<usize>,
 }
 
 impl Default for Banking {
@@ -69,6 +71,8 @@ impl Default for Banking {
         Self {
             world: Arc::default(),
             held: watch::Sender::new(false),
+            lookups_held: watch::Sender::new(false),
+            lookups_waiting: watch::Sender::new(0),
         }
     }
 }
@@ -128,6 +132,22 @@ impl Banking {
 
     pub fn release_charges(&self) {
         self.held.send_replace(false);
+    }
+
+    pub fn hold_account_lookups(&self) {
+        self.lookups_held.send_replace(true);
+    }
+
+    pub fn release_account_lookups(&self) {
+        self.lookups_held.send_replace(false);
+    }
+
+    pub async fn account_lookups_wait(&self, lookups: usize) {
+        let _ = self
+            .lookups_waiting
+            .subscribe()
+            .wait_for(|waiting| *waiting >= lookups)
+            .await;
     }
 
     pub fn refunds(&self, first: &[Refund], then: Refund) {
@@ -195,6 +215,11 @@ async fn account(State(banking): State<Banking>, Path(member): Path<String>) -> 
     });
     if silent {
         sleep(LONGER_THAN_A_REQUEST).await;
+    }
+    let mut held = banking.lookups_held.subscribe();
+    if *held.borrow() {
+        banking.lookups_waiting.send_modify(|waiting| *waiting += 1);
+        let _ = held.wait_for(|held| !*held).await;
     }
     if failing {
         return unavailable();
