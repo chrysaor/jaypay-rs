@@ -57,6 +57,8 @@ adminConsole:
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
+    - { role: viewer, service: payment, method: GET, path: /payment/reviews }
+    - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }

@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const topUps = { 'GET /api/money/money/reviews': { body: [] } }
+const topUps = { 'GET /api/money/money/reviews': { body: [] }, 'GET /api/payment/payment/reviews': { body: [] } }
 const listRoute = 'GET /api/remittance/remittance/reviews'
 const refundRoute = 'POST /api/remittance/remittance/reviews/id-1/refund'
 const retryRoute = 'POST /api/remittance/remittance/reviews/id-1/retry'
