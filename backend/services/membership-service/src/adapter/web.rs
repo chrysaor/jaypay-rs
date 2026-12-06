@@ -11,18 +11,26 @@ use axum::{
 use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
+    instant,
     jackson::{Fields, Unreadable},
     java,
+    paging::Page,
+    staff::{self, Requester},
 };
 use serde::Serialize;
 
 use crate::{
     Memberships,
-    application::{AccountsFailed, Failed, StoreFailed},
+    application::{AccountsFailed, Failed, StoreFailed, signed_up_inside},
     domain::{
-        Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest, Search, SignUp,
-        well_formed_email,
+        ChangedBy, Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest, RecordedChange,
+        SIGNED_UP_INSIDE, Search, SignUp, StaffReason, well_formed_email,
     },
+};
+
+const CORPORATE_BY_STAFF: Refusal = Refusal {
+    error: "CORPORATE_BY_STAFF",
+    message: "Sign up without the corporate flag. The staff makes a member corporate.",
 };
 
 const DEFAULT_PAGE: i32 = 0;
@@ -37,6 +45,7 @@ pub fn routes(memberships: Arc<Memberships>) -> Router {
         .route("/memberships/address/{address}", get(at_address))
         .route("/memberships/{id}", get(find).put(modify))
         .route("/memberships/{id}/name", get(public))
+        .route("/memberships/{id}/changes", get(changes))
         .with_state(memberships)
 }
 
@@ -133,17 +142,21 @@ async fn register(
         return default_error(StatusCode::BAD_REQUEST, path);
     };
     if request.corp && headers.contains_key(SITE_HEADER) {
-        return Refusal {
-            error: "CORPORATE_BY_STAFF",
-            message: "Sign up without the corporate flag. The staff makes a member corporate.",
-        }
-        .answer(StatusCode::FORBIDDEN);
+        return CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN);
     }
     let sign_up = match request.check() {
         Ok(sign_up) => sign_up,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match memberships.register(sign_up).await {
+    let by = match staff::requester(&headers) {
+        Requester::CustomerSite => ChangedBy::Member,
+        Requester::AdminConsole => match staff_changed(&fields, &headers) {
+            Ok(by) => by,
+            Err(refused) => return *refused,
+        },
+        Requester::Network => signed_up_inside(SIGNED_UP_INSIDE),
+    };
+    match memberships.register(sign_up, by).await {
         Ok(member) => Json(MembershipResponse::from(&member)).into_response(),
         Err(failed) => failed_answer(failed, path),
     }
@@ -167,7 +180,18 @@ async fn modify(
         Ok(edit) => edit,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match memberships.modify(edit).await {
+    let by = if staff::requester(&headers) == Requester::CustomerSite {
+        if let Err(refused) = may_act_for(&headers, Some(&edit.membership_id)) {
+            return refused.into_response();
+        }
+        ChangedBy::Member
+    } else {
+        match staff_changed(&fields, &headers) {
+            Ok(by) => by,
+            Err(refused) => return *refused,
+        }
+    };
+    match memberships.modify(edit, by).await {
         Ok(edit) => Json(MembershipResponse {
             membership_id: edit.membership_id.clone(),
             name: Some(&edit.name),
@@ -178,6 +202,101 @@ async fn modify(
         })
         .into_response(),
         Err(failed) => failed_answer(failed, path),
+    }
+}
+
+fn staff_changed(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+    let reason = staff::staff_reason(fields, headers)?;
+    Ok(ChangedBy::Staff(StaffReason {
+        code: reason.code.to_owned(),
+        note: reason.note,
+        reference: reason.reference,
+        staff: reason.staff,
+    }))
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeView {
+    change_id: i64,
+    field: &'static str,
+    value_before: Option<String>,
+    value_after: Option<String>,
+    changed_by: String,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+    changed_at: String,
+}
+
+impl ChangeView {
+    fn of(recorded: RecordedChange, names_staff: bool) -> Self {
+        Self {
+            change_id: recorded.id,
+            field: recorded.change.field.as_str(),
+            value_before: recorded.change.before,
+            value_after: recorded.change.after,
+            changed_by: recorded.changed_by,
+            staff: recorded.staff.filter(|_| names_staff),
+            reason_code: recorded.reason_code,
+            reason: recorded.reason,
+            reference: recorded.reference,
+            changed_at: instant::text(recorded.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeList {
+    changes: Vec<ChangeView>,
+    next_before: Option<i64>,
+}
+
+async fn changes(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if let Err(refused) = may_act_for(&headers, Some(&id)) {
+        return refused.into_response();
+    }
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let not_found = || {
+        Rejection::new(
+            "MEMBERSHIP_NOT_FOUND",
+            format!("No membership has the id {id}."),
+        )
+        .answer(StatusCode::NOT_FOUND)
+    };
+    let Some(member) = MembershipId::parse(&id) else {
+        return not_found();
+    };
+    let names_staff = staff::names_staff(&headers);
+    match memberships
+        .changes(member, page.before, page.one_more())
+        .await
+    {
+        Ok(Some(found)) => {
+            let listed = page.cut(found, |recorded| recorded.id);
+            Json(ChangeList {
+                changes: listed
+                    .items
+                    .into_iter()
+                    .map(|recorded| ChangeView::of(recorded, names_staff))
+                    .collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Ok(None) => not_found(),
+        Err(failed) => failed_answer(failed, uri.path()),
     }
 }
 
@@ -320,6 +439,7 @@ fn spring_int(values: &[&str], default: i32) -> Option<i32> {
 fn failed_answer(failed: Failed, path: &str) -> Response {
     match failed {
         Failed::Accounts(failed) => accounts_failed(failed),
+        Failed::CorporateByStaff => CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN),
         Failed::StoreFailed | Failed::EmailUnreadable | Failed::NothingToChange => {
             store_failed(path)
         }

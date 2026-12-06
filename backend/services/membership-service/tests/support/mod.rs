@@ -483,6 +483,17 @@ impl Membership {
         .await
     }
 
+    pub async fn put_as_staff(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .put(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-staff", STAFF)
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
     pub async fn sign_up(&self, name: &str, email: &str, address: &str, corp: bool) -> Value {
         let (status, answer) = self
             .post_json("/memberships", &sign_up(name, email, address, corp))
@@ -572,9 +583,13 @@ pub fn edit(membership_id: &str, name: &str, email: &str, address: &str) -> Stri
         "address": address,
         "valid": true,
         "corp": false,
+        "reasonCode": "CUSTOMER_REQUEST",
+        "reason": "The member asked for it",
     })
     .to_string()
 }
+
+pub const STAFF: &str = "operator-kim";
 
 pub fn id(answer: &Value) -> i64 {
     answer["membershipId"].as_str().unwrap().parse().unwrap()

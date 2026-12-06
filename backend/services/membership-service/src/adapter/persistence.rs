@@ -1,10 +1,14 @@
 use jaypay_common::database::{Database, HibernateIds};
-use sqlx::{FromRow, migrate::Migrator};
+use sqlx::{FromRow, PgConnection, migrate::Migrator};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
     application::{Members, StoreFailed},
-    domain::{Membership, MembershipId, PageRequest, StoredMember},
+    domain::{
+        ChangedBy, Field, FieldChange, Membership, MembershipId, PageRequest, RecordedChange,
+        StoredMember,
+    },
 };
 
 pub fn migrations() -> Migrator {
@@ -61,15 +65,54 @@ impl PgMembers {
         let rows = query.fetch_all(&mut *connection).await.map_err(failed)?;
         Ok(rows.into_iter().map(Membership::from).collect())
     }
+}
 
-    async fn changed(
-        &self,
-        query: sqlx::query::Query<'_, sqlx::Postgres, sqlx::postgres::PgArguments>,
-    ) -> Result<bool, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
-        let done = query.execute(&mut *connection).await.map_err(failed)?;
-        Ok(done.rows_affected() > 0)
+#[derive(FromRow)]
+struct ChangeRow {
+    change_id: i64,
+    field: String,
+    value_before: Option<String>,
+    value_after: Option<String>,
+    changed_by: String,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+    changed_at: OffsetDateTime,
+}
+
+async fn record(
+    connection: &mut PgConnection,
+    id: MembershipId,
+    changes: &[FieldChange],
+    by: &ChangedBy,
+) -> Result<(), StoreFailed> {
+    if changes.is_empty() {
+        return Ok(());
     }
+    let fields: Vec<&str> = changes.iter().map(|change| change.field.as_str()).collect();
+    let before: Vec<Option<String>> = changes.iter().map(|change| change.before.clone()).collect();
+    let after: Vec<Option<String>> = changes.iter().map(|change| change.after.clone()).collect();
+    sqlx::query(
+        "INSERT INTO membership_change \
+         (membership_id, field, value_before, value_after, changed_by, staff, reason_code, reason, reference) \
+         SELECT $1, field, value_before, value_after, $5, $6, $7, $8, $9 \
+         FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY \
+         AS change(field, value_before, value_after, position) ORDER BY position",
+    )
+    .bind(id.number())
+    .bind(fields)
+    .bind(before)
+    .bind(after)
+    .bind(by.kind())
+    .bind(by.staff())
+    .bind(by.reason_code())
+    .bind(by.reason())
+    .bind(by.reference())
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 type SqlQuery<'q> = sqlx::query::QueryAs<'q, sqlx::Postgres, Row, sqlx::postgres::PgArguments>;
@@ -81,9 +124,15 @@ fn like_literal(text: &str) -> String {
 }
 
 impl Members for PgMembers {
-    async fn add(&self, member: &StoredMember) -> Result<MembershipId, StoreFailed> {
+    async fn add(
+        &self,
+        member: &StoredMember,
+        changes: &[FieldChange],
+        by: &ChangedBy,
+    ) -> Result<MembershipId, StoreFailed> {
         let id = MembershipId::new(self.ids.next(&self.database).await.map_err(failed)?);
-        self.changed(sqlx::query(
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query(
             "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token) \
              VALUES ($1, $2, $3, $4, $5, $6, '')",
         )
@@ -92,16 +141,31 @@ impl Members for PgMembers {
         .bind(&member.sealed_email)
         .bind(&member.address)
         .bind(member.valid)
-        .bind(member.corp))
-        .await?;
+        .bind(member.corp)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        record(&mut transaction, id, changes, by).await?;
+        transaction.commit().await.map_err(failed)?;
         Ok(id)
     }
 
-    async fn remove(&self, id: MembershipId) -> Result<(), StoreFailed> {
-        self.changed(
-            sqlx::query("DELETE FROM membership WHERE membership_id = $1").bind(id.number()),
-        )
-        .await?;
+    async fn remove(
+        &self,
+        id: MembershipId,
+        changes: &[FieldChange],
+        by: &ChangedBy,
+    ) -> Result<(), StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let removed = sqlx::query("DELETE FROM membership WHERE membership_id = $1")
+            .bind(id.number())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        if removed.rows_affected() > 0 {
+            record(&mut transaction, id, changes, by).await?;
+        }
+        transaction.commit().await.map_err(failed)?;
         Ok(())
     }
 
@@ -112,8 +176,27 @@ impl Members for PgMembers {
         Ok(found.into_iter().next())
     }
 
-    async fn change(&self, id: MembershipId, member: &StoredMember) -> Result<bool, StoreFailed> {
-        self.changed(sqlx::query(
+    async fn change<C>(
+        &self,
+        id: MembershipId,
+        member: &StoredMember,
+        changes_from: C,
+        by: &ChangedBy,
+    ) -> Result<bool, StoreFailed>
+    where
+        C: FnOnce(&Membership) -> Vec<FieldChange> + Send,
+    {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(before) = sqlx::query_as::<_, Row>(select_where!("membership_id = $1 FOR UPDATE"))
+            .bind(id.number())
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(false);
+        };
+        let changes = changes_from(&Membership::from(before));
+        sqlx::query(
             "UPDATE membership SET name = $2, email = $3, address = $4, is_corp = $5, is_valid = $6, refresh_token = '' \
              WHERE membership_id = $1",
         )
@@ -122,8 +205,52 @@ impl Members for PgMembers {
         .bind(&member.sealed_email)
         .bind(&member.address)
         .bind(member.corp)
-        .bind(member.valid))
+        .bind(member.valid)
+        .execute(&mut *transaction)
         .await
+        .map_err(failed)?;
+        record(&mut transaction, id, &changes, by).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(true)
+    }
+
+    async fn changes_of(
+        &self,
+        id: MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<RecordedChange>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows: Vec<ChangeRow> = sqlx::query_as(
+            "SELECT change_id, field, value_before, value_after, changed_by, staff, reason_code, reason, reference, changed_at \
+             FROM membership_change WHERE membership_id = $1 AND ($2::bigint IS NULL OR change_id < $2) \
+             ORDER BY change_id DESC LIMIT $3",
+        )
+        .bind(id.number())
+        .bind(before)
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        rows.into_iter()
+            .map(|row| {
+                let field = Field::parse(&row.field).ok_or(StoreFailed)?;
+                Ok(RecordedChange {
+                    id: row.change_id,
+                    change: FieldChange {
+                        field,
+                        before: row.value_before,
+                        after: row.value_after,
+                    },
+                    changed_by: row.changed_by,
+                    staff: row.staff,
+                    reason_code: row.reason_code,
+                    reason: row.reason,
+                    reference: row.reference,
+                    changed_at: row.changed_at,
+                })
+            })
+            .collect()
     }
 
     async fn at_address(&self, address: &str) -> Result<Vec<Membership>, StoreFailed> {

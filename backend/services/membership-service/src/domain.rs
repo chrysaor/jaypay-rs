@@ -1,5 +1,7 @@
 use std::fmt;
 
+use time::OffsetDateTime;
+
 pub const LONGEST_TEXT: usize = 255;
 pub const LARGEST_PAGE: i32 = 100;
 
@@ -139,9 +141,214 @@ pub struct Edit {
     pub corp: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Field {
+    Name,
+    Email,
+    Address,
+    Valid,
+    Corp,
+}
+
+impl Field {
+    pub const ALL: [Field; 5] = [
+        Field::Name,
+        Field::Email,
+        Field::Address,
+        Field::Valid,
+        Field::Corp,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Name => "NAME",
+            Self::Email => "EMAIL",
+            Self::Address => "ADDRESS",
+            Self::Valid => "VALID",
+            Self::Corp => "CORP",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|field| field.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FieldChange {
+    pub field: Field,
+    pub before: Option<String>,
+    pub after: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Profile {
+    pub name: Option<String>,
+    pub email: Option<String>,
+    pub address: Option<String>,
+    pub valid: bool,
+    pub corp: bool,
+}
+
+impl Profile {
+    fn values(&self) -> [(Field, Option<String>); 5] {
+        [
+            (Field::Name, self.name.clone()),
+            (Field::Email, self.email.clone()),
+            (Field::Address, self.address.clone()),
+            (Field::Valid, Some(self.valid.to_string())),
+            (Field::Corp, Some(self.corp.to_string())),
+        ]
+    }
+
+    pub fn changes_from(&self, before: Option<&Profile>) -> Vec<FieldChange> {
+        let before = before.map(Profile::values);
+        self.values()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (field, after))| {
+                let before = before.as_ref().and_then(|values| values[index].1.clone());
+                (before != after).then_some(FieldChange {
+                    field,
+                    before,
+                    after,
+                })
+            })
+            .collect()
+    }
+
+    pub fn removed(&self) -> Vec<FieldChange> {
+        self.values()
+            .into_iter()
+            .map(|(field, before)| FieldChange {
+                field,
+                before,
+                after: None,
+            })
+            .collect()
+    }
+}
+
+pub const INSIDE_THE_NETWORK: &str = "INSIDE_THE_NETWORK";
+pub const SIGNED_UP_INSIDE: &str =
+    "Signed up by a request from inside the network, which names no person";
+pub const SIGN_UP_UNDONE: &str = "SIGN_UP_UNDONE";
+pub const SIGN_UP_UNDONE_REASON: &str =
+    "The sign-in service did not create the account, so the sign-up was undone";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffReason {
+    pub code: String,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedBy {
+    Staff(StaffReason),
+    Member,
+    System {
+        code: &'static str,
+        reason: &'static str,
+    },
+}
+
+impl ChangedBy {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Staff(_) => "STAFF",
+            Self::Member => "MEMBER",
+            Self::System { .. } => "SYSTEM",
+        }
+    }
+
+    pub fn staff(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.staff),
+            _ => None,
+        }
+    }
+
+    pub fn reason_code(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.code),
+            Self::Member => None,
+            Self::System { code, .. } => Some(code),
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.note),
+            Self::Member => None,
+            Self::System { reason, .. } => Some(reason),
+        }
+    }
+
+    pub fn reference(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => reason.reference.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChange {
+    pub id: i64,
+    pub change: FieldChange,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_change_of_a_profile_names_each_field_whose_value_differs_and_every_field_of_a_new_one() {
+        let profile = |name: &str, corp| Profile {
+            name: Some(name.to_owned()),
+            email: Some("kim@example.com".to_owned()),
+            address: Some("Seoul".to_owned()),
+            valid: true,
+            corp,
+        };
+        let change = |field, before: Option<&str>, after: Option<&str>| FieldChange {
+            field,
+            before: before.map(str::to_owned),
+            after: after.map(str::to_owned),
+        };
+        let kim = profile("Kim", false);
+
+        assert_eq!(
+            kim.changes_from(None),
+            [
+                change(Field::Name, None, Some("Kim")),
+                change(Field::Email, None, Some("kim@example.com")),
+                change(Field::Address, None, Some("Seoul")),
+                change(Field::Valid, None, Some("true")),
+                change(Field::Corp, None, Some("false")),
+            ]
+        );
+        assert_eq!(kim.changes_from(Some(&kim)), []);
+        assert_eq!(
+            profile("Kim Jay", true).changes_from(Some(&kim)),
+            [
+                change(Field::Name, Some("Kim"), Some("Kim Jay")),
+                change(Field::Corp, Some("false"), Some("true")),
+            ]
+        );
+        assert_eq!(kim.removed()[0], change(Field::Name, Some("Kim"), None));
+        for field in Field::ALL {
+            assert_eq!(Field::parse(field.as_str()), Some(field));
+        }
+    }
 
     #[test]
     fn a_sign_up_is_printed_without_its_password() {

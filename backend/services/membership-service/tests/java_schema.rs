@@ -237,6 +237,7 @@ fn put(path: String, body: String) -> impl Fn(&reqwest::Client, &str) -> reqwest
         client
             .put(format!("{base}{path}"))
             .header("content-type", "application/json")
+            .header("x-jaypay-staff", support::STAFF)
             .body(body.clone())
     }
 }
@@ -287,8 +288,12 @@ async fn takes_over_a_database_the_java_service_filled_and_both_read_what_the_ot
     let rust = stack.rust(postgres).await;
 
     assert_eq!(
-        texts(&rust, "select version::text from _sqlx_migrations").await,
-        ["1"]
+        texts(
+            &rust,
+            "select version::text from _sqlx_migrations order by version"
+        )
+        .await,
+        ["1", "3"]
     );
     assert_eq!(
         texts(
@@ -391,19 +396,19 @@ async fn takes_over_a_database_the_java_service_filled_and_both_read_what_the_ot
     for (path, body) in [
         (
             "/memberships/999",
-            r#"{"membershipId":"999","name":"Kim","email":"kim@example.com","address":"Jeju","valid":true}"#,
+            r#"{"membershipId":"999","name":"Kim","email":"kim@example.com","address":"Jeju","valid":true,"reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
         ),
         (
             "/memberships/1",
-            r#"{"membershipId":"x1","name":"Kim","email":"kim@example.com","address":"Jeju","valid":true}"#,
+            r#"{"membershipId":"x1","name":"Kim","email":"kim@example.com","address":"Jeju","valid":true,"reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
         ),
         (
             "/memberships/merchants",
-            r#"{"membershipId":"1","name":"Kim Jay","email":"jay@example.com","address":"Jeju","valid":true,"corp":"true"}"#,
+            r#"{"membershipId":"1","name":"Kim Jay","email":"jay@example.com","address":"Jeju","valid":true,"corp":"true","reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
         ),
         (
             "/memberships/2",
-            r#"{"membershipId":"1","name":"Kim","email":"kim@example.com","address":"Seoul","valid":1,"corp":true}"#,
+            r#"{"membershipId":"1","name":"Kim","email":"kim@example.com","address":"Seoul","valid":1,"corp":true,"reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
         ),
     ] {
         same_answer(
