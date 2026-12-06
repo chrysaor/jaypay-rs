@@ -13,7 +13,7 @@ use banking_service::{
 use durably_deadline::Outcome;
 use durably_outbox::Outcome as Sent;
 use jaypay_common::{database::Database, metrics::Metrics};
-use money_service::Settings;
+use money_service::{DEADLINE_ATTEMPTS, Settings};
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
@@ -114,6 +114,7 @@ impl Stack {
             banking: network.listens.clone(),
             request_timeout,
             recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
             failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;

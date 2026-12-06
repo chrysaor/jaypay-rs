@@ -61,6 +61,7 @@ async fn claim(store: &PgStore, request_id: &str) -> i64 {
         )
         .await
         .unwrap()
+        .payment
         .id
 }
 
@@ -157,10 +158,12 @@ async fn claims_a_request_id_once() {
         .await
         .unwrap();
 
-    assert_eq!(second, first);
-    assert_eq!(first.status, PaymentStatus::Requested);
-    assert_eq!(first.request, request("once", 1000));
-    assert_eq!(first.approved_at, None);
+    assert!(first.stored_by_this_claim);
+    assert!(!second.stored_by_this_claim);
+    assert_eq!(second.payment, first.payment);
+    assert_eq!(first.payment.status, PaymentStatus::Requested);
+    assert_eq!(first.payment.request, request("once", 1000));
+    assert_eq!(first.payment.approved_at, None);
 }
 
 #[tokio::test]

@@ -218,6 +218,12 @@ pub struct Swept {
     pub attempt: i32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claimed {
+    pub payment: Payment,
+    pub stored_by_this_claim: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settled {
     pub payment: Payment,
@@ -235,7 +241,7 @@ pub trait Payments {
         request: &NewPayment,
         fee_rate: FeeRate,
         charge: Charge,
-    ) -> impl Future<Output = Result<Payment, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Claimed, StoreFailed>> + Send;
 
     fn conclude(
         &self,
@@ -1131,10 +1137,10 @@ where
             .claim(requested, merchant.fee_rate, charge)
             .await?;
         failpoint!(self, PAYMENT_AFTER_CLAIM);
-        if claimed.same_request_as(requested) {
-            self.flow.requested(&claimed);
+        if claimed.stored_by_this_claim {
+            self.flow.requested(&claimed.payment);
         }
-        Ok(claimed)
+        Ok(claimed.payment)
     }
 
     async fn payee(
