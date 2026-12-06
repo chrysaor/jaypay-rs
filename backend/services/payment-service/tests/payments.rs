@@ -1141,7 +1141,7 @@ async fn takes_a_fee_rate_of_ten_percent_as_the_highest() {
     let merchant = service.jaypay.merchant();
 
     let (status, answer) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":1000,"merchantStatus":"ACTIVE"}"#,
         )
