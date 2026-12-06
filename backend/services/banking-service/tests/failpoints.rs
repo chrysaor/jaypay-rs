@@ -1,7 +1,8 @@
 mod support;
 
 use banking_service::failpoints::{
-    OF_A_TRANSFER, TRANSFER_AFTER_BANK, TRANSFER_AFTER_SETTLE, TRANSFER_BEFORE_BANK,
+    INQUIRY_AFTER_BANK, INQUIRY_AFTER_NOTE, INQUIRY_BEFORE_BANK, OF_A_TRANSFER, OF_AN_INQUIRY,
+    TRANSFER_AFTER_BANK, TRANSFER_AFTER_SETTLE, TRANSFER_BEFORE_BANK,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -10,6 +11,7 @@ use support::{Banking, new_request_id, transfer_body};
 const TRANSFER: &str = "/banking/firmbanking/request";
 const CHARGE: &str = "/banking/firmbanking/recharge";
 const ROLL_BACK: &str = "/banking/firmbanking/recharge/rollback";
+const INQUIRE: &str = "/banking/firmbanking/inquire";
 
 struct Point {
     name: &'static str,
@@ -254,4 +256,93 @@ async fn a_rollback_whose_process_dies_while_it_settles_an_unconfirmed_charge_re
         assert_one_transfer_reached_the_bank(&banking, &charge_id, point.name);
         assert_one_transfer_reached_the_bank(&banking, &refund_id, point.name);
     }
+}
+
+fn inquiry_points() -> [(&'static str, &'static str); 3] {
+    let points = [
+        (INQUIRY_BEFORE_BANK, "PENDING"),
+        (INQUIRY_AFTER_BANK, "PENDING"),
+        (INQUIRY_AFTER_NOTE, "SUCCEEDED"),
+    ];
+    for point in OF_AN_INQUIRY {
+        assert!(points.iter().any(|(named, _)| named == point), "{point}");
+    }
+    points
+}
+
+fn inquire_body(request_id: &str) -> String {
+    json!({ "requestId": request_id }).to_string()
+}
+
+#[tokio::test]
+async fn an_inquiry_whose_process_dies_at_any_point_leaves_a_row_the_next_inquiry_settles_without_a_send()
+ {
+    let banking = Banking::start().await;
+    for (account, (point, left)) in ["575-1", "575-2", "575-3"]
+        .into_iter()
+        .zip(inquiry_points())
+    {
+        let request_id = new_request_id();
+        banking.bank.lose_answers(account);
+        let (unconfirmed, _) = banking.transfer(&request_id, account, "3000").await;
+        assert_eq!(unconfirmed, StatusCode::SERVICE_UNAVAILABLE, "{point}");
+
+        the_process_dies_at(&banking, point, INQUIRE, &inquire_body(&request_id)).await;
+        let left_by_the_dead = banking.status_of(&request_id).await;
+        banking.leases_end().await;
+        let (status, answer) = banking.inquire(&request_id).await;
+
+        assert_eq!(left_by_the_dead.as_deref(), Some(left), "{point}");
+        assert_eq!(status, StatusCode::OK, "{point}: {answer}");
+        assert_eq!(answer["outcome"], "APPLIED", "{point}");
+        assert_eq!(
+            banking.status_of(&request_id).await.as_deref(),
+            Some("SUCCEEDED"),
+            "{point}"
+        );
+        assert_eq!(banking.bank.asked(&request_id), 1, "{point}");
+        assert_eq!(banking.bank.sent(&request_id), 1, "{point}");
+        assert_eq!(
+            banking.asks_of(&request_id).await,
+            Some((1, true)),
+            "{point}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_inquiry_that_dies_after_the_bank_said_never_received_closes_nothing_so_the_next_request_decides()
+ {
+    let banking = Banking::start().await;
+    let (closed_id, sent_id) = (new_request_id(), new_request_id());
+    banking.bank.silence("576");
+    for request_id in [&closed_id, &sent_id] {
+        let (unconfirmed, _) = banking.transfer(request_id, "576", "3000").await;
+        assert_eq!(unconfirmed, StatusCode::SERVICE_UNAVAILABLE);
+        the_process_dies_at(
+            &banking,
+            INQUIRY_AFTER_BANK,
+            INQUIRE,
+            &inquire_body(request_id),
+        )
+        .await;
+        assert_eq!(
+            banking.status_of(request_id).await.as_deref(),
+            Some("PENDING")
+        );
+    }
+    banking.bank.reset();
+    banking.leases_end().await;
+
+    let (_, closed) = banking.inquire(&closed_id).await;
+    let (_, late) = banking.transfer(&closed_id, "576", "3000").await;
+    let (_, sent) = banking.transfer(&sent_id, "576", "3000").await;
+    let (_, after_the_send) = banking.inquire(&sent_id).await;
+
+    assert_eq!(closed["outcome"], "NEVER_RECEIVED", "{closed}");
+    assert_eq!(late["transferStatus"], "FAILED", "{late}");
+    assert_eq!(banking.bank.sent(&closed_id), 0);
+    assert_eq!(sent["transferStatus"], "SUCCEEDED", "{sent}");
+    assert_eq!(after_the_send["outcome"], "APPLIED", "{after_the_send}");
+    assert_eq!(banking.bank.sent(&sent_id), 1);
 }

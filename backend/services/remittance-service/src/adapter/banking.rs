@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankAccountNotConfirmed},
-    domain::{BankAccount, Outcome},
+    domain::{BankAccount, BankAnswer, BankRefusal, Voiding},
 };
 
 pub struct BankingService {
@@ -42,6 +42,66 @@ struct TransferResult {
     request_id: Option<String>,
     #[serde(default)]
     transfer_status: Option<String>,
+    #[serde(flatten)]
+    bank: BankSaid,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BankSaid {
+    #[serde(default)]
+    bank_decision: Option<String>,
+    #[serde(default)]
+    money_moved: Option<bool>,
+    #[serde(default)]
+    refusal_code: Option<String>,
+    #[serde(default)]
+    refusal_message: Option<String>,
+}
+
+impl BankSaid {
+    fn refusal(&self) -> Option<BankRefusal> {
+        self.refusal_code.as_ref().map(|code| BankRefusal {
+            code: code.clone(),
+            message: self.refusal_message.clone().unwrap_or_default(),
+        })
+    }
+
+    fn refused(&self) -> bool {
+        self.bank_decision.as_deref() == Some("REFUSED")
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InquiryRequest<'a> {
+    request_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InquiryResult {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(flatten)]
+    bank: BankSaid,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidRequest<'a> {
+    request_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidResult {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
 }
 
 impl BankingService {
@@ -74,7 +134,7 @@ impl Bank for BankingService {
         Ok(reply.body.is_some_and(|info| info.valid))
     }
 
-    async fn transfer(&self, request_id: &str, account: &BankAccount, amount: i64) -> Outcome {
+    async fn transfer(&self, request_id: &str, account: &BankAccount, amount: i64) -> BankAnswer {
         let request = TransferRequest {
             request_id,
             to_bank_name: &account.bank_name,
@@ -89,15 +149,23 @@ impl Bank for BankingService {
             Ok(reply) => reply,
             Err(unanswered) => {
                 warn!(request_id, error = %unanswered, "banking-service did not answer the transfer");
-                return Outcome::Unconfirmed;
+                return BankAnswer::BankingDidNotAnswer;
             }
         };
         if let Some(result) = &reply.body
             && result.request_id.as_deref() == Some(request_id)
         {
-            match result.transfer_status.as_deref() {
-                Some("SUCCEEDED") => return Outcome::Succeeded,
-                Some("FAILED") => return Outcome::Failed,
+            let refusal = result.bank.refusal();
+            match (
+                result.transfer_status.as_deref(),
+                result.bank.refused(),
+                result.bank.money_moved,
+            ) {
+                (Some("SUCCEEDED" | "FAILED"), true, Some(true)) => {
+                    return BankAnswer::RefusedButMoved(refusal);
+                }
+                (Some("SUCCEEDED"), _, _) => return BankAnswer::Applied,
+                (Some("FAILED"), _, _) => return BankAnswer::Refused(refusal),
                 _ => {}
             }
         }
@@ -106,13 +174,91 @@ impl Bank for BankingService {
                 request_id,
                 "banking-service refused the transfer as invalid"
             );
-            return Outcome::Failed;
+            return BankAnswer::Refused(None);
+        }
+        if reply.status == StatusCode::SERVICE_UNAVAILABLE {
+            warn!(request_id, "the bank did not confirm the transfer");
+            return BankAnswer::BankDidNotAnswer;
         }
         warn!(
             request_id,
             status = reply.status.as_u16(),
             "banking-service did not confirm the transfer"
         );
-        Outcome::Unconfirmed
+        BankAnswer::BankingDidNotAnswer
+    }
+
+    async fn inquire(&self, request_id: &str) -> BankAnswer {
+        match self
+            .client
+            .post::<_, InquiryResult>(
+                &self.base,
+                "/banking/firmbanking/inquire",
+                &[],
+                &InquiryRequest { request_id },
+            )
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.request_id.as_deref() == Some(request_id)
+                    && let Some(outcome) = result.outcome.as_deref()
+                {
+                    return BankAnswer::of_an_inquiry(outcome, result.bank.refusal());
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    "banking-service did not answer the inquiry about a transfer"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "banking-service did not answer the inquiry about a transfer");
+            }
+        }
+        BankAnswer::BankingDidNotAnswer
+    }
+
+    async fn void_transfer(&self, request_id: &str) -> Voiding {
+        self.voided("/banking/firmbanking/void", request_id).await
+    }
+
+    async fn close_transfer_as_not_paid(&self, request_id: &str) -> Voiding {
+        self.voided("/banking/firmbanking/close-as-not-paid", request_id)
+            .await
+    }
+}
+
+impl BankingService {
+    async fn voided(&self, path: &'static str, request_id: &str) -> Voiding {
+        match self
+            .client
+            .post::<_, VoidResult>(&self.base, path, &[], &VoidRequest { request_id })
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.request_id.as_deref() == Some(request_id)
+                {
+                    match result.outcome.as_deref() {
+                        Some("VOIDED" | "FAILED") => return Voiding::Voided,
+                        Some("APPLIED") => return Voiding::Applied,
+                        Some("BANK_ANSWER_UNKNOWN") => return Voiding::BankAnswerUnknown,
+                        Some("CLOSED_AS_NOT_PAID") => return Voiding::ClosedByHand,
+                        _ => {}
+                    }
+                }
+                warn!(
+                    request_id,
+                    path,
+                    status = reply.status.as_u16(),
+                    "banking-service did not confirm that the transfer is void"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, path, error = %unanswered, "banking-service did not answer the void of a transfer");
+            }
+        }
+        Voiding::Unconfirmed
     }
 }

@@ -16,6 +16,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
+    staff::{self, STAFF_HEADER},
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -23,15 +24,16 @@ use serde_json::value::RawValue;
 use crate::{
     application::{
         ApprovalRefused, AskRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
-        PaymentUseCases, ReconcileRefused, RefundRefused, ReviewRefused, SessionRefused,
-        SettlementRefused, StaffRefundAction, Swept,
+        PaymentUseCases, ReconcileRefused, RefundRefused, ReviewRefused, ScheduleRefused,
+        SessionRefused, SettlementRefused, StaffRefundAction, Swept,
     },
     domain::{
-        ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, Listed, MembershipId, Merchant,
-        MerchantPayout, MerchantReconciliation, MerchantStatus, NewPayment, NewSession, OrderId,
-        Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
-        ReasonCode, ReceivedFilter, ReceivedPayment, Refusal, RequestId, ReturnUrl, Sales,
-        SessionId, StoredMismatch, UnpaidPayment,
+        ApiKey, ChangedBy, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed,
+        MembershipId, Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding,
+        MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout,
+        PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode, ReceivedFilter,
+        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RequestId,
+        ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch, UnpaidPayment,
     },
     domain::{
         ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
@@ -45,11 +47,10 @@ use crate::{
 
 mod webhooks;
 
-pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_LIFT_REASON: usize = 1000;
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
-const FEE_RATE_MAX: i64 = 10_000;
+const FEE_RATE_MAX: i64 = 1_000;
 const LONGEST_ORDER_NAME: usize = 100;
 const BEARER: &str = "Bearer ";
 const DAILY_AMOUNT_LIMIT_MAX: i64 = 1_000_000_000_000;
@@ -149,12 +150,20 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
             get(reconciliation_of::<S>),
         )
         .route(
+            "/merchants/{merchantId}/changes",
+            get(merchant_changes::<S>),
+        )
+        .route(
             "/merchants/{merchantId}/api-keys",
             get(keys::<S>).post(issue_key::<S>),
         )
         .route(
             "/merchants/{merchantId}/api-keys/{keyId}",
             delete(revoke_key::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/api-key-changes",
+            get(key_changes::<S>),
         )
         .route("/checkout/sessions", post(open_session::<S>))
         .route(
@@ -215,6 +224,14 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/settlement/merchant-reconciliation/{merchantId}/reconcile-again",
             post(reconcile_again::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule",
+            get(reconcile_schedule::<S>).put(change_reconcile_schedule::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule/changes",
+            get(reconcile_schedule_changes::<S>),
         )
         .with_state(Arc::new(Web {
             payments,
@@ -305,16 +322,67 @@ struct MerchantDetail<'a> {
     merchant_id: &'a str,
     fee_rate_basis_points: i32,
     merchant_status: &'static str,
+    suspended_at: Option<String>,
+    suspension_reason_code: Option<&'a str>,
+    suspension_reason: Option<&'a str>,
 }
 
-impl<'a> From<&'a Merchant> for MerchantDetail<'a> {
-    fn from(merchant: &'a Merchant) -> Self {
+impl<'a> From<&'a MerchantStanding> for MerchantDetail<'a> {
+    fn from(standing: &'a MerchantStanding) -> Self {
+        let merchant = &standing.merchant;
+        let suspension = standing.suspension.as_ref();
         Self {
             merchant_id: merchant.id.as_str(),
             fee_rate_basis_points: merchant.fee_rate.basis_points(),
             merchant_status: merchant.status.as_str(),
+            suspended_at: suspension.map(|change| instant(&change.changed_at)),
+            suspension_reason_code: suspension.map(|change| change.reason_code.as_str()),
+            suspension_reason: suspension.map(|change| change.reason.as_str()),
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeDetail<'a> {
+    change_id: i64,
+    term: &'static str,
+    value_before: Option<&'a str>,
+    value_after: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    changed_by: &'static str,
+    staff: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> ChangeDetail<'a> {
+    fn of(recorded: &'a RecordedChange, names_staff: bool) -> Self {
+        Self {
+            change_id: recorded.id,
+            term: recorded.change.term.as_str(),
+            value_before: recorded.change.before.as_deref(),
+            value_after: &recorded.change.after,
+            reason_code: &recorded.reason_code,
+            reason: &recorded.reason,
+            reference: recorded.reference.as_deref(),
+            changed_by: if recorded.staff.is_some() {
+                "STAFF"
+            } else {
+                "SYSTEM"
+            },
+            staff: recorded.staff.as_deref().filter(|_| names_staff),
+            changed_at: instant(&recorded.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeList<'a> {
+    changes: Vec<ChangeDetail<'a>>,
+    next_before: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -430,25 +498,19 @@ fn of_merchant(headers: &HeaderMap, merchant: &str) -> Result<MembershipId, NotT
     merchant_id(merchant).map_err(NotTheMerchant::NoMerchant)
 }
 
-fn asked_scopes(
-    headers: &HeaderMap,
-    body: &[u8],
-    path: &str,
-) -> Result<Vec<KeyScope>, Box<Response>> {
-    if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(KeyScope::UNASKED.to_vec());
-    }
-    let fields = Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))?;
+fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
     let invalid = || {
         rejected(
             "INVALID_SCOPES",
-            "Send scopes as a list of one or more of CHECKOUT, READ, REFUND and WEBHOOK, or no body for CHECKOUT, READ and REFUND.",
+            "Send scopes as a list of one or more of CHECKOUT, READ, REFUND and WEBHOOK, or leave scopes out for CHECKOUT, READ and REFUND.",
         )
         .into_response()
         .into()
     };
-    let Ok(Some(named)) = texts(fields.raw("scopes")) else {
-        return Err(invalid());
+    let named = match texts(fields.raw("scopes")) {
+        Ok(Some(named)) => named,
+        Ok(None) if fields.raw("scopes").is_none() => return Ok(KeyScope::UNASKED.to_vec()),
+        _ => return Err(invalid()),
     };
     let mut scopes = Vec::new();
     for name in &named {
@@ -464,6 +526,37 @@ fn asked_scopes(
     Ok(scopes)
 }
 
+fn key_fields(headers: &HeaderMap, body: &[u8], path: &str) -> Result<Fields, Box<Response>> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(Fields::default());
+    }
+    Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))
+}
+
+fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+    if staff::requester(headers) == staff::Requester::CustomerSite {
+        return Ok(ChangedBy::Member);
+    }
+    Ok(ChangedBy::Staff(review_reason(fields, headers)?))
+}
+
+fn key_changed_by(
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &str,
+) -> Result<ChangedBy, Box<Response>> {
+    changed_by(&key_fields(headers, body, path)?, headers)
+}
+
+fn key_request(
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &str,
+) -> Result<(Vec<KeyScope>, ChangedBy), Box<Response>> {
+    let fields = key_fields(headers, body, path)?;
+    Ok((asked_scopes(&fields)?, changed_by(&fields, headers)?))
+}
+
 async fn issue_key<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(merchant): Path<String>,
@@ -475,11 +568,11 @@ async fn issue_key<S: PaymentUseCases>(
         Ok(merchant) => merchant,
         Err(refused) => return refused.into_response(),
     };
-    let scopes = match asked_scopes(&headers, &body, uri.path()) {
-        Ok(scopes) => scopes,
+    let (scopes, by) = match key_request(&headers, &body, uri.path()) {
+        Ok(request) => request,
         Err(refused) => return *refused,
     };
-    match web.payments.issue_key(&merchant, &scopes).await {
+    match web.payments.issue_key(&merchant, &scopes, &by).await {
         Ok((key, issued)) => Json(ShownKey {
             key_id: issued.id,
             key: key.reveal(),
@@ -513,13 +606,18 @@ async fn revoke_key<S: PaymentUseCases>(
     Path((merchant, key_id)): Path<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let merchant = match of_merchant(&headers, &merchant) {
         Ok(merchant) => merchant,
         Err(refused) => return refused.into_response(),
     };
+    let by = match key_changed_by(&headers, &body, uri.path()) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
     let revoked = match member_number(&key_id) {
-        Some(key_id) => web.payments.revoke_key(&merchant, key_id).await,
+        Some(key_id) => web.payments.revoke_key(&merchant, key_id, &by).await,
         None => Err(KeyRefused::NotFound),
     };
     match revoked {
@@ -839,18 +937,9 @@ fn review_reason(fields: &Fields, headers: &HeaderMap) -> Result<Reason, Box<Res
         )
         .into_response()));
     };
-    let Some(staff) = headers
-        .get(STAFF_HEADER)
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::trim)
-        .filter(|staff| !staff.is_empty())
-    else {
+    let Some(staff) = staff::staff_named(headers) else {
         return Err(Box::new(
-            Answer {
-                error: "STAFF_NOT_NAMED",
-                message: "Act through the admin console, which names the staff member who acts.",
-            }
-            .answer(StatusCode::FORBIDDEN),
+            staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ));
     };
     Ok(Reason {
@@ -1141,6 +1230,127 @@ async fn reconcile_again<S: PaymentUseCases>(
         Err(ReconcileRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleDetail {
+    every_seconds: i64,
+    changed_at: Option<String>,
+    checked_at: Option<String>,
+    due_at: Option<String>,
+}
+
+impl From<&ReconcileSchedule> for ScheduleDetail {
+    fn from(schedule: &ReconcileSchedule) -> Self {
+        Self {
+            every_seconds: schedule.every.seconds(),
+            changed_at: schedule.changed_at.as_ref().map(instant),
+            checked_at: schedule.checked_at.as_ref().map(instant),
+            due_at: schedule.due_at().as_ref().map(instant),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleChangeDetail<'a> {
+    every_seconds_before: i64,
+    every_seconds_after: i64,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    staff: &'a str,
+    changed_at: String,
+}
+
+impl<'a> From<&'a ScheduleChange> for ScheduleChangeDetail<'a> {
+    fn from(change: &'a ScheduleChange) -> Self {
+        Self {
+            every_seconds_before: change.every_before,
+            every_seconds_after: change.every_after,
+            reason_code: &change.reason_code,
+            reason: &change.reason,
+            reference: change.reference.as_deref(),
+            staff: &change.staff,
+            changed_at: instant(&change.changed_at),
+        }
+    }
+}
+
+async fn reconcile_schedule<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.reconcile_schedule().await {
+        Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn change_reconcile_schedule<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let Some(every) = fields
+        .decimal("everySeconds")
+        .ok()
+        .flatten()
+        .and_then(|seconds| {
+            seconds.whole_within(
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS,
+            )
+        })
+        .and_then(ReconcileEvery::of_seconds)
+    else {
+        return rejected(
+            "RECONCILE_EVERY_OUT_OF_RANGE",
+            format!(
+                "Send everySeconds as a whole number of seconds from {} to {}.",
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS
+            ),
+        )
+        .into_response();
+    };
+    match web.payments.change_reconcile_schedule(every, reason).await {
+        Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
+        Err(ScheduleRefused::Unchanged) => Answer {
+            error: "RECONCILE_EVERY_UNCHANGED",
+            message: "The reconciliation of each merchant already runs on this schedule, so nothing changed.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ScheduleRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+async fn reconcile_schedule_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.reconcile_schedule_changes().await {
+        Ok(changes) => Json(
+            changes
+                .iter()
+                .map(ScheduleChangeDetail::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 
@@ -1595,7 +1805,7 @@ async fn change_merchant<S: PaymentUseCases>(
             .ok_or_else(|| {
                 rejected(
                     "INVALID_FEE_RATE",
-                    "Send a feeRateBasisPoints that is a whole number from 0 to 10000.",
+                    "Send a feeRateBasisPoints that is a whole number from 0 to 1000.",
                 )
             })?;
         let status = status
@@ -1616,8 +1826,111 @@ async fn change_merchant<S: PaymentUseCases>(
         Ok(changed) => changed,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.change_merchant(changed).await {
-        Ok(merchant) => Json(MerchantDetail::from(&merchant)).into_response(),
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    match web.payments.change_merchant(changed, reason).await {
+        Ok(standing) => Json(MerchantDetail::from(&standing)).into_response(),
+        Err(refused) => merchant_refused(refused, uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyChangeDetail<'a> {
+    change_id: i64,
+    key_id: i64,
+    prefix: &'a str,
+    action: &'static str,
+    changed_by: &'a str,
+    staff: Option<&'a str>,
+    reason_code: Option<&'a str>,
+    reason: Option<&'a str>,
+    reference: Option<&'a str>,
+    service: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> KeyChangeDetail<'a> {
+    fn of(change: &'a KeyChange, names_staff: bool) -> Self {
+        Self {
+            change_id: change.id,
+            key_id: change.key_id,
+            prefix: &change.prefix,
+            action: change.action.as_str(),
+            changed_by: &change.changed_by,
+            staff: change.staff.as_deref().filter(|_| names_staff),
+            reason_code: change.reason_code.as_deref(),
+            reason: change.reason.as_deref(),
+            reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
+            changed_at: instant(&change.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyChangeList<'a> {
+    changes: Vec<KeyChangeDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn key_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let names_staff = staff::names_staff(&headers);
+    match web.payments.key_changes(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(KeyChangeList {
+            changes: items
+                .iter()
+                .map(|change| KeyChangeDetail::of(change, names_staff))
+                .collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn merchant_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let names_staff = staff::names_staff(&headers);
+    match web.payments.merchant_changes(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(ChangeList {
+            changes: items
+                .iter()
+                .map(|change| ChangeDetail::of(change, names_staff))
+                .collect(),
+            next_before,
+        })
+        .into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
     }
 }
@@ -1895,12 +2208,7 @@ fn refund_answer(refund: &Refund, viewer: Viewer) -> Response {
 }
 
 fn staff_named(headers: &HeaderMap) -> Option<String> {
-    headers
-        .get(STAFF_HEADER)
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::trim)
-        .filter(|staff| !staff.is_empty())
-        .map(str::to_owned)
+    staff::staff_named(headers).map(str::to_owned)
 }
 
 async fn refund_requester<S: PaymentUseCases>(
@@ -2510,6 +2818,7 @@ async fn refund_control_changes<S: PaymentUseCases>(
     }
 }
 
+#[derive(Default)]
 struct Fields(HashMap<String, Box<RawValue>>);
 
 struct Unreadable;
@@ -2833,16 +3142,17 @@ mod tests {
     }
 
     #[test]
-    fn takes_a_fee_rate_from_zero_to_ten_thousand_basis_points() {
+    fn takes_a_fee_rate_from_zero_to_one_thousand_basis_points() {
         for (text, expected) in [
             ("0", Some(0)),
             ("-0", Some(0)),
             ("0.000", Some(0)),
             ("100", Some(100)),
-            ("10000", Some(10000)),
-            ("1E+4", Some(10000)),
-            ("1e4", Some(10000)),
-            ("10001", None),
+            ("1000", Some(1000)),
+            ("1E+3", Some(1000)),
+            ("1e3", Some(1000)),
+            ("1001", None),
+            ("10000", None),
             ("-1", None),
             ("99.5", None),
         ] {

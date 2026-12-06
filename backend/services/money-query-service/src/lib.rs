@@ -44,7 +44,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
-    let client = HttpClient::new(metrics.clone(), REQUEST_TIMEOUT)?;
+    let client = HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?;
     let totals = Arc::new(totals(database.clone(), client, membership, PATIENCE));
     consume_wallet_recharges(
         &bootstrap_servers,

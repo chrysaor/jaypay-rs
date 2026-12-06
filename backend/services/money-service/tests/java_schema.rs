@@ -42,7 +42,7 @@ impl Stack {
             .await
             .beside_java();
         let membership = GenericImage::new(NGINX, NGINX_TAG)
-            .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
+            .with_wait_for(WaitFor::message_on_stderr("start worker processes"))
             .with_mapped_port(support::free_port(), 80.tcp())
             .with_network(&network)
             .with_container_name(&membership_name)
@@ -683,7 +683,9 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
             "select version::text from _sqlx_migrations order by version"
         )
         .await,
-        ["1", "13", "14", "2", "3", "5", "6", "7", "8", "9"]
+        [
+            "1", "10", "11", "13", "14", "2", "3", "5", "6", "7", "8", "9"
+        ]
     );
     assert_eq!(
         texts(

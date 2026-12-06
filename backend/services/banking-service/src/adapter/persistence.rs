@@ -1,13 +1,23 @@
 use std::time::Duration;
 
-use jaypay_common::database::{Database, HibernateIds};
+use jaypay_common::{
+    database::{Database, HibernateIds},
+    metrics::Gauge,
+};
 use sqlx::{FromRow, migrate::Migrator};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
     application::{Accounts, Lease, StoreFailed, Taken, Transfers},
-    domain::{BankTransfer, RecordedTransfer, RegisteredBankAccount, Registration, TransferStatus},
+    domain::{
+        AccountChange, BankDecision, BankLookup, BankTransfer, ChangedBy, FailureReason,
+        RecordedTransfer, Refusal, RefusalCode, RegisteredBankAccount, Registration, Settlement,
+        TransferStatus,
+    },
 };
+
+const LONGEST_REFUSAL_MESSAGE: usize = 255;
 
 pub fn migrations() -> Migrator {
     sqlx::migrate!()
@@ -37,6 +47,116 @@ impl From<AccountRow> for RegisteredBankAccount {
 }
 
 #[derive(FromRow)]
+struct SettlementRow {
+    request_id: String,
+    status: String,
+    bank_decision: Option<String>,
+    money_moved: Option<bool>,
+    failure_reason: Option<String>,
+    refusal_code: Option<String>,
+    refusal_message: Option<String>,
+}
+
+fn unknown(request_id: &str, column: &str, value: &str) -> StoreFailed {
+    error!(
+        request_id,
+        column, value, "A bank transfer holds a value nobody knows"
+    );
+    StoreFailed
+}
+
+impl TryFrom<SettlementRow> for Settlement {
+    type Error = StoreFailed;
+
+    fn try_from(row: SettlementRow) -> Result<Self, StoreFailed> {
+        let request_id = row.request_id.as_str();
+        let status = TransferStatus::named(&row.status)
+            .ok_or_else(|| unknown(request_id, "status", &row.status))?;
+        let failure = row
+            .failure_reason
+            .map(|reason| {
+                FailureReason::named(&reason)
+                    .ok_or_else(|| unknown(request_id, "failure_reason", &reason))
+            })
+            .transpose()?;
+        let decision = match row.bank_decision.as_deref() {
+            None => None,
+            Some("ACCEPTED") => Some(BankDecision::Accepted),
+            Some("REFUSED") => {
+                let code = row.refusal_code.unwrap_or_default();
+                Some(BankDecision::Refused(Refusal {
+                    code: RefusalCode::named(&code)
+                        .ok_or_else(|| unknown(request_id, "refusal_code", &code))?,
+                    message: row.refusal_message.unwrap_or_default(),
+                }))
+            }
+            Some(other) => return Err(unknown(request_id, "bank_decision", other)),
+        };
+        Ok(Self {
+            status,
+            decision,
+            money_moved: row.money_moved,
+            failure,
+        })
+    }
+}
+
+#[derive(FromRow)]
+struct ChangeRow {
+    change_id: i64,
+    changed_by: String,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+    service: Option<String>,
+    changed_at: OffsetDateTime,
+    before_id: Option<i64>,
+    before_bank_name: Option<String>,
+    before_bank_account_number: Option<String>,
+    before_valid: Option<bool>,
+    before_aggregate: Option<String>,
+    after_id: i64,
+    after_membership_id: Option<String>,
+    after_bank_name: Option<String>,
+    after_bank_account_number: Option<String>,
+    after_valid: bool,
+    after_aggregate: Option<String>,
+}
+
+impl From<ChangeRow> for AccountChange {
+    fn from(row: ChangeRow) -> Self {
+        let before = row.before_id.map(|id| RegisteredBankAccount {
+            registered_bank_account_id: id,
+            membership_id: row.after_membership_id.clone(),
+            bank_name: row.before_bank_name,
+            bank_account_number: row.before_bank_account_number,
+            linked_status_is_valid: row.before_valid.unwrap_or(false),
+            aggregate_identifier: row.before_aggregate,
+        });
+        Self {
+            id: row.change_id,
+            before,
+            after: RegisteredBankAccount {
+                registered_bank_account_id: row.after_id,
+                membership_id: row.after_membership_id,
+                bank_name: row.after_bank_name,
+                bank_account_number: row.after_bank_account_number,
+                linked_status_is_valid: row.after_valid,
+                aggregate_identifier: row.after_aggregate,
+            },
+            changed_by: row.changed_by,
+            staff: row.staff,
+            reason_code: row.reason_code,
+            reason: row.reason,
+            reference: row.reference,
+            service: row.service,
+            changed_at: row.changed_at,
+        }
+    }
+}
+
+#[derive(FromRow)]
 struct TransferRow {
     request_id: String,
     from_bank_name: Option<String>,
@@ -44,22 +164,16 @@ struct TransferRow {
     to_bank_name: Option<String>,
     to_bank_account_number: Option<String>,
     amount: i64,
-    status: String,
+    #[sqlx(flatten)]
+    settlement: SettlementRow,
 }
 
 impl TryFrom<TransferRow> for RecordedTransfer {
     type Error = StoreFailed;
 
     fn try_from(row: TransferRow) -> Result<Self, StoreFailed> {
-        let status = TransferStatus::named(&row.status).ok_or_else(|| {
-            error!(
-                request_id = row.request_id,
-                status = row.status,
-                "A bank transfer has a status nobody knows"
-            );
-            StoreFailed
-        })?;
         Ok(Self {
+            settlement: row.settlement.try_into()?,
             transfer: BankTransfer {
                 request_id: row.request_id,
                 from_bank_name: row.from_bank_name,
@@ -68,30 +182,73 @@ impl TryFrom<TransferRow> for RecordedTransfer {
                 to_bank_account_number: row.to_bank_account_number,
                 amount: row.amount,
             },
-            status,
         })
     }
+}
+
+fn refusal_message(refusal: &Refusal) -> String {
+    refusal
+        .message
+        .chars()
+        .take(LONGEST_REFUSAL_MESSAGE)
+        .collect()
 }
 
 pub struct PgBanking {
     database: Database,
     ids: HibernateIds,
+    refused_but_moved: Gauge,
 }
 
 impl PgBanking {
-    pub fn new(database: Database) -> Self {
+    pub fn new(database: Database, refused_but_moved: Gauge) -> Self {
         Self {
             database,
             ids: HibernateIds::of("registered_bank_account_seq"),
+            refused_but_moved,
         }
+    }
+
+    async fn settlement_of(
+        &self,
+        connection: &mut sqlx::PgConnection,
+        request_id: &str,
+    ) -> Result<Option<Settlement>, StoreFailed> {
+        sqlx::query_as::<_, SettlementRow>(
+            "SELECT request_id, status, bank_decision, money_moved, failure_reason, refusal_code, \
+             refusal_message FROM bank_transfer WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_optional(connection)
+        .await
+        .map_err(failed)?
+        .map(Settlement::try_from)
+        .transpose()
+    }
+}
+
+fn taken(settlement: Settlement) -> Taken {
+    if settlement.is_final() {
+        Taken::Settled(settlement)
+    } else {
+        Taken::Theirs
     }
 }
 
 impl Accounts for PgBanking {
-    async fn add(&self, registration: &Registration) -> Result<RegisteredBankAccount, StoreFailed> {
+    async fn add(
+        &self,
+        registration: &Registration,
+        by: &ChangedBy,
+    ) -> Result<RegisteredBankAccount, StoreFailed> {
         let id = self.ids.next(&self.database).await.map_err(failed)?;
-        let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_as::<_, AccountRow>(
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1, ''), 292))")
+            .bind(registration.membership_id.as_deref())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let account = sqlx::query_as::<_, AccountRow>(
             "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
              bank_account_number, linked_status_is_valid, aggregate_identifier) \
              VALUES ($1, $2, $3, $4, $5, gen_random_uuid()::text) \
@@ -103,9 +260,60 @@ impl Accounts for PgBanking {
         .bind(registration.bank_name.as_deref())
         .bind(registration.bank_account_number.as_deref())
         .bind(registration.valid)
-        .fetch_one(&mut *connection)
+        .fetch_one(&mut *transaction)
         .await
         .map(RegisteredBankAccount::from)
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO bank_account_change \
+             (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service) \
+             SELECT $1, (SELECT max(registered_bank_account_id) FROM registered_bank_account \
+             WHERE membership_id IS NOT DISTINCT FROM $1 AND registered_bank_account_id <> $2), \
+             $2, $3, $4, $5, $6, $7, $8",
+        )
+        .bind(registration.membership_id.as_deref())
+        .bind(account.registered_bank_account_id)
+        .bind(by.kind())
+        .bind(by.staff())
+        .bind(by.reason_code())
+        .bind(by.reason())
+        .bind(by.reference())
+        .bind(by.service())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(account)
+    }
+
+    async fn changes_of(
+        &self,
+        membership_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<AccountChange>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_as::<_, ChangeRow>(
+            "SELECT change.change_id, change.changed_by, change.staff, change.reason_code, change.reason, \
+             change.reference, change.service, change.changed_at, \
+             earlier.registered_bank_account_id AS before_id, earlier.bank_name AS before_bank_name, \
+             earlier.bank_account_number AS before_bank_account_number, \
+             earlier.linked_status_is_valid AS before_valid, earlier.aggregate_identifier AS before_aggregate, \
+             later.registered_bank_account_id AS after_id, later.membership_id AS after_membership_id, \
+             later.bank_name AS after_bank_name, later.bank_account_number AS after_bank_account_number, \
+             later.linked_status_is_valid AS after_valid, later.aggregate_identifier AS after_aggregate \
+             FROM bank_account_change change \
+             JOIN registered_bank_account later ON later.registered_bank_account_id = change.account_after \
+             LEFT JOIN registered_bank_account earlier ON earlier.registered_bank_account_id = change.account_before \
+             WHERE change.membership_id = $1 AND ($2::bigint IS NULL OR change.change_id < $2) \
+             ORDER BY change.change_id DESC LIMIT $3",
+        )
+        .bind(membership_id)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await
+        .map(|rows| rows.into_iter().map(AccountChange::from).collect())
         .map_err(failed)
     }
 
@@ -151,7 +359,8 @@ impl Transfers for PgBanking {
         .map_err(failed)?;
         sqlx::query_as::<_, TransferRow>(
             "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \
-             to_bank_account_number, amount, status FROM bank_transfer WHERE request_id = $1",
+             to_bank_account_number, amount, status, bank_decision, money_moved, failure_reason, \
+             refusal_code, refusal_message FROM bank_transfer WHERE request_id = $1",
         )
         .bind(&transfer.request_id)
         .fetch_one(&mut *connection)
@@ -165,7 +374,7 @@ impl Transfers for PgBanking {
         let until: Option<String> = sqlx::query_scalar(
             "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2), \
              asked_at = now(), asks = asks + 1 \
-             WHERE request_id = $1 AND status = 'PENDING' \
+             WHERE request_id = $1 AND status = 'PENDING' AND closed_as_not_paid_at IS NULL \
              AND (sending_until IS NULL OR sending_until <= now()) RETURNING sending_until::text",
         )
         .bind(request_id)
@@ -176,32 +385,153 @@ impl Transfers for PgBanking {
         if let Some(until) = until {
             return Ok(Taken::Ours(Lease { until }));
         }
+        let settlement = self
+            .settlement_of(&mut connection, request_id)
+            .await?
+            .ok_or_else(|| {
+                error!(request_id, "A bank transfer to send has no row");
+                StoreFailed
+            })?;
+        let closed: bool = sqlx::query_scalar(
+            "SELECT closed_as_not_paid_at IS NOT NULL FROM bank_transfer WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(if closed {
+            Taken::Settled(settlement)
+        } else {
+            taken(settlement)
+        })
+    }
+
+    async fn hold(&self, request_id: &str, lease: Duration) -> Result<Option<Taken>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let until: Option<String> = sqlx::query_scalar(
+            "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2) \
+             WHERE request_id = $1 AND status = 'PENDING' \
+             AND (sending_until IS NULL OR sending_until <= now()) RETURNING sending_until::text",
+        )
+        .bind(request_id)
+        .bind(lease.as_secs_f64())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(failed)?;
+        if let Some(until) = until {
+            return Ok(Some(Taken::Ours(Lease { until })));
+        }
+        Ok(self
+            .settlement_of(&mut connection, request_id)
+            .await?
+            .map(taken))
+    }
+
+    async fn note_inquiry(
+        &self,
+        request_id: &str,
+        lease: &Lease,
+        lookup: &BankLookup,
+        settlement: &Settlement,
+    ) -> Result<bool, StoreFailed> {
+        let refusal = settlement.refusal();
+        sqlx::query(
+            "UPDATE bank_transfer SET status = $3, bank_decision = $4, money_moved = $5, \
+             failure_reason = $6, refusal_code = $7, refusal_message = $8, \
+             inquired_at = now(), inquiry_answer = $9, sending_until = NULL \
+             WHERE request_id = $1 AND status = 'PENDING' AND sending_until = $2::timestamptz",
+        )
+        .bind(request_id)
+        .bind(&lease.until)
+        .bind(settlement.status.name())
+        .bind(settlement.decision.as_ref().map(BankDecision::name))
+        .bind(settlement.money_moved)
+        .bind(settlement.failure.map(FailureReason::name))
+        .bind(refusal.map(|refusal| refusal.code.name()))
+        .bind(refusal.map(refusal_message))
+        .bind(lookup.name())
+        .execute(self.database.pool())
+        .await
+        .map(|done| done.rows_affected() == 1)
+        .map_err(failed)
+    }
+
+    async fn recount_refused_but_moved(&self) -> Result<i64, StoreFailed> {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM bank_transfer WHERE status = 'REFUSED_BUT_MOVED'",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)?;
+        self.refused_but_moved.set(count);
+        Ok(count)
+    }
+
+    async fn cancel_unasked(&self, request_id: &str) -> Result<TransferStatus, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE bank_transfer SET status = 'CANCELLED' \
+             WHERE request_id = $1 AND status = 'PENDING' AND asks = 0 \
+             AND (sending_until IS NULL OR sending_until <= now())",
+        )
+        .bind(request_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
         let status: String =
             sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
                 .bind(request_id)
                 .fetch_one(&mut *connection)
                 .await
                 .map_err(failed)?;
-        match TransferStatus::named(&status) {
-            Some(TransferStatus::Pending) => Ok(Taken::Theirs),
-            Some(status) => Ok(Taken::Settled(status)),
-            None => {
-                error!(
-                    request_id,
-                    status, "A bank transfer has a status nobody knows"
-                );
-                Err(StoreFailed)
-            }
-        }
+        TransferStatus::named(&status).ok_or_else(|| {
+            error!(
+                request_id,
+                status, "A bank transfer has a status nobody knows"
+            );
+            StoreFailed
+        })
     }
 
-    async fn settle(&self, request_id: &str, status: TransferStatus) -> Result<(), StoreFailed> {
+    async fn close_as_not_paid(&self, request_id: &str) -> Result<TransferStatus, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
         sqlx::query(
-            "UPDATE bank_transfer SET status = $1, sending_until = NULL \
+            "UPDATE bank_transfer SET closed_as_not_paid_at = coalesce(closed_as_not_paid_at, now()) \
+             WHERE request_id = $1 AND status = 'PENDING'",
+        )
+        .bind(request_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
+                .bind(request_id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(failed)?;
+        TransferStatus::named(&status).ok_or_else(|| {
+            error!(
+                request_id,
+                status, "A bank transfer has a status nobody knows"
+            );
+            StoreFailed
+        })
+    }
+
+    async fn settle(&self, request_id: &str, settlement: &Settlement) -> Result<(), StoreFailed> {
+        let refusal = settlement.refusal();
+        sqlx::query(
+            "UPDATE bank_transfer SET status = $1, bank_decision = $3, money_moved = $4, \
+             failure_reason = $5, refusal_code = $6, refusal_message = $7, sending_until = NULL \
              WHERE request_id = $2 AND status = 'PENDING'",
         )
-        .bind(status.name())
+        .bind(settlement.status.name())
         .bind(request_id)
+        .bind(settlement.decision.as_ref().map(BankDecision::name))
+        .bind(settlement.money_moved)
+        .bind(settlement.failure.map(FailureReason::name))
+        .bind(refusal.map(|refusal| refusal.code.name()))
+        .bind(refusal.map(refusal_message))
         .execute(self.database.pool())
         .await
         .map(drop)

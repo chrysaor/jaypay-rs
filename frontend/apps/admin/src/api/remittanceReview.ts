@@ -11,11 +11,28 @@ const remittanceReviewSchema = z.object({
   ageSeconds: z.number(),
   attempts: z.number(),
   lastError: z.string(),
+  reviewReason: z.enum([
+    'REFUNDED_BUT_PAID',
+    'SWEEP_GAVE_UP',
+    'BANK_STILL_PROCESSING',
+    'BANK_NOT_REACHED',
+    'BANK_ANSWER_MISMATCH',
+  ]),
+  bankAnswer: z.string().nullable(),
+  bankAnsweredAt: z.string().nullable(),
+  bankProcessingSince: z.string().nullable(),
+  bankUnreachedSince: z.string().nullable(),
+  refusalCode: z.string().nullable(),
+  refusalMessage: z.string().nullable(),
+  bankAnswerMismatch: z.boolean(),
 })
 
 const actedSchema = z.object({
   remittanceId: z.string(),
   remittanceStatus: z.string(),
+  decidedBy: z.enum(['STAFF', 'BANK']).optional(),
+  outcome: z.string().optional(),
+  bankAnswer: z.string().nullable().optional(),
 })
 
 export const reasonCodes = {
@@ -25,11 +42,25 @@ export const reasonCodes = {
   OTHER: 'Other',
 }
 
+export const reviewReasons = {
+  REFUNDED_BUT_PAID: 'The bank paid a transfer a person closed as not paid',
+  SWEEP_GAVE_UP: 'The sweep gave up',
+  BANK_STILL_PROCESSING: 'The bank still processes the transfer',
+  BANK_NOT_REACHED: 'The inquiry does not reach the bank',
+  BANK_ANSWER_MISMATCH: 'The bank refused the transfer although its money moved',
+}
+
 export type ReasonCode = keyof typeof reasonCodes
 export type RemittanceReview = z.output<typeof remittanceReviewSchema>
 export type RemittanceReviewAction = {
   remittanceId: string
-  action: 'retry' | 'refund'
+  action:
+    | 'retry'
+    | 'refund'
+    | 'confirm-bank-mismatch'
+    | 'close-as-paid'
+    | 'close-as-not-paid'
+    | 'acknowledge-refunded-but-paid'
   reasonCode: ReasonCode
   reason: string
   reference: string

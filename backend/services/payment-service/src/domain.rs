@@ -183,10 +183,18 @@ pub enum LedgerAnswer {
     NotAnswered,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountOnFile {
+    Missing,
+    NotValid(BankAccount),
+    Valid(BankAccount),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnpaidReason {
     MerchantSwitchedOff,
     NoBankAccount,
+    BankAccountNotValid,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -202,12 +210,13 @@ pub enum UnpaidReason {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 14] = [
+    pub const ALL: [UnpaidReason; 15] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantNotReconciled,
         UnpaidReason::RefundInProgress,
         UnpaidReason::MerchantBalanceNegative,
         UnpaidReason::NoBankAccount,
+        UnpaidReason::BankAccountNotValid,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
         UnpaidReason::DebitForAnotherMerchant,
@@ -223,6 +232,7 @@ impl UnpaidReason {
         match self {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
             Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
             Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
@@ -277,6 +287,7 @@ impl UnpaidReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
     NoBankAccount,
+    BankAccountNotValid,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -285,8 +296,9 @@ pub enum SettlementHold {
 }
 
 impl SettlementHold {
-    pub const ALL: [SettlementHold; 6] = [
+    pub const ALL: [SettlementHold; 7] = [
         SettlementHold::NoBankAccount,
+        SettlementHold::BankAccountNotValid,
         SettlementHold::LedgerRefused,
         SettlementHold::DebitNotInLedger,
         SettlementHold::DebitForAnotherMerchant,
@@ -294,9 +306,15 @@ impl SettlementHold {
         SettlementHold::DebitOfAnotherFee,
     ];
 
+    pub const OF_THE_ACCOUNT: [SettlementHold; 2] = [
+        SettlementHold::NoBankAccount,
+        SettlementHold::BankAccountNotValid,
+    ];
+
     pub fn reason(self) -> UnpaidReason {
         match self {
             Self::NoBankAccount => UnpaidReason::NoBankAccount,
+            Self::BankAccountNotValid => UnpaidReason::BankAccountNotValid,
             Self::LedgerRefused => UnpaidReason::LedgerRefused,
             Self::DebitNotInLedger => UnpaidReason::DebitNotInLedger,
             Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
@@ -1158,6 +1176,78 @@ impl Merchant {
     pub fn switched_on(&self) -> bool {
         self.status == MerchantStatus::Active
     }
+
+    fn terms(&self) -> [(Term, String); 2] {
+        [
+            (Term::FeeRate, self.fee_rate.basis_points().to_string()),
+            (Term::Status, self.status.as_str().to_owned()),
+        ]
+    }
+
+    pub fn changes_from(&self, before: Option<&Merchant>) -> Vec<TermChange> {
+        let before = before.map(Merchant::terms);
+        self.terms()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (term, after))| {
+                let before = before.as_ref().map(|terms| terms[index].1.clone());
+                (before.as_ref() != Some(&after)).then_some(TermChange {
+                    term,
+                    before,
+                    after,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Term {
+    FeeRate,
+    Status,
+}
+
+impl Term {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FeeRate => "FEE_RATE",
+            Self::Status => "STATUS",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::FeeRate, Self::Status]
+            .into_iter()
+            .find(|term| term.as_str() == value)
+    }
+}
+
+pub const ENROLLED: &str = "ENROLLED";
+pub const ENROLLED_REASON: &str =
+    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermChange {
+    pub term: Term,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChange {
+    pub id: i64,
+    pub change: TermChange,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantStanding {
+    pub merchant: Merchant,
+    pub suspension: Option<RecordedChange>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1222,6 +1312,64 @@ impl fmt::Debug for KeyDigest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("KeyDigest")
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Issued,
+    Revoked,
+}
+
+impl KeyAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Issued => "ISSUED",
+            Self::Revoked => "REVOKED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Issued, Self::Revoked]
+            .into_iter()
+            .find(|action| action.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedBy {
+    Staff(Reason),
+    Member,
+}
+
+impl ChangedBy {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Staff(_) => "STAFF",
+            Self::Member => "MEMBER",
+        }
+    }
+
+    pub fn reason(&self) -> Option<&Reason> {
+        match self {
+            Self::Staff(reason) => Some(reason),
+            Self::Member => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    pub id: i64,
+    pub key_id: i64,
+    pub prefix: String,
+    pub action: KeyAction,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+    pub service: Option<String>,
+    pub changed_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1663,13 +1811,11 @@ pub struct StoredMismatch {
 
 impl StoredMismatch {
     pub fn holds_payouts(&self) -> bool {
-        self.resolved_at.is_none()
-            && self.mismatch.merchant.is_some()
-            && self.last_checked_at > self.first_seen_at
+        self.open() && self.mismatch.merchant.is_some()
     }
 
-    pub fn confirmed(&self) -> bool {
-        self.resolved_at.is_none() && self.last_checked_at > self.first_seen_at
+    pub fn open(&self) -> bool {
+        self.resolved_at.is_none()
     }
 }
 
@@ -1683,7 +1829,7 @@ impl MerchantReconciliation {
     pub fn state(&self) -> ReconciliationState {
         if self.checked_at.is_none() {
             ReconciliationState::NotChecked
-        } else if self.mismatches.iter().any(StoredMismatch::confirmed) {
+        } else if self.mismatches.iter().any(StoredMismatch::open) {
             ReconciliationState::NotReconciled
         } else {
             ReconciliationState::Reconciled
@@ -1693,23 +1839,20 @@ impl MerchantReconciliation {
     pub fn since(&self) -> Option<OffsetDateTime> {
         self.mismatches
             .iter()
-            .filter(|mismatch| mismatch.confirmed())
+            .filter(|mismatch| mismatch.open())
             .map(|mismatch| mismatch.first_seen_at)
             .min()
     }
 
     pub fn gauges(&self, now: OffsetDateTime) -> ReconciliationGauges {
-        let confirmed = self
-            .mismatches
-            .iter()
-            .filter(|mismatch| mismatch.confirmed());
+        let open = self.mismatches.iter().filter(|mismatch| mismatch.open());
         ReconciliationGauges {
-            mismatched_merchants: confirmed
+            mismatched_merchants: open
                 .clone()
                 .filter_map(|mismatch| mismatch.mismatch.merchant)
                 .collect::<BTreeSet<_>>()
                 .len() as i64,
-            oldest_mismatch_age_seconds: confirmed
+            oldest_mismatch_age_seconds: open
                 .map(|mismatch| (now - mismatch.first_seen_at).whole_seconds().max(0))
                 .max()
                 .unwrap_or_default(),
@@ -1740,6 +1883,50 @@ impl ReconciliationState {
             Self::NotReconciled => "NOT_RECONCILED",
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconcileEvery(i64);
+
+impl ReconcileEvery {
+    pub const SHORTEST_SECONDS: i64 = 60;
+    pub const LONGEST_SECONDS: i64 = 86_400;
+
+    pub fn of_seconds(seconds: i64) -> Option<Self> {
+        (Self::SHORTEST_SECONDS..=Self::LONGEST_SECONDS)
+            .contains(&seconds)
+            .then_some(Self(seconds))
+    }
+
+    pub fn seconds(self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconcileSchedule {
+    pub every: ReconcileEvery,
+    pub changed_at: Option<OffsetDateTime>,
+    pub checked_at: Option<OffsetDateTime>,
+    pub due: bool,
+}
+
+impl ReconcileSchedule {
+    pub fn due_at(&self) -> Option<OffsetDateTime> {
+        self.checked_at
+            .map(|checked_at| checked_at + time::Duration::seconds(self.every.seconds()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleChange {
+    pub every_before: i64,
+    pub every_after: i64,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: String,
+    pub changed_at: OffsetDateTime,
 }
 
 #[cfg(test)]
@@ -1789,7 +1976,7 @@ mod tests {
     #[test]
     fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
         use PayoutStatus::{Paid, Refused, Unconfirmed};
-        use SettlementHold::{LedgerRefused, NoBankAccount};
+        use SettlementHold::{BankAccountNotValid, LedgerRefused, NoBankAccount};
         for (switched_on, last_payout, hold, reason) in [
             (
                 false,
@@ -1807,6 +1994,18 @@ mod tests {
             (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (
+                true,
+                None,
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
+            (
+                true,
+                Some(Refused),
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
             (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), None, "PAYOUT_REFUSED"),
             (true, None, None, "NOT_TRIED"),
@@ -2120,6 +2319,44 @@ mod tests {
             ReturnUrl::parse(&format!("https://a/{}", "a".repeat(2039))),
             None
         );
+    }
+
+    #[test]
+    fn a_change_of_a_merchant_names_each_term_whose_value_differs_and_every_term_of_a_new_one() {
+        let merchant = |basis_points, status| Merchant {
+            id: MembershipId::parse("9").unwrap(),
+            fee_rate: FeeRate::new(basis_points).unwrap(),
+            status,
+        };
+        let change = |term, before: Option<&str>, after: &str| TermChange {
+            term,
+            before: before.map(str::to_owned),
+            after: after.to_owned(),
+        };
+        let active = merchant(300, MerchantStatus::Active);
+
+        assert_eq!(
+            active.changes_from(None),
+            [
+                change(Term::FeeRate, None, "300"),
+                change(Term::Status, None, "ACTIVE")
+            ]
+        );
+        assert_eq!(active.changes_from(Some(&active)), []);
+        assert_eq!(
+            merchant(250, MerchantStatus::Active).changes_from(Some(&active)),
+            [change(Term::FeeRate, Some("300"), "250")]
+        );
+        assert_eq!(
+            merchant(250, MerchantStatus::Suspended).changes_from(Some(&active)),
+            [
+                change(Term::FeeRate, Some("300"), "250"),
+                change(Term::Status, Some("ACTIVE"), "SUSPENDED")
+            ]
+        );
+        for term in [Term::FeeRate, Term::Status] {
+            assert_eq!(Term::parse(term.as_str()), Some(term));
+        }
     }
 
     #[test]
@@ -2677,9 +2914,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mismatch_holds_payouts_once_a_second_run_saw_it_and_until_it_is_resolved() {
+    fn a_mismatch_holds_the_payouts_of_its_merchant_from_the_run_that_first_saw_it_until_it_is_resolved()
+     {
         let seen = OffsetDateTime::UNIX_EPOCH;
-        let stored = |merchant, checked: i64, resolved| StoredMismatch {
+        let stored = |merchant, checked: u64, resolved| StoredMismatch {
             id: 1,
             mismatch: Mismatch {
                 merchant,
@@ -2689,21 +2927,21 @@ mod tests {
                 found: 0,
             },
             first_seen_at: seen,
-            last_checked_at: seen + Duration::from_secs(checked as u64),
+            last_checked_at: seen + Duration::from_secs(checked),
             resolved_at: resolved,
         };
-        assert!(!stored(Some(7), 0, None).holds_payouts());
+        assert!(stored(Some(7), 0, None).holds_payouts());
         assert!(stored(Some(7), 30, None).holds_payouts());
-        assert!(!stored(Some(7), 30, Some(seen)).holds_payouts());
-        assert!(!stored(None, 30, None).holds_payouts());
-        assert!(stored(None, 30, None).confirmed());
-        let reconciliation = MerchantReconciliation {
+        assert!(!stored(Some(7), 0, Some(seen)).holds_payouts());
+        assert!(!stored(None, 0, None).holds_payouts());
+        let first_run = MerchantReconciliation {
             checked_at: Some(seen),
-            mismatches: vec![stored(Some(7), 30, None), stored(None, 0, None)],
+            mismatches: vec![stored(Some(7), 0, None), stored(None, 0, None)],
         };
-        assert_eq!(reconciliation.state(), ReconciliationState::NotReconciled);
+        assert_eq!(first_run.state(), ReconciliationState::NotReconciled);
+        assert_eq!(first_run.since(), Some(seen));
         assert_eq!(
-            reconciliation.gauges(seen + Duration::from_secs(90)),
+            first_run.gauges(seen + Duration::from_secs(90)),
             ReconciliationGauges {
                 mismatched_merchants: 1,
                 oldest_mismatch_age_seconds: 90,
@@ -2721,6 +2959,39 @@ mod tests {
         assert_eq!(
             UnpaidReason::of_merchant(true, false, Some(PayoutStatus::Paid), None).as_str(),
             "MERCHANT_NOT_RECONCILED"
+        );
+    }
+
+    #[test]
+    fn a_reconciliation_schedule_is_a_minute_to_a_day_and_is_due_its_length_after_the_last_check() {
+        assert_eq!(ReconcileEvery::of_seconds(59), None);
+        assert_eq!(
+            ReconcileEvery::of_seconds(60).map(ReconcileEvery::seconds),
+            Some(60)
+        );
+        assert_eq!(
+            ReconcileEvery::of_seconds(86_400).map(ReconcileEvery::seconds),
+            Some(86_400)
+        );
+        assert_eq!(ReconcileEvery::of_seconds(86_401), None);
+        let checked_at = OffsetDateTime::UNIX_EPOCH;
+        let schedule = ReconcileSchedule {
+            every: ReconcileEvery::of_seconds(3600).unwrap(),
+            changed_at: None,
+            checked_at: Some(checked_at),
+            due: false,
+        };
+        assert_eq!(
+            schedule.due_at(),
+            Some(checked_at + time::Duration::hours(1))
+        );
+        assert_eq!(
+            ReconcileSchedule {
+                checked_at: None,
+                ..schedule
+            }
+            .due_at(),
+            None
         );
     }
 }

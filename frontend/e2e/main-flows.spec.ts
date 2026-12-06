@@ -71,6 +71,8 @@ test('a merchant signs up, and an operator makes it a corporate account in the a
   await page.getByRole('button', { name: 'Search' }).click()
   await page.getByRole('link', { name: members.merchant, exact: true }).click()
   await page.getByLabel('Corporate account').check()
+  const profile = page.getByRole('region', { name: 'Profile' })
+  await profile.getByLabel('Reason', { exact: true }).fill('The member opened a shop')
   await page.getByRole('button', { name: 'Save changes' }).click()
   await expect(page.getByRole('status')).toHaveText('Saved.')
 

@@ -241,6 +241,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -1823,6 +1824,7 @@ dependencies = [
  "serde_json",
  "sqlx",
  "testcontainers",
+ "time",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2615,7 +2617,11 @@ name = "remittance-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "fail-parallel",
  "jaypay-common",
+ "proptest",
+ "proptest-state-machine",
+ "remittance-service",
  "reqwest",
  "serde",
  "serde_json",

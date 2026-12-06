@@ -415,7 +415,7 @@ tests:
             exp_annotations:
               summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
 
-  - name: a deadline that is due for more than five minutes raises the alert
+  - name: a deadline that was first due more than five minutes ago raises the alert
     interval: 1m
     input_series:
       - series: 'jaypay_deadline_oldest_overdue_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
@@ -430,7 +430,7 @@ tests:
           - exp_labels:
               service: money-service
             exp_annotations:
-              summary: A deadline of money-service has been due for 6m 0s and did not run
+              summary: A deadline of money-service was first due 6m 0s ago and has not completed, because no worker ran it or it keeps failing
 
   - name: a deadline that used all its attempts raises the alert
     interval: 1m
@@ -447,7 +447,7 @@ tests:
           - exp_labels:
               service: money-service
             exp_annotations:
-              summary: 1 deadlines of money-service used all their attempts and never run again
+              summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
 
   - name: a remittance the sweep gave up raises the alert
     interval: 1m
@@ -462,7 +462,67 @@ tests:
         alertname: RemittanceSweepGaveUp
         exp_alerts:
           - exp_annotations:
-              summary: 1 remittances are unfinished and the sweep no longer tries them
+              summary: 1 remittances are unfinished and the sweep no longer tries them. An operator tries them again or refunds them from the review list
+
+  - name: a transfer the bank processes too long raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_bank_still_processing{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceBankStillProcessing
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceBankStillProcessing
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank
+
+  - name: a transfer whose inquiry does not reach the bank too long raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_bank_not_reached{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceBankNotReached
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceBankNotReached
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances wait for a transfer whose inquiry has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank
+
+  - name: a remittance the bank refused although its money moved raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_bank_answer_mismatches{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceBankAnswerMismatch
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceBankAnswerMismatch
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 remittances completed although the bank refused their transfer, because its money moved, and wait for a person to confirm them
+
+  - name: a refunded remittance the bank paid after a person closed it raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_refunded_but_paid{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceRefundedButPaid
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceRefundedButPaid
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence
 
   - name: a payment the sweep gave up raises the alert
     interval: 1m
@@ -478,6 +538,21 @@ tests:
         exp_alerts:
           - exp_annotations:
               summary: 3 payments are unfinished and the sweep no longer tries them
+
+  - name: a bank transfer refused although its money moved raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_transfers_refused_but_moved{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankTransferRefusedButMoved
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankTransferRefusedButMoved
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid
 
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m
@@ -513,7 +588,7 @@ tests:
         alertname: MerchantPaymentsDoNotReconcile
         exp_alerts:
           - exp_annotations:
-              summary: Settlement holds the payouts of 2 merchants, because their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
+              summary: Settlement holds the payouts of 2 merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
 
   - name: a mismatch open for more than an hour raises the alert
     interval: 1m
@@ -605,20 +680,42 @@ tests:
           - exp_annotations:
               summary: 1 merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them
 
-  - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its last success
+  - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its schedule
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x10 600x100'
+      - series: 'jaypay_merchant_reconciliation_every_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3600x110'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 89m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 91m
+        alertname: MerchantsNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+
+  - name: a shorter schedule of the reconciliation of each merchant raises the alert sooner
     interval: 1m
     input_series:
       - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
         values: '0+60x10 600x40'
+      - series: 'jaypay_merchant_reconciliation_every_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '60x50'
     alert_rule_test:
-      - eval_time: 25m
+      - eval_time: 30m
         alertname: MerchantsNotReconciled
         exp_alerts: []
-      - eval_time: 31m
+      - eval_time: 33m
         alertname: MerchantsNotReconciled
         exp_alerts:
           - exp_annotations:
-              summary: No payment-service has reconciled the payments of each merchant for 15 minutes, so a mismatch would hold no payout and raise no alert
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
 
   - name: no payment-service reporting a reconciliation of each merchant raises the alert
     interval: 1m
@@ -633,4 +730,26 @@ tests:
         alertname: MerchantsNotReconciled
         exp_alerts:
           - exp_annotations:
-              summary: No payment-service has reconciled the payments of each merchant for 15 minutes, so a mismatch would hold no payout and raise no alert
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+  - name: a worker that panicked raises the alert for ten minutes after the last panic
+    interval: 1m
+    input_series:
+      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="recharge-deadlines"}'
+        values: '0x5 0+1x5 5x30'
+      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="recharge-steps"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WorkerPanicked
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WorkerPanicked
+        exp_alerts:
+          - exp_labels:
+              service: money-service
+              worker: recharge-deadlines
+            exp_annotations:
+              summary: The worker recharge-deadlines of money-service panicked in the last 10 minutes and went on, so what it worked on failed and is tried again
+      - eval_time: 30m
+        alertname: WorkerPanicked
+        exp_alerts: []

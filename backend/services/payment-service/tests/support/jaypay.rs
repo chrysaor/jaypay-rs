@@ -53,6 +53,7 @@ pub struct Ledger {
     pub account_failing: HashSet<String>,
     pub account_unreadable: HashSet<String>,
     pub account_lookups: Vec<String>,
+    pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
     pub failing_accounts: HashSet<String>,
@@ -426,10 +427,11 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
         if ledger.account_unreadable.contains(&member) {
             return respond(200, "not json");
         }
+        let valid = !ledger.invalid_accounts.contains(&member);
         match ledger.accounts.get(&member) {
             Some((bank, number)) => respond(
                 200,
-                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": true}).to_string(),
+                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": valid}).to_string(),
             ),
             None => respond(404, ""),
         }

@@ -14,7 +14,7 @@ use serde_json::json;
 use support::Services;
 
 fn client() -> HttpClient {
-    HttpClient::new(Metrics::default(), REQUEST_TIMEOUT).unwrap()
+    HttpClient::new("test-caller", Metrics::default(), REQUEST_TIMEOUT).unwrap()
 }
 
 #[tokio::test]

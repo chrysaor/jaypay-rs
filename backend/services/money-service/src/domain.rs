@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
@@ -63,6 +66,7 @@ pub enum ChangeStatus {
     Succeeded,
     Failed,
     RollbackUnconfirmed,
+    Voided,
 }
 
 impl ChangeStatus {
@@ -72,6 +76,7 @@ impl ChangeStatus {
             Self::Succeeded => 1,
             Self::Failed => 2,
             Self::RollbackUnconfirmed => 3,
+            Self::Voided => 4,
         }
     }
 
@@ -81,6 +86,7 @@ impl ChangeStatus {
             Self::Succeeded => "SUCCEEDED",
             Self::Failed => "FAILED",
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::Voided => "VOIDED",
         }
     }
 
@@ -90,6 +96,7 @@ impl ChangeStatus {
             Self::Succeeded,
             Self::Failed,
             Self::RollbackUnconfirmed,
+            Self::Voided,
         ]
         .into_iter()
         .find(|status| status.name() == name)
@@ -100,6 +107,34 @@ impl ChangeStatus {
             Self::Succeeded
         } else {
             Self::Failed
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voiding {
+    Voided,
+    Failed,
+    Applied,
+    NotSettled,
+}
+
+impl Voiding {
+    pub fn of(stored: ChangeStatus) -> Self {
+        match stored {
+            ChangeStatus::Voided => Self::Voided,
+            ChangeStatus::Failed => Self::Failed,
+            ChangeStatus::Succeeded => Self::Applied,
+            ChangeStatus::Pending | ChangeStatus::RollbackUnconfirmed => Self::NotSettled,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Failed => "FAILED",
+            Self::Applied => "APPLIED",
+            Self::NotSettled => "NOT_SETTLED",
         }
     }
 }
@@ -126,6 +161,18 @@ impl WalletChange {
             change_type,
             amount,
             status: ChangeStatus::Pending,
+        }
+    }
+
+    pub fn voided(
+        request_id: &str,
+        membership_id: &str,
+        change_type: ChangeType,
+        amount: i64,
+    ) -> Self {
+        Self {
+            status: ChangeStatus::Voided,
+            ..Self::pending(request_id, membership_id, change_type, amount)
         }
     }
 
@@ -830,10 +877,78 @@ pub struct Review {
     pub request_id: String,
     pub membership_id: String,
     pub amount: i64,
-    pub status: ChangeStatus,
+    pub state: ReviewState,
     pub review_needed_at: SystemTime,
     pub attempts: i32,
     pub last_error: Option<String>,
+    pub deadline_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewState {
+    RollbackUnconfirmed,
+    DeadlineFailed,
+}
+
+impl ReviewState {
+    pub const ALL: [ReviewState; 2] = [
+        ReviewState::RollbackUnconfirmed,
+        ReviewState::DeadlineFailed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::DeadlineFailed => "DEADLINE_FAILED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeadlineRunAgain {
+    Scheduled { request_id: String },
+    NotFailed,
+    NamesNoTopUp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageCancelled {
+    Cancelled { request_id: String, kind: String },
+    NotWaiting,
+    BeingSent,
+    NoCall,
+    TopUpHasNoDeadline,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateDeadline {
+    pub deadline_id: String,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub late: Duration,
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateMessage {
+    pub message_id: String,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub waited: Duration,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateWork {
+    pub deadlines: Vec<LateDeadline>,
+    pub messages: Vec<LateMessage>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -889,6 +1004,8 @@ impl RefundAsked {
 pub enum ReviewActionKind {
     AskAgain,
     Resolve,
+    RunDeadlineAgain,
+    CancelMessage,
 }
 
 impl ReviewActionKind {
@@ -896,6 +1013,8 @@ impl ReviewActionKind {
         match self {
             Self::AskAgain => "ASK_AGAIN",
             Self::Resolve => "RESOLVE",
+            Self::RunDeadlineAgain => "RUN_DEADLINE_AGAIN",
+            Self::CancelMessage => "CANCEL_MESSAGE",
         }
     }
 }
@@ -944,6 +1063,7 @@ pub struct ReviewAction {
     pub action: ReviewActionKind,
     pub outcome: &'static str,
     pub reason: Reason,
+    pub subject: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

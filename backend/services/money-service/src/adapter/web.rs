@@ -1,5 +1,8 @@
 use jaypay_common::instant::text;
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 
 use axum::{
@@ -23,13 +26,14 @@ use crate::{
         banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
     },
     application::{
-        ChangeFailed, MoneyService, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed,
-        StoreFailed,
+        ChangeFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED, MoneyService,
+        PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed, VoidFailed,
     },
     domain::{
-        Clearing, DebitMismatch, MerchantLedger, MerchantLedgerPage, MerchantLedgers, Payee,
-        PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution, Review,
-        TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode,
+        Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
+        WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -46,6 +50,7 @@ pub const LARGEST_MERCHANT_LEDGER_PAGE: i64 = 1000;
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
         .route("/money/increase", post(increase))
+        .route("/money/increase/void", post(void_increase))
         .route("/money/increase-eda", post(recharge))
         .route("/money/decrease", post(decrease))
         .route("/money/refund", post(refund))
@@ -53,6 +58,15 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
         .route("/money/reviews", get(reviews))
+        .route("/money/late-work", get(late_work))
+        .route(
+            "/money/late-work/deadlines/{deadlineId}/run-again",
+            post(run_deadline_again),
+        )
+        .route(
+            "/money/late-work/messages/{messageId}/cancel",
+            post(cancel_message),
+        )
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
@@ -171,6 +185,18 @@ impl From<ChangeFailed> for Refused {
     }
 }
 
+impl From<VoidFailed> for Refused {
+    fn from(failed: VoidFailed) -> Self {
+        match failed {
+            VoidFailed::RequestIdReused => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different change.",
+            )),
+            VoidFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
 impl From<ReviewFailed> for Refused {
     fn from(failed: ReviewFailed) -> Self {
         match failed {
@@ -180,6 +206,39 @@ impl From<ReviewFailed> for Refused {
             )),
             ReviewFailed::StoreFailed => Self::Failed,
         }
+    }
+}
+
+impl From<LateWorkFailed> for Refused {
+    fn from(failed: LateWorkFailed) -> Self {
+        let (error, message) = match failed {
+            LateWorkFailed::DeadlineNotFailed => (
+                "DEADLINE_NOT_FAILED",
+                "No deadline with this id is failed, so nothing changed.",
+            ),
+            LateWorkFailed::DeadlineNamesNoTopUp => (
+                "DEADLINE_NAMES_NO_TOP_UP",
+                "This deadline names no top-up, so another run would fail the same way. Nothing changed.",
+            ),
+            LateWorkFailed::MessageNotWaiting => (
+                "MESSAGE_NOT_WAITING",
+                "No message with this id waits to be sent, so nothing changed.",
+            ),
+            LateWorkFailed::MessageBeingSent => (
+                "MESSAGE_BEING_SENT",
+                "A sender has this message right now, so it was not cancelled. Send the request again in a minute.",
+            ),
+            LateWorkFailed::MessageIsNoCall => (
+                "MESSAGE_IS_NO_CALL",
+                "Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed.",
+            ),
+            LateWorkFailed::TopUpHasNoDeadline => (
+                "TOP_UP_HAS_NO_DEADLINE",
+                "The top-up of this message runs and has no deadline, so nothing would end it once the call is cancelled. Nothing changed.",
+            ),
+            LateWorkFailed::StoreFailed => return Self::Failed,
+        };
+        Self::Conflict(Rejection::new(error, message))
     }
 }
 
@@ -434,6 +493,33 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
     answered(uri.path(), answer.await)
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidDetail {
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn void_increase(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let body = ChangeBody::read(&headers, &body)?;
+        let command = body.command()?;
+        let voiding = money
+            .void_increase(&command.request_id, &command.membership_id, command.amount)
+            .await?;
+        Ok(VoidDetail {
+            request_id: command.request_id,
+            outcome: voiding.name(),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn recharge(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let answer = async {
         let body = ChangeBody::read(&headers, &body)?;
@@ -615,6 +701,7 @@ struct ReviewDetail {
     age_seconds: u64,
     attempts: i32,
     last_error: Option<String>,
+    deadline_id: Option<String>,
 }
 
 impl From<Review> for ReviewDetail {
@@ -623,7 +710,7 @@ impl From<Review> for ReviewDetail {
             request_id: review.request_id,
             membership_id: review.membership_id,
             amount: review.amount,
-            state: review.status.name(),
+            state: review.state.name(),
             review_needed_at: instant(review.review_needed_at),
             age_seconds: review
                 .review_needed_at
@@ -632,6 +719,7 @@ impl From<Review> for ReviewDetail {
                 .as_secs(),
             attempts: review.attempts,
             last_error: review.last_error,
+            deadline_id: review.deadline_id,
         }
     }
 }
@@ -645,6 +733,85 @@ async fn reviews(State(money): Service, uri: Uri) -> Response {
             .map(ReviewDetail::from)
             .collect::<Vec<_>>())
     };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateDeadlineDetail {
+    deadline_id: String,
+    request_id: Option<String>,
+    kind: String,
+    attempts: u32,
+    last_error: Option<String>,
+    due_at: String,
+    age_seconds: u64,
+    failed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateMessageDetail {
+    message_id: String,
+    request_id: Option<String>,
+    kind: String,
+    attempts: u32,
+    last_error: Option<String>,
+    published_at: String,
+    age_seconds: u64,
+}
+
+#[derive(Serialize)]
+struct LateWorkDetail {
+    deadlines: Vec<LateDeadlineDetail>,
+    messages: Vec<LateMessageDetail>,
+}
+
+fn ago(age: Duration) -> String {
+    let now = SystemTime::now();
+    instant(now.checked_sub(age).unwrap_or(now))
+}
+
+impl From<LateDeadline> for LateDeadlineDetail {
+    fn from(deadline: LateDeadline) -> Self {
+        Self {
+            deadline_id: deadline.deadline_id,
+            request_id: deadline.request_id,
+            kind: deadline.kind,
+            attempts: deadline.attempts,
+            last_error: deadline.last_error,
+            due_at: ago(deadline.late),
+            age_seconds: deadline.late.as_secs(),
+            failed: deadline.failed,
+        }
+    }
+}
+
+impl From<LateMessage> for LateMessageDetail {
+    fn from(message: LateMessage) -> Self {
+        Self {
+            message_id: message.message_id,
+            request_id: message.request_id,
+            kind: message.kind,
+            attempts: message.attempts,
+            last_error: message.last_error,
+            published_at: ago(message.waited),
+            age_seconds: message.waited.as_secs(),
+        }
+    }
+}
+
+impl From<LateWork> for LateWorkDetail {
+    fn from(work: LateWork) -> Self {
+        Self {
+            deadlines: work.deadlines.into_iter().map(Into::into).collect(),
+            messages: work.messages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+async fn late_work(State(money): Service, uri: Uri) -> Response {
+    let answer = async { Ok(LateWorkDetail::from(money.late_work().await?)) };
     answered(uri.path(), answer.await)
 }
 
@@ -753,6 +920,62 @@ async fn resolve_review(
         Ok(ReviewActed {
             request_id,
             outcome: resolution.name(),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeadlineRunsAgain {
+    deadline_id: String,
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn run_deadline_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(deadline_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let request_id = money
+            .run_deadline_again(&deadline_id, &acting.reason)
+            .await?;
+        Ok(DeadlineRunsAgain {
+            deadline_id,
+            request_id,
+            outcome: DEADLINE_SCHEDULED,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageCancelled {
+    message_id: String,
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn cancel_message(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let request_id = money.cancel_message(&message_id, &acting.reason).await?;
+        Ok(MessageCancelled {
+            message_id,
+            request_id,
+            outcome: MESSAGE_CANCELLED,
         })
     };
     answered(uri.path(), answer.await)

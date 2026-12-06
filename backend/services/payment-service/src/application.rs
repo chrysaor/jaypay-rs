@@ -12,19 +12,41 @@ pub use webhooks::{
 };
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, ApiKey, ApprovalDecision, AskedRefund, BankAccount, Charge, Checkout,
-    CheckoutSession, Debit, FeeRate, IssuedKey, KeyDigest, KeyHolder, KeyScope, LedgerAnswer,
-    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
-    MerchantReconciliation, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment,
-    NewSession, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
-    PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
-    ReceivedPayment, Reconciliation, Refund, RefundAsked, RefundControlChange, RefundControls,
-    RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES,
-    Sales, SessionId, SettlementHold, UnpaidPayment, mismatches, webhook::WebhookPolicy,
+    API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
+    ChangedBy, Charge, Checkout, CheckoutSession, Debit, FeeRate, IssuedKey, KeyChange, KeyDigest,
+    KeyHolder, KeyScope, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
+    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
+    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundControlChange,
+    RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
+    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, UnpaidPayment,
+    mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
 pub const PAYOUT_LIST_SIZE: i64 = 200;
+pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledReconciliation {
+    NotDue,
+    Reconciled,
+    LedgerNotRead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleRefused {
+    Unchanged,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ScheduleRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconcileRefused {
@@ -255,6 +277,12 @@ pub struct Swept {
     pub attempt: i32,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claimed {
+    pub payment: Payment,
+    pub stored_by_this_claim: bool,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settled {
     pub payment: Payment,
@@ -272,7 +300,7 @@ pub trait Payments {
         request: &NewPayment,
         fee_rate: FeeRate,
         charge: Charge,
-    ) -> impl Future<Output = Result<Payment, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Claimed, StoreFailed>> + Send;
 
     fn conclude(
         &self,
@@ -342,7 +370,20 @@ pub trait Merchants {
     fn save_merchant(
         &self,
         merchant: &Merchant,
+        reason: &Reason,
     ) -> impl Future<Output = Result<Merchant, StoreFailed>> + Send;
+
+    fn standing(
+        &self,
+        id: &MembershipId,
+    ) -> impl Future<Output = Result<Option<MerchantStanding>, StoreFailed>> + Send;
+
+    fn changes_of(
+        &self,
+        id: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<RecordedChange>, StoreFailed>> + Send;
 }
 
 pub trait Payouts {
@@ -416,6 +457,23 @@ pub trait MerchantReconciliations {
         state_before: &str,
         reason: &Reason,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn schedule(
+        &self,
+        starting: ReconcileEvery,
+    ) -> impl Future<Output = Result<ReconcileSchedule, StoreFailed>> + Send;
+
+    fn change_schedule(
+        &self,
+        starting: ReconcileEvery,
+        every: ReconcileEvery,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<ReconcileSchedule>, StoreFailed>> + Send;
+
+    fn schedule_changes(
+        &self,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 }
 
 pub trait Refunds {
@@ -524,6 +582,7 @@ pub trait ApiKeys {
         prefix: &str,
         digest: &KeyDigest,
         scopes: &[KeyScope],
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<IssuedKey, StoreFailed>> + Send;
 
     fn keys_of(
@@ -535,7 +594,15 @@ pub trait ApiKeys {
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<Option<IssuedKey>, StoreFailed>> + Send;
+
+    fn key_changes_of(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<KeyChange>, StoreFailed>> + Send;
 
     fn holder(
         &self,
@@ -586,7 +653,7 @@ pub trait Bank {
     fn registered_account(
         &self,
         merchant: &MembershipId,
-    ) -> impl Future<Output = Result<Option<BankAccount>, BankNotAnswered>> + Send;
+    ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
 
     fn pay(
         &self,
@@ -604,6 +671,8 @@ pub trait FlowSteps {
     fn concluded(&self, payment: &Payment);
 
     fn waiting_for_account(&self, payment: &Payment);
+
+    fn waiting_for_a_valid_account(&self, payment: &Payment);
 
     fn settlement_started(&self, payment: &Payment);
 
@@ -658,7 +727,13 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
     fn merchant(
         &self,
         id: &MembershipId,
-    ) -> impl Future<Output = Result<Merchant, MerchantRefused>> + Send;
+    ) -> impl Future<Output = Result<MerchantStanding, MerchantRefused>> + Send;
+
+    fn merchant_changes(
+        &self,
+        id: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<RecordedChange>, MerchantRefused>> + Send;
 
     fn received(
         &self,
@@ -682,13 +757,21 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
     fn change_merchant(
         &self,
         merchant: Merchant,
-    ) -> impl Future<Output = Result<Merchant, MerchantRefused>> + Send;
+        reason: Reason,
+    ) -> impl Future<Output = Result<MerchantStanding, MerchantRefused>> + Send;
 
     fn issue_key(
         &self,
         merchant: &MembershipId,
         scopes: &[KeyScope],
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<(ApiKey, IssuedKey), MerchantRefused>> + Send;
+
+    fn key_changes(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<KeyChange>, StoreFailed>> + Send;
 
     fn keys(
         &self,
@@ -699,6 +782,7 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<IssuedKey, KeyRefused>> + Send;
 
     fn key_holder(
@@ -799,6 +883,20 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         reason: Reason,
     ) -> impl Future<Output = Result<MerchantReconciliation, ReconcileRefused>> + Send;
 
+    fn reconcile_schedule(
+        &self,
+    ) -> impl Future<Output = Result<ReconcileSchedule, StoreFailed>> + Send;
+
+    fn change_reconcile_schedule(
+        &self,
+        every: ReconcileEvery,
+        reason: Reason,
+    ) -> impl Future<Output = Result<ReconcileSchedule, ScheduleRefused>> + Send;
+
+    fn reconcile_schedule_changes(
+        &self,
+    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
+
     fn lift_payout_stop(
         &self,
         lifted_by: &str,
@@ -810,6 +908,13 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
 pub struct SweepPolicy {
     pub retry_after: Duration,
     pub attempts: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub fee_rate: FeeRate,
+    pub sweep: SweepPolicy,
+    pub reconcile_every: ReconcileEvery,
 }
 
 pub trait Store:
@@ -858,6 +963,7 @@ pub struct PaymentService<S, M, W, B, F, H, E> {
     sweep: SweepPolicy,
     refund_policy: RefundPolicy,
     negative_balance_overdue_after: Duration,
+    reconcile_every: ReconcileEvery,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -881,8 +987,7 @@ where
         flow: F,
         sender: H,
         encryption: E,
-        fee_rate: FeeRate,
-        sweep: SweepPolicy,
+        rules: Rules,
     ) -> Self {
         Self {
             store,
@@ -893,8 +998,9 @@ where
             sender,
             encryption,
             webhooks: WebhookPolicy::default(),
-            fee_rate,
-            sweep,
+            fee_rate: rules.fee_rate,
+            sweep: rules.sweep,
+            reconcile_every: rules.reconcile_every,
             refund_policy: RefundPolicy::default(),
             negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             #[cfg(feature = "failpoints")]
@@ -1098,7 +1204,7 @@ where
             return Ok(());
         }
         let payable = self.store.payable().await?;
-        let mut accounts: HashMap<MembershipId, Option<BankAccount>> = HashMap::new();
+        let mut accounts: HashMap<MembershipId, AccountOnFile> = HashMap::new();
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
@@ -1113,8 +1219,8 @@ where
                 }
             };
             match account {
-                Some(account) => self.settle(&payment, &account).await?,
-                None => {
+                AccountOnFile::Valid(account) => self.settle(&payment, &account).await?,
+                AccountOnFile::Missing => {
                     error!(
                         merchant_id = merchant.as_str(),
                         payment_id = payment.id,
@@ -1127,9 +1233,35 @@ where
                         .await?;
                     self.flow.waiting_for_account(&payment);
                 }
+                AccountOnFile::NotValid(account) => {
+                    error!(
+                        merchant_id = merchant.as_str(),
+                        payment_id = payment.id,
+                        bank_name = account.bank_name,
+                        "The bank account of merchant {} is not valid, so nothing of payment {} is recorded or sent and it stays paid",
+                        merchant.as_str(),
+                        payment.id
+                    );
+                    self.store
+                        .hold(payment.id, SettlementHold::BankAccountNotValid)
+                        .await?;
+                    self.flow.waiting_for_a_valid_account(&payment);
+                }
             }
         }
         Ok(())
+    }
+
+    pub async fn reconcile_merchants_when_due(
+        &self,
+    ) -> Result<ScheduledReconciliation, StoreFailed> {
+        if !self.store.schedule(self.reconcile_every).await?.due {
+            return Ok(ScheduledReconciliation::NotDue);
+        }
+        Ok(match self.reconcile_merchants().await? {
+            Some(_) => ScheduledReconciliation::Reconciled,
+            None => ScheduledReconciliation::LedgerNotRead,
+        })
     }
 
     pub async fn reconcile_merchants(&self) -> Result<Option<MerchantReconciliation>, StoreFailed> {
@@ -1232,7 +1364,7 @@ where
                     payment.id
                 );
                 self.store
-                    .release(payment.id, &[SettlementHold::NoBankAccount])
+                    .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
                     .await?;
                 return Ok(());
             }
@@ -1375,10 +1507,10 @@ where
             .claim(requested, merchant.fee_rate, charge)
             .await?;
         failpoint!(self, PAYMENT_AFTER_CLAIM);
-        if claimed.same_request_as(requested) {
-            self.flow.requested(&claimed);
+        if claimed.stored_by_this_claim {
+            self.flow.requested(&claimed.payment);
         }
-        Ok(claimed)
+        Ok(claimed.payment)
     }
 
     async fn payee(
@@ -1546,11 +1678,26 @@ where
             .ok_or(AskRefused::StoreFailed)
     }
 
-    async fn merchant(&self, id: &MembershipId) -> Result<Merchant, MerchantRefused> {
+    async fn merchant(&self, id: &MembershipId) -> Result<MerchantStanding, MerchantRefused> {
         self.store
-            .merchant(id)
+            .standing(id)
             .await?
             .ok_or(MerchantRefused::NotFound)
+    }
+
+    async fn merchant_changes(
+        &self,
+        id: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<RecordedChange>, MerchantRefused> {
+        if self.store.merchant(id).await?.is_none() {
+            return Err(MerchantRefused::NotFound);
+        }
+        let found = self
+            .store
+            .changes_of(id, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |change| change.id))
     }
 
     async fn received(
@@ -1582,17 +1729,35 @@ where
         Ok(page.cut(found, |payout| payout.id))
     }
 
-    async fn change_merchant(&self, merchant: Merchant) -> Result<Merchant, MerchantRefused> {
+    async fn change_merchant(
+        &self,
+        merchant: Merchant,
+        reason: Reason,
+    ) -> Result<MerchantStanding, MerchantRefused> {
         if !self.members.membership(&merchant.id).await?.corp {
             return Err(MerchantRefused::NotFound);
         }
-        Ok(self.store.save_merchant(&merchant).await?)
+        let saved = self.store.save_merchant(&merchant, &reason).await?;
+        info!(
+            merchant_id = saved.id.as_str(),
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            fee_rate_basis_points = saved.fee_rate.basis_points(),
+            merchant_status = saved.status.as_str(),
+            "A staff member saved the fee rate and the status of merchant {}",
+            saved.id.as_str()
+        );
+        self.store
+            .standing(&saved.id)
+            .await?
+            .ok_or(MerchantRefused::StoreFailed)
     }
 
     async fn issue_key(
         &self,
         merchant: &MembershipId,
         scopes: &[KeyScope],
+        by: &ChangedBy,
     ) -> Result<(ApiKey, IssuedKey), MerchantRefused> {
         if !self.members.membership(merchant).await?.corp {
             return Err(MerchantRefused::NotFound);
@@ -1600,7 +1765,7 @@ where
         let key = ApiKey::from_random(random::<API_KEY_RANDOM_BYTES>());
         let issued = self
             .store
-            .issue(merchant, key.prefix(), &key.digest(), scopes)
+            .issue(merchant, key.prefix(), &key.digest(), scopes, by)
             .await?;
         info!(
             merchant_id = merchant.as_str(),
@@ -1616,14 +1781,27 @@ where
         self.store.keys_of(merchant).await
     }
 
+    async fn key_changes(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<KeyChange>, StoreFailed> {
+        let found = self
+            .store
+            .key_changes_of(merchant, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |change| change.id))
+    }
+
     async fn revoke_key(
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> Result<IssuedKey, KeyRefused> {
         let revoked = self
             .store
-            .revoke(merchant, key_id)
+            .revoke(merchant, key_id, by)
             .await?
             .ok_or(KeyRefused::NotFound)?;
         info!(
@@ -1924,6 +2102,34 @@ where
             .await?
             .ok_or(ReconcileRefused::LedgerNotRead)?;
         Ok(self.store.merchant_reconciliation(Some(merchant)).await?)
+    }
+
+    async fn reconcile_schedule(&self) -> Result<ReconcileSchedule, StoreFailed> {
+        self.store.schedule(self.reconcile_every).await
+    }
+
+    async fn change_reconcile_schedule(
+        &self,
+        every: ReconcileEvery,
+        reason: Reason,
+    ) -> Result<ReconcileSchedule, ScheduleRefused> {
+        let changed = self
+            .store
+            .change_schedule(self.reconcile_every, every, &reason)
+            .await?
+            .ok_or(ScheduleRefused::Unchanged)?;
+        info!(
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            every_seconds = every.seconds(),
+            "A staff member changed the schedule of the reconciliation of each merchant to every {} seconds",
+            every.seconds()
+        );
+        Ok(changed)
+    }
+
+    async fn reconcile_schedule_changes(&self) -> Result<Vec<ScheduleChange>, StoreFailed> {
+        self.store.schedule_changes(SCHEDULE_CHANGE_LIST_SIZE).await
     }
 
     async fn lift_payout_stop(

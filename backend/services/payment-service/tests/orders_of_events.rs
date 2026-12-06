@@ -50,7 +50,7 @@ const PAYERS: usize = 2;
 const MERCHANTS: usize = 2;
 const FIRST_PAYER: i64 = 100_000_000_001;
 const FIRST_MERCHANT: i64 = 900_000_000_001;
-const FEE_RATES_THAT_LEAVE_A_PAYOUT: [i64; 6] = [0, 1, 250, 300, 3333, 9999];
+const FEE_RATES_THAT_LEAVE_A_PAYOUT: [i64; 6] = [0, 1, 250, 300, 333, 1000];
 const RUNS_TO_SETTLE: usize = 2;
 const STAFF: &str = "operator-1";
 const A_CASE_ENDS_WITHIN: Duration = Duration::from_secs(120);
@@ -71,6 +71,8 @@ const ANSWERS_STAY_TRUE: &str = "an answer about a payment stays true";
 const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
 const REFUNDED_WITHIN_THE_PAYMENT: &str = "the refunds of a payment add up to at most its price and its fee, each reaches the payer once and only through the ledger, a refund after the payout is owed by the merchant and a payout keeps back no more than the merchant owes, and a refund the ledger recorded is never refused";
+const A_STEP_IS_PUBLISHED_ONCE: &str =
+    "the flow of a payment holds its accepted request and the debit of its payer at most once";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 const EVERY_MERCHANT_RECONCILES: &str = "once every payment ended, the payments of every merchant reconcile with the ledger and the payouts, and no mismatch stays open";
@@ -1251,6 +1253,15 @@ struct Run<'a> {
     asked: Vec<Asked>,
     refunds_asked: usize,
     refunds_answered_succeeded: BTreeSet<i64>,
+    published: BTreeMap<(String, String), usize>,
+}
+
+fn is_published_once(step: &str, outcome: &str) -> bool {
+    match step {
+        "PAYER_DEBITED" => true,
+        "PAYMENT_REQUESTED" => outcome == "SUCCEEDED",
+        _ => false,
+    }
 }
 
 async fn at_once<T, F>(copies: usize, work: impl Fn() -> F) -> Vec<Result<T, JoinError>>
@@ -1331,6 +1342,15 @@ impl Stack {
 
     fn pool(&self) -> &PgPool {
         self.database.pool()
+    }
+
+    fn takes_flow_steps(&self) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let mut taken = Vec::new();
+        while let Ok((step, _)) = steps.try_recv() {
+            taken.push(serde_json::to_value(step).unwrap());
+        }
+        taken
     }
 
     async fn starts_empty(&self, opening: &[i64]) {
@@ -1523,9 +1543,12 @@ impl Stack {
         let answer = self
             .client
             .put(format!("{}/merchants/{}", self.service, merchant(index)))
+            .header("x-jaypay-staff", STAFF)
             .json(&json!({
                 "feeRateBasisPoints": fee_rate,
                 "merchantStatus": if on { "ACTIVE" } else { "SUSPENDED" },
+                "reasonCode": "OTHER",
+                "reason": "The merchant is switched as the order of events says",
             }))
             .send()
             .await
@@ -1788,6 +1811,7 @@ impl Stack {
             asked: Vec::new(),
             refunds_asked: 0,
             refunds_answered_succeeded: BTreeSet::new(),
+            published: BTreeMap::new(),
         };
         let checked = async {
             run.holds_after_every_event().await?;
@@ -2133,8 +2157,23 @@ impl Run<'_> {
         Ok(())
     }
 
-    async fn holds_after_every_event(&self) -> Result<(), Broken> {
+    async fn holds_after_every_event(&mut self) -> Result<(), Broken> {
         let stack = self.stack;
+        for step in stack.takes_flow_steps() {
+            let (flow_id, outcome, step) = (
+                text(&step["flowId"]),
+                text(&step["outcome"]),
+                text(&step["step"]),
+            );
+            if is_published_once(&step, &outcome) {
+                *self.published.entry((flow_id, step)).or_default() += 1;
+            }
+        }
+        for ((flow_id, step), times) in &self.published {
+            holds(A_STEP_IS_PUBLISHED_ONCE, *times == 1, || {
+                format!("the flow {flow_id} holds {step} {times} times")
+            })?;
+        }
         let stored = stack.stored().await;
         let attempts = stack.attempts().await;
         let books = stack.world.with(|books| books.clone());

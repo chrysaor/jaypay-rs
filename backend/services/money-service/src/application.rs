@@ -1,14 +1,21 @@
+use std::time::Duration;
+
 use tracing::info;
 
 use crate::domain::{
-    ChangeStatus, ChangeType, DebitMismatch, Entry, MerchantLedgerPage, MerchantLedgers, Payee,
-    PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
-    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Wallet,
-    WalletChange, WalletEvent, debit_of_the_remittance,
+    ChangeStatus, ChangeType, DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage,
+    MerchantLedgers, MessageCancelled, Payee, PaymentRefund, Reason, RechargeFailure,
+    Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
+    ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
+    debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 pub const TOP_UPS_SHOWN: i64 = 50;
+pub const LATE_AFTER: Duration = Duration::from_secs(60);
+pub const LATE_WORK_SHOWN: u32 = 100;
+pub const DEADLINE_SCHEDULED: &str = "SCHEDULED";
+pub const MESSAGE_CANCELLED: &str = "CANCELLED";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
@@ -43,6 +50,18 @@ impl From<MembershipNotConfirmed> for ChangeFailed {
 impl From<AccountNotConfirmed> for ChangeFailed {
     fn from(_: AccountNotConfirmed) -> Self {
         Self::AccountNotConfirmed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum VoidFailed {
+    RequestIdReused,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for VoidFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
     }
 }
 
@@ -131,6 +150,23 @@ impl From<StoreFailed> for ReviewFailed {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LateWorkFailed {
+    DeadlineNotFailed,
+    DeadlineNamesNoTopUp,
+    MessageNotWaiting,
+    MessageBeingSent,
+    MessageIsNoCall,
+    TopUpHasNoDeadline,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for LateWorkFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
 pub trait RechargeSteps: Send + Sync {
     fn requested(&self, recharge: &WalletChange);
 
@@ -141,6 +177,11 @@ pub trait Store: Send + Sync {
     type Work: Work;
 
     fn begin(&self) -> impl Future<Output = Result<Self::Work, StoreFailed>> + Send;
+
+    fn find_change(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
     fn wallets(
         &self,
@@ -154,6 +195,12 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
     fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
+    fn late_work(
+        &self,
+        longer_than: Duration,
+        shown: u32,
+    ) -> impl Future<Output = Result<LateWork, StoreFailed>> + Send;
 
     fn reconcile(
         &self,
@@ -184,13 +231,23 @@ pub trait Work: Send {
         change: &WalletChange,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
+    fn run_deadline_again(
+        &mut self,
+        deadline_id: &str,
+    ) -> impl Future<Output = Result<DeadlineRunAgain, StoreFailed>> + Send;
+
+    fn cancel_message(
+        &mut self,
+        message_id: &str,
+    ) -> impl Future<Output = Result<MessageCancelled, StoreFailed>> + Send;
+
     fn commit(self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
 
 pub trait Books: Send {
     fn claim(
         &mut self,
-        pending: &WalletChange,
+        change: &WalletChange,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
     fn find_for_update(
@@ -300,13 +357,21 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         membership_id: &str,
         amount: i64,
     ) -> Result<WalletChange, ChangeFailed> {
-        let mut work = self.store.begin().await?;
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
+        if let Some(stored) = self.store.find_change(request_id).await? {
+            return if stored.same_change_as(&pending) {
+                Ok(stored)
+            } else {
+                Err(ChangeFailed::RequestIdReused)
+            };
+        }
+        let account = self.accounts.registered_account(membership_id).await?;
+        let mut work = self.store.begin().await?;
         if let Some(earlier) = earlier(work.books(), &pending).await? {
             return Ok(earlier);
         }
-        let Some(account) = self.accounts.registered_account(membership_id).await? else {
+        let Some(account) = account else {
             let failed = work
                 .books()
                 .settle(request_id, ChangeStatus::Failed)
@@ -460,6 +525,31 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         Ok(books
             .settle(&pending.request_id, ChangeStatus::of_applied(applied))
             .await?)
+    }
+
+    pub async fn void_increase(
+        &self,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Result<Voiding, VoidFailed> {
+        let mut work = self.store.begin().await?;
+        let void = WalletChange::voided(request_id, membership_id, ChangeType::Increase, amount);
+        let stored = match work.books().claim(&void).await? {
+            None => void,
+            Some(earlier) if !earlier.same_change_as(&void) => {
+                return Err(VoidFailed::RequestIdReused);
+            }
+            Some(earlier) => earlier,
+        };
+        work.commit().await?;
+        let voiding = Voiding::of(stored.status);
+        info!(
+            request_id,
+            outcome = voiding.name(),
+            "An increase was asked to be void"
+        );
+        Ok(voiding)
     }
 
     pub async fn refund(
@@ -692,6 +782,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         self.store.reviews().await
     }
 
+    pub async fn late_work(&self) -> Result<LateWork, StoreFailed> {
+        self.store.late_work(LATE_AFTER, LATE_WORK_SHOWN).await
+    }
+
     pub async fn resolve_review(
         &self,
         request_id: &str,
@@ -707,10 +801,76 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 action: ReviewActionKind::Resolve,
                 outcome: resolution.name(),
                 reason: reason.clone(),
+                subject: None,
             })
             .await?;
         work.commit().await?;
         Ok(())
+    }
+
+    pub async fn run_deadline_again(
+        &self,
+        deadline_id: &str,
+        reason: &Reason,
+    ) -> Result<String, LateWorkFailed> {
+        let mut work = self.store.begin().await?;
+        let request_id = match work.run_deadline_again(deadline_id).await? {
+            DeadlineRunAgain::Scheduled { request_id } => request_id,
+            DeadlineRunAgain::NotFailed => return Err(LateWorkFailed::DeadlineNotFailed),
+            DeadlineRunAgain::NamesNoTopUp => return Err(LateWorkFailed::DeadlineNamesNoTopUp),
+        };
+        work.books()
+            .audit(&ReviewAction {
+                request_id: request_id.clone(),
+                action: ReviewActionKind::RunDeadlineAgain,
+                outcome: DEADLINE_SCHEDULED,
+                reason: reason.clone(),
+                subject: Some(format!("deadline {deadline_id}")),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            request_id,
+            deadline_id,
+            staff = reason.staff,
+            "A failed deadline of a top-up runs again"
+        );
+        Ok(request_id)
+    }
+
+    pub async fn cancel_message(
+        &self,
+        message_id: &str,
+        reason: &Reason,
+    ) -> Result<String, LateWorkFailed> {
+        let mut work = self.store.begin().await?;
+        let (request_id, kind) = match work.cancel_message(message_id).await? {
+            MessageCancelled::Cancelled { request_id, kind } => (request_id, kind),
+            MessageCancelled::NotWaiting => return Err(LateWorkFailed::MessageNotWaiting),
+            MessageCancelled::BeingSent => return Err(LateWorkFailed::MessageBeingSent),
+            MessageCancelled::NoCall => return Err(LateWorkFailed::MessageIsNoCall),
+            MessageCancelled::TopUpHasNoDeadline => {
+                return Err(LateWorkFailed::TopUpHasNoDeadline);
+            }
+        };
+        work.books()
+            .audit(&ReviewAction {
+                request_id: request_id.clone(),
+                action: ReviewActionKind::CancelMessage,
+                outcome: MESSAGE_CANCELLED,
+                reason: reason.clone(),
+                subject: Some(format!("message {message_id} {kind}")),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            request_id,
+            message_id,
+            kind,
+            staff = reason.staff,
+            "A call of a top-up was cancelled"
+        );
+        Ok(request_id)
     }
 
     pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {
@@ -811,6 +971,7 @@ impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps> MoneyService
                 action: ReviewActionKind::AskAgain,
                 outcome: asked.name(),
                 reason: reason.clone(),
+                subject: None,
             })
             .await?;
         work.commit().await?;

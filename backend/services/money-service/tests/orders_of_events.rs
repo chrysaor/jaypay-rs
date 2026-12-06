@@ -18,7 +18,7 @@ use axum::{
     routing::{get, post},
 };
 use money_service::{
-    Settings,
+    DEADLINE_ATTEMPTS, Settings,
     adapter::recharge::{CHARGE, ROLL_BACK},
     failpoints::{FailPointRegistry, OF_A_RECHARGE_STEP, OF_A_REQUEST},
 };
@@ -639,6 +639,7 @@ impl Stack {
             banking: bank.start().await,
             request_timeout: TEST_TIMEOUT,
             recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
             failpoints: Arc::default(),
         };
         let failpoints = settings.failpoints.clone();

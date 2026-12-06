@@ -8,12 +8,12 @@ use std::{
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations},
     application::{Bank, BankAnswer},
-    domain::{BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
+    domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
 use durably_deadline::Outcome;
 use durably_outbox::Outcome as Sent;
 use jaypay_common::{database::Database, metrics::Metrics};
-use money_service::Settings;
+use money_service::{DEADLINE_ATTEMPTS, Settings};
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
@@ -30,13 +30,20 @@ use tokio::{
 const LONGER_THAN_THE_TEST: Duration = Duration::from_secs(30);
 const EVERY_INTERFACE: &str = "0.0.0.0";
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct RecordingBank {
     pretend: Arc<PretendBank>,
     asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl RecordingBank {
+    fn over(banking: Database) -> Self {
+        Self {
+            pretend: Arc::new(PretendBank::new(banking)),
+            asked: Arc::default(),
+        }
+    }
+
     fn asked(&self, request_id: &str) -> usize {
         self.asked
             .lock()
@@ -70,6 +77,14 @@ impl Bank for RecordingBank {
         self.asked.lock().unwrap().push(transfer.request_id.clone());
         self.pretend.send(transfer).await
     }
+
+    async fn inquire(&self, request_id: &str) -> Option<BankLookup> {
+        self.pretend.inquire(request_id).await
+    }
+
+    async fn cancel(&self, request_id: &str) -> Option<BankLookup> {
+        self.pretend.cancel(request_id).await
+    }
 }
 
 struct Stack {
@@ -92,7 +107,7 @@ impl Stack {
         let banking = database_of_banking_service(&postgres).await;
         let members = Members::default();
         let membership = members.start().await;
-        let bank = RecordingBank::default();
+        let bank = RecordingBank::over(banking.clone());
         let listener = TcpListener::bind((EVERY_INTERFACE, free_port()))
             .await
             .unwrap();
@@ -114,6 +129,7 @@ impl Stack {
             banking: network.listens.clone(),
             request_timeout,
             recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
             failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;
@@ -124,6 +140,7 @@ impl Stack {
             .post(format!(
                 "http://127.0.0.1:{port}/banking/account/register-eda"
             ))
+            .header("x-jaypay-service", "money-service-tests")
             .json(&json!({
                 "membershipId": member,
                 "bankName": "KB bank",

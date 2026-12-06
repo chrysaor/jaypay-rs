@@ -1,6 +1,7 @@
 env:
   DATABASE_URL: postgres://jaypay@postgres:5432/money
   KAFKA_BOOTSTRAP_SERVERS: kafka:9092
+  RECHARGE_DEADLINE_ATTEMPTS: "10"
   SERVICE_BANKING_URL: http://banking-service:8080
   SERVICE_MEMBERSHIP_URL: http://membership-service:8080
 secretEnv:

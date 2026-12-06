@@ -4,9 +4,9 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    BankTransfer, ChargeStatus, CompanyAccount, ExternalBankingInfo, RecordedTransfer,
-    RegisteredBankAccount, Registration, RollbackOutcome, TransferStatus, charge_request_id,
-    refund_request_id,
+    AccountChange, BankLookup, BankTransfer, ChangedBy, ChargeStatus, CompanyAccount,
+    ExternalBankingInfo, Inquiry, RecordedTransfer, Refusal, RegisteredBankAccount, Registration,
+    RollbackOutcome, Settlement, TransferStatus, Voiding, charge_request_id, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -45,10 +45,10 @@ impl From<StoreFailed> for TransferFailed {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BankAnswer {
     Accepted,
-    Refused,
+    Refused(Refusal),
     NoAnswer,
 }
 
@@ -60,6 +60,10 @@ pub trait Bank: Send + Sync {
     ) -> ExternalBankingInfo;
 
     fn send(&self, transfer: &BankTransfer) -> impl Future<Output = BankAnswer> + Send;
+
+    fn inquire(&self, request_id: &str) -> impl Future<Output = Option<BankLookup>> + Send;
+
+    fn cancel(&self, request_id: &str) -> impl Future<Output = Option<BankLookup>> + Send;
 }
 
 pub trait Members: Send + Sync {
@@ -73,7 +77,15 @@ pub trait Accounts: Send + Sync {
     fn add(
         &self,
         registration: &Registration,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<RegisteredBankAccount, StoreFailed>> + Send;
+
+    fn changes_of(
+        &self,
+        membership_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<AccountChange>, StoreFailed>> + Send;
 
     fn latest_of(
         &self,
@@ -90,7 +102,13 @@ pub struct Lease {
 pub enum Taken {
     Ours(Lease),
     Theirs,
-    Settled(TransferStatus),
+    Settled(Settlement),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inquired {
+    pub inquiry: Inquiry,
+    pub settlement: Option<Settlement>,
 }
 
 pub trait Transfers: Send + Sync {
@@ -106,10 +124,36 @@ pub trait Transfers: Send + Sync {
         lease: Duration,
     ) -> impl Future<Output = Result<Taken, StoreFailed>> + Send;
 
+    fn hold(
+        &self,
+        request_id: &str,
+        lease: Duration,
+    ) -> impl Future<Output = Result<Option<Taken>, StoreFailed>> + Send;
+
+    fn note_inquiry(
+        &self,
+        request_id: &str,
+        lease: &Lease,
+        lookup: &BankLookup,
+        settlement: &Settlement,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn recount_refused_but_moved(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn cancel_unasked(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
+
+    fn close_as_not_paid(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
+
     fn settle(
         &self,
         request_id: &str,
-        status: TransferStatus,
+        settlement: &Settlement,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn release(
@@ -130,8 +174,8 @@ pub struct SendTiming {
 impl Default for SendTiming {
     fn default() -> Self {
         Self {
-            lease: Duration::from_secs(30),
-            bank_answer: Duration::from_secs(10),
+            lease: Duration::from_secs(60),
+            bank_answer: Duration::from_secs(30),
             another_sender: Duration::from_secs(5),
             look_again: Duration::from_millis(50),
         }
@@ -204,6 +248,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
     pub async fn register(
         &self,
         registration: &Registration,
+        by: &ChangedBy,
     ) -> Result<Option<RegisteredBankAccount>, RegisterFailed> {
         if !self
             .members
@@ -219,19 +264,29 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         if !account.valid {
             return Ok(None);
         }
-        Ok(Some(self.store.add(registration).await?))
+        Ok(Some(self.store.add(registration, by).await?))
     }
 
     pub async fn register_unchecked(
         &self,
         registration: &Registration,
+        by: &ChangedBy,
     ) -> Result<RegisteredBankAccount, StoreFailed> {
-        self.store.add(registration).await.inspect_err(|_| {
+        self.store.add(registration, by).await.inspect_err(|_| {
             error!(
                 membership_id = registration.membership_id.as_deref(),
                 "The bank account of a member was not registered"
             )
         })
+    }
+
+    pub async fn account_changes(
+        &self,
+        membership_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<AccountChange>, StoreFailed> {
+        self.store.changes_of(membership_id, before, limit).await
     }
 
     pub async fn account_of(
@@ -246,10 +301,10 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         transfer: &BankTransfer,
     ) -> Result<RecordedTransfer, TransferFailed> {
         let recorded = self.store.record(transfer, TransferStatus::Pending).await?;
-        if recorded.status == TransferStatus::Cancelled {
+        if recorded.status() == TransferStatus::Cancelled {
             return Ok(RecordedTransfer {
                 transfer: transfer.clone(),
-                status: TransferStatus::Cancelled,
+                settlement: recorded.settlement,
             });
         }
         if recorded.transfer != *transfer && !self.company.sends_again(&recorded.transfer, transfer)
@@ -257,6 +312,92 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             return Err(TransferFailed::RequestIdReused);
         }
         Ok(self.sent(recorded).await?)
+    }
+
+    pub async fn void(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let status = self.cancelled_unless_asked(request_id).await?;
+        let voiding = if status == TransferStatus::Pending {
+            self.cancel_with_the_bank(request_id).await?
+        } else {
+            Voiding::of(status)
+        };
+        info!(
+            request_id,
+            outcome = voiding.name(),
+            "A transfer was asked to be void"
+        );
+        Ok(voiding)
+    }
+
+    pub async fn close_as_not_paid(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let status = match self.cancelled_unless_asked(request_id).await? {
+            TransferStatus::Pending => self.store.close_as_not_paid(request_id).await?,
+            settled => settled,
+        };
+        let voiding = match status {
+            TransferStatus::Pending => Voiding::ClosedAsNotPaid,
+            settled => Voiding::of(settled),
+        };
+        warn!(
+            request_id,
+            outcome = voiding.name(),
+            "A person closed a transfer as not paid without an answer of the bank"
+        );
+        Ok(voiding)
+    }
+
+    async fn cancelled_unless_asked(
+        &self,
+        request_id: &str,
+    ) -> Result<TransferStatus, StoreFailed> {
+        let recorded = self
+            .store
+            .record(
+                &BankTransfer::cancelled(request_id),
+                TransferStatus::Cancelled,
+            )
+            .await?;
+        if recorded.is_final() {
+            Ok(recorded.status())
+        } else {
+            self.store.cancel_unasked(request_id).await
+        }
+    }
+
+    async fn cancel_with_the_bank(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let lease = match self.store.hold(request_id, self.timing.lease).await? {
+            Some(Taken::Ours(lease)) => lease,
+            Some(Taken::Settled(settlement)) => return Ok(Voiding::of(settlement.status)),
+            Some(Taken::Theirs) | None => return Ok(Voiding::BankAnswerUnknown),
+        };
+        let answer = timeout(self.timing.bank_answer, self.bank.cancel(request_id))
+            .await
+            .ok()
+            .flatten();
+        let Some(lookup) = answer else {
+            warn!(
+                request_id,
+                "the bank did not answer the cancel of a transfer"
+            );
+            self.store.release(request_id, &lease).await?;
+            return Ok(Voiding::BankAnswerUnknown);
+        };
+        let settlement = Settlement::after(&lookup);
+        if !self
+            .store
+            .note_inquiry(request_id, &lease, &lookup, &settlement)
+            .await?
+        {
+            return Ok(Voiding::BankAnswerUnknown);
+        }
+        if settlement.status == TransferStatus::RefusedButMoved {
+            error!(
+                request_id,
+                "The bank refused a transfer and moved its money, so it must never be sent again"
+            );
+            self.store.recount_refused_but_moved().await?;
+        }
+        Ok(Voiding::of(settlement.status))
     }
 
     pub async fn reverse(
@@ -275,7 +416,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         if !original.is_final() {
             return Ok(TransferStatus::Pending);
         }
-        if original.status != TransferStatus::Succeeded {
+        if original.status().moved_money() != Some(true) {
             return Ok(TransferStatus::Cancelled);
         }
         let reversal = original.transfer.reversed(reversal_request_id);
@@ -283,7 +424,90 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             .store
             .record(&reversal, TransferStatus::Pending)
             .await?;
-        Ok(self.sent(recorded).await?.status)
+        Ok(self.sent(recorded).await?.status())
+    }
+
+    pub async fn recount_refused_but_moved(&self) -> Result<i64, StoreFailed> {
+        self.store.recount_refused_but_moved().await
+    }
+
+    pub async fn inquire(&self, request_id: &str) -> Result<Inquired, StoreFailed> {
+        let gives_up_at = Instant::now() + self.timing.another_sender;
+        let inquired = loop {
+            match self.store.hold(request_id, self.timing.lease).await? {
+                None => {
+                    break Inquired {
+                        inquiry: Inquiry::NoTransfer,
+                        settlement: None,
+                    };
+                }
+                Some(Taken::Settled(settlement)) => {
+                    break Inquired {
+                        inquiry: Inquiry::of(&settlement),
+                        settlement: Some(settlement),
+                    };
+                }
+                Some(Taken::Ours(lease)) => {
+                    if let Some(inquired) = self.look_up(request_id, &lease).await? {
+                        break inquired;
+                    }
+                }
+                Some(Taken::Theirs) if Instant::now() >= gives_up_at => {
+                    break Inquired {
+                        inquiry: Inquiry::BeingSent,
+                        settlement: None,
+                    };
+                }
+                Some(Taken::Theirs) => sleep(self.timing.look_again).await,
+            }
+        };
+        info!(
+            request_id,
+            outcome = inquired.inquiry.name(),
+            "The bank was asked about a transfer"
+        );
+        Ok(inquired)
+    }
+
+    async fn look_up(
+        &self,
+        request_id: &str,
+        lease: &Lease,
+    ) -> Result<Option<Inquired>, StoreFailed> {
+        failpoint!(self, INQUIRY_BEFORE_BANK);
+        let answer = timeout(self.timing.bank_answer, self.bank.inquire(request_id))
+            .await
+            .ok()
+            .flatten();
+        failpoint!(self, INQUIRY_AFTER_BANK);
+        let Some(lookup) = answer else {
+            warn!(request_id, "the bank did not answer an inquiry");
+            self.store.release(request_id, lease).await?;
+            return Ok(Some(Inquired {
+                inquiry: Inquiry::BankDidNotAnswer,
+                settlement: None,
+            }));
+        };
+        let settlement = Settlement::after(&lookup);
+        if !self
+            .store
+            .note_inquiry(request_id, lease, &lookup, &settlement)
+            .await?
+        {
+            return Ok(None);
+        }
+        failpoint!(self, INQUIRY_AFTER_NOTE);
+        if settlement.status == TransferStatus::RefusedButMoved {
+            error!(
+                request_id,
+                "The bank refused a transfer and moved its money, so it must never be sent again"
+            );
+            self.store.recount_refused_but_moved().await?;
+        }
+        Ok(Some(Inquired {
+            inquiry: Inquiry::of(&settlement),
+            settlement: Some(settlement),
+        }))
     }
 
     pub async fn charge(&self, recharge: &Recharge) -> Result<Charge, TransferFailed> {
@@ -296,7 +520,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         let recorded = self.transfer(&transfer).await?;
         Ok(Charge {
             transfer,
-            status: ChargeStatus::of(recorded.status),
+            status: ChargeStatus::of(recorded.status()),
         })
     }
 
@@ -331,17 +555,17 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         }
         let request_id = &recorded.transfer.request_id;
         let gives_up_at = Instant::now() + self.timing.another_sender;
-        let status = loop {
+        let settlement = loop {
             match self.store.take(request_id, self.timing.lease).await? {
                 Taken::Ours(lease) => break self.send(&recorded.transfer, &lease).await?,
-                Taken::Settled(status) => break status,
-                Taken::Theirs if Instant::now() >= gives_up_at => break TransferStatus::Pending,
+                Taken::Settled(settlement) => break settlement,
+                Taken::Theirs if Instant::now() >= gives_up_at => break recorded.settlement,
                 Taken::Theirs => sleep(self.timing.look_again).await,
             }
         };
         Ok(RecordedTransfer {
             transfer: recorded.transfer,
-            status,
+            settlement,
         })
     }
 
@@ -349,26 +573,26 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         &self,
         transfer: &BankTransfer,
         lease: &Lease,
-    ) -> Result<TransferStatus, StoreFailed> {
+    ) -> Result<Settlement, StoreFailed> {
         failpoint!(self, TRANSFER_BEFORE_BANK);
         let answer = timeout(self.timing.bank_answer, self.bank.send(transfer))
             .await
             .unwrap_or(BankAnswer::NoAnswer);
         failpoint!(self, TRANSFER_AFTER_BANK);
-        let status = match answer {
+        let settlement = match answer {
             BankAnswer::NoAnswer => {
                 warn!(
                     request_id = transfer.request_id,
                     "the bank did not answer a transfer"
                 );
                 self.store.release(&transfer.request_id, lease).await?;
-                return Ok(TransferStatus::Pending);
+                return Ok(Settlement::of(TransferStatus::Pending));
             }
-            BankAnswer::Accepted => TransferStatus::Succeeded,
-            BankAnswer::Refused => TransferStatus::Failed,
+            BankAnswer::Accepted => Settlement::accepted(),
+            BankAnswer::Refused(refusal) => Settlement::refused(refusal),
         };
-        self.store.settle(&transfer.request_id, status).await?;
+        self.store.settle(&transfer.request_id, &settlement).await?;
         failpoint!(self, TRANSFER_AFTER_SETTLE);
-        Ok(status)
+        Ok(settlement)
     }
 }

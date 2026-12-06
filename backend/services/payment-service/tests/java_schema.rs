@@ -105,10 +105,12 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
     assert_eq!(
         texts(
             &service,
-            "select version::text from _sqlx_migrations order by version"
+            "select version::text from _sqlx_migrations order by _sqlx_migrations.version"
         )
         .await,
-        ["1", "10", "12", "14", "15", "17", "2", "3", "4", "5", "6"]
+        [
+            "1", "2", "3", "4", "5", "6", "8", "10", "11", "12", "13", "14", "15", "17"
+        ]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
     assert_eq!(
@@ -182,8 +184,9 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
     let poor = service.jaypay.member_with_balance(0);
     let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
     let suspended = service.jaypay.merchant();
+    let finished_by_hand = service.jaypay.merchant_with_account("otherbank", "200-2");
     let settled = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
+        .pay(&payment(&request_id(), &payer, &finished_by_hand, "3000"))
         .await);
     let paid = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))
@@ -193,7 +196,7 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         .await);
     service.finish(settled).await;
     service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{suspended}"),
             r#"{"feeRateBasisPoints":120,"merchantStatus":"SUSPENDED"}"#,
         )
@@ -222,8 +225,6 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         "/payment/history/12345".to_owned(),
         "/payment/history/not-a-number".to_owned(),
         "/payment/normal-status".to_owned(),
-        format!("/merchants/{merchant}"),
-        format!("/merchants/{suspended}"),
         "/merchants/12345".to_owned(),
         "/merchants/not-a-number".to_owned(),
         "/settlement/payout-stop".to_owned(),
@@ -232,6 +233,25 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         let from_java = text(client.get(format!("{}{path}", java.url))).await;
         let from_rust = text(client.get(format!("{}{path}", service.service))).await;
         assert_eq!(from_rust, from_java, "{path}");
+    }
+    for path in [
+        format!("/merchants/{merchant}"),
+        format!("/merchants/{suspended}"),
+    ] {
+        let (java_status, java_answer) = text(client.get(format!("{}{path}", java.url))).await;
+        let (rust_status, rust_answer) =
+            text(client.get(format!("{}{path}", service.service))).await;
+        let mut rust_answer = serde_json::from_str::<Value>(&rust_answer).unwrap();
+        let added = rust_answer.as_object_mut().unwrap();
+        for field in ["suspendedAt", "suspensionReasonCode", "suspensionReason"] {
+            added.remove(field);
+        }
+        assert_eq!(rust_status, java_status, "{path}");
+        assert_eq!(
+            rust_answer,
+            serde_json::from_str::<Value>(&java_answer).unwrap(),
+            "{path}"
+        );
     }
     for (path, body) in refused_posts(&payer, &merchant, failed) {
         let send = |base: &str| {
@@ -261,7 +281,7 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         assert_eq!(rust_status, java_status, "{body}: {java_answer}");
         assert_eq!(
             without_timestamp(&rust_answer),
-            without_timestamp(&java_answer),
+            without_timestamp(&java_answer.replace(HIGHEST_FEE_RATE_OF_JAVA, HIGHEST_FEE_RATE)),
             "{body}"
         );
     }
@@ -382,6 +402,9 @@ fn refused_posts(payer: &str, merchant: &str, failed: i64) -> Vec<(&'static str,
         finish(&format!(r#"{{"paymentId":{failed}}}"#)),
     ]
 }
+
+const HIGHEST_FEE_RATE_OF_JAVA: &str = "from 0 to 10000.";
+const HIGHEST_FEE_RATE: &str = "from 0 to 1000.";
 
 fn refused_merchant_changes() -> Vec<String> {
     [

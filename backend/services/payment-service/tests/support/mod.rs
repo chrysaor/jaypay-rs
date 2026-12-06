@@ -24,7 +24,7 @@ use payment_service::{
     AMOUNT_MAX, Neighbours, Payments, Policy,
     adapter::{encryption::Aes, persistence::migrations},
     application::SweepPolicy,
-    domain::{FeeRate, RefundPolicy, webhook::WebhookPolicy},
+    domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -58,6 +58,7 @@ pub fn test_policy() -> Policy {
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
+        merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
     }
 }
 
@@ -77,6 +78,7 @@ pub fn test_encryption() -> Aes {
 }
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
+pub const MERCHANT_STAFF: &str = "operator-lee";
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -187,6 +189,7 @@ pub struct Payment {
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
+    neighbours: Neighbours,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -218,7 +221,7 @@ impl Payment {
         let payments = Arc::new(
             payment_service::payments(
                 database.clone(),
-                neighbours,
+                neighbours.clone(),
                 flow,
                 metrics.clone(),
                 policy,
@@ -240,9 +243,23 @@ impl Payment {
             database,
             jaypay,
             postgres,
+            neighbours,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
+    }
+
+    pub fn instance(&self, policy: Policy) -> Payments {
+        let metrics = Metrics::default();
+        payment_service::payments(
+            self.database.clone(),
+            self.neighbours.clone(),
+            FlowEvents::waiting().0,
+            metrics,
+            policy,
+            test_encryption(),
+        )
+        .unwrap()
     }
 
     pub fn client(&self) -> &reqwest::Client {
@@ -271,14 +288,34 @@ impl Payment {
             .await
     }
 
-    pub async fn put_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
+    pub async fn change_merchant(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        let body = match serde_json::from_str::<Value>(body) {
+            Ok(Value::Object(mut fields)) => {
+                fields
+                    .entry("reasonCode")
+                    .or_insert_with(|| "CUSTOMER_REQUEST".into());
+                fields
+                    .entry("reason")
+                    .or_insert_with(|| "The merchant asked for it".into());
+                Value::Object(fields).to_string()
+            }
+            _ => body.to_owned(),
+        };
         self.send(
             self.client
                 .put(format!("{}{path}", self.service))
                 .header("content-type", "application/json")
-                .body(body.to_owned()),
+                .header("x-jaypay-staff", MERCHANT_STAFF)
+                .body(body),
         )
         .await
+    }
+
+    pub fn by_staff(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("content-type", "application/json")
+            .header("x-jaypay-staff", MERCHANT_STAFF)
+            .body(r#"{"reasonCode":"CUSTOMER_REQUEST","reason":"The merchant asked for it"}"#)
     }
 
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {
@@ -349,7 +386,7 @@ impl Payment {
     }
 
     pub async fn sweep(&self) {
-        self.requested("- interval '1 second'").await;
+        self.requests_grow_a_second_older().await;
         self.payments.sweep().await.unwrap();
     }
 
@@ -369,6 +406,10 @@ impl Payment {
                 .await
                 .unwrap();
         }
+    }
+
+    pub async fn requests_grow_a_second_older(&self) {
+        self.requested("- interval '1 second'").await;
     }
 
     pub async fn clock_steps_back(&self) {
