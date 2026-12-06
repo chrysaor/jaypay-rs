@@ -325,6 +325,24 @@ impl Payment {
         self.payments.sweep().await.unwrap();
     }
 
+    pub async fn the_store_fails_the_next_status_change(&self) {
+        for statement in [
+            "CREATE SEQUENCE status_changes",
+            "CREATE FUNCTION fail_the_first_status_change() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF nextval('status_changes') = 1 THEN RAISE EXCEPTION 'the store fails'; END IF; \
+                 RETURN NEW; \
+             END $$",
+            "CREATE TRIGGER fails_the_first_status_change BEFORE UPDATE OF payment_status \
+             ON payment FOR EACH ROW EXECUTE FUNCTION fail_the_first_status_change()",
+        ] {
+            sqlx::query(statement)
+                .execute(self.database.pool())
+                .await
+                .unwrap();
+        }
+    }
+
     pub async fn requests_grow_a_second_older(&self) {
         self.requested("- interval '1 second'").await;
     }
