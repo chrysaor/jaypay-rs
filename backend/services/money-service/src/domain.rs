@@ -716,13 +716,50 @@ impl ReviewActionKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasonCode {
+    SystemFault,
+    ConfirmedWithTheOtherSide,
+    CustomerRequest,
+    Other,
+}
+
+impl ReasonCode {
+    pub const ALL: [ReasonCode; 4] = [
+        ReasonCode::SystemFault,
+        ReasonCode::ConfirmedWithTheOtherSide,
+        ReasonCode::CustomerRequest,
+        ReasonCode::Other,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SystemFault => "SYSTEM_FAULT",
+            Self::ConfirmedWithTheOtherSide => "CONFIRMED_WITH_THE_OTHER_SIDE",
+            Self::CustomerRequest => "CUSTOMER_REQUEST",
+            Self::Other => "OTHER",
+        }
+    }
+
+    pub fn named(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.name() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub code: ReasonCode,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewAction {
     pub request_id: String,
     pub action: ReviewActionKind,
     pub outcome: &'static str,
-    pub reason: String,
-    pub staff: String,
+    pub reason: Reason,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

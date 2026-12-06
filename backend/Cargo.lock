@@ -1840,6 +1840,7 @@ name = "money-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "banking-service",
  "durably-deadline",
  "durably-events",
  "durably-inbox",

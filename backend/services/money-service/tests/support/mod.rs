@@ -2,6 +2,7 @@
 
 pub mod banking;
 pub mod kafka;
+pub mod toxiproxy;
 
 use sqlx::migrate::Migrator;
 use std::{

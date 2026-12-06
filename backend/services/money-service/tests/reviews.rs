@@ -65,7 +65,11 @@ impl Stack {
         body.as_array().unwrap().clone()
     }
 
-    async fn act(&self, action: &str, staff: Option<&str>, body: Value) -> (StatusCode, Value) {
+    async fn act(&self, action: &str, staff: Option<&str>, mut body: Value) -> (StatusCode, Value) {
+        if body.get("reasonCode").is_none() {
+            body["reasonCode"] = json!("SYSTEM_FAULT");
+            body["reference"] = json!(" CASE-1 ");
+        }
         let mut request = self
             .money
             .client()
@@ -100,6 +104,17 @@ impl Stack {
     async fn actions(&self) -> Vec<(String, String, String, String)> {
         sqlx::query_as(
             "SELECT action, outcome, reason, staff FROM review_action \
+             WHERE request_id = $1 ORDER BY action_id",
+        )
+        .bind(&self.id)
+        .fetch_all(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn evidence(&self) -> Vec<(String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT reason_code, reference FROM review_action \
              WHERE request_id = $1 ORDER BY action_id",
         )
         .bind(&self.id)
@@ -188,6 +203,20 @@ async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_a
                 json!({"outcome": "GONE", "reason": "The bank statement shows the refund"}),
             )
             .await,
+        stack
+            .act(
+                "resolve",
+                Some(STAFF),
+                json!({"outcome": "REFUNDED", "reason": "Seen", "reasonCode": null}),
+            )
+            .await,
+        stack
+            .act(
+                "ask-again",
+                Some(STAFF),
+                json!({"reason": "Seen", "reasonCode": "BECAUSE"}),
+            )
+            .await,
     ];
 
     let answers: Vec<_> = refused
@@ -202,6 +231,8 @@ async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_a
             (400, "REVIEW_REASON_REQUIRED"),
             (403, "STAFF_NOT_NAMED"),
             (400, "REVIEW_OUTCOME_UNKNOWN"),
+            (400, "REVIEW_REASON_CODE_UNKNOWN"),
+            (400, "REVIEW_REASON_CODE_UNKNOWN"),
         ]
     );
     assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
@@ -271,6 +302,40 @@ async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledg
     assert_eq!(
         stack.actions().await,
         [action("RESOLVE", "CHARGED", "The bank kept the charge")]
+    );
+    assert_eq!(
+        stack.evidence().await,
+        [("SYSTEM_FAULT".to_owned(), Some("CASE-1".to_owned()))]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audit_row_is_neither_changed_nor_deleted_and_an_action_without_a_reference_stores_none()
+{
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack
+        .act(
+            "resolve",
+            Some(STAFF),
+            json!({"outcome": "REFUNDED", "reason": "Seen at the bank", "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE"}),
+        )
+        .await;
+    let pool = stack.money.database.pool();
+
+    let changed = sqlx::query("UPDATE review_action SET staff = 'somebody-else'")
+        .execute(pool)
+        .await;
+    let deleted = sqlx::query("DELETE FROM review_action").execute(pool).await;
+
+    assert!(changed.is_err());
+    assert!(deleted.is_err());
+    assert_eq!(
+        stack.actions().await,
+        [action("RESOLVE", "REFUNDED", "Seen at the bank")]
+    );
+    assert_eq!(
+        stack.evidence().await,
+        [("CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(), None)]
     );
 }
 
@@ -358,7 +423,7 @@ async fn an_action_on_a_recharge_that_is_not_in_review_is_refused() {
             stack.money.service
         ))
         .header("x-jaypay-staff", STAFF)
-        .json(&json!({"outcome": "REFUNDED", "reason": "A guess"}))
+        .json(&json!({"outcome": "REFUNDED", "reason": "A guess", "reasonCode": "OTHER"}))
         .send()
         .await
         .unwrap();

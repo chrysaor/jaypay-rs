@@ -614,6 +614,8 @@ Request body: `object`
 | Field | Type |
 | --- | --- |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 
@@ -630,6 +632,8 @@ Request body: `object`
 | --- | --- |
 | `outcome` | `one of REFUNDED, CHARGED` |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 

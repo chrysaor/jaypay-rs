@@ -33,6 +33,7 @@ failpoints = [
 ]
 
 [dev-dependencies]
+banking-service.workspace = true
 durably-inbox.workspace = true
 money-service = { workspace = true, features = ["failpoints"] }
 opentelemetry.workspace = true
