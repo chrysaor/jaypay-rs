@@ -2,9 +2,9 @@ use tracing::info;
 
 use crate::domain::{
     ChangeStatus, ChangeType, DebitMismatch, Entry, MerchantLedgerPage, MerchantLedgers, Payee,
-    Reason, RechargeFailure, Reconciliation, RefundAsked, RegisteredAccount, Resolution, Review,
-    ReviewAction, ReviewActionKind, TopUp, Wallet, WalletChange, WalletEvent,
-    debit_of_the_remittance,
+    PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
+    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Wallet,
+    WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -61,6 +61,29 @@ pub struct PayoutRequest {
     pub merchant_id: String,
     pub amount: i64,
     pub fee: Option<i64>,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefundFailed {
+    RecordedOtherwise,
+    PayoutRecorded,
+    RefundedWhole,
+    Mismatch(RefundMismatch),
+    NoWalletToReceive,
+    MembershipNotConfirmed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for RefundFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl From<MembershipNotConfirmed> for RefundFailed {
+    fn from(_: MembershipNotConfirmed) -> Self {
+        Self::MembershipNotConfirmed
+    }
 }
 
 impl From<StoreFailed> for PayoutFailed {
@@ -230,6 +253,16 @@ pub trait Books: Send {
         &mut self,
         key: &str,
     ) -> impl Future<Output = Result<Option<Entry>, StoreFailed>> + Send;
+
+    fn refunds_of(
+        &mut self,
+        debit_request_id: &str,
+    ) -> impl Future<Output = Result<Vec<Entry>, StoreFailed>> + Send;
+
+    fn note_refund(
+        &mut self,
+        refund: &PaymentRefund,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
 
 pub struct MoneyService<S, M, A, F> {
@@ -427,7 +460,8 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         let refundable = match books.find_for_update(refunded_request_id).await? {
             Some(decrease)
                 if decrease.change_type == ChangeType::Decrease
-                    && decrease.status == ChangeStatus::Succeeded =>
+                    && decrease.status == ChangeStatus::Succeeded
+                    && books.refunds_of(refunded_request_id).await?.is_empty() =>
             {
                 books
                     .refund_of(refunded_request_id)
@@ -499,6 +533,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     pub async fn record_payout(&self, asked: &PayoutRequest) -> Result<(), PayoutFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
+        books.find_for_update(&asked.debit_request_id).await?;
         let payout = Entry::payout(&asked.payment_id, &asked.merchant_id, asked.amount);
         if let Some(recorded) = books.find_entry(&payout.key).await? {
             return if recorded == payout {
@@ -507,8 +542,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 Err(PayoutFailed::RecordedOtherwise)
             };
         }
+        let refunds = books.refunds_of(&asked.debit_request_id).await?;
         let backed = match books.find_entry(&asked.debit_request_id).await? {
-            Some(debit) => debit.backs_the_payout(&asked.merchant_id, asked.amount, asked.fee),
+            Some(debit) => {
+                debit
+                    .less(&refunds)
+                    .backs_the_payout(&asked.merchant_id, asked.amount, asked.fee)
+            }
             None => Err(DebitMismatch::NotInLedger),
         };
         if let Err(mismatch) = backed {
@@ -529,6 +569,62 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 None => return Err(PayoutFailed::StoreFailed),
             }
         }
+        work.commit().await?;
+        Ok(())
+    }
+
+    pub async fn record_refund(&self, asked: &PaymentRefund) -> Result<(), RefundFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        books.find_for_update(&asked.debit_request_id).await?;
+        let refund = Entry::refund(asked);
+        if let Some(recorded) = books.find_entry(&refund.key).await? {
+            return if recorded == refund {
+                Ok(())
+            } else {
+                Err(RefundFailed::RecordedOtherwise)
+            };
+        }
+        let refused = |failed: RefundFailed| {
+            info!(
+                payment_id = asked.payment_id,
+                refund_id = asked.refund_id,
+                debit_request_id = asked.debit_request_id,
+                ?failed,
+                "A refund of payment {} is refused and the ledger is unchanged",
+                asked.payment_id
+            );
+            Err(failed)
+        };
+        if books
+            .find_entry(&Entry::payout_key(&asked.payment_id))
+            .await?
+            .is_some()
+        {
+            return refused(RefundFailed::PayoutRecorded);
+        }
+        if books.refund_of(&asked.debit_request_id).await?.is_some() {
+            return refused(RefundFailed::RefundedWhole);
+        }
+        let Some(debit) = books.find_entry(&asked.debit_request_id).await? else {
+            return refused(RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger));
+        };
+        let earlier = books.refunds_of(&asked.debit_request_id).await?;
+        if let Err(mismatch) = debit.backs_the_refund(&earlier, asked) {
+            return refused(RefundFailed::Mismatch(mismatch));
+        }
+        if !self.members.is_valid(&asked.payer_id).await? {
+            return refused(RefundFailed::NoWalletToReceive);
+        }
+        let event = WalletEvent::Refunded {
+            request_id: refund.key.clone(),
+            refunded_request_id: asked.debit_request_id.clone(),
+            amount: asked.amount,
+        };
+        if !books.apply(&asked.payer_id, &event).await? || !books.record(&refund).await? {
+            return Err(RefundFailed::StoreFailed);
+        }
+        books.note_refund(asked).await?;
         work.commit().await?;
         Ok(())
     }

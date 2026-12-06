@@ -13,8 +13,9 @@ use crate::{
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, ChangeStatus, ChangeType, Entry, Line, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, OpenItems, Reconciliation, RegisteredAccount, Review,
-        ReviewAction, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
+        MerchantLedgerPage, MerchantLedgers, OpenItems, PaymentRefund, Reconciliation,
+        RegisteredAccount, Review, ReviewAction, TopUp, Wallet, WalletChange, WalletEvent,
+        WalletMismatch,
     },
 };
 
@@ -25,7 +26,7 @@ pub fn migrations() -> Migrator {
 macro_rules! counted {
     () => {
         "($1::bigint IS NULL OR coalesce(substring(entry_key FROM \
-         '^(?:payment-|payout:|confirmed:payout:|opening:payment:)([0-9]{1,18})(?:-decrease)?$')::bigint \
+         '^(?:payment-|payout:|confirmed:payout:|opening:payment:|refund:)([0-9]{1,18})(?:-decrease|:[0-9]{1,18})?$')::bigint \
          <= $1, true))"
     };
 }
@@ -41,6 +42,7 @@ struct MerchantLedgerRow {
     payables: i64,
     open_payouts: i64,
     confirmed_payouts: i64,
+    refunds: i64,
 }
 
 impl PgMoney {
@@ -520,11 +522,18 @@ impl Store for PgMoney {
                         sum(payouts.recorded - coalesce(clearing.open, 0)) AS confirmed \
                  FROM payouts LEFT JOIN clearing ON clearing.payout_key = payouts.payout_key \
                  GROUP BY payouts.merchant_id \
+             ), refunded AS ( \
+                 SELECT account_owner AS merchant_id, count(DISTINCT entry_key) AS refunds FROM counted \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'refund:%' \
+                   AND account_owner IN (SELECT merchant_id FROM merchants) \
+                 GROUP BY account_owner \
              ) \
              SELECT merchants.merchant_id, merchants.payables::bigint AS payables, \
                     coalesce(paid_out.open, 0)::bigint AS open_payouts, \
-                    coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts \
+                    coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts, \
+                    coalesce(refunded.refunds, 0)::bigint AS refunds \
              FROM merchants LEFT JOIN paid_out ON paid_out.merchant_id = merchants.merchant_id \
+             LEFT JOIN refunded ON refunded.merchant_id = merchants.merchant_id \
              ORDER BY merchants.merchant_id"
         ))
         .bind(page.up_to)
@@ -548,6 +557,7 @@ impl Store for PgMoney {
                     payables: row.payables,
                     open_payouts: row.open_payouts,
                     confirmed_payouts: row.confirmed_payouts,
+                    refunds: row.refunds,
                 })
                 .collect(),
             next_after,
@@ -871,6 +881,54 @@ impl Books for PgConnection {
             StoreFailed
         })
     }
+
+    async fn refunds_of(&mut self, debit_request_id: &str) -> Result<Vec<Entry>, StoreFailed> {
+        let keys: Vec<String> = sqlx::query_scalar(
+            "SELECT entry_key FROM payment_refund WHERE debit_request_id = $1 ORDER BY entry_key",
+        )
+        .bind(debit_request_id)
+        .fetch_all(&mut *self)
+        .await
+        .map_err(failed)?;
+        let mut refunds = Vec::with_capacity(keys.len());
+        for key in keys {
+            refunds.push(self.find_entry(&key).await?.ok_or_else(|| {
+                error!(
+                    entry_key = key,
+                    "A refund of a payment names a ledger entry that holds no line"
+                );
+                StoreFailed
+            })?);
+        }
+        Ok(refunds)
+    }
+
+    async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO payment_refund \
+             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(refund.key())
+        .bind(number(&refund.payment_id)?)
+        .bind(number(&refund.refund_id)?)
+        .bind(&refund.debit_request_id)
+        .bind(member_number(&refund.payer_id)?)
+        .bind(member_number(&refund.merchant_id)?)
+        .bind(refund.amount)
+        .bind(refund.fee)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+}
+
+fn number(value: &str) -> Result<i64, StoreFailed> {
+    value.parse().map_err(|_| {
+        error!(value, "A payment or refund id is not a number");
+        StoreFailed
+    })
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {

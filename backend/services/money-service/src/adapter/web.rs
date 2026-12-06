@@ -23,12 +23,13 @@ use crate::{
         banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
     },
     application::{
-        ChangeFailed, MoneyService, PayoutFailed, PayoutRequest, ReviewFailed, StoreFailed,
+        ChangeFailed, MoneyService, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed,
+        StoreFailed,
     },
     domain::{
         Clearing, DebitMismatch, MerchantLedger, MerchantLedgerPage, MerchantLedgers, Payee,
-        Reason, ReasonCode, Reconciliation, Resolution, Review, TopUp, Wallet, WalletChange,
-        WalletMismatch, well_formed_number, well_formed_request_id,
+        PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution, Review,
+        TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -56,6 +57,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
+        .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
         .route("/ledger/merchants", get(merchant_ledgers))
@@ -217,6 +219,55 @@ impl From<PayoutFailed> for Refused {
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
             PayoutFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<RefundFailed> for Refused {
+    fn from(failed: RefundFailed) -> Self {
+        let conflict = |error, message| Self::Conflict(Rejection::new(error, message));
+        match failed {
+            RefundFailed::RecordedOtherwise => conflict(
+                "REFUND_RECORDED_OTHERWISE",
+                "The refund of this paymentId and refundId was already recorded with other fields.",
+            ),
+            RefundFailed::PayoutRecorded => conflict(
+                "PAYOUT_RECORDED",
+                "The payout of this payment is recorded, so the refund was not recorded.",
+            ),
+            RefundFailed::RefundedWhole => conflict(
+                "PAYMENT_REFUNDED_OTHERWISE",
+                "The debit of this payment was given back whole through /money/refund, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger) => conflict(
+                "PAYMENT_DEBIT_NOT_IN_LEDGER",
+                "The ledger holds no debit of a payment under this debitRequestId, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::ForAnotherMerchant) => conflict(
+                "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+                "The debit under this debitRequestId paid another merchant, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::OfAnotherPayer) => conflict(
+                "PAYMENT_DEBIT_OF_ANOTHER_PAYER",
+                "The debit under this debitRequestId took the money of another member, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::OverThePayment) => conflict(
+                "REFUND_OVER_THE_PAYMENT",
+                "The refunds of this payment would give back more than its debit took, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::OverTheFee) => conflict(
+                "REFUND_OVER_THE_FEE",
+                "The refunds of this payment would give back more fee than its debit took, so the refund was not recorded.",
+            ),
+            RefundFailed::NoWalletToReceive => conflict(
+                "NO_WALLET_TO_RECEIVE",
+                "The member who paid cannot receive money any more, so the refund was not recorded.",
+            ),
+            RefundFailed::MembershipNotConfirmed => Self::Unavailable(Rejection::new(
+                "MEMBERSHIP_NOT_CONFIRMED",
+                "The member could not be checked, so nothing changed. Send the same request again.",
+            )),
+            RefundFailed::StoreFailed => Self::Failed,
         }
     }
 }
@@ -751,6 +802,69 @@ async fn record_payout(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct RefundDetail {
+    payment_id: String,
+    refund_id: String,
+    entry_key: String,
+    amount: i64,
+    fee: i64,
+}
+
+fn refund_id(value: Option<String>) -> Result<String, Rejection> {
+    value
+        .filter(|value| well_formed_number(value))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REFUND_ID",
+                "Send the refundId as the number of the refund.",
+            )
+        })
+}
+
+fn refund_fee(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
+    value
+        .and_then(|fee| fee.whole_number_from_zero_up_to(amount.unsigned_abs()))
+        .and_then(|fee| i64::try_from(fee).ok())
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_FEE",
+                "Send the fee given back as a whole number from 0 to the amount.",
+            )
+        })
+}
+
+async fn record_refund(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let sent = amount(fields.decimal("amount")?)?;
+        let asked = PaymentRefund {
+            payment_id: payment_id(fields.text("paymentId")?)?,
+            refund_id: refund_id(fields.text("refundId")?)?,
+            debit_request_id: request_id(fields.text("debitRequestId")?)?,
+            payer_id: member_number(fields.text("payerId")?, "payerId")?,
+            merchant_id: member_number(fields.text("merchantId")?, "merchantId")?,
+            amount: sent,
+            fee: refund_fee(fields.decimal("fee")?, sent)?,
+        };
+        money.record_refund(&asked).await?;
+        Ok(RefundDetail {
+            entry_key: asked.key(),
+            payment_id: asked.payment_id,
+            refund_id: asked.refund_id,
+            amount: asked.amount,
+            fee: asked.fee,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PayoutConfirmation {
     payment_id: Option<String>,
 }
@@ -889,6 +1003,7 @@ struct MerchantLedgerDetail {
     payables: i64,
     open_payouts: i64,
     confirmed_payouts: i64,
+    refunds: i64,
 }
 
 #[derive(Serialize)]
@@ -912,11 +1027,13 @@ impl From<MerchantLedgers> for MerchantLedgersDetail {
                          payables,
                          open_payouts,
                          confirmed_payouts,
+                         refunds,
                      }| MerchantLedgerDetail {
                         merchant_id,
                         payables,
                         open_payouts,
                         confirmed_payouts,
+                        refunds,
                     },
                 )
                 .collect(),

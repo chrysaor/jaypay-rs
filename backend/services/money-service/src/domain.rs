@@ -8,6 +8,7 @@ const CREDIT_SUFFIX: &str = "-increase";
 const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const CONFIRMED_PREFIX: &str = "confirmed:";
+const REFUND_PREFIX: &str = "refund:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -286,6 +287,36 @@ pub enum DebitMismatch {
     OfAnotherFee,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundMismatch {
+    DebitNotInLedger,
+    ForAnotherMerchant,
+    OfAnotherPayer,
+    OverThePayment,
+    OverTheFee,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRefund {
+    pub payment_id: String,
+    pub refund_id: String,
+    pub debit_request_id: String,
+    pub payer_id: String,
+    pub merchant_id: String,
+    pub amount: i64,
+    pub fee: i64,
+}
+
+impl PaymentRefund {
+    pub fn key(&self) -> String {
+        format!(
+            "{}{}",
+            Entry::refunds_prefix(&self.payment_id),
+            self.refund_id
+        )
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub key: String,
@@ -401,6 +432,89 @@ impl Entry {
                 credit(Account::bank_transfer_clearing(&key), amount),
             ],
         )
+    }
+
+    pub fn refunds_prefix(payment_id: &str) -> String {
+        format!("{REFUND_PREFIX}{payment_id}:")
+    }
+
+    pub fn refund(refund: &PaymentRefund) -> Self {
+        Self::of(
+            &refund.key(),
+            [
+                debit(
+                    Account::merchant_payables(&refund.merchant_id),
+                    refund.amount - refund.fee,
+                ),
+                debit(Account::fee_revenue(), refund.fee),
+                credit(Account::wallet(&refund.payer_id), refund.amount),
+            ],
+        )
+    }
+
+    pub fn less(&self, refunds: &[Entry]) -> Self {
+        let mut lines: Vec<Line> = Vec::new();
+        for line in self
+            .lines
+            .iter()
+            .chain(refunds.iter().flat_map(|refund| refund.lines.iter()))
+        {
+            match lines.iter_mut().find(|net| net.account == line.account) {
+                Some(net) => net.amount += line.amount,
+                None => lines.push(line.clone()),
+            }
+        }
+        lines.retain(|line| line.amount != 0);
+        Self {
+            key: self.key.clone(),
+            lines,
+        }
+    }
+
+    fn sum_of(&self, kind: AccountType) -> i64 {
+        self.lines
+            .iter()
+            .filter(|line| line.account.kind == kind)
+            .map(|line| line.amount)
+            .sum()
+    }
+
+    pub fn backs_the_refund(
+        &self,
+        earlier: &[Entry],
+        refund: &PaymentRefund,
+    ) -> Result<(), RefundMismatch> {
+        let wallets: Vec<&Line> = self
+            .lines
+            .iter()
+            .filter(|line| line.account.kind == AccountType::Wallet && line.amount > 0)
+            .collect();
+        let owed: Vec<&Line> = self.credited(AccountType::MerchantPayables).collect();
+        let fee_taken = -self.sum_of(AccountType::FeeRevenue);
+        if wallets.is_empty() || (owed.is_empty() && fee_taken == 0) {
+            return Err(RefundMismatch::DebitNotInLedger);
+        }
+        if wallets
+            .iter()
+            .any(|line| line.account != Account::wallet(&refund.payer_id))
+        {
+            return Err(RefundMismatch::OfAnotherPayer);
+        }
+        let payables = Account::merchant_payables(&refund.merchant_id);
+        if owed.iter().any(|line| line.account != payables) {
+            return Err(RefundMismatch::ForAnotherMerchant);
+        }
+        let left = self.less(earlier);
+        let price_left = left.sum_of(AccountType::Wallet);
+        let fee_left = -left.sum_of(AccountType::FeeRevenue);
+        let owed_left = -left.sum_of(AccountType::MerchantPayables);
+        if refund.fee > fee_left {
+            return Err(RefundMismatch::OverTheFee);
+        }
+        if refund.amount > price_left || refund.amount - refund.fee > owed_left {
+            return Err(RefundMismatch::OverThePayment);
+        }
+        Ok(())
     }
 
     fn credited(&self, kind: AccountType) -> impl Iterator<Item = &Line> {
@@ -519,6 +633,7 @@ pub struct MerchantLedger {
     pub payables: i64,
     pub open_payouts: i64,
     pub confirmed_payouts: i64,
+    pub refunds: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
