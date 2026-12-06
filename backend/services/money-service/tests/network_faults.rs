@@ -114,6 +114,7 @@ impl Stack {
             banking: network.listens.clone(),
             request_timeout,
             recharge: RECHARGE_TIMING,
+            failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;
         let process = money.process().await;
