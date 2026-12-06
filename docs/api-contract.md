@@ -438,6 +438,30 @@ Response body: `object`
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
+### GET `/money/late-work`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deadlines[].ageSeconds` | `int64` |
+| `deadlines[].attempts` | `int32` |
+| `deadlines[].deadlineId` | `string` |
+| `deadlines[].dueAt` | `instant` |
+| `deadlines[].failed` | `boolean` |
+| `deadlines[].kind` | `string` |
+| `deadlines[].lastError` | `string` |
+| `deadlines[].requestId` | `string` |
+| `messages[].ageSeconds` | `int64` |
+| `messages[].attempts` | `int32` |
+| `messages[].kind` | `string` |
+| `messages[].lastError` | `string` |
+| `messages[].messageId` | `string` |
+| `messages[].publishedAt` | `instant` |
+| `messages[].requestId` | `string` |
+
 ### GET `/money/reviews`
 
 Request body: none
@@ -449,11 +473,12 @@ Response body: `list of object`
 | `[].ageSeconds` | `int64` |
 | `[].amount` | `int64` |
 | `[].attempts` | `int32` |
+| `[].deadlineId` | `string` |
 | `[].lastError` | `string` |
 | `[].membershipId` | `string` |
 | `[].requestId` | `string` |
 | `[].reviewNeededAt` | `instant` |
-| `[].state` | `one of ROLLBACK_UNCONFIRMED` |
+| `[].state` | `one of ROLLBACK_UNCONFIRMED, DEADLINE_FAILED` |
 
 ### GET `/money/top-ups/{membershipId}`
 
@@ -590,6 +615,42 @@ Response body: `object`
 | `moneyChangingRequestId` | `string` |
 | `moneyChangingResultStatus` | `int32` |
 | `moneyChangingType` | `int32` |
+
+### POST `/money/late-work/deadlines/{deadlineId}/run-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deadlineId` | `string` |
+| `outcome` | `one of SCHEDULED` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/messages/{messageId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `outcome` | `one of CANCELLED` |
+| `requestId` | `string` |
 
 ### POST `/money/member-money`
 
