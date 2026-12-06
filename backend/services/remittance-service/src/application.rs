@@ -195,6 +195,8 @@ pub struct RemittanceService<R, M, W, B, F> {
     bank: B,
     flow: F,
     sweep: SweepPolicy,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
 impl<R, M, W, B, F> RemittanceService<R, M, W, B, F>
@@ -220,7 +222,18 @@ where
             bank,
             flow,
             sweep,
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
         }
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn with_failpoints(
+        mut self,
+        registry: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = registry;
+        self
     }
 
     async fn request_once(
@@ -250,11 +263,13 @@ where
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {
-        for swept in self
+        failpoint!(self, SWEEP_BEFORE_COMMIT);
+        let due = self
             .remittances
             .sweep(self.sweep.retry_after, self.sweep.attempts)
-            .await?
-        {
+            .await?;
+        failpoint!(self, SWEEP_AFTER_COMMIT);
+        for swept in due {
             let reached = self.drive(swept.remittance).await?;
             if reached.status.finished() {
                 info!(
@@ -283,7 +298,9 @@ where
             self.flow.refused(requested, refusal);
             return Err(RemittanceRefused::Refused(refusal));
         }
+        failpoint!(self, CLAIM_BEFORE_COMMIT);
         let claimed = self.remittances.claim(requested).await?;
+        failpoint!(self, CLAIM_AFTER_COMMIT);
         if claimed.same_request_as(requested) {
             self.flow.requested(&claimed);
         }
@@ -294,17 +311,25 @@ where
         &self,
         requested: &NewRemittance,
     ) -> Result<Option<Refusal>, RemittanceRefused> {
-        if !self.members.is_valid(&requested.from).await? {
+        failpoint!(self, SENDER_CHECK_BEFORE_CALL);
+        let sender = self.members.is_valid(&requested.from).await?;
+        failpoint!(self, SENDER_CHECK_AFTER_CALL);
+        if !sender {
             return Ok(Some(Refusal::InvalidSender));
         }
         Ok(match &requested.receiver {
-            Receiver::Member(member) if !self.members.is_valid(member).await? => {
-                Some(Refusal::InvalidReceiver)
+            Receiver::Member(member) => {
+                failpoint!(self, RECEIVER_CHECK_BEFORE_CALL);
+                let receiver = self.members.is_valid(member).await?;
+                failpoint!(self, RECEIVER_CHECK_AFTER_CALL);
+                (!receiver).then_some(Refusal::InvalidReceiver)
             }
-            Receiver::BankAccount(account) if !self.bank.is_valid(account).await? => {
-                Some(Refusal::InvalidBankAccount)
+            Receiver::BankAccount(account) => {
+                failpoint!(self, ACCOUNT_CHECK_BEFORE_CALL);
+                let known = self.bank.is_valid(account).await?;
+                failpoint!(self, ACCOUNT_CHECK_AFTER_CALL);
+                (!known).then_some(Refusal::InvalidBankAccount)
             }
-            _ => None,
         })
     }
 
@@ -313,11 +338,13 @@ where
             let Some(next) = self.take(step, &current).await else {
                 break;
             };
-            if self
+            failpoint!(self, before_commit(&step));
+            let advanced = self
                 .remittances
                 .advance(current.id, current.status, next)
-                .await?
-            {
+                .await?;
+            failpoint!(self, after_commit(&step));
+            if advanced {
                 self.flow.advanced(&current, next);
             }
             current = self.remittances.find(current.id).await?;
@@ -330,48 +357,70 @@ where
         let outcome = match step {
             Step::Debit => {
                 let to_bank_account = matches!(request.receiver, Receiver::BankAccount(_));
-                self.wallet
+                failpoint!(self, DEBIT_BEFORE_CALL);
+                let debit = self
+                    .wallet
                     .decrease(
                         &remittance.debit_request_id(),
                         &request.from,
                         request.amount,
                         to_bank_account,
                     )
-                    .await
+                    .await;
+                failpoint!(self, DEBIT_AFTER_CALL);
+                debit
             }
             Step::Credit(member) => {
-                self.wallet
+                failpoint!(self, CREDIT_BEFORE_CALL);
+                let credit = self
+                    .wallet
                     .increase(&remittance.credit_request_id(), member, request.amount)
-                    .await
+                    .await;
+                failpoint!(self, CREDIT_AFTER_CALL);
+                credit
             }
             Step::StartTransfer => Outcome::Succeeded,
             Step::Transfer(account) => {
-                match self
+                failpoint!(self, TRANSFER_BEFORE_CALL);
+                let transfer = self
                     .bank
                     .transfer(&remittance.transfer_request_id(), account, request.amount)
-                    .await
-                {
-                    Outcome::Succeeded
-                        if !self
-                            .wallet
-                            .confirm_transfer(&remittance.debit_request_id())
-                            .await =>
-                    {
-                        Outcome::Unconfirmed
-                    }
-                    outcome => outcome,
+                    .await;
+                failpoint!(self, TRANSFER_AFTER_CALL);
+                if transfer == Outcome::Succeeded {
+                    self.confirmed(remittance).await
+                } else {
+                    transfer
                 }
             }
             Step::Refund => {
-                self.wallet
+                failpoint!(self, REFUND_BEFORE_CALL);
+                let refund = self
+                    .wallet
                     .refund(
                         &remittance.refund_request_id(),
                         &remittance.debit_request_id(),
                     )
-                    .await
+                    .await;
+                failpoint!(self, REFUND_AFTER_CALL);
+                refund
             }
         };
         step.after(outcome)
+    }
+
+    async fn confirmed(&self, remittance: &Remittance) -> Outcome {
+        failpoint!(self, CONFIRMATION_BEFORE_CALL);
+        let confirmed = self
+            .wallet
+            .confirm_transfer(&remittance.debit_request_id())
+            .await;
+        failpoint!(self, CONFIRMATION_AFTER_CALL);
+        if confirmed {
+            Outcome::Succeeded
+        } else {
+            Outcome::Unconfirmed
+        }
     }
 }
 
@@ -420,7 +469,10 @@ where
             status_before: waiting.status,
             reason,
         };
-        if !self.remittances.act(&action).await? {
+        failpoint!(self, REVIEW_BEFORE_COMMIT);
+        let acted = self.remittances.act(&action).await?;
+        failpoint!(self, REVIEW_AFTER_COMMIT);
+        if !acted {
             return Err(ReviewRefused::NotInReview);
         }
         info!(
