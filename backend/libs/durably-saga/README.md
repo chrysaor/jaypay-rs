@@ -143,6 +143,8 @@ async fn run_deadlines(pool: PgPool) {
 }
 ```
 
+[`examples/trip.rs`](examples/trip.rs) is a saga with two steps and a compensation that runs: `cargo run --locked -p durably-saga --example trip` from `backend/`, with Docker running. `cargo test` runs it as a test.
+
 Messages reach `deliver` from wherever they arrive:
 
 - From a broker, such as a Kafka consumer: deliver each message in its own transaction, with the id that the sender stored with it, such as the id that `durably_outbox::publish` returned, and acknowledge it after the commit. On an error, roll back and do not acknowledge it.

@@ -338,7 +338,7 @@ impl Payment {
     }
 
     pub async fn sweep(&self) {
-        self.requested("- interval '1 second'").await;
+        self.requests_grow_a_second_older().await;
         self.payments.sweep().await.unwrap();
     }
 
@@ -358,6 +358,10 @@ impl Payment {
                 .await
                 .unwrap();
         }
+    }
+
+    pub async fn requests_grow_a_second_older(&self) {
+        self.requested("- interval '1 second'").await;
     }
 
     pub async fn clock_steps_back(&self) {
