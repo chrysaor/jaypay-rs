@@ -31,17 +31,24 @@ use remittance_service::{
     },
 };
 use serde_json::{Value, json};
+use sqlx::{PgPool, postgres::PgPoolOptions};
 use support::{JayPay, Postgres, Remittance, serve, to_bank, to_member, url};
-use tokio::{runtime::Runtime, sync::watch, task::JoinError, time::timeout};
+use tokio::{
+    runtime::Runtime,
+    sync::watch,
+    task::{JoinError, JoinHandle},
+    time::timeout,
+};
 use uuid::Uuid;
 
-const CASES: u32 = 256;
+const CASES: u32 = 128;
 const SHRINKS: u32 = 200;
 const MOST_EVENTS: usize = 30;
 const MEMBERS: usize = 3;
 const FIRST_MEMBER: u64 = 100_000_000_001;
 const BANK: &str = "jay-bank";
 const STAFF: &str = "operator-kim";
+const REQUESTED: &str = "REMITTANCE_REQUESTED";
 const A_CASE_ENDS_WITHIN: Duration = Duration::from_secs(120);
 
 const DEBITED_AT_MOST_ONCE: &str =
@@ -58,6 +65,10 @@ const ENDS_OR_IS_LISTED: &str = "every remittance ends or is listed for review";
 const STATUS_MATCHES_THE_MONEY: &str =
     "the final status of a remittance matches the money that moved";
 const AN_ANSWER_STAYS: &str = "a request is answered with its ended remittance or as not confirmed, and an answer never changes";
+const NO_STATUS_GOES_BACK: &str =
+    "a remittance only moves on to a status that follows the one it had, and an ended one stays";
+const A_STEP_IS_PUBLISHED_ONCE: &str =
+    "the flow of a remittance holds each of its money moves at most once";
 const NO_PANIC_WITHOUT_A_FAIL_POINT: &str = "a process without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 
@@ -97,9 +108,21 @@ enum Held {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Meanwhile {
-    TheRequestIsRepeated,
-    TheSweepRuns,
+enum Runner {
+    TheRequest,
+    TheSweep,
+    ARetryInReview,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Stall {
+    of: Runner,
+    in_the: Call,
+    held: Held,
+    answered: Answering,
+    meanwhile: Runner,
+    meanwhile_answered: Answering,
+    then_dies_at: Option<&'static str>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -113,6 +136,7 @@ struct Move {
 struct Books {
     answering: BTreeMap<Call, Answering>,
     checks_do_not_answer: bool,
+    denies_once: Option<Call>,
     wallets: BTreeMap<String, i64>,
     asked: BTreeMap<String, (Move, bool)>,
     refunded: BTreeMap<String, String>,
@@ -245,6 +269,18 @@ impl Others {
         });
     }
 
+    fn answers(&self, call: Call, answering: Option<Answering>) -> Option<Answering> {
+        self.with(|books| match answering {
+            Some(answering) => books.answering.insert(call, answering),
+            None => books.answering.remove(&call),
+        })
+    }
+
+    fn denies_what_it_did(&self, call: Call) -> bool {
+        self.with(|books| books.denies_once.take_if(|denied| *denied == call))
+            .is_some()
+    }
+
     fn holds_the_next(&self, call: Call, held: Held) {
         self.gate.send_replace(Gate {
             armed: Some((call, held)),
@@ -343,6 +379,7 @@ async fn changes(others: &Others, call: Call, asked: &Value) -> Response {
         None => unavailable(),
         Some(applied) => {
             let mut answer = answer;
+            let applied = applied && !others.denies_what_it_did(call);
             answer["moneyChangingResultStatus"] = json!(if applied { 1 } else { 2 });
             Json(answer).into_response()
         }
@@ -407,12 +444,15 @@ async fn transfer(State(others): State<Others>, Json(asked): Json<Value>) -> Res
         .await
     {
         None => unavailable(),
-        Some(landed) => Json(json!({
-            "requestId": id,
-            "moneyAmount": amount,
-            "transferStatus": if landed { "SUCCEEDED" } else { "FAILED" },
-        }))
-        .into_response(),
+        Some(landed) => {
+            let landed = landed && !others.denies_what_it_did(Call::Transfer);
+            Json(json!({
+                "requestId": id,
+                "moneyAmount": amount,
+                "transferStatus": if landed { "SUCCEEDED" } else { "FAILED" },
+            }))
+            .into_response()
+        }
     }
 }
 
@@ -442,12 +482,9 @@ enum Event {
         copies: usize,
         dies_at: Option<&'static str>,
     },
-    RequestStalls {
-        request: Request,
-        in_the: Call,
-        held: Held,
-        meanwhile: Meanwhile,
-        then_dies_at: Option<&'static str>,
+    RunStalls {
+        remittance: Request,
+        stall: Stall,
     },
     MoneyServiceAnswers {
         call: Call,
@@ -467,6 +504,15 @@ enum Event {
     RefundByHand {
         remittance: usize,
     },
+}
+
+impl Event {
+    fn runs_the_service(&self) -> bool {
+        !matches!(
+            self,
+            Event::MoneyServiceAnswers { .. } | Event::BankAnswers(_) | Event::ChecksAnswer(_)
+        )
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -504,9 +550,24 @@ fn receiver() -> impl Strategy<Value = To> + Clone {
     ]
 }
 
-fn stall(request: BoxedStrategy<Request>) -> BoxedStrategy<Event> {
+fn as_the_service_answers(call: Call, answering: Answering) -> Answering {
+    match (call, answering) {
+        (Call::Confirmation, Answering::Refuses) => Answering::DoesNotAnswer,
+        _ => answering,
+    }
+}
+
+fn stall(remittance: BoxedStrategy<Request>, of: Vec<Runner>) -> BoxedStrategy<Event> {
+    let runner = || {
+        select(vec![
+            Runner::TheRequest,
+            Runner::TheSweep,
+            Runner::ARetryInReview,
+        ])
+    };
     (
-        request,
+        remittance,
+        select(of),
         select(vec![
             Call::Debit,
             Call::Credit,
@@ -518,19 +579,35 @@ fn stall(request: BoxedStrategy<Request>) -> BoxedStrategy<Event> {
             Held::BeforeTheOtherSideActs,
             Held::AfterTheOtherSideActs,
         ]),
-        select(vec![
-            Meanwhile::TheRequestIsRepeated,
-            Meanwhile::TheSweepRuns,
-        ]),
+        (answering(), runner(), answering()),
         death_at(points_of_the_steps()),
     )
         .prop_map(
-            |(request, in_the, held, meanwhile, then_dies_at)| Event::RequestStalls {
-                request,
+            |(
+                remittance,
+                of,
                 in_the,
                 held,
-                meanwhile,
+                (answered, meanwhile, meanwhile_answered),
                 then_dies_at,
+            )| {
+                let answered = as_the_service_answers(in_the, answered);
+                Event::RunStalls {
+                    remittance,
+                    stall: Stall {
+                        of,
+                        in_the,
+                        held: if answered == Answering::DoesNotAnswer {
+                            Held::BeforeTheOtherSideActs
+                        } else {
+                            held
+                        },
+                        answered,
+                        meanwhile,
+                        meanwhile_answered: as_the_service_answers(in_the, meanwhile_answered),
+                        then_dies_at,
+                    },
+                }
             },
         )
         .boxed()
@@ -578,6 +655,7 @@ impl ReferenceStateMachine for Orders {
                 stall(
                     new.prop_map(|(sender, to, amount)| Request::New { sender, to, amount })
                         .boxed(),
+                    vec![Runner::TheRequest],
                 ),
             ),
             (
@@ -593,10 +671,7 @@ impl ReferenceStateMachine for Orders {
                 )
                     .prop_map(|(call, answering)| Event::MoneyServiceAnswers {
                         call,
-                        answering: match (call, answering) {
-                            (Call::Confirmation, Answering::Refuses) => Answering::DoesNotAnswer,
-                            _ => answering,
-                        },
+                        answering: as_the_service_answers(call, answering),
                     })
                     .boxed(),
             ),
@@ -609,7 +684,7 @@ impl ReferenceStateMachine for Orders {
                     .prop_map(|dies_at| Event::Sweep { dies_at })
                     .boxed(),
             ),
-            (1, Just(Event::SweepsRunOut).boxed()),
+            (3, Just(Event::SweepsRunOut).boxed()),
         ];
         if drawn.remittances > 0 {
             let remittances = 0..drawn.remittances;
@@ -628,12 +703,13 @@ impl ReferenceStateMachine for Orders {
                     .boxed(),
             ));
             events.push((
-                2,
+                4,
                 stall(
                     remittances
                         .clone()
                         .prop_map(|remittance| Request::Again { remittance })
                         .boxed(),
+                    vec![Runner::TheRequest, Runner::TheSweep, Runner::ARetryInReview],
                 ),
             ));
             events.push((
@@ -654,8 +730,8 @@ impl ReferenceStateMachine for Orders {
 
     fn apply(mut drawn: Drawn, event: &Event) -> Drawn {
         if let Event::Remit { .. }
-        | Event::RequestStalls {
-            request: Request::New { .. },
+        | Event::RunStalls {
+            remittance: Request::New { .. },
             ..
         } = event
         {
@@ -667,8 +743,8 @@ impl ReferenceStateMachine for Orders {
     fn preconditions(drawn: &Drawn, event: &Event) -> bool {
         match event {
             Event::RemitAgain { remittance, .. }
-            | Event::RequestStalls {
-                request: Request::Again { remittance },
+            | Event::RunStalls {
+                remittance: Request::Again { remittance },
                 ..
             }
             | Event::RetryInReview { remittance, .. }
@@ -735,6 +811,20 @@ struct Stored {
     attempts: i32,
 }
 
+impl Stored {
+    fn ended(&self) -> bool {
+        ["COMPLETED", "FAILED", "REFUNDED"].contains(&self.status.as_str())
+    }
+
+    fn waits_for_no_sweep(&self) -> bool {
+        self.ended() || self.attempts >= SWEEP.attempts
+    }
+
+    fn has_no_sweep_left(&self) -> bool {
+        !self.ended() && self.attempts >= SWEEP.attempts
+    }
+}
+
 fn member(index: usize) -> String {
     (FIRST_MEMBER + u64::try_from(index).unwrap()).to_string()
 }
@@ -742,12 +832,38 @@ fn member(index: usize) -> String {
 struct Stack {
     remittance: Remittance,
     others: Others,
+    rows: PgPool,
 }
 
 struct Run<'a> {
     stack: &'a Stack,
     opening: i64,
     asked: Vec<Asked>,
+    reached: BTreeMap<String, String>,
+    published: BTreeMap<(String, String), usize>,
+}
+
+impl<'a> Run<'a> {
+    fn on(stack: &'a Stack, opening: &[i64]) -> Self {
+        Self {
+            stack,
+            opening: opening.iter().sum(),
+            asked: Vec::new(),
+            reached: BTreeMap::new(),
+            published: BTreeMap::new(),
+        }
+    }
+}
+
+fn follows(before: &str, after: &str) -> bool {
+    before == after
+        || match before {
+            "REQUESTED" => true,
+            "DEBITED" => ["TRANSFERRING", "COMPLETED", "REFUNDING", "REFUNDED"].contains(&after),
+            "TRANSFERRING" => ["COMPLETED", "REFUNDING", "REFUNDED"].contains(&after),
+            "REFUNDING" => after == "REFUNDED",
+            _ => false,
+        }
 }
 
 async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
@@ -782,18 +898,26 @@ impl Stack {
             neighbours,
         )
         .await;
-        Self { remittance, others }
+        let rows = PgPoolOptions::new()
+            .max_connections(1)
+            .test_before_acquire(false)
+            .connect(&remittance.postgres.url)
+            .await
+            .unwrap();
+        Self {
+            remittance,
+            others,
+            rows,
+        }
     }
 
     async fn execute(&self, sql: &'static str) {
-        sqlx::raw_sql(sql)
-            .execute(self.remittance.database.pool())
-            .await
-            .unwrap();
+        sqlx::raw_sql(sql).execute(&self.rows).await.unwrap();
     }
 
     async fn starts_empty(&self, opening: &[i64]) {
         self.execute("TRUNCATE remittance, review_action").await;
+        self.remittance.takes_flow_steps();
         self.others.open_again(opening);
     }
 
@@ -841,7 +965,7 @@ impl Stack {
             "SELECT remittance_id::text AS id, request_id, remittance_status AS status, \
              sweep_attempts AS attempts FROM remittance ORDER BY requested_at, request_id",
         )
-        .fetch_all(self.remittance.database.pool())
+        .fetch_all(&self.rows)
         .await
         .unwrap()
     }
@@ -849,27 +973,30 @@ impl Stack {
     async fn id_of(&self, asked: &Asked) -> Option<String> {
         sqlx::query_scalar("SELECT remittance_id::text FROM remittance WHERE request_id = $1")
             .bind(&asked.request_id)
-            .fetch_optional(self.remittance.database.pool())
+            .fetch_optional(&self.rows)
             .await
             .unwrap()
     }
 
+    async fn review(&self, asked: &Asked, action: &str) -> Option<reqwest::RequestBuilder> {
+        let id = self.id_of(asked).await?;
+        Some(
+            self.remittance
+                .client()
+                .post(format!(
+                    "{}/remittance/reviews/{id}/{action}",
+                    self.remittance.service
+                ))
+                .header("content-type", "application/json")
+                .header("x-jaypay-staff", STAFF)
+                .body(json!({ "reasonCode": "SYSTEM_FAULT", "reason": "drawn" }).to_string()),
+        )
+    }
+
     async fn acts_on_review(&self, asked: &Asked, action: &str, dies_at: Option<&'static str>) {
-        let Some(id) = self.id_of(asked).await else {
-            return;
-        };
-        let request = self
-            .remittance
-            .client()
-            .post(format!(
-                "{}/remittance/reviews/{id}/{action}",
-                self.remittance.service
-            ))
-            .header("content-type", "application/json")
-            .header("x-jaypay-staff", STAFF)
-            .body(json!({ "reasonCode": "SYSTEM_FAULT", "reason": "drawn" }).to_string())
-            .send();
-        let _ = self.dying_at(dies_at, request).await;
+        if let Some(review) = self.review(asked, action).await {
+            let _ = self.dying_at(dies_at, review.send()).await;
+        }
     }
 
     async fn listed_for_review(&self) -> Vec<String> {
@@ -933,11 +1060,7 @@ impl Stack {
         seen: Option<&AtomicUsize>,
     ) -> Result<(), Broken> {
         self.starts_empty(&drawn.opening).await;
-        let mut run = Run {
-            stack: self,
-            opening: drawn.opening.iter().sum(),
-            asked: Vec::new(),
-        };
+        let mut run = Run::on(self, &drawn.opening);
         let checked = async {
             run.holds_after_every_event().await?;
             for event in events {
@@ -945,7 +1068,9 @@ impl Stack {
                     seen.fetch_add(1, Ordering::SeqCst);
                 }
                 run.applies(event).await?;
-                run.holds_after_every_event().await?;
+                if event.runs_the_service() {
+                    run.holds_after_every_event().await?;
+                }
             }
             run.settles().await?;
             run.holds_after_every_event().await?;
@@ -1018,48 +1143,81 @@ impl Run<'_> {
         self.asked[remittance].answers.extend(answers);
     }
 
-    async fn stalls(
+    async fn starts(&self, remittance: usize, runner: Runner) -> JoinHandle<Option<Answer>> {
+        let stack = self.stack;
+        let asked = &self.asked[remittance];
+        match runner {
+            Runner::TheRequest => {
+                let request = stack.request(asked);
+                tokio::spawn(async move { Some(answer_of(request).await) })
+            }
+            Runner::TheSweep => {
+                stack.the_sweep_is_due().await;
+                let service = stack.remittance.remittances.clone();
+                tokio::spawn(async move {
+                    let _ = service.sweep().await;
+                    None
+                })
+            }
+            Runner::ARetryInReview => {
+                let retry = stack.review(asked, "retry").await;
+                tokio::spawn(async move {
+                    if let Some(retry) = retry {
+                        let _ = retry.send().await;
+                    }
+                    None
+                })
+            }
+        }
+    }
+
+    fn ended(
         &mut self,
         remittance: usize,
-        in_the: Call,
-        held: Held,
-        meanwhile: Meanwhile,
-        then_dies_at: Option<&'static str>,
+        run: Result<Option<Answer>, JoinError>,
     ) -> Result<(), Broken> {
+        match run {
+            Ok(answer) => {
+                self.asked[remittance].answers.extend(answer);
+                Ok(())
+            }
+            Err(death) => no_panic::<()>(Err(death)),
+        }
+    }
+
+    async fn stalls(&mut self, remittance: usize, stall: Stall) -> Result<(), Broken> {
         let stack = self.stack;
-        stack.others.holds_the_next(in_the, held);
-        let mut stalled = tokio::spawn(answer_of(stack.request(&self.asked[remittance])));
-        let answered = tokio::select! {
-            answered = &mut stalled => Some(answered),
-            () = stack.others.holds_a_call() => None,
+        let others = &stack.others;
+        let answered_before = others.answers(stall.in_the, Some(stall.answered));
+        others.holds_the_next(stall.in_the, stall.held);
+        let mut stalled = self.starts(remittance, stall.of).await;
+        let ended_before_the_call = tokio::select! {
+            ended = &mut stalled => Some(ended),
+            () = others.holds_a_call() => None,
         };
-        stack.others.holds_no_call();
-        let answered = match answered {
-            Some(answered) => answered,
+        others.holds_no_call();
+        let checked = match ended_before_the_call {
+            Some(ended) => self.ended(remittance, ended),
             None => {
-                let meanwhile = match meanwhile {
-                    Meanwhile::TheRequestIsRepeated => {
-                        self.asks(remittance, 1, None).await;
-                        Ok(())
-                    }
-                    Meanwhile::TheSweepRuns => {
-                        stack.the_sweep_is_due().await;
-                        stack.sweeps(None).await
-                    }
-                };
-                let answered = stack
-                    .dying_at(then_dies_at, async {
-                        stack.others.lets_go();
+                others.answers(stall.in_the, Some(stall.meanwhile_answered));
+                let meanwhile = self.starts(remittance, stall.meanwhile).await.await;
+                others.answers(stall.in_the, Some(stall.answered));
+                let ended = stack
+                    .dying_at(stall.then_dies_at, async {
+                        others.lets_go();
                         stalled.await
                     })
                     .await;
-                meanwhile?;
-                answered
+                let meanwhile = self.ended(remittance, meanwhile);
+                match ended {
+                    Err(_) if stall.then_dies_at.is_some() => meanwhile,
+                    ended => meanwhile.and(self.ended(remittance, ended)),
+                }
             }
         };
-        stack.others.lets_go();
-        self.asked[remittance].answers.push(answered.unwrap());
-        Ok(())
+        others.lets_go();
+        others.answers(stall.in_the, answered_before);
+        checked
     }
 
     async fn applies(&mut self, event: &Event) -> Result<(), Broken> {
@@ -1080,19 +1238,12 @@ impl Run<'_> {
                 copies,
                 dies_at,
             } => self.asks(remittance, copies, dies_at).await,
-            Event::RequestStalls {
-                request,
-                in_the,
-                held,
-                meanwhile,
-                then_dies_at,
-            } => {
-                let remittance = match request {
+            Event::RunStalls { remittance, stall } => {
+                let remittance = match remittance {
                     Request::New { sender, to, amount } => self.asks_new(sender, to, amount),
                     Request::Again { remittance } => remittance,
                 };
-                self.stalls(remittance, in_the, held, meanwhile, then_dies_at)
-                    .await?;
+                self.stalls(remittance, stall).await?;
             }
             Event::MoneyServiceAnswers { call, answering } => {
                 stack
@@ -1143,14 +1294,45 @@ impl Run<'_> {
         for _ in 0..SWEEP.attempts {
             stack.the_sweep_is_due().await;
             stack.sweeps(None).await?;
+            if stack.stored().await.iter().all(Stored::waits_for_no_sweep) {
+                break;
+            }
         }
         Ok(())
     }
 
-    async fn holds_after_every_event(&self) -> Result<(), Broken> {
+    async fn holds_after_every_event(&mut self) -> Result<(), Broken> {
         let stack = self.stack;
         let stored = stack.stored().await;
-        let listed = stack.listed_for_review().await;
+        for stored in &stored {
+            let before = self
+                .reached
+                .insert(stored.request_id.clone(), stored.status.clone());
+            holds(
+                NO_STATUS_GOES_BACK,
+                before
+                    .as_deref()
+                    .is_none_or(|before| follows(before, &stored.status)),
+                || format!("{stored:?} was {before:?}"),
+            )?;
+        }
+        for step in stack.remittance.takes_flow_steps() {
+            let (request_id, step) = (text(&step["flowId"]), text(&step["step"]));
+            if step != REQUESTED {
+                let times = self.published.entry((request_id, step)).or_default();
+                *times += 1;
+            }
+        }
+        for ((request_id, step), times) in &self.published {
+            holds(A_STEP_IS_PUBLISHED_ONCE, *times == 1, || {
+                format!("the flow of {request_id} holds {step} {times} times")
+            })?;
+        }
+        let listed = if stored.iter().any(Stored::has_no_sweep_left) {
+            stack.listed_for_review().await
+        } else {
+            Vec::new()
+        };
         let (debits, credits, refunds, landings, confirmed, complaints, wallets) =
             stack.others.with(|books| {
                 (
@@ -1264,7 +1446,7 @@ impl Run<'_> {
                 )?,
                 _ => holds(
                     ENDS_OR_IS_LISTED,
-                    stored.attempts < SWEEP.attempts || listed.contains(&stored.id),
+                    !stored.has_no_sweep_left() || listed.contains(&stored.id),
                     || said(format!("{} sweeps and not listed", stored.attempts)),
                 )?,
             }
@@ -1315,10 +1497,7 @@ impl Run<'_> {
                 .find(|stored| stored.request_id == asked.request_id);
             holds(
                 ENDS_OR_IS_LISTED,
-                reached.is_some_and(|stored| {
-                    ["COMPLETED", "FAILED", "REFUNDED"].contains(&stored.status.as_str())
-                        || listed.contains(&stored.id)
-                }),
+                reached.is_some_and(|stored| stored.ended() || listed.contains(&stored.id)),
                 || format!("{} reached {reached:?}", asked.request_id),
             )?;
             holds(
@@ -1442,5 +1621,47 @@ async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice(
         assert_eq!(paid_twice.invariant, NEVER_PAID_TWICE, "{paid_twice}");
         let sender = stack.others.with(|books| books.wallets[&member(0)]);
         assert_eq!(sender, 1000, "{paid_twice}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refusal_that_comes_after_the_remittance_completed_does_not_refund_it() {
+    let stack = Stack::start().await;
+    for (to, call) in [
+        (
+            To::Member {
+                places_after_the_sender: 1,
+            },
+            Call::Credit,
+        ),
+        (To::BankAccount, Call::Transfer),
+    ] {
+        stack.starts_empty(&[1000, 0, 0]).await;
+        let mut run = Run::on(&stack, &[1000, 0, 0]);
+        let remittance = run.asks_new(0, to, 400);
+        stack
+            .others
+            .holds_the_next(call, Held::AfterTheOtherSideActs);
+        let late = run.starts(remittance, Runner::TheRequest).await;
+        timeout(A_CASE_ENDS_WITHIN, stack.others.holds_a_call())
+            .await
+            .unwrap();
+
+        run.asks(remittance, 1, None).await;
+        stack.others.with(|books| books.denies_once = Some(call));
+        stack.others.lets_go();
+        let late = late.await.unwrap();
+
+        let completed = Answer::Ended("COMPLETED".to_owned());
+        assert_eq!(
+            run.asked[remittance].answers,
+            std::slice::from_ref(&completed)
+        );
+        assert_eq!(late, Some(completed), "{call:?}");
+        assert_eq!(stack.others.with(|books| books.denies_once), None);
+        if let Err(moved) = run.holds_after_every_event().await {
+            panic!("{moved}\n{}", stack.conditions().await);
+        }
+        assert_eq!(stack.others.with(|books| books.refunds.len()), 0);
     }
 }

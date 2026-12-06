@@ -312,6 +312,15 @@ impl Remittance {
             .collect()
     }
 
+    pub fn takes_flow_steps(&self) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let (waiting, seen) = &mut *steps;
+        while let Ok((step, _)) = waiting.try_recv() {
+            seen.push(serde_json::to_value(step).unwrap());
+        }
+        std::mem::take(seen)
+    }
+
     pub fn steps_and_outcomes(&self, request_id: &str) -> Vec<String> {
         self.flow_steps(request_id)
             .iter()
