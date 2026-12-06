@@ -52,7 +52,13 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
 
 const labels = ['flowTypeLabel', 'formatGap', 'stepLabel']
 
-const routesWithoutAScreenYet = ['GET /settlement/payout-stop', 'POST /settlement/payout-stop/lift']
+const routesWithoutAScreenYet = [
+  'GET /merchants/[0-9]+/payments',
+  'GET /merchants/[0-9]+/payments/summary',
+  'GET /merchants/[0-9]+/payouts',
+  'GET /settlement/payout-stop',
+  'POST /settlement/payout-stop/lift',
+]
 
 type Route = { key: string; role: string; pattern: RegExp }
 

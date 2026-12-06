@@ -404,6 +404,19 @@ A merchant asks for the payment of one order from its own server, sends the memb
 
 Every answer with a session carries `sessionId`, `merchantId`, `orderId`, `orderName`, `amount`, `returnUrl`, `status`, `paymentId`, which is null until a payment of the session exists, `createdAt` and `expiresAt`, in that order.
 
+### What a merchant reads
+
+A merchant checks its own sales and payouts: the payments it received, the sum of a period, its payouts, why a paid payment is not paid out yet, and whether it is switched off. Decision [0064](decisions/0064-a-merchant-reads-its-own-payments-and-payouts-with-its-api-key-or-as-the-signed-in-member.md).
+
+- Who reads. `GET /merchants/{merchantId}/payments`, `.../payments/summary`, `.../payouts` and `GET /merchants/{merchantId}` read the request in this order. A request of the customer site, with `X-JayPay-Customer-Site`, reads only the merchant whose member number is `X-JayPay-Member-Id`, and any other answers 403 `NOT_YOUR_MEMBERSHIP`. A request of the admin console, with `X-JayPay-Staff`, reads any merchant, and its `Authorization` header, which holds the staff token, is not read as an API key. Any other request with an `Authorization` header must carry an API key that is not revoked, and answers 401 `INVALID_API_KEY` otherwise, as the checkout sessions do, and 403 `NOT_YOUR_MERCHANT` with the key of another merchant. A request with none of the three reads any merchant, as the other endpoints of the service trust the network. A `merchantId` that is not a member number answers 400 `INVALID_MERCHANT_ID`.
+- The gateway routes the four reads on the customer site for the signed-in member and the three lists on the admin console for every staff role. It routes no endpoint that takes an API key yet.
+- `GET /merchants/{merchantId}/payments` lists the payments of the merchant newest first by `paymentId`, each with `paymentId`, `requestId`, `orderId`, `amount`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `unpaidReason`, `requestedAt` and `approvedAt`. `orderId` is the order of the checkout session the payment took, a session of the same merchant and amount whose `sessionId` is the `requestId`, and null for a payment of `POST /payment/request`. `unpaidReason` is the reason of `GET /settlement/unpaid-payments` for a `PAID` payment and null for any other status, so `PAID` and `SETTLED` tell paid from paid out. It filters by `status`, one of the four or 400 `PAYMENT_STATUS_UNKNOWN`, by `orderId`, or 400 `INVALID_ORDER_ID`, and by `from` and `to`.
+- `GET /merchants/{merchantId}/payments/summary` sums the `PAID` and `SETTLED` payments of a period: `count`, `sales`, the sum of the amounts, `fees`, `paidOut`, the payouts of the `SETTLED` ones, and `notPaidOut`, the payouts of the `PAID` ones, with `merchantId`, `from` and `to`. Each payment stores its fee and its payout and the two add up to its amount, so `sales` is `paidOut + fees + notPaidOut`, and the sums are those of the same period of the list. A merchant without payments answers zeros.
+- `GET /merchants/{merchantId}/payouts` lists the payout attempts of the merchant newest first by `payoutId`, each with `payoutId`, `requestId`, `amount`, `bankName`, `bankAccountNumber`, `payoutStatus`, `notPaidReason`, `PAYOUT_UNCONFIRMED` or `PAYOUT_REFUSED` and null once paid, `refusalCode`, which is null until banking-service names why the bank refused, `requestedAt`, `answeredAt` and `payments`, the `paymentId` and `attempt` of each payment the payout covers. It filters by `from` and `to`.
+- A list takes `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, and answers `nextBefore`, null on the last page, so a row that arrives while the merchant pages does not move the rows of the pages after it. Another `size` or `before`, or one sent twice, answers 400 `INVALID_PAGE`. `from` and `to` are RFC 3339 instants compared with `requestedAt`, `from` included and `to` not, and either may be left out. A period that ends before it starts or a time that does not parse answers 400 `INVALID_PERIOD`.
+- `GET /merchants/{merchantId}` answers `merchantStatus`, `SUSPENDED` while the merchant is switched off.
+- The migration `0006` adds the indexes `payment_of_merchant` on `(franchise_id, payment_id)` and `payout_of_merchant` on `(merchant_id, payout_id)`, which the lists and the summary read.
+
 ### Settlement
 
 payment-service settles the paid payments at start and then 30 seconds after the last run ended. The settlement and the sweep run as two tasks, so neither waits for the other. Each run:
@@ -463,7 +476,10 @@ The service logs, traces and serves `http_server_requests_seconds`, `http_client
 - `POST /payment/reviews/{paymentId}/retry` sends the debit `payment-<paymentId>-decrease` once more, which debits once, and answers the payment as it is afterwards, `PAID`, `FAILED` or still `REQUESTED`. It reads `reasonCode`, `reason` and an optional `reference` and refuses as the review actions of remittance-service do, and writes a row to `review_action` before it sends the debit, so a retry that cannot be recorded sends nothing. A trigger refuses every update and delete of that table. No action closes such a payment without the answer of money-service, because nobody knows whether the payer was debited.
 - `GET /payment/history/{membershipId}` returns the newest payments a member made.
 - `POST /payment/finish-settlement` marks one paid payment as settled. Nothing in this release calls it.
-- `GET /merchants/{merchantId}` returns the fee rate and the status of a merchant.
+- `GET /merchants/{merchantId}` returns the fee rate and the status of a merchant to staff and to the merchant itself.
+- `GET /merchants/{merchantId}/payments` lists the payments a merchant received, newest first, a page at a time.
+- `GET /merchants/{merchantId}/payments/summary` sums the sales, fees, payouts and payouts not made of a merchant in a period.
+- `GET /merchants/{merchantId}/payouts` lists the payouts of a merchant, newest first, a page at a time.
 - `PUT /merchants/{merchantId}` changes the fee rate and the status of a merchant.
 - `POST /merchants/{merchantId}/api-keys` creates an API key of a merchant and shows it once.
 - `GET /merchants/{merchantId}/api-keys` lists the keys of a merchant without the keys themselves.
@@ -500,6 +516,9 @@ The service logs, traces and serves `http_server_requests_seconds`, `http_client
 - A member who holds the id of a session can end it as `FAILED` by sending `POST /payment/request` with that id for another merchant or amount. It costs that member the payment and pays the session nothing.
 - Nothing calls the merchant when a session is paid. The merchant reads the session, and the webhook is a later step of #201.
 - The rows of `merchant_api_key` and `checkout_session` are never deleted.
+- A merchant does not see since when and why it is switched off, only that it is, and a refused payout has no `refusalCode` yet: payment-service stores neither.
+- The summary and the lists put a payment in the period of its request, not of its approval or its payout, so a payment the sweep finished after midnight counts on the day it was requested.
+- The customer site routes the reads of a merchant for every signed-in member, and a member that is not a merchant reads empty lists and zeros of its own number.
 - The price limit, the default fee rate, the lifetime of a checkout session and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image. The Java version read them from `PAYMENT_AMOUNT_MAX`, `PAYMENT_FEE_RATE_BASIS_POINTS` and `payment.*`.
 
 ## money-aggregation-service

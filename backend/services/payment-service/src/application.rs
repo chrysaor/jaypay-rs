@@ -5,9 +5,10 @@ use tracing::{error, info, warn};
 
 use crate::domain::{
     API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
-    IssuedKey, KeyDigest, LedgerAnswer, Membership, MembershipId, Merchant, NewPayment, NewSession,
-    Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, RECONCILIATION_UNREAD,
-    Reason, Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, SessionId, SettlementHold,
+    IssuedKey, KeyDigest, LedgerAnswer, Listed, Membership, MembershipId, Merchant, MerchantPayout,
+    NewPayment, NewSession, Page, Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus,
+    PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
+    Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold,
     UnpaidPayment,
 };
 
@@ -235,6 +236,19 @@ pub trait Payments {
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn received(
+        &self,
+        filter: &ReceivedFilter,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<ReceivedPayment>, StoreFailed>> + Send;
+
+    fn sales(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+    ) -> impl Future<Output = Result<Sales, StoreFailed>> + Send;
 }
 
 pub trait Merchants {
@@ -290,6 +304,14 @@ pub trait Payouts {
     ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
 
     fn payout(&self, id: i64) -> impl Future<Output = Result<Option<Payout>, StoreFailed>> + Send;
+
+    fn payouts_of(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<MerchantPayout>, StoreFailed>> + Send;
 
     fn note_ask(
         &self,
@@ -439,6 +461,25 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         &self,
         id: &MembershipId,
     ) -> impl Future<Output = Result<Merchant, MerchantRefused>> + Send;
+
+    fn received(
+        &self,
+        filter: &ReceivedFilter,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<ReceivedPayment>, StoreFailed>> + Send;
+
+    fn sales(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+    ) -> impl Future<Output = Result<Sales, StoreFailed>> + Send;
+
+    fn payouts_of(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<MerchantPayout>, StoreFailed>> + Send;
 
     fn change_merchant(
         &self,
@@ -1011,6 +1052,35 @@ where
             .merchant(id)
             .await?
             .ok_or(MerchantRefused::NotFound)
+    }
+
+    async fn received(
+        &self,
+        filter: &ReceivedFilter,
+        page: Page,
+    ) -> Result<Listed<ReceivedPayment>, StoreFailed> {
+        let found = self
+            .store
+            .received(filter, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |received| received.payment.id))
+    }
+
+    async fn sales(&self, merchant: &MembershipId, period: Period) -> Result<Sales, StoreFailed> {
+        self.store.sales(merchant, period).await
+    }
+
+    async fn payouts_of(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        page: Page,
+    ) -> Result<Listed<MerchantPayout>, StoreFailed> {
+        let found = self
+            .store
+            .payouts_of(merchant, period, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |payout| payout.id))
     }
 
     async fn change_merchant(&self, merchant: Merchant) -> Result<Merchant, MerchantRefused> {

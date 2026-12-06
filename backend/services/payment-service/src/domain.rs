@@ -301,6 +301,104 @@ pub struct Payout {
     pub last_attempt: bool,
 }
 
+impl PayoutStatus {
+    pub fn unpaid_reason(self) -> Option<UnpaidReason> {
+        match self {
+            PayoutStatus::Paid => None,
+            PayoutStatus::Unconfirmed => Some(UnpaidReason::PayoutUnconfirmed),
+            PayoutStatus::Refused => Some(UnpaidReason::PayoutRefused),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period {
+    pub from: Option<OffsetDateTime>,
+    pub to: Option<OffsetDateTime>,
+}
+
+impl Period {
+    pub fn new(from: Option<OffsetDateTime>, to: Option<OffsetDateTime>) -> Option<Self> {
+        match (from, to) {
+            (Some(from), Some(to)) if from >= to => None,
+            _ => Some(Self { from, to }),
+        }
+    }
+}
+
+pub const PAGE_SIZE: i64 = 50;
+pub const LARGEST_PAGE: i64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub before: Option<i64>,
+    pub size: i64,
+}
+
+impl Page {
+    pub fn new(before: Option<i64>, size: Option<i64>) -> Option<Self> {
+        let size = size.unwrap_or(PAGE_SIZE);
+        ((1..=LARGEST_PAGE).contains(&size) && before.is_none_or(|before| before > 0))
+            .then_some(Self { before, size })
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn cut<T>(&self, mut found: Vec<T>, id: impl Fn(&T) -> i64) -> Listed<T> {
+        let more = found.len() > usize::try_from(self.size).unwrap_or(usize::MAX);
+        found.truncate(usize::try_from(self.size).unwrap_or(usize::MAX));
+        let next_before = more.then(|| found.last().map(&id)).flatten();
+        Listed {
+            items: found,
+            next_before,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed<T> {
+    pub items: Vec<T>,
+    pub next_before: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedFilter {
+    pub merchant: MembershipId,
+    pub period: Period,
+    pub status: Option<PaymentStatus>,
+    pub order_id: Option<OrderId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedPayment {
+    pub payment: Payment,
+    pub order_id: Option<OrderId>,
+    pub unpaid: Option<UnpaidReason>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sales {
+    pub count: i64,
+    pub sales: i64,
+    pub fees: i64,
+    pub paid_out: i64,
+    pub not_paid_out: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantPayout {
+    pub id: i64,
+    pub request_id: String,
+    pub amount: i64,
+    pub account: BankAccount,
+    pub status: PayoutStatus,
+    pub requested_at: OffsetDateTime,
+    pub answered_at: Option<OffsetDateTime>,
+    pub payments: Vec<(i64, i32)>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NewPayment {
     pub request_id: RequestId,
@@ -752,6 +850,68 @@ mod tests {
                 reason
             );
         }
+    }
+
+    #[test]
+    fn a_page_holds_1_to_200_rows_before_a_positive_id_and_names_the_next_only_when_more_were_found()
+     {
+        assert_eq!(
+            Page::new(None, None),
+            Some(Page {
+                before: None,
+                size: 50
+            })
+        );
+        for (before, size) in [(None, Some(0)), (None, Some(201)), (Some(0), None)] {
+            assert_eq!(Page::new(before, size), None, "{before:?} {size:?}");
+        }
+        let page = Page::new(Some(9), Some(2)).unwrap();
+        assert_eq!(page.one_more(), 3);
+        assert_eq!(
+            page.cut(vec![8, 7, 6], |id| *id),
+            Listed {
+                items: vec![8, 7],
+                next_before: Some(7)
+            }
+        );
+        assert_eq!(
+            page.cut(vec![8, 7], |id| *id),
+            Listed {
+                items: vec![8, 7],
+                next_before: None
+            }
+        );
+        assert_eq!(
+            page.cut(Vec::<i64>::new(), |id| *id),
+            Listed {
+                items: vec![],
+                next_before: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_period_starts_before_it_ends_and_may_be_open_at_either_end() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let later = at + Duration::from_secs(1);
+        assert!(Period::new(Some(at), Some(later)).is_some());
+        assert!(Period::new(None, Some(at)).is_some());
+        assert!(Period::new(Some(at), None).is_some());
+        assert!(Period::new(Some(at), Some(at)).is_none());
+        assert!(Period::new(Some(later), Some(at)).is_none());
+    }
+
+    #[test]
+    fn a_payout_that_did_not_pay_names_the_reason_of_its_payment() {
+        assert_eq!(PayoutStatus::Paid.unpaid_reason(), None);
+        assert_eq!(
+            PayoutStatus::Unconfirmed.unpaid_reason(),
+            Some(UnpaidReason::PayoutUnconfirmed)
+        );
+        assert_eq!(
+            PayoutStatus::Refused.unpaid_reason(),
+            Some(UnpaidReason::PayoutRefused)
+        );
     }
 
     #[test]

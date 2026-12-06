@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{
         HeaderMap, StatusCode, Uri,
         header::{AUTHORIZATION, CONTENT_TYPE},
@@ -13,7 +13,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use jaypay_common::{
-    customer::{NotYourMembership, may_act_for},
+    customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
 };
@@ -26,9 +26,11 @@ use crate::{
         PaymentUseCases, ReviewRefused, SessionRefused, SettlementRefused, Swept,
     },
     domain::{
-        ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, MembershipId, Merchant,
-        MerchantStatus, NewPayment, NewSession, OrderId, Payment, Payout, PayoutStatus, PayoutStop,
-        Price, Reason, ReasonCode, Refusal, RequestId, ReturnUrl, SessionId, UnpaidPayment,
+        ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, Listed, MembershipId, Merchant,
+        MerchantPayout, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
+        PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
+        ReceivedFilter, ReceivedPayment, Refusal, RequestId, ReturnUrl, Sales, SessionId,
+        UnpaidPayment,
     },
 };
 
@@ -48,6 +50,11 @@ const INVALID_API_KEY: Answer = Answer {
 const SESSION_NOT_FOUND: Answer = Answer {
     error: "SESSION_NOT_FOUND",
     message: "No checkout session has this id.",
+};
+
+const NOT_YOUR_MERCHANT: Answer = Answer {
+    error: "NOT_YOUR_MERCHANT",
+    message: "The API key belongs to another merchant.",
 };
 
 const INVALID_REQUEST: Answer = Answer {
@@ -75,6 +82,9 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
             "/merchants/{merchantId}",
             get(merchant::<S>).put(change_merchant::<S>),
         )
+        .route("/merchants/{merchantId}/payments", get(received::<S>))
+        .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
+        .route("/merchants/{merchantId}/payouts", get(payouts_of::<S>))
         .route(
             "/merchants/{merchantId}/api-keys",
             get(keys::<S>).post(issue_key::<S>),
@@ -912,14 +922,323 @@ async fn merchant<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(merchant): Path<String>,
     uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
-    let merchant = match merchant_id(&merchant) {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
         Ok(merchant) => merchant,
-        Err(rejection) => return rejection.into_response(),
+        Err(refused) => return *refused,
     };
     match web.payments.merchant(&merchant).await {
         Ok(merchant) => Json(MerchantDetail::from(&merchant)).into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
+    }
+}
+
+async fn reader<S: PaymentUseCases>(
+    web: &Web<S>,
+    headers: &HeaderMap,
+    merchant: &str,
+    path: &str,
+) -> Result<MembershipId, Box<Response>> {
+    let refused = |answer: Response| Box::new(answer);
+    may_act_for(headers, Some(merchant)).map_err(|not_yours| refused(not_yours.into_response()))?;
+    let merchant = merchant_id(merchant).map_err(|rejection| refused(rejection.into_response()))?;
+    if headers.contains_key(SITE_HEADER)
+        || headers.contains_key(STAFF_HEADER)
+        || !headers.contains_key(AUTHORIZATION)
+    {
+        return Ok(merchant);
+    }
+    match key_holder(web, headers).await {
+        Ok(holder) if holder == merchant => Ok(merchant),
+        Ok(_) => Err(refused(NOT_YOUR_MERCHANT.answer(StatusCode::FORBIDDEN))),
+        Err(not_taken) => Err(refused(not_taken.answer(path))),
+    }
+}
+
+struct Asked(Vec<(String, String)>);
+
+struct Repeated;
+
+impl Asked {
+    fn one(&self, name: &str) -> Result<Option<&str>, Repeated> {
+        let mut values = self
+            .0
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str());
+        match (values.next(), values.next()) {
+            (value, None) => Ok(value),
+            _ => Err(Repeated),
+        }
+    }
+
+    fn period(&self) -> Result<Period, Rejected> {
+        let at = |name: &str| -> Result<Option<OffsetDateTime>, Repeated> {
+            self.one(name)?
+                .map(|text| jaypay_common::instant::parse(text).ok_or(Repeated))
+                .transpose()
+        };
+        let invalid = || {
+            rejected(
+                "INVALID_PERIOD",
+                "Send from and to as RFC 3339 instants, from before to.",
+            )
+        };
+        let (Ok(from), Ok(to)) = (at("from"), at("to")) else {
+            return Err(invalid());
+        };
+        Period::new(from, to).ok_or_else(invalid)
+    }
+
+    fn page(&self) -> Result<Page, Rejected> {
+        let whole = |name: &str| -> Result<Option<i64>, Repeated> {
+            self.one(name)?
+                .map(|text| text.parse::<i64>().map_err(|_| Repeated))
+                .transpose()
+        };
+        let invalid = || {
+            rejected(
+                "INVALID_PAGE",
+                "Send size as a whole number from 1 to 200 and before as the nextBefore of the page before.",
+            )
+        };
+        let (Ok(before), Ok(size)) = (whole("before"), whole("size")) else {
+            return Err(invalid());
+        };
+        Page::new(before, size).ok_or_else(invalid)
+    }
+
+    fn received(&self, merchant: MembershipId) -> Result<ReceivedFilter, Rejected> {
+        let status = match self.one("status") {
+            Ok(None) => None,
+            Ok(Some(status)) => Some(PaymentStatus::parse(status).ok_or(Repeated)),
+            Err(repeated) => Some(Err(repeated)),
+        }
+        .transpose()
+        .map_err(|_| {
+            rejected(
+                "PAYMENT_STATUS_UNKNOWN",
+                "Send the status REQUESTED, PAID, FAILED or SETTLED.",
+            )
+        })?;
+        let order_id = match self.one("orderId") {
+            Ok(None) => None,
+            Ok(Some(order_id)) => Some(OrderId::parse(order_id).ok_or(Repeated)),
+            Err(repeated) => Some(Err(repeated)),
+        }
+        .transpose()
+        .map_err(|_| {
+            rejected(
+                "INVALID_ORDER_ID",
+                "Send an orderId of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })?;
+        Ok(ReceivedFilter {
+            merchant,
+            period: self.period()?,
+            status,
+            order_id,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceivedDetail<'a> {
+    payment_id: i64,
+    request_id: &'a str,
+    order_id: Option<&'a str>,
+    amount: i64,
+    fee_rate_basis_points: i32,
+    fee: i64,
+    payout: i64,
+    payment_status: &'static str,
+    unpaid_reason: Option<&'static str>,
+    requested_at: String,
+    approved_at: Option<String>,
+}
+
+impl<'a> From<&'a ReceivedPayment> for ReceivedDetail<'a> {
+    fn from(received: &'a ReceivedPayment) -> Self {
+        let payment = &received.payment;
+        Self {
+            payment_id: payment.id,
+            request_id: payment.request.request_id.as_str(),
+            order_id: received.order_id.as_ref().map(OrderId::as_str),
+            amount: payment.request.price.amount(),
+            fee_rate_basis_points: payment.fee_rate.basis_points(),
+            fee: payment.charge.fee,
+            payout: payment.charge.payout,
+            payment_status: payment.status.as_str(),
+            unpaid_reason: received.unpaid.map(|reason| reason.as_str()),
+            requested_at: instant(&payment.requested_at),
+            approved_at: payment.approved_at.as_ref().map(instant),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceivedList<'a> {
+    payments: Vec<ReceivedDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SalesDetail<'a> {
+    merchant_id: &'a str,
+    from: Option<String>,
+    to: Option<String>,
+    count: i64,
+    sales: i64,
+    fees: i64,
+    paid_out: i64,
+    not_paid_out: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoveredPayment {
+    payment_id: i64,
+    attempt: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidOutDetail<'a> {
+    payout_id: i64,
+    request_id: &'a str,
+    amount: i64,
+    bank_name: &'a str,
+    bank_account_number: &'a str,
+    payout_status: &'static str,
+    not_paid_reason: Option<&'static str>,
+    refusal_code: Option<&'static str>,
+    requested_at: String,
+    answered_at: Option<String>,
+    payments: Vec<CoveredPayment>,
+}
+
+impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
+    fn from(payout: &'a MerchantPayout) -> Self {
+        Self {
+            payout_id: payout.id,
+            request_id: &payout.request_id,
+            amount: payout.amount,
+            bank_name: &payout.account.bank_name,
+            bank_account_number: &payout.account.account_number,
+            payout_status: payout.status.as_str(),
+            not_paid_reason: payout.status.unpaid_reason().map(|reason| reason.as_str()),
+            refusal_code: None,
+            requested_at: instant(&payout.requested_at),
+            answered_at: payout.answered_at.as_ref().map(instant),
+            payments: payout
+                .payments
+                .iter()
+                .map(|&(payment_id, attempt)| CoveredPayment {
+                    payment_id,
+                    attempt,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidOutList<'a> {
+    payouts: Vec<PaidOutDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn received<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let asked = Asked(asked);
+    let (filter, page) = match (asked.received(merchant), asked.page()) {
+        (Ok(filter), Ok(page)) => (filter, page),
+        (Err(rejection), _) | (_, Err(rejection)) => return rejection.into_response(),
+    };
+    match web.payments.received(&filter, page).await {
+        Ok(Listed { items, next_before }) => Json(ReceivedList {
+            payments: items.iter().map(ReceivedDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn sales<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let period = match Asked(asked).period() {
+        Ok(period) => period,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.sales(&merchant, period).await {
+        Ok(Sales {
+            count,
+            sales,
+            fees,
+            paid_out,
+            not_paid_out,
+        }) => Json(SalesDetail {
+            merchant_id: merchant.as_str(),
+            from: period.from.as_ref().map(instant),
+            to: period.to.as_ref().map(instant),
+            count,
+            sales,
+            fees,
+            paid_out,
+            not_paid_out,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn payouts_of<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let asked = Asked(asked);
+    let (period, page) = match (asked.period(), asked.page()) {
+        (Ok(period), Ok(page)) => (period, page),
+        (Err(rejection), _) | (_, Err(rejection)) => return rejection.into_response(),
+    };
+    match web.payments.payouts_of(&merchant, period, page).await {
+        Ok(Listed { items, next_before }) => Json(PaidOutList {
+            payouts: items.iter().map(PaidOutDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 
