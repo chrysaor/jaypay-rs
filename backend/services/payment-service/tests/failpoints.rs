@@ -108,6 +108,7 @@ impl Stack {
     }
 
     async fn the_sweep_dies_at(&self, point: &str) {
+        self.payment.requests_grow_a_second_older().await;
         let payments = self.payment.payments.clone();
         let died = self
             .dying_at(point, DIES, async move {
@@ -326,6 +327,7 @@ async fn a_sweep_that_dies_at_any_of_its_points_leaves_the_payment_to_the_next_s
             .jaypay
             .with(|ledger| ledger.money_silent.remove(&asked.payer));
 
+        stack.payment.clock_steps_back().await;
         stack.the_sweep_dies_at(point).await;
         let left_by_the_dead = stack.left(&asked).await;
         stack.payment.sweep().await;

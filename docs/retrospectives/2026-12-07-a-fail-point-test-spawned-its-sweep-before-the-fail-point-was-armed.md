@@ -14,6 +14,12 @@ Both helpers give `dying_at` an `async` block that spawns the task, so nothing r
 
 The fault was reproduced first: with a wait of 300 ms before the arming, the test failed on its first run with the same message. With the fix the test binary passed six times in a row.
 
+## A second cause in the same helper
+
+A run on the Docker VM failed at other points of the same test, `the sweep did not die at payment-after-debit`, about once in fifteen runs. `the_sweep_dies_at` called the sweep of the service itself, not the sweep of the test support that first moves `requested_at` one second back, see [the sweep tests and the clock of the VM](2026-12-06-sweep-tests-failed-when-the-vm-clock-stepped-back.md). When the clock of the VM stepped back, the dying sweep took no payment and never reached a fail point after the pick.
+
+It was reproduced by putting the request 500 ms after the clock of the database before the dying sweep: the test failed at `sweep-after-pick` with 0 sweeps counted where it expects 1. The helper now moves the requests a second back first, and the test keeps the step of the clock, so it fails again if the helper loses that line. Six runs in a row passed.
+
 ## Why the checks missed it
 
 The window is the time between the spawn and the arming, a few microseconds, and the sweep must reach its first statement inside it. On a host with free cores that almost never happens, so the five runs of the new test and `make verify` passed. A CI runner with two busy cores met it.
