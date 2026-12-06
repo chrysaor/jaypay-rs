@@ -42,7 +42,7 @@ impl Stack {
             .await
             .beside_java();
         let membership = GenericImage::new(NGINX, NGINX_TAG)
-            .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
+            .with_wait_for(WaitFor::message_on_stderr("start worker processes"))
             .with_mapped_port(support::free_port(), 80.tcp())
             .with_network(&network)
             .with_container_name(&membership_name)

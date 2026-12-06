@@ -22,9 +22,11 @@ fn json(request: RequestBuilder, body: String) -> RequestBuilder {
 async fn issue(service: &Payment, merchant: &str) -> Value {
     let (status, issued) = service
         .send(
-            service
-                .client()
-                .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+            service.by_staff(
+                service
+                    .client()
+                    .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{issued}");
@@ -54,10 +56,10 @@ async fn listed(service: &Payment, merchant: &str) -> Value {
 
 async fn revoke(service: &Payment, merchant: &str, key_id: &Value) -> (StatusCode, Value) {
     service
-        .send(service.client().delete(format!(
+        .send(service.by_staff(service.client().delete(format!(
             "{}/merchants/{merchant}/api-keys/{key_id}",
             service.service
-        )))
+        ))))
         .await
 }
 
@@ -282,10 +284,10 @@ async fn a_key_belongs_to_a_corporate_member_and_only_that_merchant_revokes_it()
         ),
     ] {
         let (answered, answer) = service
-            .send(service.client().post(format!(
+            .send(service.by_staff(service.client().post(format!(
                 "{}/merchants/{not_a_merchant}/api-keys",
                 service.service
-            )))
+            ))))
             .await;
         assert_eq!(answered, status, "{answer}");
         assert_eq!(error(&answer), code);
@@ -377,9 +379,11 @@ async fn logs_neither_a_key_nor_its_hash() {
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
         let (status, _) = service
             .send(
-                service
-                    .client()
-                    .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+                service.by_staff(
+                    service
+                        .client()
+                        .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+                ),
             )
             .await;
         assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
@@ -907,7 +911,7 @@ async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval(
     let session = open(&service, &credential, "3000").await;
     let id = session_id(&session);
     let (status, _) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":100,"merchantStatus":"SUSPENDED"}"#,
         )
@@ -932,7 +936,7 @@ async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval(
     );
 
     service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE"}"#,
         )

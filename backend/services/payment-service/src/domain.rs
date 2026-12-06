@@ -149,6 +149,12 @@ pub enum PayoutStatus {
 }
 
 impl PayoutStatus {
+    pub const ALL: [PayoutStatus; 3] = [
+        PayoutStatus::Unconfirmed,
+        PayoutStatus::Paid,
+        PayoutStatus::Refused,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             PayoutStatus::Unconfirmed => "UNCONFIRMED",
@@ -156,6 +162,263 @@ impl PayoutStatus {
             PayoutStatus::Refused => "REFUSED",
         }
     }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedgerAnswer {
+    Recorded,
+    Refused,
+    NotAnswered,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountOnFile {
+    Missing,
+    NotValid(BankAccount),
+    Valid(BankAccount),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnpaidReason {
+    MerchantSwitchedOff,
+    NoBankAccount,
+    BankAccountNotValid,
+    LedgerRefused,
+    PayoutUnconfirmed,
+    PayoutRefused,
+    PayoutNotSettled,
+    NotTried,
+}
+
+impl UnpaidReason {
+    pub const ALL: [UnpaidReason; 8] = [
+        UnpaidReason::MerchantSwitchedOff,
+        UnpaidReason::NoBankAccount,
+        UnpaidReason::BankAccountNotValid,
+        UnpaidReason::LedgerRefused,
+        UnpaidReason::PayoutUnconfirmed,
+        UnpaidReason::PayoutRefused,
+        UnpaidReason::PayoutNotSettled,
+        UnpaidReason::NotTried,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
+            Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
+            Self::LedgerRefused => "LEDGER_REFUSED",
+            Self::PayoutUnconfirmed => "PAYOUT_UNCONFIRMED",
+            Self::PayoutRefused => "PAYOUT_REFUSED",
+            Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
+            Self::NotTried => "NOT_TRIED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
+    }
+
+    pub fn of(
+        merchant_switched_on: bool,
+        last_payout: Option<PayoutStatus>,
+        hold: Option<SettlementHold>,
+    ) -> Self {
+        if !merchant_switched_on {
+            return Self::MerchantSwitchedOff;
+        }
+        match (last_payout, hold) {
+            (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
+            (Some(PayoutStatus::Paid), _) => Self::PayoutNotSettled,
+            (_, Some(SettlementHold::NoBankAccount)) => Self::NoBankAccount,
+            (_, Some(SettlementHold::BankAccountNotValid)) => Self::BankAccountNotValid,
+            (_, Some(SettlementHold::LedgerRefused)) => Self::LedgerRefused,
+            (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
+            (None, None) => Self::NotTried,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettlementHold {
+    NoBankAccount,
+    BankAccountNotValid,
+    LedgerRefused,
+}
+
+impl SettlementHold {
+    pub const OF_THE_ACCOUNT: [SettlementHold; 2] = [
+        SettlementHold::NoBankAccount,
+        SettlementHold::BankAccountNotValid,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
+            Self::LedgerRefused => "LEDGER_REFUSED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::NoBankAccount,
+            Self::BankAccountNotValid,
+            Self::LedgerRefused,
+        ]
+        .into_iter()
+        .find(|hold| hold.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnpaidPayment {
+    pub payment: Payment,
+    pub reason: UnpaidReason,
+    pub last_payout: Option<(i64, PayoutStatus)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnpaidOfReason {
+    pub reason: UnpaidReason,
+    pub payments: i64,
+    pub oldest_age_seconds: i64,
+}
+
+pub fn unpaid_by_reason(unpaid: &[UnpaidPayment], now: OffsetDateTime) -> Vec<UnpaidOfReason> {
+    UnpaidReason::ALL
+        .into_iter()
+        .map(|reason| {
+            let ages = unpaid
+                .iter()
+                .filter(|waiting| waiting.reason == reason)
+                .map(|waiting| waiting.payment.waiting_seconds(now));
+            UnpaidOfReason {
+                reason,
+                payments: ages.clone().count() as i64,
+                oldest_age_seconds: ages.max().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payout {
+    pub id: i64,
+    pub attempt: PayoutAttempt,
+    pub merchant: MembershipId,
+    pub amount: i64,
+    pub status: PayoutStatus,
+    pub requested_at: OffsetDateTime,
+    pub answered_at: Option<OffsetDateTime>,
+    pub payment_status: PaymentStatus,
+    pub last_attempt: bool,
+}
+
+impl PayoutStatus {
+    pub fn unpaid_reason(self) -> Option<UnpaidReason> {
+        match self {
+            PayoutStatus::Paid => None,
+            PayoutStatus::Unconfirmed => Some(UnpaidReason::PayoutUnconfirmed),
+            PayoutStatus::Refused => Some(UnpaidReason::PayoutRefused),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period {
+    pub from: Option<OffsetDateTime>,
+    pub to: Option<OffsetDateTime>,
+}
+
+impl Period {
+    pub fn new(from: Option<OffsetDateTime>, to: Option<OffsetDateTime>) -> Option<Self> {
+        match (from, to) {
+            (Some(from), Some(to)) if from >= to => None,
+            _ => Some(Self { from, to }),
+        }
+    }
+}
+
+pub const PAGE_SIZE: i64 = 50;
+pub const LARGEST_PAGE: i64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub before: Option<i64>,
+    pub size: i64,
+}
+
+impl Page {
+    pub fn new(before: Option<i64>, size: Option<i64>) -> Option<Self> {
+        let size = size.unwrap_or(PAGE_SIZE);
+        ((1..=LARGEST_PAGE).contains(&size) && before.is_none_or(|before| before > 0))
+            .then_some(Self { before, size })
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn cut<T>(&self, mut found: Vec<T>, id: impl Fn(&T) -> i64) -> Listed<T> {
+        let more = found.len() > usize::try_from(self.size).unwrap_or(usize::MAX);
+        found.truncate(usize::try_from(self.size).unwrap_or(usize::MAX));
+        let next_before = more.then(|| found.last().map(&id)).flatten();
+        Listed {
+            items: found,
+            next_before,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed<T> {
+    pub items: Vec<T>,
+    pub next_before: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedFilter {
+    pub merchant: MembershipId,
+    pub period: Period,
+    pub status: Option<PaymentStatus>,
+    pub order_id: Option<OrderId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedPayment {
+    pub payment: Payment,
+    pub order_id: Option<OrderId>,
+    pub unpaid: Option<UnpaidReason>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sales {
+    pub count: i64,
+    pub sales: i64,
+    pub fees: i64,
+    pub paid_out: i64,
+    pub not_paid_out: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantPayout {
+    pub id: i64,
+    pub request_id: String,
+    pub amount: i64,
+    pub account: BankAccount,
+    pub status: PayoutStatus,
+    pub requested_at: OffsetDateTime,
+    pub answered_at: Option<OffsetDateTime>,
+    pub payments: Vec<(i64, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,6 +492,14 @@ impl Payment {
     pub fn settlement_id(&self) -> String {
         format!("settlement-{}", self.id)
     }
+
+    pub fn paid_at(&self) -> OffsetDateTime {
+        self.approved_at.unwrap_or(self.requested_at)
+    }
+
+    pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
+        (now - self.paid_at()).whole_seconds().max(0)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -265,6 +536,78 @@ impl Merchant {
     pub fn switched_on(&self) -> bool {
         self.status == MerchantStatus::Active
     }
+
+    fn terms(&self) -> [(Term, String); 2] {
+        [
+            (Term::FeeRate, self.fee_rate.basis_points().to_string()),
+            (Term::Status, self.status.as_str().to_owned()),
+        ]
+    }
+
+    pub fn changes_from(&self, before: Option<&Merchant>) -> Vec<TermChange> {
+        let before = before.map(Merchant::terms);
+        self.terms()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (term, after))| {
+                let before = before.as_ref().map(|terms| terms[index].1.clone());
+                (before.as_ref() != Some(&after)).then_some(TermChange {
+                    term,
+                    before,
+                    after,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Term {
+    FeeRate,
+    Status,
+}
+
+impl Term {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FeeRate => "FEE_RATE",
+            Self::Status => "STATUS",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::FeeRate, Self::Status]
+            .into_iter()
+            .find(|term| term.as_str() == value)
+    }
+}
+
+pub const ENROLLED: &str = "ENROLLED";
+pub const ENROLLED_REASON: &str =
+    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermChange {
+    pub term: Term,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChange {
+    pub id: i64,
+    pub change: TermChange,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantStanding {
+    pub merchant: Merchant,
+    pub suspension: Option<RecordedChange>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -329,6 +672,64 @@ impl fmt::Debug for KeyDigest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("KeyDigest")
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Issued,
+    Revoked,
+}
+
+impl KeyAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Issued => "ISSUED",
+            Self::Revoked => "REVOKED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Issued, Self::Revoked]
+            .into_iter()
+            .find(|action| action.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedBy {
+    Staff(Reason),
+    Member,
+}
+
+impl ChangedBy {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Staff(_) => "STAFF",
+            Self::Member => "MEMBER",
+        }
+    }
+
+    pub fn reason(&self) -> Option<&Reason> {
+        match self {
+            Self::Staff(reason) => Some(reason),
+            Self::Member => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    pub id: i64,
+    pub key_id: i64,
+    pub prefix: String,
+    pub action: KeyAction,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+    pub service: Option<String>,
+    pub changed_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -572,6 +973,112 @@ mod tests {
     }
 
     #[test]
+    fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
+        use PayoutStatus::{Paid, Refused, Unconfirmed};
+        use SettlementHold::{BankAccountNotValid, LedgerRefused, NoBankAccount};
+        for (switched_on, last_payout, hold, reason) in [
+            (
+                false,
+                Some(Unconfirmed),
+                Some(NoBankAccount),
+                "MERCHANT_SWITCHED_OFF",
+            ),
+            (
+                true,
+                Some(Unconfirmed),
+                Some(LedgerRefused),
+                "PAYOUT_UNCONFIRMED",
+            ),
+            (true, Some(Paid), None, "PAYOUT_NOT_SETTLED"),
+            (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
+            (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (
+                true,
+                None,
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
+            (
+                true,
+                Some(Refused),
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
+            (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
+            (true, Some(Refused), None, "PAYOUT_REFUSED"),
+            (true, None, None, "NOT_TRIED"),
+        ] {
+            assert_eq!(
+                UnpaidReason::of(switched_on, last_payout, hold).as_str(),
+                reason
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_holds_1_to_200_rows_before_a_positive_id_and_names_the_next_only_when_more_were_found()
+     {
+        assert_eq!(
+            Page::new(None, None),
+            Some(Page {
+                before: None,
+                size: 50
+            })
+        );
+        for (before, size) in [(None, Some(0)), (None, Some(201)), (Some(0), None)] {
+            assert_eq!(Page::new(before, size), None, "{before:?} {size:?}");
+        }
+        let page = Page::new(Some(9), Some(2)).unwrap();
+        assert_eq!(page.one_more(), 3);
+        assert_eq!(
+            page.cut(vec![8, 7, 6], |id| *id),
+            Listed {
+                items: vec![8, 7],
+                next_before: Some(7)
+            }
+        );
+        assert_eq!(
+            page.cut(vec![8, 7], |id| *id),
+            Listed {
+                items: vec![8, 7],
+                next_before: None
+            }
+        );
+        assert_eq!(
+            page.cut(Vec::<i64>::new(), |id| *id),
+            Listed {
+                items: vec![],
+                next_before: None
+            }
+        );
+    }
+
+    #[test]
+    fn a_period_starts_before_it_ends_and_may_be_open_at_either_end() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let later = at + Duration::from_secs(1);
+        assert!(Period::new(Some(at), Some(later)).is_some());
+        assert!(Period::new(None, Some(at)).is_some());
+        assert!(Period::new(Some(at), None).is_some());
+        assert!(Period::new(Some(at), Some(at)).is_none());
+        assert!(Period::new(Some(later), Some(at)).is_none());
+    }
+
+    #[test]
+    fn a_payout_that_did_not_pay_names_the_reason_of_its_payment() {
+        assert_eq!(PayoutStatus::Paid.unpaid_reason(), None);
+        assert_eq!(
+            PayoutStatus::Unconfirmed.unpaid_reason(),
+            Some(UnpaidReason::PayoutUnconfirmed)
+        );
+        assert_eq!(
+            PayoutStatus::Refused.unpaid_reason(),
+            Some(UnpaidReason::PayoutRefused)
+        );
+    }
+
+    #[test]
     fn rounds_the_fee_down_to_a_whole_won_and_pays_the_merchant_the_rest() {
         for (basis_points, amount, fee, payout) in [
             (300, 1, 0, 1),
@@ -809,6 +1316,44 @@ mod tests {
             ReturnUrl::parse(&format!("https://a/{}", "a".repeat(2039))),
             None
         );
+    }
+
+    #[test]
+    fn a_change_of_a_merchant_names_each_term_whose_value_differs_and_every_term_of_a_new_one() {
+        let merchant = |basis_points, status| Merchant {
+            id: MembershipId::parse("9").unwrap(),
+            fee_rate: FeeRate::new(basis_points).unwrap(),
+            status,
+        };
+        let change = |term, before: Option<&str>, after: &str| TermChange {
+            term,
+            before: before.map(str::to_owned),
+            after: after.to_owned(),
+        };
+        let active = merchant(300, MerchantStatus::Active);
+
+        assert_eq!(
+            active.changes_from(None),
+            [
+                change(Term::FeeRate, None, "300"),
+                change(Term::Status, None, "ACTIVE")
+            ]
+        );
+        assert_eq!(active.changes_from(Some(&active)), []);
+        assert_eq!(
+            merchant(250, MerchantStatus::Active).changes_from(Some(&active)),
+            [change(Term::FeeRate, Some("300"), "250")]
+        );
+        assert_eq!(
+            merchant(250, MerchantStatus::Suspended).changes_from(Some(&active)),
+            [
+                change(Term::FeeRate, Some("300"), "250"),
+                change(Term::Status, Some("ACTIVE"), "SUSPENDED")
+            ]
+        );
+        for term in [Term::FeeRate, Term::Status] {
+            assert_eq!(Term::parse(term.as_str()), Some(term));
+        }
     }
 
     #[test]

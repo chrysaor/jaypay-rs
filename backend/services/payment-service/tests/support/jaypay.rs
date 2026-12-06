@@ -37,6 +37,7 @@ pub struct Ledger {
     pub money_calls: Vec<String>,
     pub debits: Vec<Value>,
     pub ledger_silent: HashSet<String>,
+    pub ledger_refusing: HashSet<String>,
     pub records_lost: i32,
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
@@ -51,6 +52,7 @@ pub struct Ledger {
     pub account_failing: HashSet<String>,
     pub account_unreadable: HashSet<String>,
     pub account_lookups: Vec<String>,
+    pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
     pub failing_accounts: HashSet<String>,
@@ -270,6 +272,15 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         if ledger.ledger_silent.contains(&text(&record["merchantId"])) {
             return (respond(503, r#"{"status":503}"#), false);
         }
+        if ledger
+            .ledger_refusing
+            .contains(&text(&record["merchantId"]))
+        {
+            return (
+                respond(409, r#"{"error":"PAYOUT_RECORDED_OTHERWISE"}"#),
+                false,
+            );
+        }
         if ledger.records_lost > 0 {
             ledger.records_lost -= 1;
             return (respond(503, r#"{"status":503}"#), false);
@@ -335,10 +346,11 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
         if ledger.account_unreadable.contains(&member) {
             return respond(200, "not json");
         }
+        let valid = !ledger.invalid_accounts.contains(&member);
         match ledger.accounts.get(&member) {
             Some((bank, number)) => respond(
                 200,
-                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": true}).to_string(),
+                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": valid}).to_string(),
             ),
             None => respond(404, ""),
         }

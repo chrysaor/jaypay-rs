@@ -105,10 +105,10 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
     assert_eq!(
         texts(
             &service,
-            "select version::text from _sqlx_migrations order by version"
+            "select version::text from _sqlx_migrations order by _sqlx_migrations.version"
         )
         .await,
-        ["1", "2", "3", "4"]
+        ["1", "2", "3", "4", "5", "6", "8", "11"]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
     assert_eq!(
@@ -193,7 +193,7 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         .await);
     service.finish(settled).await;
     service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{suspended}"),
             r#"{"feeRateBasisPoints":120,"merchantStatus":"SUSPENDED"}"#,
         )
@@ -222,8 +222,6 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         "/payment/history/12345".to_owned(),
         "/payment/history/not-a-number".to_owned(),
         "/payment/normal-status".to_owned(),
-        format!("/merchants/{merchant}"),
-        format!("/merchants/{suspended}"),
         "/merchants/12345".to_owned(),
         "/merchants/not-a-number".to_owned(),
         "/settlement/payout-stop".to_owned(),
@@ -232,6 +230,25 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         let from_java = text(client.get(format!("{}{path}", java.url))).await;
         let from_rust = text(client.get(format!("{}{path}", service.service))).await;
         assert_eq!(from_rust, from_java, "{path}");
+    }
+    for path in [
+        format!("/merchants/{merchant}"),
+        format!("/merchants/{suspended}"),
+    ] {
+        let (java_status, java_answer) = text(client.get(format!("{}{path}", java.url))).await;
+        let (rust_status, rust_answer) =
+            text(client.get(format!("{}{path}", service.service))).await;
+        let mut rust_answer = serde_json::from_str::<Value>(&rust_answer).unwrap();
+        let added = rust_answer.as_object_mut().unwrap();
+        for field in ["suspendedAt", "suspensionReasonCode", "suspensionReason"] {
+            added.remove(field);
+        }
+        assert_eq!(rust_status, java_status, "{path}");
+        assert_eq!(
+            rust_answer,
+            serde_json::from_str::<Value>(&java_answer).unwrap(),
+            "{path}"
+        );
     }
     for (path, body) in refused_posts(&payer, &merchant, failed) {
         let send = |base: &str| {

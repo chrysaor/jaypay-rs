@@ -23,7 +23,7 @@ async fn a_change_renames_the_account_first_then_the_member_named_in_the_body() 
     });
 
     let (status, answer) = service
-        .put_json(
+        .put_as_staff(
             &format!("/memberships/{second}"),
             &edit(&first.to_string(), "Kim Jay", "jay@example.com", "Jeju"),
         )
@@ -94,7 +94,7 @@ async fn a_member_without_an_account_is_changed_without_one() {
         .await);
 
     let (status, _) = service
-        .put_json(
+        .put_as_staff(
             "/memberships/0",
             &edit(&member.to_string(), "Kim", "kim@example.com", "Jeju"),
         )
@@ -121,7 +121,7 @@ async fn a_change_keycloak_refuses_changes_nothing() {
     });
 
     let (status, answer) = service
-        .put_json(
+        .put_as_staff(
             &format!("/memberships/{member}"),
             &edit(&named, "Kim", "lee@example.com", "Jeju"),
         )
@@ -142,7 +142,7 @@ async fn a_change_keycloak_refuses_changes_nothing() {
         .keycloak
         .answer(|script| script.lookup = Reply::with(200, "not json"));
     let (status, answer) = service
-        .put_json(
+        .put_as_staff(
             &format!("/memberships/{member}"),
             &edit(&named, "Kim", "lee@example.com", "Jeju"),
         )
@@ -197,7 +197,7 @@ async fn a_change_of_a_member_that_is_not_stored_fails_like_the_java_image_after
 
     for named in ["404", "x7"] {
         let (status, answer) = service
-            .put_json(
+            .put_as_staff(
                 "/memberships/1",
                 &edit(named, "Kim", "kim@example.com", "Seoul"),
             )

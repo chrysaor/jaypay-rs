@@ -4,7 +4,10 @@ use std::time::Duration;
 
 use jaypay_common::{database::Database, metrics::Gauge};
 use payment_service::{
-    adapter::persistence::{PgStore, migrations},
+    adapter::{
+        metrics::UnpaidGauges,
+        persistence::{PgStore, migrations},
+    },
     application::{Payments, PayoutStops, Payouts},
     domain::{
         BankAccount, Charge, FeeRate, MembershipId, NewPayment, PaymentStatus, PayoutAttempt,
@@ -23,7 +26,7 @@ async fn store(postgres: &Postgres) -> (Database, PgStore, Gauge) {
     let gauge = Gauge::default();
     (
         database.clone(),
-        PgStore::new(database, gauge.clone()),
+        PgStore::new(database, gauge.clone(), UnpaidGauges::default()),
         gauge,
     )
 }
@@ -425,7 +428,7 @@ async fn takes_over_a_database_of_the_last_release_before_flyway_and_keeps_its_r
         .unwrap();
 
     database.migrate(migrations()).await.unwrap();
-    let store = PgStore::new(database.clone(), Gauge::default());
+    let store = PgStore::new(database.clone(), Gauge::default(), UnpaidGauges::default());
 
     assert_eq!(
         scalar::<i32>(

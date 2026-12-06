@@ -23,6 +23,30 @@ export async function findBankAccount(membershipId: string) {
   }
 }
 
+const bankAccountChangesSchema = z.object({
+  changes: z.array(
+    z.object({
+      changeId: z.number(),
+      accountBefore: registeredBankAccountSchema.omit({ membershipId: true }).nullable(),
+      accountAfter: registeredBankAccountSchema.omit({ membershipId: true }),
+      changedBy: z.string(),
+      staff: z.string().nullable(),
+      reasonCode: z.string().nullable(),
+      reason: z.string().nullable(),
+      reference: z.string().nullable(),
+      service: z.string().nullable(),
+      changedAt: z.string(),
+    }),
+  ),
+  nextBefore: z.number().nullable(),
+})
+
+export type BankAccountChange = z.output<typeof bankAccountChangesSchema>['changes'][number]
+
+export function findBankAccountChanges(membershipId: string) {
+  return call('banking', `${memberPath('/banking/account', membershipId)}/changes`, bankAccountChangesSchema)
+}
+
 export function findTopUps(membershipId: string) {
   return call('money', memberPath('/money/top-ups', membershipId), z.array(topUpSchema))
 }

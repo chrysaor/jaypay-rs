@@ -232,6 +232,51 @@ tests:
           - exp_annotations:
               summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left
 
+  - name: a paid payment that has waited an hour for its payout raises the alert with its reason
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="NO_BANK_ACCOUNT", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3000+60x20'
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="NOT_TRIED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0 30 0'
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="PAYOUT_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: PaidPaymentNotPaidOut
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: PaidPaymentNotPaidOut
+        exp_alerts:
+          - exp_labels:
+              reason: NO_BANK_ACCOUNT
+            exp_annotations:
+              summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
+
+  - name: paid payments that wait in two environments for two reasons raise an alert each
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
+        values: '7200+60x20'
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="PAYOUT_UNCONFIRMED", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '3660+60x20'
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaidPaymentNotPaidOut
+        exp_alerts:
+          - exp_labels:
+              namespace: dev
+              reason: MERCHANT_SWITCHED_OFF
+            exp_annotations:
+              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason MERCHANT_SWITCHED_OFF, and the Payouts page of the admin console lists it
+          - exp_labels:
+              namespace: prod
+              reason: PAYOUT_UNCONFIRMED
+            exp_annotations:
+              summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Payouts page of the admin console lists it
+
   - name: an old item in the direct top-up clearing account raises no alert
     interval: 1m
     input_series:
