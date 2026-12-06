@@ -23,14 +23,15 @@ use serde_json::value::RawValue;
 use crate::{
     application::{
         ApprovalRefused, AskRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
-        PaymentUseCases, ReconcileRefused, ReviewRefused, SessionRefused, SettlementRefused, Swept,
+        PaymentUseCases, ReconcileRefused, ReviewRefused, ScheduleRefused, SessionRefused,
+        SettlementRefused, Swept,
     },
     domain::{
         ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, Listed, MembershipId, Merchant,
         MerchantPayout, MerchantReconciliation, MerchantStatus, NewPayment, NewSession, OrderId,
         Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
-        ReasonCode, ReceivedFilter, ReceivedPayment, Refusal, RequestId, ReturnUrl, Sales,
-        SessionId, StoredMismatch, UnpaidPayment,
+        ReasonCode, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Refusal,
+        RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch, UnpaidPayment,
     },
 };
 
@@ -122,6 +123,14 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/settlement/merchant-reconciliation/{merchantId}/reconcile-again",
             post(reconcile_again::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule",
+            get(reconcile_schedule::<S>).put(change_reconcile_schedule::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule/changes",
+            get(reconcile_schedule_changes::<S>),
         )
         .with_state(Arc::new(Web {
             payments,
@@ -984,6 +993,127 @@ async fn reconcile_again<S: PaymentUseCases>(
         Err(ReconcileRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleDetail {
+    every_seconds: i64,
+    changed_at: Option<String>,
+    checked_at: Option<String>,
+    due_at: Option<String>,
+}
+
+impl From<&ReconcileSchedule> for ScheduleDetail {
+    fn from(schedule: &ReconcileSchedule) -> Self {
+        Self {
+            every_seconds: schedule.every.seconds(),
+            changed_at: schedule.changed_at.as_ref().map(instant),
+            checked_at: schedule.checked_at.as_ref().map(instant),
+            due_at: schedule.due_at().as_ref().map(instant),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleChangeDetail<'a> {
+    every_seconds_before: i64,
+    every_seconds_after: i64,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    staff: &'a str,
+    changed_at: String,
+}
+
+impl<'a> From<&'a ScheduleChange> for ScheduleChangeDetail<'a> {
+    fn from(change: &'a ScheduleChange) -> Self {
+        Self {
+            every_seconds_before: change.every_before,
+            every_seconds_after: change.every_after,
+            reason_code: &change.reason_code,
+            reason: &change.reason,
+            reference: change.reference.as_deref(),
+            staff: &change.staff,
+            changed_at: instant(&change.changed_at),
+        }
+    }
+}
+
+async fn reconcile_schedule<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.reconcile_schedule().await {
+        Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn change_reconcile_schedule<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let Some(every) = fields
+        .decimal("everySeconds")
+        .ok()
+        .flatten()
+        .and_then(|seconds| {
+            seconds.whole_within(
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS,
+            )
+        })
+        .and_then(ReconcileEvery::of_seconds)
+    else {
+        return rejected(
+            "RECONCILE_EVERY_OUT_OF_RANGE",
+            format!(
+                "Send everySeconds as a whole number of seconds from {} to {}.",
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS
+            ),
+        )
+        .into_response();
+    };
+    match web.payments.change_reconcile_schedule(every, reason).await {
+        Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
+        Err(ScheduleRefused::Unchanged) => Answer {
+            error: "RECONCILE_EVERY_UNCHANGED",
+            message: "The reconciliation of each merchant already runs on this schedule, so nothing changed.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ScheduleRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+async fn reconcile_schedule_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.reconcile_schedule_changes().await {
+        Ok(changes) => Json(
+            changes
+                .iter()
+                .map(ScheduleChangeDetail::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 

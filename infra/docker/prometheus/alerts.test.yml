@@ -530,20 +530,42 @@ tests:
           - exp_annotations:
               summary: A mismatch between the payments and the ledger has stayed open for 1h 1m 0s, and GET /settlement/merchant-reconciliation lists it
 
-  - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its last success
+  - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its schedule
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x10 600x100'
+      - series: 'jaypay_merchant_reconciliation_every_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3600x110'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 89m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 91m
+        alertname: MerchantsNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+
+  - name: a shorter schedule of the reconciliation of each merchant raises the alert sooner
     interval: 1m
     input_series:
       - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
         values: '0+60x10 600x40'
+      - series: 'jaypay_merchant_reconciliation_every_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '60x50'
     alert_rule_test:
-      - eval_time: 25m
+      - eval_time: 30m
         alertname: MerchantsNotReconciled
         exp_alerts: []
-      - eval_time: 31m
+      - eval_time: 33m
         alertname: MerchantsNotReconciled
         exp_alerts:
           - exp_annotations:
-              summary: No payment-service has reconciled the payments of each merchant for 15 minutes, so a mismatch would hold no payout and raise no alert
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
 
   - name: no payment-service reporting a reconciliation of each merchant raises the alert
     interval: 1m
@@ -558,4 +580,4 @@ tests:
         alertname: MerchantsNotReconciled
         exp_alerts:
           - exp_annotations:
-              summary: No payment-service has reconciled the payments of each merchant for 15 minutes, so a mismatch would hold no payout and raise no alert
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert

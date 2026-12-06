@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -63,6 +63,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/settlement/merchant-reconciliation` |
+| payment-service | GET | `/settlement/merchant-reconciliation/schedule` |
+| payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes` |
 | payment-service | GET | `/settlement/payout-stop` |
 | payment-service | GET | `/settlement/payouts` |
 | payment-service | GET | `/settlement/unpaid-payments` |
@@ -76,13 +78,14 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/ask-again` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-61 endpoints.
+64 endpoints.
 
 ## banking-service
 
@@ -955,6 +958,35 @@ Response body: `object`
 | `mismatches[].merchantId` | `string` |
 | `mismatches[].mismatchId` | `int64` |
 
+### GET `/settlement/merchant-reconciliation/schedule`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changedAt` | `instant` |
+| `checkedAt` | `instant` |
+| `dueAt` | `instant` |
+| `everySeconds` | `int64` |
+
+### GET `/settlement/merchant-reconciliation/schedule/changes`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].changedAt` | `instant` |
+| `[].everySecondsAfter` | `int64` |
+| `[].everySecondsBefore` | `int64` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `[].reference` | `string` |
+| `[].staff` | `string` |
+
 ### GET `/settlement/payout-stop`
 
 Request body: none
@@ -1241,6 +1273,26 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+
+### PUT `/settlement/merchant-reconciliation/schedule`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `everySeconds` | `int64` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changedAt` | `instant` |
+| `checkedAt` | `instant` |
+| `dueAt` | `instant` |
+| `everySeconds` | `int64` |
 
 ## remittance-service
 

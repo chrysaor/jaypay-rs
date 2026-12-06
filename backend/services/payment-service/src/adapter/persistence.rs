@@ -16,8 +16,9 @@ use crate::{
         MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantReconciliation,
         MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, Payment, PaymentBooks,
         PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period, Price, Reason,
-        ReceivedFilter, ReceivedPayment, RequestId, ReturnUrl, Sales, SessionId, SettlementHold,
-        StoredMismatch, UnpaidPayment, UnpaidReason, unpaid_by_reason,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RequestId, ReturnUrl,
+        Sales, ScheduleChange, SessionId, SettlementHold, StoredMismatch, UnpaidPayment,
+        UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -1250,6 +1251,118 @@ impl MerchantReconciliations for PgStore {
         .await
         .map(|_| ())
     }
+
+    async fn schedule(&self, starting: ReconcileEvery) -> Result<ReconcileSchedule, StoreFailed> {
+        let row = self
+            .row(
+                sqlx::query(
+                    "SELECT every.seconds AS every_seconds, schedule.changed_at, run.checked_at, \
+                     run.checked_at IS NULL \
+                       OR run.checked_at + make_interval(secs => every.seconds) <= now() AS due \
+                     FROM (SELECT 1) AS one \
+                     LEFT JOIN merchant_reconciliation_schedule schedule ON true \
+                     LEFT JOIN merchant_reconciliation_run run ON true \
+                     CROSS JOIN LATERAL (SELECT coalesce(schedule.every_seconds, $1::integer) AS seconds) AS every",
+                )
+                .bind(stored_seconds(starting)),
+            )
+            .await?
+            .ok_or(StoreFailed)?;
+        let seconds: i32 = row.try_get("every_seconds").map_err(failed)?;
+        let every = ReconcileEvery::of_seconds(i64::from(seconds)).ok_or_else(|| {
+            error!(
+                every_seconds = seconds,
+                "The stored schedule of the reconciliation of each merchant is out of range"
+            );
+            StoreFailed
+        })?;
+        self.reconciliation.report_every(every.seconds());
+        Ok(ReconcileSchedule {
+            every,
+            changed_at: row.try_get("changed_at").map_err(failed)?,
+            checked_at: row.try_get("checked_at").map_err(failed)?,
+            due: row.try_get("due").map_err(failed)?,
+        })
+    }
+
+    async fn change_schedule(
+        &self,
+        starting: ReconcileEvery,
+        every: ReconcileEvery,
+        reason: &Reason,
+    ) -> Result<Option<ReconcileSchedule>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO merchant_reconciliation_schedule (schedule, every_seconds, changed_at) \
+             VALUES (true, $1, now()) ON CONFLICT (schedule) DO NOTHING",
+        )
+        .bind(stored_seconds(starting))
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let before: i32 = sqlx::query_scalar(
+            "SELECT every_seconds FROM merchant_reconciliation_schedule FOR UPDATE",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if i64::from(before) == every.seconds() {
+            return Ok(None);
+        }
+        sqlx::query(
+            "UPDATE merchant_reconciliation_schedule SET every_seconds = $1, changed_at = now()",
+        )
+        .bind(stored_seconds(every))
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO merchant_reconciliation_schedule_change \
+             (every_seconds_before, every_seconds_after, reason_code, reason, reference, staff) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(before)
+        .bind(stored_seconds(every))
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        self.schedule(starting).await.map(Some)
+    }
+
+    async fn schedule_changes(&self, limit: i64) -> Result<Vec<ScheduleChange>, StoreFailed> {
+        self.rows(
+            sqlx::query(
+                "SELECT every_seconds_before, every_seconds_after, reason_code, reason, reference, \
+                 staff, changed_at FROM merchant_reconciliation_schedule_change \
+                 ORDER BY change_id DESC LIMIT $1",
+            )
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(ScheduleChange {
+                every_before: i64::from(row.try_get::<i32, _>("every_seconds_before")?),
+                every_after: i64::from(row.try_get::<i32, _>("every_seconds_after")?),
+                reason_code: row.try_get("reason_code")?,
+                reason: row.try_get("reason")?,
+                reference: row.try_get("reference")?,
+                staff: row.try_get("staff")?,
+                changed_at: row.try_get("changed_at")?,
+            })
+        })
+        .collect::<Result<Vec<_>, sqlx::Error>>()
+        .map_err(failed)
+    }
+}
+
+fn stored_seconds(every: ReconcileEvery) -> i32 {
+    i32::try_from(every.seconds()).expect("a schedule of at most a day fits an integer")
 }
 
 impl PayoutStops for PgStore {

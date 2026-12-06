@@ -8,12 +8,33 @@ use crate::domain::{
     IssuedKey, KeyDigest, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
     MerchantLedger, MerchantPayout, MerchantReconciliation, Mismatch, NewPayment, NewSession, Page,
     Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period,
-    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, Reconciliation, Refusal,
-    RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold, UnpaidPayment, mismatches,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales,
+    ScheduleChange, SessionId, SettlementHold, UnpaidPayment, mismatches,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
 pub const PAYOUT_LIST_SIZE: i64 = 200;
+pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduledReconciliation {
+    NotDue,
+    Reconciled,
+    LedgerNotRead,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScheduleRefused {
+    Unchanged,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ScheduleRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReconcileRefused {
@@ -357,6 +378,23 @@ pub trait MerchantReconciliations {
         state_before: &str,
         reason: &Reason,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn schedule(
+        &self,
+        starting: ReconcileEvery,
+    ) -> impl Future<Output = Result<ReconcileSchedule, StoreFailed>> + Send;
+
+    fn change_schedule(
+        &self,
+        starting: ReconcileEvery,
+        every: ReconcileEvery,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<ReconcileSchedule>, StoreFailed>> + Send;
+
+    fn schedule_changes(
+        &self,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
 }
 
 pub trait PayoutStops {
@@ -585,6 +623,20 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         reason: Reason,
     ) -> impl Future<Output = Result<MerchantReconciliation, ReconcileRefused>> + Send;
 
+    fn reconcile_schedule(
+        &self,
+    ) -> impl Future<Output = Result<ReconcileSchedule, StoreFailed>> + Send;
+
+    fn change_reconcile_schedule(
+        &self,
+        every: ReconcileEvery,
+        reason: Reason,
+    ) -> impl Future<Output = Result<ReconcileSchedule, ScheduleRefused>> + Send;
+
+    fn reconcile_schedule_changes(
+        &self,
+    ) -> impl Future<Output = Result<Vec<ScheduleChange>, StoreFailed>> + Send;
+
     fn lift_payout_stop(
         &self,
         lifted_by: &str,
@@ -596,6 +648,13 @@ pub trait PaymentUseCases: Send + Sync + 'static {
 pub struct SweepPolicy {
     pub retry_after: Duration,
     pub attempts: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    pub fee_rate: FeeRate,
+    pub sweep: SweepPolicy,
+    pub reconcile_every: ReconcileEvery,
 }
 
 pub trait Store:
@@ -622,6 +681,7 @@ pub struct PaymentService<S, M, W, B, F> {
     flow: F,
     fee_rate: FeeRate,
     sweep: SweepPolicy,
+    reconcile_every: ReconcileEvery,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -634,23 +694,16 @@ where
     B: Bank + Sync,
     F: FlowSteps + Sync,
 {
-    pub fn new(
-        store: S,
-        members: M,
-        wallet: W,
-        bank: B,
-        flow: F,
-        fee_rate: FeeRate,
-        sweep: SweepPolicy,
-    ) -> Self {
+    pub fn new(store: S, members: M, wallet: W, bank: B, flow: F, rules: Rules) -> Self {
         Self {
             store,
             members,
             wallet,
             bank,
             flow,
-            fee_rate,
-            sweep,
+            fee_rate: rules.fee_rate,
+            sweep: rules.sweep,
+            reconcile_every: rules.reconcile_every,
             #[cfg(feature = "failpoints")]
             failpoints: Default::default(),
         }
@@ -788,6 +841,18 @@ where
             }
         }
         Ok(())
+    }
+
+    pub async fn reconcile_merchants_when_due(
+        &self,
+    ) -> Result<ScheduledReconciliation, StoreFailed> {
+        if !self.store.schedule(self.reconcile_every).await?.due {
+            return Ok(ScheduledReconciliation::NotDue);
+        }
+        Ok(match self.reconcile_merchants().await? {
+            Some(_) => ScheduledReconciliation::Reconciled,
+            None => ScheduledReconciliation::LedgerNotRead,
+        })
     }
 
     pub async fn reconcile_merchants(&self) -> Result<Option<MerchantReconciliation>, StoreFailed> {
@@ -1345,6 +1410,34 @@ where
             .await?
             .ok_or(ReconcileRefused::LedgerNotRead)?;
         Ok(self.store.merchant_reconciliation(Some(merchant)).await?)
+    }
+
+    async fn reconcile_schedule(&self) -> Result<ReconcileSchedule, StoreFailed> {
+        self.store.schedule(self.reconcile_every).await
+    }
+
+    async fn change_reconcile_schedule(
+        &self,
+        every: ReconcileEvery,
+        reason: Reason,
+    ) -> Result<ReconcileSchedule, ScheduleRefused> {
+        let changed = self
+            .store
+            .change_schedule(self.reconcile_every, every, &reason)
+            .await?
+            .ok_or(ScheduleRefused::Unchanged)?;
+        info!(
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            every_seconds = every.seconds(),
+            "A staff member changed the schedule of the reconciliation of each merchant to every {} seconds",
+            every.seconds()
+        );
+        Ok(changed)
+    }
+
+    async fn reconcile_schedule_changes(&self) -> Result<Vec<ScheduleChange>, StoreFailed> {
+        self.store.schedule_changes(SCHEDULE_CHANGE_LIST_SIZE).await
     }
 
     async fn lift_payout_stop(

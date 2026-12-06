@@ -1123,6 +1123,50 @@ impl ReconciliationState {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconcileEvery(i64);
+
+impl ReconcileEvery {
+    pub const SHORTEST_SECONDS: i64 = 60;
+    pub const LONGEST_SECONDS: i64 = 86_400;
+
+    pub fn of_seconds(seconds: i64) -> Option<Self> {
+        (Self::SHORTEST_SECONDS..=Self::LONGEST_SECONDS)
+            .contains(&seconds)
+            .then_some(Self(seconds))
+    }
+
+    pub fn seconds(self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconcileSchedule {
+    pub every: ReconcileEvery,
+    pub changed_at: Option<OffsetDateTime>,
+    pub checked_at: Option<OffsetDateTime>,
+    pub due: bool,
+}
+
+impl ReconcileSchedule {
+    pub fn due_at(&self) -> Option<OffsetDateTime> {
+        self.checked_at
+            .map(|checked_at| checked_at + time::Duration::seconds(self.every.seconds()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleChange {
+    pub every_before: i64,
+    pub every_after: i64,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: String,
+    pub changed_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1767,6 +1811,39 @@ mod tests {
         assert_eq!(
             UnpaidReason::of_merchant(true, false, Some(PayoutStatus::Paid), None).as_str(),
             "MERCHANT_NOT_RECONCILED"
+        );
+    }
+
+    #[test]
+    fn a_reconciliation_schedule_is_a_minute_to_a_day_and_is_due_its_length_after_the_last_check() {
+        assert_eq!(ReconcileEvery::of_seconds(59), None);
+        assert_eq!(
+            ReconcileEvery::of_seconds(60).map(ReconcileEvery::seconds),
+            Some(60)
+        );
+        assert_eq!(
+            ReconcileEvery::of_seconds(86_400).map(ReconcileEvery::seconds),
+            Some(86_400)
+        );
+        assert_eq!(ReconcileEvery::of_seconds(86_401), None);
+        let checked_at = OffsetDateTime::UNIX_EPOCH;
+        let schedule = ReconcileSchedule {
+            every: ReconcileEvery::of_seconds(3600).unwrap(),
+            changed_at: None,
+            checked_at: Some(checked_at),
+            due: false,
+        };
+        assert_eq!(
+            schedule.due_at(),
+            Some(checked_at + time::Duration::hours(1))
+        );
+        assert_eq!(
+            ReconcileSchedule {
+                checked_at: None,
+                ..schedule
+            }
+            .due_at(),
+            None
         );
     }
 }

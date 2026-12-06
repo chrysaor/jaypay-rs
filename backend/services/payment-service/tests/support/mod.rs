@@ -21,8 +21,10 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments, Policy, adapter::persistence::migrations,
-    application::SweepPolicy, domain::FeeRate,
+    AMOUNT_MAX, Neighbours, Payments, Policy,
+    adapter::persistence::migrations,
+    application::SweepPolicy,
+    domain::{FeeRate, ReconcileEvery},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -53,6 +55,7 @@ pub fn test_policy() -> Policy {
         fee_rate: FeeRate::new(250).unwrap(),
         sweep: TEST_SWEEP,
         request_timeout: Duration::from_secs(2),
+        merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
     }
 }
 
@@ -166,6 +169,7 @@ pub struct Payment {
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
+    neighbours: Neighbours,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -193,7 +197,7 @@ impl Payment {
         let payments = Arc::new(
             payment_service::payments(
                 database.clone(),
-                neighbours,
+                neighbours.clone(),
                 flow,
                 metrics.clone(),
                 test_policy(),
@@ -212,9 +216,22 @@ impl Payment {
             database,
             jaypay,
             postgres,
+            neighbours,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
+    }
+
+    pub fn instance(&self, policy: Policy) -> Payments {
+        let metrics = Metrics::default();
+        payment_service::payments(
+            self.database.clone(),
+            self.neighbours.clone(),
+            FlowEvents::waiting().0,
+            metrics,
+            policy,
+        )
+        .unwrap()
     }
 
     pub fn client(&self) -> &reqwest::Client {
