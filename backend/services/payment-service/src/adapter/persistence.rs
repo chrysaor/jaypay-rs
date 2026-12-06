@@ -48,7 +48,7 @@ macro_rules! merchant_held {
             "EXISTS (SELECT 1 FROM merchant_reconciliation_mismatch held \
              WHERE held.merchant_id = ",
             $merchant,
-            " AND held.resolved_at IS NULL AND held.last_checked_at > held.first_seen_at)"
+            " AND held.resolved_at IS NULL)"
         )
     };
 }

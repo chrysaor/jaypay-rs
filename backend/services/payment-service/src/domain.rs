@@ -1049,13 +1049,11 @@ pub struct StoredMismatch {
 
 impl StoredMismatch {
     pub fn holds_payouts(&self) -> bool {
-        self.resolved_at.is_none()
-            && self.mismatch.merchant.is_some()
-            && self.last_checked_at > self.first_seen_at
+        self.open() && self.mismatch.merchant.is_some()
     }
 
-    pub fn confirmed(&self) -> bool {
-        self.resolved_at.is_none() && self.last_checked_at > self.first_seen_at
+    pub fn open(&self) -> bool {
+        self.resolved_at.is_none()
     }
 }
 
@@ -1069,7 +1067,7 @@ impl MerchantReconciliation {
     pub fn state(&self) -> ReconciliationState {
         if self.checked_at.is_none() {
             ReconciliationState::NotChecked
-        } else if self.mismatches.iter().any(StoredMismatch::confirmed) {
+        } else if self.mismatches.iter().any(StoredMismatch::open) {
             ReconciliationState::NotReconciled
         } else {
             ReconciliationState::Reconciled
@@ -1079,23 +1077,20 @@ impl MerchantReconciliation {
     pub fn since(&self) -> Option<OffsetDateTime> {
         self.mismatches
             .iter()
-            .filter(|mismatch| mismatch.confirmed())
+            .filter(|mismatch| mismatch.open())
             .map(|mismatch| mismatch.first_seen_at)
             .min()
     }
 
     pub fn gauges(&self, now: OffsetDateTime) -> ReconciliationGauges {
-        let confirmed = self
-            .mismatches
-            .iter()
-            .filter(|mismatch| mismatch.confirmed());
+        let open = self.mismatches.iter().filter(|mismatch| mismatch.open());
         ReconciliationGauges {
-            mismatched_merchants: confirmed
+            mismatched_merchants: open
                 .clone()
                 .filter_map(|mismatch| mismatch.mismatch.merchant)
                 .collect::<BTreeSet<_>>()
                 .len() as i64,
-            oldest_mismatch_age_seconds: confirmed
+            oldest_mismatch_age_seconds: open
                 .map(|mismatch| (now - mismatch.first_seen_at).whole_seconds().max(0))
                 .max()
                 .unwrap_or_default(),
@@ -1727,9 +1722,10 @@ mod tests {
     }
 
     #[test]
-    fn a_mismatch_holds_payouts_once_a_second_run_saw_it_and_until_it_is_resolved() {
+    fn a_mismatch_holds_the_payouts_of_its_merchant_from_the_run_that_first_saw_it_until_it_is_resolved()
+     {
         let seen = OffsetDateTime::UNIX_EPOCH;
-        let stored = |merchant, checked: i64, resolved| StoredMismatch {
+        let stored = |merchant, checked: u64, resolved| StoredMismatch {
             id: 1,
             mismatch: Mismatch {
                 merchant,
@@ -1739,21 +1735,21 @@ mod tests {
                 found: 0,
             },
             first_seen_at: seen,
-            last_checked_at: seen + Duration::from_secs(checked as u64),
+            last_checked_at: seen + Duration::from_secs(checked),
             resolved_at: resolved,
         };
-        assert!(!stored(Some(7), 0, None).holds_payouts());
+        assert!(stored(Some(7), 0, None).holds_payouts());
         assert!(stored(Some(7), 30, None).holds_payouts());
-        assert!(!stored(Some(7), 30, Some(seen)).holds_payouts());
-        assert!(!stored(None, 30, None).holds_payouts());
-        assert!(stored(None, 30, None).confirmed());
-        let reconciliation = MerchantReconciliation {
+        assert!(!stored(Some(7), 0, Some(seen)).holds_payouts());
+        assert!(!stored(None, 0, None).holds_payouts());
+        let first_run = MerchantReconciliation {
             checked_at: Some(seen),
-            mismatches: vec![stored(Some(7), 30, None), stored(None, 0, None)],
+            mismatches: vec![stored(Some(7), 0, None), stored(None, 0, None)],
         };
-        assert_eq!(reconciliation.state(), ReconciliationState::NotReconciled);
+        assert_eq!(first_run.state(), ReconciliationState::NotReconciled);
+        assert_eq!(first_run.since(), Some(seen));
         assert_eq!(
-            reconciliation.gauges(seen + Duration::from_secs(90)),
+            first_run.gauges(seen + Duration::from_secs(90)),
             ReconciliationGauges {
                 mismatched_merchants: 1,
                 oldest_mismatch_age_seconds: 90,

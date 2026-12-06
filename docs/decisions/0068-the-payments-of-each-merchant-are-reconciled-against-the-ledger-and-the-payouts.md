@@ -2,7 +2,7 @@
 
 ## Release
 
-0.15.0 (unreleased)
+0.14.0 (unreleased)
 
 ## Status
 
@@ -16,19 +16,22 @@ The two services write in a fixed order, the ledger first: the debit before the 
 
 ## Options
 
-The issue names the equations, the store, the alert, the list and the stop of one merchant, so there was no choice between them. It names no way to keep payments that are in flight from looking like a mismatch, and only the way below was built.
+The issue names the equations, the store, the alert, the list and the stop of one merchant, so there was no choice between them. It names no way to keep payments that are in flight from looking like a mismatch, and only the range of the in-flight amounts below was built.
+
+For when a mismatch holds the payouts of its merchant there were two options. The first holds them only once the next reconciliation sees the mismatch again, because a payment id is taken before the payment commits, so a payment with a smaller id can commit after the books were read and show as a mismatch for one reconciliation. The second holds them in the reconciliation that first sees the mismatch. The first was built and then dropped: the owner chose on 2026-12-07 to hold at once, because the service handles money, and when in doubt it does not send it out.
 
 ## Decision
 
 - money-service answers `GET /ledger/merchants`, the payables, open payouts and confirmed payouts of each merchant and the fee revenue, read in one `REPEATABLE READ` transaction, and with `upTo` it counts only the entries of the payments up to that payment id, read from the key of the entry.
 - payment-service reads its own books first, in one `REPEATABLE READ` transaction, then the ledger up to the largest payment id it read, so the ledger answers no payment it has not read. Each equation compares quantities that only grow, and accepts a ledger between what the payments expect and that plus the amounts of the payments whose next step the ledger may already hold. A step the ledger took ahead of the payment is in that range, and a missing or extra entry is outside it.
-- A mismatch is stored in `merchant_reconciliation_mismatch` at once and holds the payouts of its merchant only once the next reconciliation sees it again, because a payment id is taken before the payment commits, so a payment with a smaller id can commit after the books were read and show for one reconciliation. The next reconciliation that does not see it fills `resolved_at` and releases the payouts. The fee revenue is one account for all merchants, so its mismatch holds no payout.
+- A mismatch is stored in `merchant_reconciliation_mismatch` and holds the payouts of its merchant from the reconciliation that first sees it, so the settlement run that found it pays that merchant nothing. The next reconciliation that does not see it fills `resolved_at` and releases the payouts in the same run. The fee revenue is one account for all merchants, so its mismatch holds no payout.
 - It runs every `PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS`, 300 in every environment, and in every settlement run before it pays out. A held merchant's payments carry the reason `MERCHANT_NOT_RECONCILED` on the lists of #266 and #281.
 - Staff read the open mismatches, a merchant reads whether its payments reconcile under the rule of 0064, and an operator reconciles again with a reason, recorded in `review_action` as the actions of 0058 are. That action changes no money, because a ledger is corrected only by a new entry.
 
 ## What we gave up
 
-- A mismatch smaller than the amount of a payment in flight hides until that payment moves on, and a merchant is held only from its second reconciliation, so one settlement run can pay it.
+- A mismatch smaller than the amount of a payment in flight hides until that payment moves on.
+- A payment that commits after the books were read with a smaller id than the largest one read shows as a mismatch for one reconciliation. Its merchant is then held for that run, and its payouts leave one settlement run later, about 30 seconds, and the alert `MerchantPaymentsDoNotReconcile` may fire for that time.
 - The comparison with the transfers that banking-service sent, the second half of the second point of the issue, is not built. It needs the transfers of banking-service by payout, which [#279](https://github.com/chrysaor/jaypay-rs/issues/279) brings.
 - A `SETTLED` payment without an attempt, settled by `POST /payment/finish-settlement` or before 0.8.0, and a payout recorded with an opening entry before 0.15.0, show as mismatches for good, because the data the Java version left are no longer considered, as in 0063.
 - Every instance reads the whole `payment` table and every merchant of the ledger in each settlement run and on its schedule.

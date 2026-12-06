@@ -24,7 +24,7 @@ groups:
       - alert: MerchantPaymentsDoNotReconcile
         expr: max by (namespace) (jaypay_merchant_reconciliation_mismatched_merchants) > 0
         annotations:
-          summary: Settlement holds the payouts of {{ $value }} merchants, because their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
+          summary: Settlement holds the payouts of {{ $value }} merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
       - alert: MerchantMismatchUnresolved
         expr: max by (namespace) (jaypay_merchant_reconciliation_oldest_mismatch_age_seconds) > 3600
         annotations:

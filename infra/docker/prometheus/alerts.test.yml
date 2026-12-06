@@ -513,7 +513,7 @@ tests:
         alertname: MerchantPaymentsDoNotReconcile
         exp_alerts:
           - exp_annotations:
-              summary: Settlement holds the payouts of 2 merchants, because their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
+              summary: Settlement holds the payouts of 2 merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
 
   - name: a mismatch open for more than an hour raises the alert
     interval: 1m

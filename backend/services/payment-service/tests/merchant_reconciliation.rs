@@ -39,15 +39,13 @@ impl Merchants {
         self
     }
 
-    async fn reconciled_twice(&self) -> Value {
-        for _ in 0..2 {
-            self.service
-                .payments
-                .reconcile_merchants()
-                .await
-                .unwrap()
-                .unwrap();
-        }
+    async fn reconciled(&self) -> Value {
+        self.service
+            .payments
+            .reconcile_merchants()
+            .await
+            .unwrap()
+            .unwrap();
         self.mismatches().await
     }
 
@@ -80,7 +78,7 @@ impl Merchants {
     }
 
     async fn holds_only_the_merchant_that_is_off(&self, equation: &str) {
-        let listed = self.reconciled_twice().await;
+        let listed = self.reconciled().await;
         let mismatches = listed["mismatches"].as_array().unwrap();
         assert_eq!(mismatches.len(), 1, "{listed}");
         assert_eq!(mismatches[0]["merchantId"], self.off.as_str(), "{listed}");
@@ -275,7 +273,7 @@ async fn fees_the_ledger_earned_apart_from_the_paid_payments_are_shown_and_hold_
         .jaypay
         .with(|ledger| ledger.fee_revenue_shift = 5);
 
-    let listed = merchants.reconciled_twice().await;
+    let listed = merchants.reconciled().await;
 
     let mismatches = listed["mismatches"].as_array().unwrap();
     assert_eq!(mismatches.len(), 1, "{listed}");
@@ -308,31 +306,69 @@ async fn fees_the_ledger_earned_apart_from_the_paid_payments_are_shown_and_hold_
 }
 
 #[tokio::test]
-async fn a_mismatch_seen_once_is_stored_and_holds_nothing_until_the_next_run_sees_it_again() {
+async fn the_run_that_first_sees_a_mismatch_holds_the_payouts_of_that_merchant() {
     let merchants = Merchants::paid().await;
     merchants
         .service
         .jaypay
         .shifts_the_ledger_of(&merchants.off, [-1, 0, 0]);
-    merchants
-        .service
-        .payments
-        .reconcile_merchants()
-        .await
-        .unwrap()
-        .unwrap();
+
+    merchants.service.settle().await;
 
     let listed = merchants.mismatches().await;
     assert_eq!(listed["mismatches"][0]["equation"], "PAYABLES", "{listed}");
-    assert_eq!(listed["mismatches"][0]["holdsPayouts"], false, "{listed}");
+    assert_eq!(listed["mismatches"][0]["holdsPayouts"], true, "{listed}");
     assert_eq!(
         merchants.status_of(&merchants.off).await["status"],
-        "RECONCILED"
+        "NOT_RECONCILED"
     );
-    assert_ne!(
+    assert_eq!(
+        merchants.service.status_of(merchants.off_payment).await,
+        "PAID"
+    );
+    assert_eq!(
         merchants.reason_of(merchants.off_payment).await.as_deref(),
         Some("MERCHANT_NOT_RECONCILED")
     );
+    assert_eq!(
+        merchants.service.status_of(merchants.other_payment).await,
+        "SETTLED"
+    );
+}
+
+#[tokio::test]
+async fn a_merchant_off_for_one_run_only_is_paid_out_one_run_later() {
+    let merchants = Merchants::paid().await;
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [0, 1, 0]);
+
+    merchants.service.settle().await;
+
+    assert_eq!(
+        merchants.service.status_of(merchants.off_payment).await,
+        "PAID"
+    );
+    merchants
+        .service
+        .jaypay
+        .with(|ledger| ledger.merchant_ledger_shifts.clear());
+
+    merchants.service.settle().await;
+
+    assert_eq!(
+        merchants.service.status_of(merchants.off_payment).await,
+        "SETTLED"
+    );
+    assert_eq!(merchants.mismatches().await["mismatches"], json!([]));
+    let stored: Vec<(String, bool)> = sqlx::query_as(
+        "SELECT equation, resolved_at IS NOT NULL FROM merchant_reconciliation_mismatch",
+    )
+    .fetch_all(merchants.service.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(stored, [("PAYABLES".to_owned(), true)]);
 }
 
 #[tokio::test]
@@ -357,7 +393,7 @@ async fn payments_in_flight_raise_no_mismatch() {
         .jaypay
         .with(|ledger| ledger.fee_revenue_shift = 90);
 
-    let listed = merchants.reconciled_twice().await;
+    let listed = merchants.reconciled().await;
 
     assert_eq!(listed["mismatches"], json!([]), "{listed}");
     assert_eq!(
@@ -399,7 +435,7 @@ async fn a_merchant_reads_only_its_own_reconciliation() {
             "since": null,
         })
     );
-    merchants.reconciled_twice().await;
+    merchants.reconciled().await;
     let (status, body) = merchants
         .service
         .send(
@@ -448,7 +484,7 @@ async fn an_operator_reconciles_a_merchant_again_and_the_action_is_recorded() {
         .service
         .jaypay
         .shifts_the_ledger_of(&merchants.off, [-1, 0, 0]);
-    merchants.reconciled_twice().await;
+    merchants.reconciled().await;
     merchants
         .service
         .jaypay
