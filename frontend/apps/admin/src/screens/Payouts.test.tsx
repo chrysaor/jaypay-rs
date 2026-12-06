@@ -40,6 +40,7 @@ const unpaid = {
   payoutStatus: null,
 }
 const unconfirmedPayment = { ...unpaid, paymentId: 42, reason: 'PAYOUT_UNCONFIRMED', payoutId: 5, payoutStatus: 'UNCONFIRMED' }
+const notValidPayment = { ...unpaid, paymentId: 43, reason: 'BANK_ACCOUNT_NOT_VALID' }
 
 const payout = {
   payoutId: 5,
@@ -64,7 +65,7 @@ function many(count: number) {
 
 describe('payouts', () => {
   test('lists the paid payments that are not paid out with the reason and how long they wait', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), [unpaidRoute]: { body: [unpaid, unconfirmedPayment] }, [unconfirmedRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), [unpaidRoute]: { body: [unpaid, unconfirmedPayment, notValidPayment] }, [unconfirmedRoute]: { body: [] } })
     renderApp('/payouts')
 
     const row = within(await screen.findByRole('row', { name: /#41/ }))
@@ -76,6 +77,8 @@ describe('payouts', () => {
     const other = within(screen.getByRole('row', { name: /#42/ }))
     expect(other.getByText('The bank has not answered the payout')).toBeInTheDocument()
     expect(other.getByText('Payout 5, UNCONFIRMED')).toBeInTheDocument()
+    const notValid = within(screen.getByRole('row', { name: /#43/ }))
+    expect(notValid.getByText('The bank account of the merchant is not valid')).toBeInTheDocument()
     expect(await screen.findByText('No payout has this status.')).toBeInTheDocument()
   })
 

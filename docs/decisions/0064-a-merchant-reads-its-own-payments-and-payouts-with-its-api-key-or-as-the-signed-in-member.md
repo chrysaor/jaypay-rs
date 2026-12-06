@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted. That a merchant reads that it is switched off but not since when or why is resolved by [0066](0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md), which stores and answers both
 
 ## Context
 

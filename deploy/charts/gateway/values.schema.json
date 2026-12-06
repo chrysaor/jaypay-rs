@@ -12,6 +12,7 @@
     "backendPort",
     "connectTimeout",
     "dns",
+    "serviceHeader",
     "staff",
     "adminConsole",
     "customerSite",
@@ -111,6 +112,10 @@
     "connectTimeout": {
       "type": "string",
       "pattern": "^[0-9]+(ms|s)$"
+    },
+    "serviceHeader": {
+      "type": "string",
+      "pattern": "^X-[A-Za-z0-9-]+$"
     },
     "dns": {
       "type": "object",

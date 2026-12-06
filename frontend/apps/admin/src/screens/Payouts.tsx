@@ -23,6 +23,7 @@ import { useAccess } from '../permissions'
 const reasons: Record<string, string> = {
   MERCHANT_SWITCHED_OFF: 'The merchant is switched off',
   NO_BANK_ACCOUNT: 'The merchant has no registered bank account',
+  BANK_ACCOUNT_NOT_VALID: 'The bank account of the merchant is not valid',
   LEDGER_REFUSED: 'The ledger refused to record the payout',
   PAYOUT_UNCONFIRMED: 'The bank has not answered the payout',
   PAYOUT_REFUSED: 'The bank refused the payout',

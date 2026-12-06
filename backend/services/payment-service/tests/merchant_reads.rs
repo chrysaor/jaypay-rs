@@ -14,9 +14,11 @@ const RETURN_URL: &str = "https://shop.example/orders/done";
 async fn issue(service: &Payment, merchant: &str) -> Value {
     let (status, issued) = service
         .send(
-            service
-                .client()
-                .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+            service.by_staff(
+                service
+                    .client()
+                    .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{issued}");
@@ -175,7 +177,7 @@ async fn checkout(
 
 async fn switch_off(service: &Payment, merchant: &str) {
     let (status, body) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":250,"merchantStatus":"SUSPENDED"}"#,
         )
@@ -655,10 +657,10 @@ async fn only_the_merchant_and_staff_read_its_payments_payouts_and_status() {
     let revoked_issue = issue(&service, &merchant).await;
     let revoked = revoked_issue["key"].as_str().unwrap().to_owned();
     let (status, body) = service
-        .send(service.client().delete(format!(
+        .send(service.by_staff(service.client().delete(format!(
             "{}/merchants/{merchant}/api-keys/{}",
             service.service, revoked_issue["keyId"]
-        )))
+        ))))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
 

@@ -1,5 +1,7 @@
 use crate::domain::{
-    Edit, MemberPage, Membership, MembershipId, PageRequest, Search, SignUp, StoredMember,
+    ChangedBy, Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage, Membership, MembershipId,
+    PageRequest, Profile, RecordedChange, SIGN_UP_UNDONE, SIGN_UP_UNDONE_REASON, Search, SignUp,
+    StoredMember,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -22,6 +24,7 @@ pub enum Failed {
     StoreFailed,
     EmailUnreadable,
     NothingToChange,
+    CorporateByStaff,
 }
 
 impl From<StoreFailed> for Failed {
@@ -40,20 +43,38 @@ pub trait Members {
     fn add(
         &self,
         member: &StoredMember,
+        changes: &[FieldChange],
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<MembershipId, StoreFailed>> + Send;
 
-    fn remove(&self, id: MembershipId) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    fn remove(
+        &self,
+        id: MembershipId,
+        changes: &[FieldChange],
+        by: &ChangedBy,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn find(
         &self,
         id: MembershipId,
     ) -> impl Future<Output = Result<Option<Membership>, StoreFailed>> + Send;
 
-    fn change(
+    fn change<C>(
         &self,
         id: MembershipId,
         member: &StoredMember,
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+        changes_from: C,
+        by: &ChangedBy,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send
+    where
+        C: FnOnce(&Membership) -> Vec<FieldChange> + Send;
+
+    fn changes_of(
+        &self,
+        id: MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<RecordedChange>, StoreFailed>> + Send;
 
     fn at_address(
         &self,
@@ -95,6 +116,42 @@ pub trait CustomerAccounts {
     ) -> impl Future<Output = Result<(), AccountsFailed>> + Send;
 }
 
+fn undone_by_this_service() -> ChangedBy {
+    ChangedBy::System {
+        code: SIGN_UP_UNDONE,
+        reason: SIGN_UP_UNDONE_REASON,
+        service: crate::NAME.to_owned(),
+    }
+}
+
+pub fn signed_up_inside(reason: &'static str, service: &str) -> ChangedBy {
+    ChangedBy::System {
+        code: INSIDE_THE_NETWORK,
+        reason,
+        service: service.to_owned(),
+    }
+}
+
+fn profile_of(member: &StoredMember) -> Profile {
+    Profile {
+        name: Some(member.name.clone()),
+        email: Some(member.sealed_email.clone()),
+        address: Some(member.address.clone()),
+        valid: member.valid,
+        corp: member.corp,
+    }
+}
+
+fn profile_of_membership(member: &Membership) -> Profile {
+    Profile {
+        name: member.name.clone(),
+        email: member.email.clone(),
+        address: member.address.clone(),
+        valid: member.valid,
+        corp: member.corp,
+    }
+}
+
 pub struct MembershipService<M, E, A> {
     members: M,
     encryption: E,
@@ -115,17 +172,20 @@ where
         }
     }
 
-    pub async fn register(&self, sign_up: SignUp) -> Result<Membership, Failed> {
+    pub async fn register(&self, sign_up: SignUp, by: ChangedBy) -> Result<Membership, Failed> {
+        let stored = StoredMember {
+            name: sign_up.name.clone(),
+            sealed_email: self.encryption.seal(&sign_up.email),
+            address: sign_up.address.clone(),
+            valid: true,
+            corp: sign_up.corp,
+        };
+        let first = profile_of(&stored);
         let id = self
             .members
-            .add(&StoredMember {
-                name: sign_up.name.clone(),
-                sealed_email: self.encryption.seal(&sign_up.email),
-                address: sign_up.address.clone(),
-                valid: true,
-                corp: sign_up.corp,
-            })
+            .add(&stored, &first.changes_from(None), &by)
             .await?;
+        let undone = first.removed();
         let named = id.to_string();
         match self.accounts.create(&named, &sign_up).await {
             Ok(()) => {}
@@ -136,12 +196,16 @@ where
                     .await
                     .map_err(|_| AccountsFailed::OutcomeUnknown)?;
                 if !created {
-                    self.members.remove(id).await?;
+                    self.members
+                        .remove(id, &undone, &undone_by_this_service())
+                        .await?;
                     return Err(AccountsFailed::NotAvailable.into());
                 }
             }
             Err(failed) => {
-                self.members.remove(id).await?;
+                self.members
+                    .remove(id, &undone, &undone_by_this_service())
+                    .await?;
                 return Err(failed.into());
             }
         }
@@ -155,11 +219,19 @@ where
         })
     }
 
-    pub async fn modify(&self, edit: Edit) -> Result<Edit, Failed> {
+    pub async fn modify(&self, edit: Edit, by: ChangedBy) -> Result<Edit, Failed> {
+        let id = MembershipId::parse(&edit.membership_id);
+        if by == ChangedBy::Member
+            && let Some(id) = id
+            && let Some(stored) = self.members.find(id).await?
+            && stored.corp != edit.corp
+        {
+            return Err(Failed::CorporateByStaff);
+        }
         self.accounts
             .change(&edit.membership_id, &edit.email, &edit.name)
             .await?;
-        let id = MembershipId::parse(&edit.membership_id).ok_or(Failed::NothingToChange)?;
+        let id = id.ok_or(Failed::NothingToChange)?;
         let member = StoredMember {
             name: edit.name.clone(),
             sealed_email: self.encryption.seal(&edit.email),
@@ -167,10 +239,71 @@ where
             valid: true,
             corp: edit.corp,
         };
-        if !self.members.change(id, &member).await? {
+        let after = profile_of(&member);
+        let changes_from = |before: &Membership| {
+            let opened = Profile {
+                email: before
+                    .email
+                    .as_deref()
+                    .and_then(|sealed| self.encryption.open(sealed)),
+                ..profile_of_membership(before)
+            };
+            let unsealed = Profile {
+                email: Some(edit.email.clone()),
+                ..after.clone()
+            };
+            unsealed
+                .changes_from(Some(&opened))
+                .into_iter()
+                .map(|change| match change.field {
+                    Field::Email => FieldChange {
+                        before: before.email.clone(),
+                        after: after.email.clone(),
+                        ..change
+                    },
+                    _ => change,
+                })
+                .collect()
+        };
+        if !self.members.change(id, &member, changes_from, &by).await? {
             return Err(Failed::NothingToChange);
         }
         Ok(edit)
+    }
+
+    pub async fn changes(
+        &self,
+        id: MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<Vec<RecordedChange>>, Failed> {
+        if self.members.find(id).await?.is_none() {
+            return Ok(None);
+        }
+        self.members
+            .changes_of(id, before, limit)
+            .await?
+            .into_iter()
+            .map(|recorded| self.opened_change(recorded))
+            .collect::<Result<_, _>>()
+            .map(Some)
+    }
+
+    fn opened_change(&self, recorded: RecordedChange) -> Result<RecordedChange, Failed> {
+        if recorded.change.field != Field::Email {
+            return Ok(recorded);
+        }
+        let open = |sealed: Option<String>| {
+            sealed
+                .map(|sealed| self.encryption.open(&sealed).ok_or(Failed::EmailUnreadable))
+                .transpose()
+        };
+        let change = FieldChange {
+            before: open(recorded.change.before.clone())?,
+            after: open(recorded.change.after.clone())?,
+            ..recorded.change
+        };
+        Ok(RecordedChange { change, ..recorded })
     }
 
     pub async fn find(&self, id: MembershipId) -> Result<Option<Membership>, Failed> {

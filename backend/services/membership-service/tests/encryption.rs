@@ -9,7 +9,7 @@ use membership_service::{
 use support::{TEST_TIMEOUT, Vault, generated, listener, url};
 
 fn client() -> HttpClient {
-    HttpClient::new(Metrics::default(), TEST_TIMEOUT).unwrap()
+    HttpClient::new("test-caller", Metrics::default(), TEST_TIMEOUT).unwrap()
 }
 
 #[test]

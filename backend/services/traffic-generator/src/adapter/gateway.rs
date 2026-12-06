@@ -3,12 +3,18 @@ use std::{
     time::{Duration, Instant},
 };
 
-use reqwest::{Client, Method, StatusCode, Url, redirect::Policy};
+use jaypay_common::staff::SERVICE_HEADER;
+use reqwest::{
+    Client, Method, StatusCode, Url,
+    header::{HeaderMap, HeaderValue},
+    redirect::Policy,
+};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::{
+    NAME,
     adapter::sign_in::{Realm, SignInFailed, claim, sign_in},
     application::{Outcome, Site, Unanswered},
     domain::Customer,
@@ -106,13 +112,20 @@ impl Reply {
     }
 }
 
+pub fn client() -> Result<Client, reqwest::Error> {
+    let mut named = HeaderMap::new();
+    named.insert(SERVICE_HEADER, HeaderValue::from_static(NAME));
+    Client::builder()
+        .redirect(Policy::none())
+        .timeout(REQUEST_TIMEOUT)
+        .default_headers(named)
+        .build()
+}
+
 impl Gateway {
     pub fn new(customers: Realm, credential: String, staff: Staff) -> Result<Self, reqwest::Error> {
         Ok(Self {
-            client: Client::builder()
-                .redirect(Policy::none())
-                .timeout(REQUEST_TIMEOUT)
-                .build()?,
+            client: client()?,
             customers,
             credential,
             staff,
@@ -279,6 +292,8 @@ impl Gateway {
         }
         let mut changed = found.body;
         changed["corp"] = Value::Bool(true);
+        changed["reasonCode"] = Value::from("CUSTOMER_REQUEST");
+        changed["reason"] = Value::from("The traffic generator makes a shop corporate");
         let saved = self
             .call(
                 &staff.realm.inside,

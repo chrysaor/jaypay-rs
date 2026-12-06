@@ -250,7 +250,7 @@ pub fn payments(
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
     let unpaid = UnpaidGauges::new(&metrics);
     let reconciliation = MerchantReconciliationGauges::new(&metrics);
-    let client = HttpClient::new(metrics, policy.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
         PgStore::new(database, payouts_stopped, unpaid, reconciliation),
         MembershipService::new(client.clone(), neighbours.membership),

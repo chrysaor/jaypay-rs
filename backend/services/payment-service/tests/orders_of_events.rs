@@ -1282,9 +1282,12 @@ impl Stack {
         let answer = self
             .client
             .put(format!("{}/merchants/{}", self.service, merchant(index)))
+            .header("x-jaypay-staff", STAFF)
             .json(&json!({
                 "feeRateBasisPoints": fee_rate,
                 "merchantStatus": if on { "ACTIVE" } else { "SUSPENDED" },
+                "reasonCode": "OTHER",
+                "reason": "The merchant is switched as the order of events says",
             }))
             .send()
             .await

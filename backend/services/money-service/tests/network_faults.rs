@@ -124,6 +124,7 @@ impl Stack {
             .post(format!(
                 "http://127.0.0.1:{port}/banking/account/register-eda"
             ))
+            .header("x-jaypay-service", "money-service-tests")
             .json(&json!({
                 "membershipId": member,
                 "bankName": "KB bank",

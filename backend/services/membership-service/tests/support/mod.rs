@@ -422,7 +422,7 @@ impl Membership {
             keycloak,
             vault,
             postgres,
-            client: reqwest::Client::new(),
+            client: named_client(),
         }
     }
 
@@ -478,6 +478,17 @@ impl Membership {
             self.client
                 .put(format!("{}{path}", self.service))
                 .header("content-type", "application/json")
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn put_as_staff(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .put(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-staff", STAFF)
                 .body(body.to_owned()),
         )
         .await
@@ -572,8 +583,25 @@ pub fn edit(membership_id: &str, name: &str, email: &str, address: &str) -> Stri
         "address": address,
         "valid": true,
         "corp": false,
+        "reasonCode": "CUSTOMER_REQUEST",
+        "reason": "The member asked for it",
     })
     .to_string()
+}
+
+pub const STAFF: &str = "operator-kim";
+pub const CALLER: &str = "payment-service";
+
+pub fn named_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-jaypay-service",
+        reqwest::header::HeaderValue::from_static(CALLER),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
 }
 
 pub fn id(answer: &Value) -> i64 {
