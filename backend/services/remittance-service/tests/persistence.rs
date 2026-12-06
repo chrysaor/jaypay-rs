@@ -92,9 +92,11 @@ async fn claims_a_request_id_once() {
     other.amount = 2000;
     let second = remittances.claim(&other).await.unwrap();
 
-    assert_eq!(second, first);
-    assert_eq!(first.status, Status::Requested);
-    assert_eq!(first.request, to_member("once"));
+    assert!(first.stored_by_this_claim);
+    assert!(!second.stored_by_this_claim);
+    assert_eq!(second.remittance, first.remittance);
+    assert_eq!(first.remittance.status, Status::Requested);
+    assert_eq!(first.remittance.request, to_member("once"));
 }
 
 #[tokio::test]
@@ -140,7 +142,12 @@ async fn refuses_rows_the_schema_does_not_allow() {
 async fn moves_only_from_the_status_it_expects() {
     let postgres = Postgres::start().await;
     let (_, remittances) = store(&postgres).await;
-    let id = remittances.claim(&to_member("advance")).await.unwrap().id;
+    let id = remittances
+        .claim(&to_member("advance"))
+        .await
+        .unwrap()
+        .remittance
+        .id;
 
     assert!(
         !remittances
@@ -183,12 +190,18 @@ async fn sweeps_an_unfinished_remittance_once_for_each_retry_after_it_waited_up_
     let postgres = Postgres::start().await;
     let (database, remittances) = store(&postgres).await;
     remittances.claim(&to_member("sweep-fresh")).await.unwrap();
-    let due = remittances.claim(&to_member("sweep-due")).await.unwrap().id;
+    let due = remittances
+        .claim(&to_member("sweep-due"))
+        .await
+        .unwrap()
+        .remittance
+        .id;
     for finished in [Status::Completed, Status::Failed, Status::Refunded] {
         let id = remittances
             .claim(&to_member(&format!("sweep-{}", finished.as_str())))
             .await
             .unwrap()
+            .remittance
             .id;
         remittances
             .advance(id, Status::Requested, finished)
