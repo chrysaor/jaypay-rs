@@ -17,6 +17,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
+    staff::{STAFF_NOT_NAMED, staff_named},
 };
 use serde::Serialize;
 
@@ -41,7 +42,6 @@ pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
 type Service = State<Arc<Money>>;
 
-pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
 pub const MERCHANT_LEDGER_PAGE: i64 = 200;
@@ -799,15 +799,11 @@ fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
             )
         })?;
     let reference = trimmed("reference", LONGEST_REVIEW_REFERENCE)?;
-    let staff = headers
-        .get(STAFF_HEADER)
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::trim)
-        .filter(|staff| !staff.is_empty())
+    let staff = staff_named(headers)
         .ok_or_else(|| {
             Refused::Forbidden(Rejection::new(
-                "STAFF_NOT_NAMED",
-                "Act through the admin console, which names the staff member who acts.",
+                STAFF_NOT_NAMED.error,
+                STAFF_NOT_NAMED.message,
             ))
         })?
         .to_owned();

@@ -395,6 +395,7 @@ spec:
       remove:
         - X-JayPay-Member-Id
         - X-JayPay-Service
+        - X-JayPay-Staff
       set:
         - name: X-JayPay-Customer-Site
           value: "true"

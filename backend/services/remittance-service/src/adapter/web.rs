@@ -11,6 +11,7 @@ use axum::{
 use jaypay_common::{
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
+    staff::{STAFF_NOT_NAMED, staff_named},
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -207,7 +208,6 @@ async fn history<S: RemittanceUseCases>(
     }
 }
 
-pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
 
@@ -436,17 +436,8 @@ async fn act<S: RemittanceUseCases>(
         )
         .into_response();
     };
-    let Some(staff) = headers
-        .get(STAFF_HEADER)
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::trim)
-        .filter(|staff| !staff.is_empty())
-    else {
-        return Answer {
-            error: "STAFF_NOT_NAMED",
-            message: "Act through the admin console, which names the staff member who acts.",
-        }
-        .answer(StatusCode::FORBIDDEN);
+    let Some(staff) = staff_named(headers) else {
+        return STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
     };
     let not_in_review = Answer {
         error: "NOT_IN_REVIEW",
