@@ -6,7 +6,7 @@
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-JayPay is a study project for a wallet-based payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
+JayPay is a study project that builds a payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
 
 - Eight Rust services, each with its own PostgreSQL database, behind one gateway.
 - Two React sites, the customer site and the admin console, and a partner test site.
