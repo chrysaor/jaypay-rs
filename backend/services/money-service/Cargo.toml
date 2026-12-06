@@ -24,6 +24,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+banking-service.workspace = true
 durably-inbox.workspace = true
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
