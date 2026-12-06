@@ -43,6 +43,7 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
         )
         .route("/banking/info", post(info::<B>))
         .route("/banking/firmbanking/request", post(firm_banking::<B>))
+        .route("/banking/firmbanking/void", post(void::<B>))
         .route("/banking/firmbanking/recharge", post(charge::<B>))
         .route(
             "/banking/firmbanking/recharge/rollback",
@@ -268,6 +269,16 @@ fn present(value: Option<String>, side: &str) -> Result<String, Rejection> {
         .ok_or_else(|| invalid_bank_account(side))
 }
 
+fn request_id(sent: Option<String>) -> Result<String, Rejection> {
+    sent.filter(|request_id| well_formed_request_id(request_id))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REQUEST_ID",
+                "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })
+}
+
 struct TransferRequest {
     request_id: Option<String>,
     to_bank_name: Option<String>,
@@ -286,15 +297,7 @@ impl TransferRequest {
     }
 
     fn check(self, company: &CompanyAccount) -> Result<BankTransfer, Rejection> {
-        let request_id = self
-            .request_id
-            .filter(|request_id| well_formed_request_id(request_id))
-            .ok_or_else(|| {
-                Rejection::new(
-                    "INVALID_REQUEST_ID",
-                    "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
-                )
-            })?;
+        let request_id = request_id(self.request_id)?;
         let to_bank_name = present(self.to_bank_name, "receiving")?;
         let to_bank_account_number = present(self.to_bank_account_number, "receiving")?;
         let amount = self
@@ -340,6 +343,42 @@ async fn firm_banking<B: Bank + 'static>(
         )
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(failed) => transfer_failed(failed, path),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidDetail<'a> {
+    request_id: &'a str,
+    outcome: &'static str,
+}
+
+async fn void<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(BodyRefused::Unreadable) => return invalid_request(),
+        Err(refused) => return refused.answer(path),
+    };
+    let Ok(sent) = fields.text("requestId") else {
+        return invalid_request();
+    };
+    let request_id = match request_id(sent) {
+        Ok(request_id) => request_id,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    match banking.void(&request_id).await {
+        Ok(voiding) => Json(VoidDetail {
+            request_id: &request_id,
+            outcome: voiding.name(),
+        })
+        .into_response(),
+        Err(StoreFailed) => store_failed(path),
     }
 }
 

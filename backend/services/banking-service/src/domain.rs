@@ -32,6 +32,34 @@ impl TransferStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voiding {
+    Voided,
+    Failed,
+    Applied,
+    BankAnswerUnknown,
+}
+
+impl Voiding {
+    pub fn of(stored: TransferStatus) -> Self {
+        match stored {
+            TransferStatus::Cancelled => Self::Voided,
+            TransferStatus::Failed => Self::Failed,
+            TransferStatus::Succeeded => Self::Applied,
+            TransferStatus::Pending => Self::BankAnswerUnknown,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Failed => "FAILED",
+            Self::Applied => "APPLIED",
+            Self::BankAnswerUnknown => "BANK_ANSWER_UNKNOWN",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankTransfer {
     pub request_id: String,

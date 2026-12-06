@@ -5,8 +5,8 @@ use tracing::{error, info, warn};
 
 use crate::domain::{
     BankTransfer, ChargeStatus, CompanyAccount, ExternalBankingInfo, RecordedTransfer,
-    RegisteredBankAccount, Registration, RollbackOutcome, TransferStatus, charge_request_id,
-    refund_request_id,
+    RegisteredBankAccount, Registration, RollbackOutcome, TransferStatus, Voiding,
+    charge_request_id, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -105,6 +105,11 @@ pub trait Transfers: Send + Sync {
         request_id: &str,
         lease: Duration,
     ) -> impl Future<Output = Result<Taken, StoreFailed>> + Send;
+
+    fn cancel_unasked(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
 
     fn settle(
         &self,
@@ -257,6 +262,28 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             return Err(TransferFailed::RequestIdReused);
         }
         Ok(self.sent(recorded).await?)
+    }
+
+    pub async fn void(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let recorded = self
+            .store
+            .record(
+                &BankTransfer::cancelled(request_id),
+                TransferStatus::Cancelled,
+            )
+            .await?;
+        let status = if recorded.is_final() {
+            recorded.status
+        } else {
+            self.store.cancel_unasked(request_id).await?
+        };
+        let voiding = Voiding::of(status);
+        info!(
+            request_id,
+            outcome = voiding.name(),
+            "A transfer was asked to be void"
+        );
+        Ok(voiding)
     }
 
     pub async fn reverse(

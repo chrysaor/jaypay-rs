@@ -195,6 +195,31 @@ impl Transfers for PgBanking {
         }
     }
 
+    async fn cancel_unasked(&self, request_id: &str) -> Result<TransferStatus, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE bank_transfer SET status = 'CANCELLED' \
+             WHERE request_id = $1 AND status = 'PENDING' AND asks = 0 AND sending_until IS NULL",
+        )
+        .bind(request_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
+                .bind(request_id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(failed)?;
+        TransferStatus::named(&status).ok_or_else(|| {
+            error!(
+                request_id,
+                status, "A bank transfer has a status nobody knows"
+            );
+            StoreFailed
+        })
+    }
+
     async fn settle(&self, request_id: &str, status: TransferStatus) -> Result<(), StoreFailed> {
         sqlx::query(
             "UPDATE bank_transfer SET status = $1, sending_until = NULL \
