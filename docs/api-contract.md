@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service calls it when a person closes a remittance as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid in the Rust version, and were added by hand, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -107,11 +107,17 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/payments/{paymentId}/refunds` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge-closed-but-paid` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/ask-again` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/close-as-not-paid` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/close-as-paid` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/new-attempt` |
 | payment-service | POST | `/settlement/refunds/{refundId}/approve` |
 | payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
 | payment-service | POST | `/settlement/refunds/{refundId}/close` |
 | payment-service | POST | `/settlement/refunds/{refundId}/refuse` |
+| payment-service | POST | `/settlement/unpaid-payments/{paymentId}/settle-again` |
 | payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
 | payment-service | PUT | `/merchants/{merchantId}` |
 | payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
@@ -126,7 +132,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-105 endpoints.
+111 endpoints.
 
 ## banking-service
 
@@ -1126,7 +1132,7 @@ Response body: `object`
 | `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -1177,12 +1183,12 @@ Response body: `object`
 | `payouts[].answeredAt` | `instant` |
 | `payouts[].bankAccountNumber` | `string` |
 | `payouts[].bankName` | `string` |
-| `payouts[].notPaidReason` | `one of PAYOUT_UNCONFIRMED, PAYOUT_REFUSED` |
+| `payouts[].notPaidReason` | `one of PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED` |
 | `payouts[].payments` | `list of object` |
 | `payouts[].payments[].attempt` | `int32` |
 | `payouts[].payments[].paymentId` | `int64` |
 | `payouts[].payoutId` | `int64` |
-| `payouts[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
+| `payouts[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
 | `payouts[].refusalCode` | `string` |
 | `payouts[].requestId` | `string` |
 | `payouts[].requestedAt` | `instant` |
@@ -1606,6 +1612,7 @@ Response body: `list of object`
 
 | Field | Type |
 | --- | --- |
+| `[].acknowledgedAt` | `instant` |
 | `[].amount` | `int64` |
 | `[].answeredAt` | `instant` |
 | `[].attempt` | `int32` |
@@ -1613,10 +1620,13 @@ Response body: `list of object`
 | `[].bankName` | `string` |
 | `[].lastAttempt` | `boolean` |
 | `[].merchantId` | `string` |
+| `[].outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
 | `[].paymentId` | `int64` |
 | `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `[].payoutId` | `int64` |
-| `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
+| `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `[].refusalCode` | `string` |
+| `[].refusalMessage` | `string` |
 | `[].requestId` | `string` |
 | `[].requestedAt` | `instant` |
 | `[].waitingSeconds` | `int64` |
@@ -1670,8 +1680,8 @@ Response body: `list of object`
 | `[].paidAt` | `instant` |
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
-| `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
@@ -2033,6 +2043,72 @@ Response body: `object`
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
 
+### POST `/settlement/payouts/{payoutId}/acknowledge`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/acknowledge-closed-but-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
 ### POST `/settlement/payouts/{payoutId}/ask-again`
 
 Request body: `object`
@@ -2047,6 +2123,7 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `acknowledgedAt` | `instant` |
 | `amount` | `int64` |
 | `answeredAt` | `instant` |
 | `attempt` | `int32` |
@@ -2054,13 +2131,141 @@ Response body: `object`
 | `bankName` | `string` |
 | `lastAttempt` | `boolean` |
 | `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
 | `paymentId` | `int64` |
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payoutId` | `int64` |
-| `payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
 | `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/close-as-not-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/close-as-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/new-attempt`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/unpaid-payments/{paymentId}/settle-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
 
 ### POST `/settlement/refunds/{refundId}/approve`
 
@@ -2095,7 +2300,6 @@ Response body: `object`
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, STAFF` |
-
 
 ### POST `/settlement/refunds/{refundId}/ask-again`
 
@@ -2164,7 +2368,6 @@ Response body: `object`
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, STAFF` |
-
 
 ### POST `/settlement/refunds/{refundId}/refuse`
 

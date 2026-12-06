@@ -23,7 +23,7 @@ use jaypay_common::{
 use payment_service::{
     AMOUNT_MAX, Neighbours, Payments, Policy,
     adapter::{encryption::Aes, persistence::migrations},
-    application::SweepPolicy,
+    application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
 use reqwest::StatusCode;
@@ -56,6 +56,7 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
+        payouts: PayoutPolicy::default(),
         request_timeout: Duration::from_secs(2),
         webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),

@@ -359,7 +359,8 @@ async fn leaves_a_payment_unsettled_while_its_merchant_has_no_account() {
 }
 
 #[tokio::test]
-async fn a_payout_without_an_answer_stays_paid_and_the_next_run_finishes_it_once() {
+async fn a_payout_without_an_answer_stays_paid_and_the_next_run_asks_the_bank_and_finishes_it_without_sending_again()
+ {
     let service = Payment::start().await;
     let one = service.paid(&merchant_with(&service, FIRST), 9700).await;
     let two = service.paid(&merchant_with(&service, SECOND), 4825).await;
@@ -380,12 +381,9 @@ async fn a_payout_without_an_answer_stays_paid_and_the_next_run_finishes_it_once
     );
     assert_eq!(
         service.jaypay.asked_ids(),
-        [
-            format!("settlement-{one}"),
-            format!("settlement-{two}"),
-            format!("settlement-{one}")
-        ]
+        [format!("settlement-{one}"), format!("settlement-{two}")]
     );
+    assert_eq!(service.jaypay.inquired(), [format!("settlement-{one}")]);
     assert_eq!(service.status_of(one).await, "SETTLED");
     assert_eq!(service.jaypay.confirmed_payouts(), ids(&[two, one]));
 }

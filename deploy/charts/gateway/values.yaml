@@ -81,6 +81,12 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
     - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/new-attempt" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge-closed-but-paid" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-paid" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-not-paid" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/unpaid-payments/[0-9]+/settle-again" }
     - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation }
     - { role: viewer, service: payment, method: GET, path: /settlement/negative-balances }
     - { role: operator, service: payment, method: POST, path: "/settlement/merchant-reconciliation/[0-9]+/reconcile-again" }

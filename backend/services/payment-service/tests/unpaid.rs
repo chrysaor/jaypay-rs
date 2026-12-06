@@ -524,7 +524,7 @@ async fn a_refused_payout_that_a_later_attempt_replaced_says_that_it_is_not_the_
 }
 
 #[tokio::test]
-async fn the_list_of_payouts_takes_one_of_the_three_statuses() {
+async fn the_list_of_payouts_takes_one_of_the_payout_statuses() {
     let service = Payment::start().await;
 
     for path in [
@@ -541,7 +541,8 @@ async fn the_list_of_payouts_takes_one_of_the_three_statuses() {
 }
 
 #[tokio::test]
-async fn asking_the_bank_again_sends_the_same_request_id_and_settles_the_payment_it_paid() {
+async fn asking_the_bank_again_asks_about_the_same_request_id_without_sending_it_and_settles_the_payment_it_paid()
+ {
     let waiting = Waiting::for_the_answer_of_the_bank().await;
     let service = &waiting.service;
     answer_again(service);
@@ -553,7 +554,11 @@ async fn asking_the_bank_again_sends_the_same_request_id_and_settles_the_payment
     assert_eq!(payout["payoutStatus"], "PAID");
     assert_eq!(payout["paymentStatus"], "SETTLED");
     let request_id = format!("settlement-{}", waiting.payment);
-    assert_eq!(service.jaypay.asked_ids(), [request_id.clone(), request_id]);
+    assert_eq!(
+        service.jaypay.asked_ids(),
+        std::slice::from_ref(&request_id)
+    );
+    assert_eq!(service.jaypay.inquired(), [request_id]);
     assert_eq!(service.jaypay.landed(), 1);
     assert_eq!(
         service.jaypay.confirmed_payouts(),
@@ -598,14 +603,20 @@ async fn asking_again_about_a_payout_the_bank_refuses_keeps_the_payment_paid_and
     let service = &waiting.service;
     service.jaypay.with(|ledger| {
         ledger.silent_accounts.clear();
-        ledger.transfers.clear();
-        ledger.refused_accounts.insert(ACCOUNT.1.to_owned());
+        ledger
+            .refusal_codes
+            .insert(ACCOUNT.1.to_owned(), "LIMIT_EXCEEDED".to_owned());
     });
+    service
+        .jaypay
+        .transfer_becomes(&format!("settlement-{}", waiting.payment), "FAILED");
 
     let (status, payout) = ask(service, waiting.payout).await;
 
     assert_eq!(status, StatusCode::OK, "{payout}");
     assert_eq!(payout["payoutStatus"], "REFUSED");
+    assert_eq!(payout["refusalCode"], "LIMIT_EXCEEDED");
+    assert_eq!(service.jaypay.asked_ids().len(), 1);
     assert_eq!(payout["paymentStatus"], "PAID");
     assert_eq!(service.jaypay.landed(), 0);
     assert_eq!(

@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0067](0067-every-situation-of-a-payout-has-a-state-and-its-handling.md)
 
 ## Context
 

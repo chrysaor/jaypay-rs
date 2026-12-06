@@ -568,9 +568,12 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
     let paid = pay(&service, &payer, &merchant, "10000").await;
     pay(&service, &payer, &other, "4000").await;
     service.settle().await;
-    service
-        .jaypay
-        .with(|ledger| ledger.refused_accounts.insert(ACCOUNT.1.to_owned()));
+    service.jaypay.with(|ledger| {
+        ledger
+            .refusal_codes
+            .insert(ACCOUNT.1.to_owned(), "LIMIT_EXCEEDED".to_owned());
+        ledger.refused_accounts.insert(ACCOUNT.1.to_owned())
+    });
     let refused_payment = pay(&service, &payer, &merchant, "3000").await;
     service.settle().await;
     service.jaypay.with(|ledger| {
@@ -589,19 +592,26 @@ async fn a_merchant_lists_its_payouts_with_the_account_the_status_and_the_paymen
         all.iter().map(covered).collect::<Vec<_>>(),
         [vec![unconfirmed], vec![refused_payment], vec![paid]]
     );
-    for (payout, status, reason, amount) in [
+    for (payout, status, reason, refusal, amount) in [
         (
             &all[0],
             "UNCONFIRMED",
             Value::from("PAYOUT_UNCONFIRMED"),
+            Value::Null,
             1950,
         ),
-        (&all[1], "REFUSED", Value::from("PAYOUT_REFUSED"), 2925),
-        (&all[2], "PAID", Value::Null, 9750),
+        (
+            &all[1],
+            "REFUSED",
+            Value::from("PAYOUT_REFUSED"),
+            Value::from("LIMIT_EXCEEDED"),
+            2925,
+        ),
+        (&all[2], "PAID", Value::Null, Value::Null, 9750),
     ] {
         assert_eq!(payout["payoutStatus"], status, "{payout}");
         assert_eq!(payout["notPaidReason"], reason, "{payout}");
-        assert_eq!(payout["refusalCode"], Value::Null, "{payout}");
+        assert_eq!(payout["refusalCode"], refusal, "{payout}");
         assert_eq!(payout["amount"], amount, "{payout}");
         assert_eq!(payout["bankName"], ACCOUNT.0, "{payout}");
         assert_eq!(payout["bankAccountNumber"], ACCOUNT.1, "{payout}");
