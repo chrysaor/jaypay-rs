@@ -233,6 +233,8 @@ name = "banking-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "banking-service",
+ "fail-parallel",
  "jaypay-common",
  "reqwest",
  "serde",
