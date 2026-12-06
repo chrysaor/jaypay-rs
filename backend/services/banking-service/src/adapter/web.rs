@@ -15,6 +15,7 @@ use jaypay_common::{
     jackson::{BodyRefused, Fields, Unreadable},
     java,
     paging::Page,
+    service_identity,
     staff::{self, Requester},
 };
 use serde::{Deserialize, Serialize};
@@ -233,7 +234,7 @@ fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Res
     match staff::requester(headers) {
         Requester::CustomerSite => Ok(ChangedBy::Member),
         Requester::Network => staff::service_named(headers)
-            .map(ChangedBy::inside)
+            .map(|service| ChangedBy::inside(service, service_identity::proof(headers).as_str()))
             .ok_or_else(|| Box::new(staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN))),
         Requester::AdminConsole => {
             let reason = staff::staff_reason(fields, headers)?;
@@ -279,6 +280,7 @@ struct ChangeView<'a> {
     reason: Option<&'a str>,
     reference: Option<&'a str>,
     service: Option<&'a str>,
+    service_proof: Option<&'a str>,
     changed_at: String,
 }
 
@@ -294,6 +296,7 @@ impl<'a> ChangeView<'a> {
             reason: change.reason.as_deref(),
             reference: change.reference.as_deref(),
             service: change.service.as_deref(),
+            service_proof: change.service_proof.as_deref(),
             changed_at: instant::text(change.changed_at),
         }
     }

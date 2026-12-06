@@ -536,15 +536,17 @@ pub enum ChangedBy {
         code: &'static str,
         reason: &'static str,
         service: String,
+        proof: &'static str,
     },
 }
 
 impl ChangedBy {
-    pub fn inside(service: &str) -> Self {
+    pub fn inside(service: &str, proof: &'static str) -> Self {
         Self::System {
             code: INSIDE_THE_NETWORK,
             reason: REGISTERED_INSIDE,
             service: service.to_owned(),
+            proof,
         }
     }
 
@@ -592,6 +594,13 @@ impl ChangedBy {
             _ => None,
         }
     }
+
+    pub fn service_proof(&self) -> Option<&'static str> {
+        match self {
+            Self::System { proof, .. } => Some(proof),
+            _ => None,
+        }
+    }
 }
 
 const SHOWN_DIGITS: usize = 4;
@@ -617,6 +626,7 @@ pub struct AccountChange {
     pub reason: Option<String>,
     pub reference: Option<String>,
     pub service: Option<String>,
+    pub service_proof: Option<String>,
     pub changed_at: OffsetDateTime,
 }
 

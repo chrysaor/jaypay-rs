@@ -286,6 +286,7 @@ def network_policies(root, rendered_dir, write):
         config_files = network_policy.config_files(os.path.join(rendered_dir, "config", f"{env}.json"))
         namespace = re.search(r"^namespace: *(\S+)", read(os.path.join(root, "deploy", "envs", env, "gitops.yaml")), re.MULTILINE).group(1)
         envs.append((env, namespace, manifests, config_files))
+    callers = json.loads(read(os.path.join(root, "backend", "libs", "common", "callers.json")))
     derived_all, derive_problems = network_policy.derived_calls([(namespace, manifests, config_files) for _, namespace, manifests, config_files in envs])
     problems += derive_problems
     for env, namespace, manifests, _ in envs:
@@ -297,6 +298,8 @@ def network_policies(root, rendered_dir, write):
                 handle.write(network_policy.values_yaml(derived))
             print(f"check-deploy: wrote {os.path.relpath(path, root)} with {len(derived)} allowed calls")
             continue
+        guarded = {os.path.splitext(name)[0] for name in os.listdir(os.path.join(root, "deploy", "envs", env, "service"))} if os.path.isdir(os.path.join(root, "deploy", "envs", env, "service")) else set()
+        problems += [f"{env}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded)]
         allowed, allow_problems = network_policy.allowed_calls(manifests)
         problems += [f"{env}: {problem}" for problem in allow_problems]
         for callee, port, caller in sorted(derived - allowed, key=str):

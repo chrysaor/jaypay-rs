@@ -15,6 +15,7 @@ use jaypay_common::{
     jackson::{Fields, Unreadable},
     java,
     paging::Page,
+    service_identity,
     staff::{self, Requester},
 };
 use serde::Serialize;
@@ -155,7 +156,11 @@ async fn register(
             Err(refused) => return *refused,
         },
         Requester::Network => match staff::service_named(&headers) {
-            Some(service) => signed_up_inside(SIGNED_UP_INSIDE, service),
+            Some(service) => signed_up_inside(
+                SIGNED_UP_INSIDE,
+                service,
+                service_identity::proof(&headers).as_str(),
+            ),
             None => return staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         },
     };
@@ -231,6 +236,7 @@ struct ChangeView {
     reason: Option<String>,
     reference: Option<String>,
     service: Option<String>,
+    service_proof: Option<String>,
     changed_at: String,
 }
 
@@ -247,6 +253,7 @@ impl ChangeView {
             reason: recorded.reason,
             reference: recorded.reference,
             service: recorded.service,
+            service_proof: recorded.service_proof,
             changed_at: instant::text(recorded.changed_at),
         }
     }

@@ -51,3 +51,14 @@ app.kubernetes.io/part-of: jaypay
 {{- end }}
 {{- toJson $names }}
 {{- end }}
+
+{{- define "gateway.serviceAudiences" -}}
+{{- $audiences := dict }}
+{{- range (list .Values.adminConsole.services .Values.customerSite.services .Values.settlementSite.services) }}
+{{- range $prefix, $backend := . }}
+{{- if and (hasKey $audiences $prefix) (ne (get $audiences $prefix) $backend) }}{{ fail (printf "/api/%s/ goes to %s on one site and to %s on another" $prefix (get $audiences $prefix) $backend) }}{{ end }}
+{{- $_ := set $audiences $prefix $backend }}
+{{- end }}
+{{- end }}
+{{- toJson $audiences }}
+{{- end }}

@@ -19,6 +19,7 @@ compose_network=${SMOKE_COMPOSE_NETWORK:-jaypay_default}
 curl_image=curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
 management_port=9080
 stack=${SMOKE_STACK:-compose}
+service_name=${SMOKE_SERVICE_NAME:-smoke}
 services=(
   membership-service banking-service money-service remittance-service payment-service
   money-aggregation-service money-query-service event-flow-service
@@ -59,9 +60,21 @@ response() { { head -c 300 "$work/body" 2>/dev/null || true; cat "$work/curl-err
 hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 generated() { printf 'aA1!%s' "$(hex 8)"; }
 
+service_token_file() {
+  case "$1" in
+    "$banking"/*) printf '%s' "${SMOKE_BANKING_TOKEN_FILE:-}" ;;
+    "$money"/*) printf '%s' "${SMOKE_MONEY_TOKEN_FILE:-}" ;;
+  esac
+}
+
 call() {
-  local method=$1 url=$2 trace=$3 body=${4:-} type=${5:-application/json}
-  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01" -H "X-JayPay-Service: smoke")
+  local method=$1 url=$2 trace=$3 body=${4:-} type=${5:-application/json} token_file
+  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01" -H "X-JayPay-Service: $service_name")
+  token_file=$(service_token_file "$url")
+  if [ -n "$token_file" ]; then
+    printf 'X-JayPay-Service-Token: %s\n' "$(tr -d '\n' <"$token_file")" >"$work/service-token"
+    args+=(-H @"$work/service-token")
+  fi
   if [ -n "$body" ]; then
     printf '%s' "$body" >"$work/request-body"
     args+=(-H "Content-Type: $type" --data-binary @"$work/request-body")
@@ -80,7 +93,7 @@ call() {
       {
         printf 'url = "%s"\nrequest = "%s"\n' "$url" "$method"
         printf 'header = "traceparent: 00-%s-%s-01"\n' "$trace" "$(hex 8)"
-        printf 'header = "X-JayPay-Service: smoke"\n'
+        printf 'header = "X-JayPay-Service: %s"\n' "$service_name"
         [ -z "$body" ] || printf 'header = "Content-Type: %s"\ndata-binary = "%s"\n' "$type" "$(config_string "$body")"
         [ -z "$bearer" ] || printf 'header = "Authorization: Bearer %s"\n' "$bearer"
         [ -z "$forged_member" ] || printf 'header = "X-JayPay-Member-Id: %s"\n' "$forged_member"

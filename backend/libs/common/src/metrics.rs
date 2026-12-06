@@ -44,7 +44,7 @@ struct Topic {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
-struct Dropped {
+struct Reason {
     reason: &'static str,
 }
 
@@ -56,7 +56,8 @@ pub struct Metrics {
     handled: Family<Partition, Counter>,
     behind: Family<Partition, Gauge>,
     produced: Family<Topic, Counter>,
-    dropped: Family<Dropped, Counter>,
+    dropped: Family<Reason, Counter>,
+    refused_callers: Family<Reason, Counter>,
     database: Arc<OnceLock<Database>>,
     gauges: Gauges,
 }
@@ -124,7 +125,8 @@ impl Default for Metrics {
         let handled = Family::<Partition, Counter>::default();
         let behind = Family::<Partition, Gauge>::default();
         let produced = Family::<Topic, Counter>::default();
-        let dropped = Family::<Dropped, Counter>::default();
+        let dropped = Family::<Reason, Counter>::default();
+        let refused_callers = Family::<Reason, Counter>::default();
         let database = Arc::new(OnceLock::new());
         let gauges = Gauges::default();
         let mut registry = Registry::default();
@@ -160,6 +162,11 @@ impl Default for Metrics {
             "Flow steps this service did not send to Kafka",
             dropped.clone(),
         );
+        registry.register(
+            "service_identity_refusals",
+            "Requests this service refused because the caller did not prove its name or may not call the route",
+            refused_callers.clone(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
@@ -168,6 +175,7 @@ impl Default for Metrics {
             behind,
             produced,
             dropped,
+            refused_callers,
             database,
             gauges,
         }
@@ -226,7 +234,11 @@ impl Metrics {
     }
 
     pub(crate) fn dropped(&self, reason: &'static str) {
-        self.dropped.get_or_create(&Dropped { reason }).inc();
+        self.dropped.get_or_create(&Reason { reason }).inc();
+    }
+
+    pub(crate) fn refused_caller(&self, reason: &'static str) {
+        self.refused_callers.get_or_create(&Reason { reason }).inc();
     }
 
     pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {

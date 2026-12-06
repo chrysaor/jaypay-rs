@@ -31,9 +31,10 @@ x-kafka-depends-on: &kafka-depends-on
   kafka:
     condition: service_healthy
 
-x-telemetry-env: &telemetry-env
+x-service-env: &service-env
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
+  SERVICE_IDENTITY: declared
 
 x-realm-env: &realm-env
   STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/init-env.py}
@@ -372,7 +373,7 @@ services:
       file: service-images.yaml
       service: membership-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/membership
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       VAULT_ADDR: http://vault:8200
@@ -390,7 +391,7 @@ services:
       file: service-images.yaml
       service: banking-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/banking
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
@@ -404,7 +405,7 @@ services:
       file: service-images.yaml
       service: money-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/money
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -418,7 +419,7 @@ services:
       file: service-images.yaml
       service: remittance-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -434,7 +435,7 @@ services:
       file: service-images.yaml
       service: payment-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -452,7 +453,7 @@ services:
       file: service-images.yaml
       service: money-aggregation-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
     depends_on:
@@ -465,7 +466,7 @@ services:
       file: service-images.yaml
       service: traffic-generator
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       TRAFFIC_CUSTOMER_SITE_ADDRESS: http://gateway:8090
       TRAFFIC_ADMIN_CONSOLE_ADDRESS: http://gateway:8091
       CUSTOMER_SITE_URL: http://localhost:8090
@@ -484,7 +485,7 @@ services:
       file: service-images.yaml
       service: money-query-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/money_query
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -497,7 +498,7 @@ services:
       file: service-images.yaml
       service: event-flow-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092

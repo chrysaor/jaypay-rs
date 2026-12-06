@@ -13,6 +13,9 @@
     "connectTimeout",
     "dns",
     "serviceHeader",
+    "serviceTokenHeader",
+    "serviceTokens",
+    "serviceTokenSeconds",
     "staff",
     "adminConsole",
     "customerSite",
@@ -124,6 +127,18 @@
     "serviceHeader": {
       "type": "string",
       "pattern": "^X-[A-Za-z0-9-]+$"
+    },
+    "serviceTokenHeader": {
+      "type": "string",
+      "pattern": "^X-[A-Za-z0-9-]+$"
+    },
+    "serviceTokens": {
+      "type": "string",
+      "pattern": "^/[a-z0-9/-]+$"
+    },
+    "serviceTokenSeconds": {
+      "type": "integer",
+      "minimum": 600
     },
     "dns": {
       "type": "object",

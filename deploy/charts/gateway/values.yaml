@@ -17,6 +17,9 @@ backendPort: 8080
 connectTimeout: 5s
 dns: {}
 serviceHeader: X-JayPay-Service
+serviceTokenHeader: X-JayPay-Service-Token
+serviceTokens: /var/run/jaypay/service-tokens
+serviceTokenSeconds: 600
 staff:
   issuer: ""
   jwksUri: ""

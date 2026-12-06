@@ -328,7 +328,7 @@ smoke() {
 }
 
 smoke_environment() {
-  local web_port admin_port partner_port settlement_port clickhouse prometheus banking money grafana vault
+  local web_port admin_port partner_port settlement_port clickhouse prometheus banking money grafana vault tokens
   web_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="web")].port}')
   admin_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="admin")].port}')
   partner_port=$(kube get gateway gateway --output jsonpath='{.spec.listeners[?(@.name=="partner")].port}')
@@ -355,11 +355,64 @@ smoke_environment() {
   until_true "the partner site answers through the port-forward" curl -s -o /dev/null "http://localhost:$partner_port/"
   until_true "the settlement site answers through the port-forward" curl -s -o /dev/null "http://localhost:$settlement_port/"
   until_true "the gateway answers for the customer site" curl -s -o /dev/null "http://localhost:$web_port/"
+  service_tokens
   SMOKE_STACK=kubernetes SMOKE_CONTEXT=$context SMOKE_NAMESPACE=$namespace SMOKE_NAMESPACES="$platform_namespace $namespace" SMOKE_WEB_URL="http://localhost:$web_port" SMOKE_ADMIN_URL="http://localhost:$admin_port" SMOKE_PARTNER_URL="http://localhost:$partner_port" SMOKE_SETTLEMENT_URL="http://localhost:$settlement_port" \
     SMOKE_CLICKHOUSE_URL="http://127.0.0.1:$clickhouse" SMOKE_PROMETHEUS_URL="http://127.0.0.1:$prometheus" \
     SMOKE_BANKING_URL="http://127.0.0.1:$banking" SMOKE_KEYCLOAK_URL=http://localhost:8092 SMOKE_MONEY_URL="http://127.0.0.1:$money" \
     SMOKE_GRAFANA_URL="http://127.0.0.1:$grafana" SMOKE_VAULT_URL="http://127.0.0.1:$vault" \
-    SMOKE_SERVICE_URLS="http://127.0.0.1:$banking http://127.0.0.1:$money" scripts/smoke.sh
+    SMOKE_SERVICE_URLS="http://127.0.0.1:$banking http://127.0.0.1:$money" \
+    SMOKE_SERVICE_NAME=gateway SMOKE_BANKING_TOKEN_FILE="$tokens/gateway-banking-service" SMOKE_MONEY_TOKEN_FILE="$tokens/gateway-money-service" scripts/smoke.sh
+  callers_are_proven
+}
+
+gateway_account() {
+  cluster --namespace envoy-gateway-system get serviceaccounts --output name |
+    sed -n "s|^serviceaccount/\(envoy-$namespace-gateway-[a-z0-9]*\)$|\1|p" | head -n 1
+}
+
+service_token() {
+  local account_namespace=$1 account=$2 audience=$3 file=$4
+  (umask 077 && cluster --namespace "$account_namespace" create token "$account" --audience "$audience" --duration 20m >"$file") ||
+    fail "kubectl did not make a token of $account_namespace/$account for $audience"
+}
+
+service_tokens() {
+  local gateway
+  gateway=$(gateway_account)
+  [ -n "$gateway" ] || fail "no service account of the gateway proxies of $namespace in envoy-gateway-system"
+  tokens=$(mktemp -d "$state/service-tokens.XXXXXX")
+  service_token envoy-gateway-system "$gateway" banking-service "$tokens/gateway-banking-service"
+  service_token envoy-gateway-system "$gateway" money-service "$tokens/gateway-money-service"
+  service_token "$namespace" payment-service banking-service "$tokens/payment-service-banking-service"
+  service_token "$namespace" money-query-service banking-service "$tokens/money-query-service-banking-service"
+}
+
+refused_caller() {
+  local what=$1 status=$2 error=$3 method=$4 url=$5 token_file=$6 name=$7 extra=${8:-} answered args
+  args=(-sS -o "$state/refused-caller" -w '%{http_code}' --max-time 30 -X "$method" -H "Content-Type: application/json" --data '{"requestId":"k8s-smoke-refused"}')
+  [ -z "$name" ] || args+=(-H "X-JayPay-Service: $name")
+  [ -z "$extra" ] || args+=(-H "$extra")
+  if [ -n "$token_file" ]; then
+    printf 'X-JayPay-Service-Token: %s\n' "$(tr -d '\n' <"$token_file")" >"$tokens/header"
+    args+=(-H @"$tokens/header")
+  fi
+  answered=$(curl "${args[@]}" "$url") || fail "$what: curl did not reach $url"
+  [ "$answered" = "$status" ] && grep -q "\"error\":\"$error\"" "$state/refused-caller" ||
+    fail "$what answered HTTP $answered $(head -c 300 "$state/refused-caller") instead of $status $error"
+  log "$what is refused with $status $error"
+}
+
+callers_are_proven() {
+  local banking_url=http://127.0.0.1:$banking
+  refused_caller "a pod of payment-service that names remittance-service" 403 SERVICE_NAME_MISMATCH \
+    POST "$banking_url/banking/firmbanking/inquire" "$tokens/payment-service-banking-service" remittance-service
+  refused_caller "a call to banking-service without a token" 401 SERVICE_TOKEN_MISSING \
+    POST "$banking_url/banking/firmbanking/inquire" "" payment-service
+  refused_caller "a pod of money-query-service on a route of payment-service and remittance-service" 403 CALLER_NOT_ALLOWED \
+    POST "$banking_url/banking/firmbanking/inquire" "$tokens/money-query-service-banking-service" money-query-service
+  refused_caller "a pod of payment-service that names a staff member" 403 STAFF_HEADER_NOT_FROM_GATEWAY \
+    POST "$banking_url/banking/firmbanking/inquire" "$tokens/payment-service-banking-service" payment-service "X-JayPay-Staff: k8s-smoke"
+  rm -rf "$tokens"
 }
 
 commit_to_mirror() {
