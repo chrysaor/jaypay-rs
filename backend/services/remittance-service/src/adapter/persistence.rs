@@ -1,4 +1,4 @@
-use jaypay_common::database::Database;
+use jaypay_common::{approval_book::carried_out_in, database::Database};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
 use time::OffsetDateTime;
 use tracing::error;
@@ -426,8 +426,8 @@ impl Remittances for PgRemittances {
         sqlx::query(
             "INSERT INTO review_action \
              (remittance_id, action, status_before, reason_code, reason, reference, staff, \
-              outcome, voided_request_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+              outcome, voided_request_id, approval_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(action.remittance_id)
         .bind(action.kind.as_str())
@@ -438,9 +438,17 @@ impl Remittances for PgRemittances {
         .bind(&action.reason.staff)
         .bind(action.outcome.as_str())
         .bind(&action.voided_request_id)
+        .bind(action.approval)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        if let Some(approval) = action.approval
+            && action.outcome.took_effect()
+        {
+            carried_out_in(&mut transaction, approval, action.outcome.as_str())
+                .await
+                .map_err(failed)?;
+        }
         transaction.commit().await.map_err(failed)?;
         Ok(true)
     }
@@ -465,6 +473,54 @@ impl Remittances for PgRemittances {
         .await
         .map_err(failed)?;
         rows.iter().map(remittance).collect()
+    }
+
+    async fn was_closed_without_the_bank(&self, id: Uuid) -> Result<bool, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM review_action \
+             WHERE remittance_id = $1 AND action = $2 AND outcome = $3)",
+        )
+        .bind(id)
+        .bind(ReviewActionKind::CloseAsNotPaid.as_str())
+        .bind(ReviewOutcome::ClosedWithoutTheBank.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
+    async fn claims_the_bank_answered(&self) -> Result<Vec<Remittance>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM remittance WHERE remittance_status = 'REFUNDED' \
+             AND bank_claim_answered_at IS NULL \
+             AND bank_answer IN ('APPLIED', 'REFUSED_BUT_MOVED', 'REFUSED', 'NEVER_RECEIVED', 'VOIDED') \
+             AND EXISTS (SELECT 1 FROM review_action \
+                         WHERE review_action.remittance_id = remittance.remittance_id \
+                           AND review_action.action = $1 AND review_action.outcome = $2) \
+             ORDER BY requested_at, remittance_id"
+        ))
+        .bind(ReviewActionKind::CloseAsNotPaid.as_str())
+        .bind(ReviewOutcome::ClosedWithoutTheBank.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        rows.iter().map(remittance).collect()
+    }
+
+    async fn claim_answered(&self, id: Uuid) -> Result<(), StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE remittance SET bank_claim_answered_at = now() \
+             WHERE remittance_id = $1 AND bank_claim_answered_at IS NULL",
+        )
+        .bind(id)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     async fn sweep_next(

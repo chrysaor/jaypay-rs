@@ -154,6 +154,14 @@ impl ReviewActionKind {
         matches!(self, Self::CloseAsPaid | Self::CloseAsNotPaid)
     }
 
+    pub fn needs_approval_by_amount(self) -> bool {
+        matches!(self, Self::ConfirmBankMismatch) || self.closes()
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == name)
+    }
+
     pub fn needs_evidence(self) -> bool {
         matches!(
             self,
@@ -416,6 +424,17 @@ impl ReviewOutcome {
         }
     }
 
+    pub fn took_effect(self) -> bool {
+        matches!(
+            self,
+            Self::Accepted
+                | Self::BankSaidPaid
+                | Self::BankSaidNotPaid
+                | Self::BankVoided
+                | Self::ClosedWithoutTheBank
+        )
+    }
+
     pub fn decided_by_the_bank(self) -> bool {
         matches!(self, Self::BankSaidPaid | Self::BankSaidNotPaid)
     }
@@ -491,6 +510,7 @@ pub struct ReviewAction {
     pub reason: Reason,
     pub outcome: ReviewOutcome,
     pub voided_request_id: Option<String>,
+    pub approval: Option<i64>,
 }
 
 impl ReviewAction {
@@ -802,6 +822,7 @@ mod tests {
             },
             outcome: ReviewOutcome::of_a_refund(voiding),
             voided_request_id: None,
+            approval: None,
         };
         for status in [Status::Debited, Status::Transferring] {
             assert_eq!(
@@ -849,6 +870,7 @@ mod tests {
             },
             outcome,
             voided_request_id: None,
+            approval: None,
         };
         let paid = ReviewActionKind::CloseAsPaid;
         let not_paid = ReviewActionKind::CloseAsNotPaid;

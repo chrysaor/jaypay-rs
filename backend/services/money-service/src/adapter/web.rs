@@ -929,6 +929,16 @@ async fn gated(
     action: AloneAction<'_>,
     new: impl FnOnce(Needed, Why) -> NewApproval,
 ) -> Option<Response> {
+    match staff.approvals.book.open_on(action.subject).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT)),
+        Err(_) => {
+            return Some(default_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "approvals",
+            ));
+        }
+    }
     let Gate::NeedsApproval(needed, why) = gate(staff.tiers, &staff.alone, &action).await else {
         return None;
     };

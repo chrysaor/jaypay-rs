@@ -12,6 +12,7 @@ use std::{
 
 use axum::Router;
 use jaypay_common::{
+    approval::Tiers,
     database::Database,
     flow::{FlowEvents, WaitingSteps},
     http_client::Url,
@@ -19,7 +20,7 @@ use jaypay_common::{
     server::App,
 };
 use remittance_service::{
-    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations,
+    AMOUNT_MAX, Neighbours, RemittanceApprovals, Remittances, adapter::persistence::migrations,
     application::SweepPolicy, failpoints::FailPointRegistry,
 };
 use reqwest::StatusCode;
@@ -155,6 +156,7 @@ pub struct Remittance {
     pub others: String,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
+    pub approvals: Arc<RemittanceApprovals>,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -205,8 +207,21 @@ impl Remittance {
             .unwrap()
             .with_failpoints(failpoints.clone()),
         );
+        let approvals = remittance_service::approvals(
+            remittances.clone(),
+            database.pool().clone(),
+            &metrics,
+            Duration::from_secs(7 * 24 * 60 * 60),
+        );
+        let gate = remittance_service::staff_gate(
+            approvals.clone(),
+            owner_tiers(),
+            Url::parse(&others).unwrap(),
+            &metrics,
+        )
+        .unwrap();
         let app = App::with_database(
-            remittance_service::router(remittances.clone(), AMOUNT_MAX),
+            remittance_service::router(remittances.clone(), AMOUNT_MAX, approvals.clone(), gate),
             metrics,
             database.clone(),
         );
@@ -219,6 +234,7 @@ impl Remittance {
             others,
             postgres,
             failpoints,
+            approvals,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
@@ -368,6 +384,10 @@ pub struct StoredBank {
     pub mismatch: bool,
     pub answered: bool,
     pub processing: bool,
+}
+
+pub fn owner_tiers() -> Tiers {
+    Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
 }
 
 pub fn request_id() -> String {

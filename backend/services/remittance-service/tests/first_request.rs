@@ -31,21 +31,39 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         .unwrap();
     database.migrate(migrations()).await.unwrap();
     let knows_nobody = url(serve(axum::Router::new()).await);
-    let remittances = remittance_service::remittances(
-        database,
-        Neighbours {
-            membership: knows_nobody.clone(),
-            banking: knows_nobody.clone(),
-            money: knows_nobody,
-        },
-        FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default()),
-        metrics,
-        SWEEP,
+    let pool = database.pool().clone();
+    let remittances = Arc::new(
+        remittance_service::remittances(
+            database,
+            Neighbours {
+                membership: knows_nobody.clone(),
+                banking: knows_nobody.clone(),
+                money: knows_nobody,
+            },
+            FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default()),
+            metrics,
+            SWEEP,
+        )
+        .unwrap(),
+    );
+    let approvals = remittance_service::approvals(
+        remittances.clone(),
+        pool,
+        &Metrics::default(),
+        Duration::from_secs(60),
+    );
+    let gate = remittance_service::staff_gate(
+        approvals.clone(),
+        support::owner_tiers(),
+        url(serve(axum::Router::new()).await),
+        &Metrics::default(),
     )
     .unwrap();
     let service = serve(remittance_service::router(
-        Arc::new(remittances),
+        remittances,
         AMOUNT_MAX,
+        approvals,
+        gate,
     ))
     .await;
 

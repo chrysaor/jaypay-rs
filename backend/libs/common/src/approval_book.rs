@@ -366,6 +366,16 @@ impl ApprovalBook {
         Ok(Opened::Waiting(Box::new(request)))
     }
 
+    pub async fn open_on(&self, subject: &str) -> Result<Option<i64>, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT approval_id FROM approval_request \
+             WHERE subject = $1 AND status IN ('WAITING', 'APPROVED')",
+        )
+        .bind(subject)
+        .fetch_optional(&self.pool)
+        .await
+    }
+
     pub async fn find(&self, approval_id: i64) -> Result<Option<ApprovalRequest>, sqlx::Error> {
         let mut connection = self.pool.acquire().await?;
         let row = sqlx::query(concat!(

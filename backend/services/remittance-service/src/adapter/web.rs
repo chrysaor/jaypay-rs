@@ -9,13 +9,20 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::{
+        APPROVAL_ALREADY_OPEN, AloneAction, Gate, HttpAloneBook, NewApproval, Opened, gate,
+        waiting_answer,
+    },
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
 };
 use serde::Serialize;
-use serde_json::value::RawValue;
+use serde_json::{json, value::RawValue};
 
 use crate::{
+    RemittanceApprovals,
+    adapter::approvals,
     application::{Acted, RemittanceRefused, RemittanceUseCases, Review, ReviewRefused},
     domain::{
         BankAccount, MembershipId, NewRemittance, Reason, ReasonCode, Receiver, Refusal,
@@ -30,12 +37,23 @@ const INVALID_REQUEST: Answer = Answer {
     message: "Send a JSON body with the fields this endpoint documents.",
 };
 
+pub struct StaffGate {
+    pub tiers: Tiers,
+    pub alone: HttpAloneBook,
+    pub approvals: Arc<RemittanceApprovals>,
+}
+
 struct Web<S> {
     remittances: Arc<S>,
     amount_max: i64,
+    gate: StaffGate,
 }
 
-pub fn routes<S: RemittanceUseCases>(remittances: Arc<S>, amount_max: i64) -> Router {
+pub fn routes<S: RemittanceUseCases>(
+    remittances: Arc<S>,
+    amount_max: i64,
+    gate: StaffGate,
+) -> Router {
     Router::new()
         .route("/remittance/request", post(request::<S>))
         .route("/remittance/reviews", get(reviews::<S>))
@@ -64,6 +82,7 @@ pub fn routes<S: RemittanceUseCases>(remittances: Arc<S>, amount_max: i64) -> Ro
         .with_state(Arc::new(Web {
             remittances,
             amount_max,
+            gate,
         }))
 }
 
@@ -472,7 +491,76 @@ async fn act<S: RemittanceUseCases>(
         reference,
         staff: staff.to_owned(),
     };
-    match web.remittances.act_on_review(id, kind, reason).await {
+    if kind.needs_approval_by_amount() {
+        match gated(web, id, kind, &reason).await {
+            Ok(None) => {}
+            Ok(Some(waiting)) => return waiting,
+            Err(refused) => return reviewed(Err(refused), kind, uri, not_in_review),
+        }
+    }
+    reviewed(
+        web.remittances.act_on_review(id, kind, reason, None).await,
+        kind,
+        uri,
+        not_in_review,
+    )
+}
+
+async fn gated<S: RemittanceUseCases>(
+    web: &Web<S>,
+    id: uuid::Uuid,
+    kind: ReviewActionKind,
+    reason: &Reason,
+) -> Result<Option<Response>, ReviewRefused> {
+    let review = web
+        .remittances
+        .in_review(id)
+        .await?
+        .ok_or(ReviewRefused::NotInReview)?;
+    if !kind.fits(review.reason) {
+        return Err(ReviewRefused::ActionDoesNotFit);
+    }
+    let amount = review.remittance.request.amount;
+    let subject = approvals::subject(id);
+    match web.gate.approvals.book.open_on(&subject).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok(Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT))),
+        Err(_) => return Err(ReviewRefused::StoreFailed),
+    }
+    let action = AloneAction {
+        staff: &reason.staff,
+        amount,
+        service: approvals::SERVICE,
+        action: kind.as_str(),
+        subject: &subject,
+    };
+    let Gate::NeedsApproval(needed, why) = gate(web.gate.tiers, &web.gate.alone, &action).await
+    else {
+        return Ok(None);
+    };
+    let new = NewApproval {
+        action: kind.as_str(),
+        subject: subject.clone(),
+        amount,
+        needed,
+        why,
+        reason: approvals::staff_reason(reason),
+        detail: json!({"remittanceId": id.to_string(), "kind": kind.as_str()}),
+    };
+    Ok(Some(match web.gate.approvals.book.open(&new).await {
+        Ok(Opened::Waiting(request)) => waiting_answer(&request),
+        Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
+    }))
+}
+
+fn reviewed(
+    acted: Result<Acted, ReviewRefused>,
+    kind: ReviewActionKind,
+    uri: &Uri,
+    not_in_review: Answer,
+) -> Response {
+    match acted {
         Ok(acted) if kind.closes() => Json(ClosedDetail::from(&acted)).into_response(),
         Ok(acted) => Json(RemittanceDetail::from(&acted.remittance)).into_response(),
         Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
