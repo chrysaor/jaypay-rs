@@ -30,3 +30,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-06 | [The Collector check failed on a time layout that two log formats shared](2026-12-06-the-collector-check-failed-on-a-time-layout-two-formats-shared.md) | [#252](https://github.com/chrysaor/jaypay-rs/issues/252) |
 | 2026-12-06 | [banking-service kept no row of a transfer whose request stopped after the bank was asked](2026-12-06-banking-service-kept-no-row-of-a-transfer-it-had-sent.md) | [#244](https://github.com/chrysaor/jaypay-rs/issues/244) |
 | 2026-12-07 | [A fail point test spawned its sweep before the fail point was armed](2026-12-07-a-fail-point-test-spawned-its-sweep-before-the-fail-point-was-armed.md) | [#301](https://github.com/chrysaor/jaypay-rs/issues/301) |
+| 2026-12-07 | [The java_schema tests called nginx before it listened](2026-12-07-the-java-schema-tests-called-nginx-before-it-listened.md) | [#310](https://github.com/chrysaor/jaypay-rs/issues/310) |

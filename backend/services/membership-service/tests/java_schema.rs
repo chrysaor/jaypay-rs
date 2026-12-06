@@ -68,7 +68,7 @@ impl Stack {
         .unwrap();
         write_the_key(&vault, &vault_addr).await;
         let keycloak = GenericImage::new(NGINX, NGINX_TAG)
-            .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
+            .with_wait_for(WaitFor::message_on_stderr("start worker processes"))
             .with_network(&network)
             .with_container_name(&keycloak_name)
             .with_copy_to(
