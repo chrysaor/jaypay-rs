@@ -177,10 +177,18 @@ pub enum LedgerAnswer {
     NotAnswered,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountOnFile {
+    Missing,
+    NotValid(BankAccount),
+    Valid(BankAccount),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnpaidReason {
     MerchantSwitchedOff,
     NoBankAccount,
+    BankAccountNotValid,
     LedgerRefused,
     PayoutUnconfirmed,
     PayoutRefused,
@@ -189,9 +197,10 @@ pub enum UnpaidReason {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 7] = [
+    pub const ALL: [UnpaidReason; 8] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::NoBankAccount,
+        UnpaidReason::BankAccountNotValid,
         UnpaidReason::LedgerRefused,
         UnpaidReason::PayoutUnconfirmed,
         UnpaidReason::PayoutRefused,
@@ -203,6 +212,7 @@ impl UnpaidReason {
         match self {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
             Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::PayoutUnconfirmed => "PAYOUT_UNCONFIRMED",
             Self::PayoutRefused => "PAYOUT_REFUSED",
@@ -229,6 +239,7 @@ impl UnpaidReason {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
             (Some(PayoutStatus::Paid), _) => Self::PayoutNotSettled,
             (_, Some(SettlementHold::NoBankAccount)) => Self::NoBankAccount,
+            (_, Some(SettlementHold::BankAccountNotValid)) => Self::BankAccountNotValid,
             (_, Some(SettlementHold::LedgerRefused)) => Self::LedgerRefused,
             (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
             (None, None) => Self::NotTried,
@@ -239,21 +250,32 @@ impl UnpaidReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
     NoBankAccount,
+    BankAccountNotValid,
     LedgerRefused,
 }
 
 impl SettlementHold {
+    pub const OF_THE_ACCOUNT: [SettlementHold; 2] = [
+        SettlementHold::NoBankAccount,
+        SettlementHold::BankAccountNotValid,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
             Self::LedgerRefused => "LEDGER_REFUSED",
         }
     }
 
     pub fn parse(value: &str) -> Option<Self> {
-        [Self::NoBankAccount, Self::LedgerRefused]
-            .into_iter()
-            .find(|hold| hold.as_str() == value)
+        [
+            Self::NoBankAccount,
+            Self::BankAccountNotValid,
+            Self::LedgerRefused,
+        ]
+        .into_iter()
+        .find(|hold| hold.as_str() == value)
     }
 }
 
@@ -895,7 +917,7 @@ mod tests {
     #[test]
     fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
         use PayoutStatus::{Paid, Refused, Unconfirmed};
-        use SettlementHold::{LedgerRefused, NoBankAccount};
+        use SettlementHold::{BankAccountNotValid, LedgerRefused, NoBankAccount};
         for (switched_on, last_payout, hold, reason) in [
             (
                 false,
@@ -913,6 +935,18 @@ mod tests {
             (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (
+                true,
+                None,
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
+            (
+                true,
+                Some(Refused),
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
             (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), None, "PAYOUT_REFUSED"),
             (true, None, None, "NOT_TRIED"),

@@ -333,6 +333,70 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
 }
 
 #[tokio::test]
+async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing_and_waits_with_its_own_reason()
+ {
+    let service = Payment::start().await;
+    let merchant = merchant_with(&service, ACCOUNT);
+    service
+        .jaypay
+        .with(|ledger| ledger.invalid_accounts.insert(merchant.clone()));
+    let payment = service.paid(&merchant, 1000).await;
+    let without_account = service.jaypay.merchant();
+    let no_account = service.paid(&without_account, 2000).await;
+
+    payment_service::settle_once(&service.payments).await;
+
+    assert_eq!(service.status_of(payment).await, "PAID");
+    assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
+    assert_eq!(
+        service.count("SELECT count(*) FROM payout_payment").await,
+        0
+    );
+    assert_eq!(
+        reasons(&service).await,
+        [
+            (payment, "BANK_ACCOUNT_NOT_VALID".to_owned()),
+            (no_account, "NO_BANK_ACCOUNT".to_owned()),
+        ]
+    );
+    let (status, listed) = service
+        .get(&format!("/merchants/{merchant}/payments"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(
+        listed["payments"][0]["unpaidReason"],
+        "BANK_ACCOUNT_NOT_VALID"
+    );
+    let metrics = service.metrics().await;
+    for (reason, count) in [("BANK_ACCOUNT_NOT_VALID", "1"), ("NO_BANK_ACCOUNT", "1")] {
+        assert_eq!(
+            gauge(&metrics, "jaypay_settlement_unpaid_payments", reason).as_deref(),
+            Some(count),
+            "{reason}"
+        );
+    }
+    let steps = service.flow_steps(&format!("settlement-{payment}"));
+    assert!(
+        steps.iter().any(|step| step["reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("not valid"))),
+        "{steps:?}"
+    );
+
+    service
+        .jaypay
+        .with(|ledger| ledger.invalid_accounts.clear());
+    service.settle().await;
+
+    assert_eq!(service.status_of(payment).await, "SETTLED");
+    assert_eq!(
+        reasons(&service).await,
+        [(no_account, "NO_BANK_ACCOUNT".to_owned())]
+    );
+}
+
+#[tokio::test]
 async fn the_payouts_of_a_status_are_listed_newest_first_with_the_payment_they_cover() {
     let service = Payment::start().await;
     let silent = merchant_with(&service, ACCOUNT);

@@ -4,10 +4,10 @@ use time::format_description::well_known::Rfc3339;
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
-    IssuedKey, KeyDigest, LedgerAnswer, Listed, Membership, MembershipId, Merchant, MerchantPayout,
-    MerchantStanding, NewPayment, NewSession, Page, Payment, PaymentStatus, Payout, PayoutAttempt,
-    PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, BankAccount, Charge, Checkout, CheckoutSession,
+    Debit, FeeRate, IssuedKey, KeyDigest, LedgerAnswer, Listed, Membership, MembershipId, Merchant,
+    MerchantPayout, MerchantStanding, NewPayment, NewSession, Page, Payment, PaymentStatus, Payout,
+    PayoutAttempt, PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
     ReceivedPayment, Reconciliation, RecordedChange, Refusal, RequestId, SESSION_RANDOM_BYTES,
     Sales, SessionId, SettlementHold, UnpaidPayment,
 };
@@ -405,7 +405,7 @@ pub trait Bank {
     fn registered_account(
         &self,
         merchant: &MembershipId,
-    ) -> impl Future<Output = Result<Option<BankAccount>, BankNotAnswered>> + Send;
+    ) -> impl Future<Output = Result<AccountOnFile, BankNotAnswered>> + Send;
 
     fn pay(
         &self,
@@ -423,6 +423,8 @@ pub trait FlowSteps {
     fn concluded(&self, payment: &Payment);
 
     fn waiting_for_account(&self, payment: &Payment);
+
+    fn waiting_for_a_valid_account(&self, payment: &Payment);
 
     fn settlement_started(&self, payment: &Payment);
 
@@ -696,7 +698,7 @@ where
                 return Ok(());
             }
         }
-        let mut accounts: HashMap<MembershipId, Option<BankAccount>> = HashMap::new();
+        let mut accounts: HashMap<MembershipId, AccountOnFile> = HashMap::new();
         for payment in payable {
             let merchant = &payment.request.merchant;
             let account = match accounts.get(merchant) {
@@ -711,8 +713,8 @@ where
                 }
             };
             match account {
-                Some(account) => self.settle(&payment, &account).await?,
-                None => {
+                AccountOnFile::Valid(account) => self.settle(&payment, &account).await?,
+                AccountOnFile::Missing => {
                     error!(
                         merchant_id = merchant.as_str(),
                         payment_id = payment.id,
@@ -724,6 +726,20 @@ where
                         .hold(payment.id, SettlementHold::NoBankAccount)
                         .await?;
                     self.flow.waiting_for_account(&payment);
+                }
+                AccountOnFile::NotValid(account) => {
+                    error!(
+                        merchant_id = merchant.as_str(),
+                        payment_id = payment.id,
+                        bank_name = account.bank_name,
+                        "The bank account of merchant {} is not valid, so nothing of payment {} is recorded or sent and it stays paid",
+                        merchant.as_str(),
+                        payment.id
+                    );
+                    self.store
+                        .hold(payment.id, SettlementHold::BankAccountNotValid)
+                        .await?;
+                    self.flow.waiting_for_a_valid_account(&payment);
                 }
             }
         }
@@ -759,7 +775,11 @@ where
                 self.store
                     .release(
                         payment.id,
-                        &[SettlementHold::NoBankAccount, SettlementHold::LedgerRefused],
+                        &[
+                            SettlementHold::NoBankAccount,
+                            SettlementHold::BankAccountNotValid,
+                            SettlementHold::LedgerRefused,
+                        ],
                     )
                     .await?;
             }
@@ -782,7 +802,7 @@ where
                     payment.id
                 );
                 self.store
-                    .release(payment.id, &[SettlementHold::NoBankAccount])
+                    .release(payment.id, &SettlementHold::OF_THE_ACCOUNT)
                     .await?;
                 return Ok(());
             }
