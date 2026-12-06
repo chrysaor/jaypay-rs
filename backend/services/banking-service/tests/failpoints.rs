@@ -15,6 +15,7 @@ struct Point {
     name: &'static str,
     left: &'static str,
     asks: usize,
+    takes: i32,
 }
 
 fn points() -> [Point; 3] {
@@ -23,16 +24,19 @@ fn points() -> [Point; 3] {
             name: TRANSFER_BEFORE_BANK,
             left: "PENDING",
             asks: 1,
+            takes: 2,
         },
         Point {
             name: TRANSFER_AFTER_BANK,
             left: "PENDING",
             asks: 2,
+            takes: 2,
         },
         Point {
             name: TRANSFER_AFTER_SETTLE,
             left: "SUCCEEDED",
             asks: 1,
+            takes: 1,
         },
     ];
     for point in OF_A_TRANSFER {
@@ -92,8 +96,16 @@ async fn a_transfer_whose_process_dies_at_any_point_keeps_its_row_and_its_repeat
 
         the_process_dies_at(&banking, point.name, TRANSFER, &body).await;
         let left_by_the_dead = banking.status_of(&request_id).await;
+        let asks_of_the_dead = banking.asks_of(&request_id).await;
         banking.leases_end().await;
         let (status, answer) = banking.post_json(TRANSFER, &body).await;
+        assert_eq!(asks_of_the_dead, Some((1, true)), "{}", point.name);
+        assert_eq!(
+            banking.asks_of(&request_id).await,
+            Some((point.takes, true)),
+            "{}",
+            point.name
+        );
 
         assert_eq!(
             left_by_the_dead.as_deref(),
@@ -123,8 +135,16 @@ async fn a_charge_whose_process_dies_at_any_point_keeps_its_row_and_its_repeat_l
 
         the_process_dies_at(&banking, point.name, CHARGE, &body).await;
         let left_by_the_dead = banking.status_of(&charge_id).await;
+        let asks_of_the_dead = banking.asks_of(&charge_id).await;
         banking.leases_end().await;
         let (status, answer) = banking.post_json(CHARGE, &body).await;
+        assert_eq!(asks_of_the_dead, Some((1, true)), "{}", point.name);
+        assert_eq!(
+            banking.asks_of(&charge_id).await,
+            Some((point.takes, true)),
+            "{}",
+            point.name
+        );
 
         assert_eq!(
             left_by_the_dead.as_deref(),
@@ -155,8 +175,16 @@ async fn a_rollback_whose_process_dies_at_any_point_of_the_refund_keeps_the_refu
 
         the_process_dies_at(&banking, point.name, ROLL_BACK, &body).await;
         let left_by_the_dead = banking.status_of(&refund_id).await;
+        let asks_of_the_dead = banking.asks_of(&refund_id).await;
         banking.leases_end().await;
         let (status, answer) = banking.post_json(ROLL_BACK, &body).await;
+        assert_eq!(asks_of_the_dead, Some((1, true)), "{}", point.name);
+        assert_eq!(
+            banking.asks_of(&refund_id).await,
+            Some((point.takes, true)),
+            "{}",
+            point.name
+        );
 
         assert_eq!(
             left_by_the_dead.as_deref(),
@@ -191,8 +219,22 @@ async fn a_rollback_whose_process_dies_while_it_settles_an_unconfirmed_charge_re
         the_process_dies_at(&banking, point.name, ROLL_BACK, &body).await;
         let charge_left_by_the_dead = banking.status_of(&charge_id).await;
         let refund_left_by_the_dead = banking.status_of(&refund_id).await;
+        let asks_of_the_dead = banking.asks_of(&charge_id).await;
         banking.leases_end().await;
         let (status, answer) = banking.post_json(ROLL_BACK, &body).await;
+        assert_eq!(asks_of_the_dead, Some((2, true)), "{}", point.name);
+        assert_eq!(
+            banking.asks_of(&charge_id).await,
+            Some((1 + point.takes, true)),
+            "{}",
+            point.name
+        );
+        assert_eq!(
+            banking.asks_of(&refund_id).await,
+            Some((1, true)),
+            "{}",
+            point.name
+        );
 
         assert_eq!(
             charge_left_by_the_dead.as_deref(),

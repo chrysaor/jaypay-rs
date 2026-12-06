@@ -10,7 +10,7 @@ The Toxiproxy tests of [#209](https://github.com/chrysaor/jaypay-rs/issues/209) 
 
 ## Fix
 
-The row is inserted and committed before the bank is asked, a lease in the new column `sending_until` replaces the row lock, and the answer is committed on its own, decision [0052](../decisions/0052-a-lease-on-the-row-lets-one-request-send-a-transfer.md). `tests/interrupted.rs` holds the bank, drops the caller and reads the row. Before the change its first test failed with `left: None`, `right: Some("PENDING jaypay-company 123-333-9999 KB bank 561 3000")`.
+The row is inserted and committed before the bank is asked, a lease in the new column `sending_until` replaces the row lock, and the answer is committed on its own, decision [0053](../decisions/0053-a-lease-on-the-row-lets-one-request-send-a-transfer.md). `tests/interrupted.rs` holds the bank, drops the caller and reads the row. Before the change its first test failed with `left: None`, `right: Some("PENDING jaypay-company 123-333-9999 KB bank 561 3000")`.
 
 ## Why the checks missed it
 

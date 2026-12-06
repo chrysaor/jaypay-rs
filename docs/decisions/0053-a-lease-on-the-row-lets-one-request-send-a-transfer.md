@@ -1,4 +1,4 @@
-# 0052. A lease on the row lets one request send a transfer to the bank
+# 0053. A lease on the row lets one request send a transfer to the bank
 
 ## Release
 
@@ -20,6 +20,7 @@ banking-service sent a transfer to the bank inside the transaction that inserted
 ## Decision
 
 - The row has the column `sending_until`. A request takes the lease with one `UPDATE` that sets it 30 seconds ahead only while the row is `PENDING` and the column is empty or past, and only the request whose `UPDATE` changed the row calls the bank. The insert of the row, the lease and the answer are each committed on their own, and nothing is held in the database during the call.
+- The same `UPDATE` writes that the bank is being asked: `asked_at`, the time of the last ask, and `asks`, how often a request took the lease to ask. Neither is cleared by an answer or by giving the lease back, so a `PENDING` row with `asks` 0 was never sent to the bank, and for one with `asks` above 0 a request set out to ask the bank and the answer is not known. The principle that a row says what was not processed asked for that.
 - The lease was chosen over the advisory lock because the lock lives in a session: it keeps a connection of the pool for as long as the bank takes, which is one of the two things the issue wanted gone, and it leaves nothing in the row that says a transfer was being sent.
 - The lease ends by time, so a stopped request does not hold a transfer for ever, and the same request sent again after it asks the bank under the same id. That keeps the contract that a transfer without an answer is asked again by sending the same request.
 - The call to the bank is given 10 seconds, less than the lease, so a request that still runs has stopped calling before another can take the lease. A bank that takes longer counts as no answer.
@@ -28,6 +29,7 @@ banking-service sent a transfer to the bank inside the transaction that inserted
 
 ## What we gave up
 
+- `asks` is written before the bank is called, so it also counts a request that stopped before it reached the bank. It says that the bank may have been asked.
 - A transfer whose request stopped cannot be asked again until the lease ends, up to 30 seconds. With the row lock the next request could ask at once.
 - A copy waits by reading the row again, up to 100 short queries in 5 seconds, where the row lock made it wait in the database for nothing.
 - The times of the lease, the wait for the bank and the wait of a copy are constants that have to stay in that order. The lease and its end are read from the clock of the database.

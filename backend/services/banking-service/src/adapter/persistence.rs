@@ -163,7 +163,8 @@ impl Transfers for PgBanking {
     async fn take(&self, request_id: &str, lease: Duration) -> Result<Taken, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let until: Option<String> = sqlx::query_scalar(
-            "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2) \
+            "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2), \
+             asked_at = now(), asks = asks + 1 \
              WHERE request_id = $1 AND status = 'PENDING' \
              AND (sending_until IS NULL OR sending_until <= now()) RETURNING sending_until::text",
         )

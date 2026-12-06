@@ -38,11 +38,13 @@ async fn a_transfer_whose_caller_leaves_while_the_bank_is_held_keeps_its_row_and
     );
     assert_eq!(banking.bank.asked(&request_id), 0);
     assert_eq!(banking.sending(&request_id).await, Some(true));
+    assert_eq!(banking.asks_of(&request_id).await, Some((1, true)));
 
     banking.leases_end().await;
     let (status, answer) = banking.transfer(&request_id, "561", "3000").await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["transferStatus"], "SUCCEEDED");
+    assert_eq!(banking.asks_of(&request_id).await, Some((2, true)));
     assert_eq!(banking.bank.sent(&request_id), 1);
 }
 
@@ -75,6 +77,7 @@ async fn a_charge_whose_caller_leaves_while_the_bank_is_held_keeps_its_row_and_l
         banking.status_of(&charge_id).await.as_deref(),
         Some("PENDING")
     );
+    assert_eq!(banking.asks_of(&charge_id).await, Some((1, true)));
 
     banking.leases_end().await;
     let (status, answer) = banking.charge(&recharge_id, "562", 3000).await;
@@ -121,11 +124,14 @@ async fn a_rollback_whose_caller_leaves_while_the_bank_holds_the_refund_keeps_th
         banking.status_of(&charge_id).await.as_deref(),
         Some("SUCCEEDED")
     );
+    assert_eq!(banking.asks_of(&refund_id).await, Some((1, true)));
 
     banking.leases_end().await;
     let (status, answer) = banking.roll_back(&recharge_id).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["outcome"], "FINISHED");
+    assert_eq!(banking.asks_of(&charge_id).await, Some((1, true)));
+    assert_eq!(banking.asks_of(&refund_id).await, Some((2, true)));
     assert_eq!(banking.bank.sent(&charge_id), 1);
     assert_eq!(banking.bank.sent(&refund_id), 1);
 }
@@ -162,6 +168,7 @@ async fn a_copy_that_finds_another_request_sending_waits_and_then_answers_unconf
     assert_eq!(rollback.1["outcome"], "UNCONFIRMED");
     assert_eq!(banking.bank.reached(&charge_id), 1);
     assert_eq!(banking.status_of(&refund_id).await, None);
+    assert_eq!(banking.asks_of(&charge_id).await, Some((1, true)));
 
     banking.bank.let_go();
     assert_eq!(first.await.unwrap().1["status"], 0);
@@ -193,10 +200,12 @@ async fn a_bank_slower_than_the_wait_for_its_answer_counts_as_no_answer_and_free
         Some("PENDING")
     );
     assert_eq!(banking.sending(&request_id).await, None);
+    assert_eq!(banking.asks_of(&request_id).await, Some((1, true)));
 
     banking.bank.let_go();
     let (status, answer) = banking.transfer(&request_id, "565", "3000").await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["transferStatus"], "SUCCEEDED");
+    assert_eq!(banking.asks_of(&request_id).await, Some((2, true)));
     assert_eq!(banking.bank.sent(&request_id), 1);
 }

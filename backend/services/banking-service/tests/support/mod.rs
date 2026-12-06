@@ -606,6 +606,14 @@ impl Banking {
             .unwrap()
     }
 
+    pub async fn asks_of(&self, request_id: &str) -> Option<(i32, bool)> {
+        sqlx::query_as("SELECT asks, asked_at IS NOT NULL FROM bank_transfer WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .unwrap()
+    }
+
     pub async fn status_of(&self, request_id: &str) -> Option<String> {
         sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
             .bind(request_id)
