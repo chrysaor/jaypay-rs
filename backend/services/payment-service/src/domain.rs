@@ -1,4 +1,8 @@
-use std::{fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    time::Duration,
+};
 
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -190,11 +194,13 @@ pub enum UnpaidReason {
     PayoutRefused,
     PayoutNotSettled,
     NotTried,
+    MerchantNotReconciled,
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 11] = [
+    pub const ALL: [UnpaidReason; 12] = [
         UnpaidReason::MerchantSwitchedOff,
+        UnpaidReason::MerchantNotReconciled,
         UnpaidReason::NoBankAccount,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
@@ -220,6 +226,7 @@ impl UnpaidReason {
             Self::PayoutRefused => "PAYOUT_REFUSED",
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
             Self::NotTried => "NOT_TRIED",
+            Self::MerchantNotReconciled => "MERCHANT_NOT_RECONCILED",
         }
     }
 
@@ -234,8 +241,20 @@ impl UnpaidReason {
         last_payout: Option<PayoutStatus>,
         hold: Option<SettlementHold>,
     ) -> Self {
+        Self::of_merchant(merchant_switched_on, true, last_payout, hold)
+    }
+
+    pub fn of_merchant(
+        merchant_switched_on: bool,
+        merchant_reconciled: bool,
+        last_payout: Option<PayoutStatus>,
+        hold: Option<SettlementHold>,
+    ) -> Self {
         if !merchant_switched_on {
             return Self::MerchantSwitchedOff;
+        }
+        if !merchant_reconciled {
+            return Self::MerchantNotReconciled;
         }
         match (last_payout, hold) {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
@@ -857,6 +876,258 @@ impl Reconciliation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Equation {
+    Sales,
+    Payables,
+    OpenPayouts,
+    ConfirmedPayouts,
+    SettledPayouts,
+    Fees,
+}
+
+impl Equation {
+    pub const ALL: [Equation; 6] = [
+        Equation::Sales,
+        Equation::Payables,
+        Equation::OpenPayouts,
+        Equation::ConfirmedPayouts,
+        Equation::SettledPayouts,
+        Equation::Fees,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sales => "SALES",
+            Self::Payables => "PAYABLES",
+            Self::OpenPayouts => "OPEN_PAYOUTS",
+            Self::ConfirmedPayouts => "CONFIRMED_PAYOUTS",
+            Self::SettledPayouts => "SETTLED_PAYOUTS",
+            Self::Fees => "FEES",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|equation| equation.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MerchantPayments {
+    pub sales: i64,
+    pub fees: i64,
+    pub paid_out: i64,
+    pub not_paid_out: i64,
+    pub tried_payouts: i64,
+    pub requested_payouts: i64,
+    pub payouts_out_of_step: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaymentBooks {
+    pub up_to: i64,
+    pub merchants: BTreeMap<i64, MerchantPayments>,
+    pub fees: i64,
+    pub requested_fees: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MerchantLedger {
+    pub payables: i64,
+    pub open_payouts: i64,
+    pub confirmed_payouts: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LedgerBooks {
+    pub fee_revenue: i64,
+    pub merchants: BTreeMap<i64, MerchantLedger>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    pub merchant: Option<i64>,
+    pub equation: Equation,
+    pub expected: i64,
+    pub in_flight: i64,
+    pub found: i64,
+}
+
+impl Mismatch {
+    fn of(
+        merchant: Option<i64>,
+        equation: Equation,
+        expected: i64,
+        in_flight: i64,
+        found: i64,
+    ) -> Option<Self> {
+        (found < expected || found > expected + in_flight).then_some(Self {
+            merchant,
+            equation,
+            expected,
+            in_flight,
+            found,
+        })
+    }
+}
+
+pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch> {
+    let none = MerchantPayments::default();
+    let merchants: BTreeSet<i64> = payments
+        .merchants
+        .keys()
+        .chain(ledger.merchants.keys())
+        .copied()
+        .collect();
+    let mut found = Vec::new();
+    for merchant in merchants {
+        let paid = payments.merchants.get(&merchant).unwrap_or(&none);
+        let held = ledger.merchants.get(&merchant).copied().unwrap_or_default();
+        let untried = paid.not_paid_out - paid.tried_payouts;
+        found.extend(
+            [
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::Sales,
+                    paid.sales,
+                    0,
+                    paid.paid_out + paid.fees + paid.not_paid_out,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::Payables,
+                    paid.paid_out + paid.not_paid_out,
+                    paid.requested_payouts,
+                    held.payables + held.open_payouts + held.confirmed_payouts,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::OpenPayouts,
+                    paid.paid_out + paid.tried_payouts,
+                    untried + paid.requested_payouts,
+                    held.open_payouts + held.confirmed_payouts,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::ConfirmedPayouts,
+                    paid.paid_out,
+                    paid.not_paid_out + paid.requested_payouts,
+                    held.confirmed_payouts,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::SettledPayouts,
+                    0,
+                    0,
+                    paid.payouts_out_of_step,
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+    found.extend(Mismatch::of(
+        None,
+        Equation::Fees,
+        payments.fees,
+        payments.requested_fees,
+        ledger.fee_revenue,
+    ));
+    found
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMismatch {
+    pub id: i64,
+    pub mismatch: Mismatch,
+    pub first_seen_at: OffsetDateTime,
+    pub last_checked_at: OffsetDateTime,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+impl StoredMismatch {
+    pub fn holds_payouts(&self) -> bool {
+        self.resolved_at.is_none()
+            && self.mismatch.merchant.is_some()
+            && self.last_checked_at > self.first_seen_at
+    }
+
+    pub fn confirmed(&self) -> bool {
+        self.resolved_at.is_none() && self.last_checked_at > self.first_seen_at
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantReconciliation {
+    pub checked_at: Option<OffsetDateTime>,
+    pub mismatches: Vec<StoredMismatch>,
+}
+
+impl MerchantReconciliation {
+    pub fn state(&self) -> ReconciliationState {
+        if self.checked_at.is_none() {
+            ReconciliationState::NotChecked
+        } else if self.mismatches.iter().any(StoredMismatch::confirmed) {
+            ReconciliationState::NotReconciled
+        } else {
+            ReconciliationState::Reconciled
+        }
+    }
+
+    pub fn since(&self) -> Option<OffsetDateTime> {
+        self.mismatches
+            .iter()
+            .filter(|mismatch| mismatch.confirmed())
+            .map(|mismatch| mismatch.first_seen_at)
+            .min()
+    }
+
+    pub fn gauges(&self, now: OffsetDateTime) -> ReconciliationGauges {
+        let confirmed = self
+            .mismatches
+            .iter()
+            .filter(|mismatch| mismatch.confirmed());
+        ReconciliationGauges {
+            mismatched_merchants: confirmed
+                .clone()
+                .filter_map(|mismatch| mismatch.mismatch.merchant)
+                .collect::<BTreeSet<_>>()
+                .len() as i64,
+            oldest_mismatch_age_seconds: confirmed
+                .map(|mismatch| (now - mismatch.first_seen_at).whole_seconds().max(0))
+                .max()
+                .unwrap_or_default(),
+            reconciled_at: self.checked_at,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconciliationGauges {
+    pub mismatched_merchants: i64,
+    pub oldest_mismatch_age_seconds: i64,
+    pub reconciled_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReconciliationState {
+    NotChecked,
+    Reconciled,
+    NotReconciled,
+}
+
+impl ReconciliationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotChecked => "NOT_CHECKED",
+            Self::Reconciled => "RECONCILED",
+            Self::NotReconciled => "NOT_RECONCILED",
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1296,6 +1567,210 @@ mod tests {
         assert_eq!(
             reconciliation(-500, 0, 0).problem(),
             "the ledger does not reconcile: difference -500, unbalancedEntries 0, mismatchedWalletCount 0"
+        );
+    }
+
+    fn settled_books() -> (PaymentBooks, LedgerBooks) {
+        let payments = PaymentBooks {
+            up_to: 9,
+            merchants: BTreeMap::from([(
+                7,
+                MerchantPayments {
+                    sales: 6000,
+                    fees: 180,
+                    paid_out: 970,
+                    not_paid_out: 4850,
+                    tried_payouts: 1940,
+                    requested_payouts: 0,
+                    payouts_out_of_step: 0,
+                },
+            )]),
+            fees: 180,
+            requested_fees: 0,
+        };
+        let ledger = LedgerBooks {
+            fee_revenue: 180,
+            merchants: BTreeMap::from([(
+                7,
+                MerchantLedger {
+                    payables: 2910,
+                    open_payouts: 1940,
+                    confirmed_payouts: 970,
+                },
+            )]),
+        };
+        (payments, ledger)
+    }
+
+    fn broken(
+        change: impl FnOnce(&mut PaymentBooks, &mut LedgerBooks),
+    ) -> Vec<(Option<i64>, &'static str, i64, i64, i64)> {
+        let (mut payments, mut ledger) = settled_books();
+        change(&mut payments, &mut ledger);
+        mismatches(&payments, &ledger)
+            .into_iter()
+            .map(|found| {
+                (
+                    found.merchant,
+                    found.equation.as_str(),
+                    found.expected,
+                    found.in_flight,
+                    found.found,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn books_that_agree_have_no_mismatch() {
+        assert_eq!(broken(|_, _| {}), []);
+    }
+
+    #[test]
+    fn sales_that_are_not_the_payouts_and_the_fees_are_a_mismatch_of_sales() {
+        assert_eq!(
+            broken(|payments, _| payments.merchants.get_mut(&7).unwrap().sales += 1),
+            [(Some(7), "SALES", 6001, 0, 6000)]
+        );
+    }
+
+    #[test]
+    fn payables_the_paid_payments_do_not_explain_are_a_mismatch_of_payables() {
+        assert_eq!(
+            broken(|_, ledger| ledger.merchants.get_mut(&7).unwrap().payables -= 5),
+            [(Some(7), "PAYABLES", 5820, 0, 5815)]
+        );
+        assert_eq!(
+            broken(|_, ledger| {
+                ledger.merchants.insert(
+                    8,
+                    MerchantLedger {
+                        payables: 10,
+                        ..MerchantLedger::default()
+                    },
+                );
+            }),
+            [(Some(8), "PAYABLES", 0, 0, 10)]
+        );
+    }
+
+    #[test]
+    fn a_payout_in_the_clearing_that_no_attempt_explains_is_a_mismatch_of_open_payouts() {
+        assert_eq!(
+            broken(|_, ledger| {
+                let merchant = ledger.merchants.get_mut(&7).unwrap();
+                merchant.payables -= 2910;
+                merchant.open_payouts += 2910;
+                merchant.open_payouts += 1;
+                merchant.payables -= 1;
+            }),
+            [(Some(7), "OPEN_PAYOUTS", 2910, 2910, 5821)]
+        );
+        assert_eq!(
+            broken(|_, ledger| {
+                let merchant = ledger.merchants.get_mut(&7).unwrap();
+                merchant.open_payouts -= 1940;
+                merchant.payables += 1940;
+            }),
+            [(Some(7), "OPEN_PAYOUTS", 2910, 2910, 970)]
+        );
+    }
+
+    #[test]
+    fn a_confirmed_payout_of_no_settled_payment_is_a_mismatch_of_confirmed_payouts() {
+        assert_eq!(
+            broken(|_, ledger| {
+                let merchant = ledger.merchants.get_mut(&7).unwrap();
+                merchant.confirmed_payouts -= 970;
+                merchant.open_payouts += 970;
+            }),
+            [(Some(7), "CONFIRMED_PAYOUTS", 970, 4850, 0)]
+        );
+    }
+
+    #[test]
+    fn a_settled_payment_without_one_paid_payout_is_a_mismatch_of_settled_payouts() {
+        assert_eq!(
+            broken(|payments, _| {
+                payments.merchants.get_mut(&7).unwrap().payouts_out_of_step = 2;
+            }),
+            [(Some(7), "SETTLED_PAYOUTS", 0, 0, 2)]
+        );
+    }
+
+    #[test]
+    fn a_fee_revenue_that_is_not_the_fees_of_the_paid_payments_is_a_mismatch_of_fees() {
+        assert_eq!(
+            broken(|_, ledger| ledger.fee_revenue += 3),
+            [(None, "FEES", 180, 0, 183)]
+        );
+    }
+
+    #[test]
+    fn a_payment_in_flight_may_already_be_in_the_ledger_or_not_yet() {
+        let in_flight = |ledger_moved_on: bool| {
+            broken(|payments, ledger| {
+                payments.merchants.get_mut(&7).unwrap().requested_payouts = 485;
+                payments.requested_fees = 15;
+                if ledger_moved_on {
+                    let merchant = ledger.merchants.get_mut(&7).unwrap();
+                    merchant.payables -= 2910;
+                    merchant.confirmed_payouts += 2910 + 485;
+                    merchant.open_payouts -= 1940;
+                    merchant.confirmed_payouts += 1940;
+                    ledger.fee_revenue += 15;
+                }
+            })
+        };
+        assert_eq!(in_flight(false), []);
+        assert_eq!(in_flight(true), []);
+    }
+
+    #[test]
+    fn a_mismatch_holds_payouts_once_a_second_run_saw_it_and_until_it_is_resolved() {
+        let seen = OffsetDateTime::UNIX_EPOCH;
+        let stored = |merchant, checked: i64, resolved| StoredMismatch {
+            id: 1,
+            mismatch: Mismatch {
+                merchant,
+                equation: Equation::Payables,
+                expected: 1,
+                in_flight: 0,
+                found: 0,
+            },
+            first_seen_at: seen,
+            last_checked_at: seen + Duration::from_secs(checked as u64),
+            resolved_at: resolved,
+        };
+        assert!(!stored(Some(7), 0, None).holds_payouts());
+        assert!(stored(Some(7), 30, None).holds_payouts());
+        assert!(!stored(Some(7), 30, Some(seen)).holds_payouts());
+        assert!(!stored(None, 30, None).holds_payouts());
+        assert!(stored(None, 30, None).confirmed());
+        let reconciliation = MerchantReconciliation {
+            checked_at: Some(seen),
+            mismatches: vec![stored(Some(7), 30, None), stored(None, 0, None)],
+        };
+        assert_eq!(reconciliation.state(), ReconciliationState::NotReconciled);
+        assert_eq!(
+            reconciliation.gauges(seen + Duration::from_secs(90)),
+            ReconciliationGauges {
+                mismatched_merchants: 1,
+                oldest_mismatch_age_seconds: 90,
+                reconciled_at: Some(seen),
+            }
+        );
+    }
+
+    #[test]
+    fn a_merchant_not_reconciled_waits_for_that_after_being_switched_off() {
+        assert_eq!(
+            UnpaidReason::of_merchant(false, false, None, None).as_str(),
+            "MERCHANT_SWITCHED_OFF"
+        );
+        assert_eq!(
+            UnpaidReason::of_merchant(true, false, Some(PayoutStatus::Paid), None).as_str(),
+            "MERCHANT_NOT_RECONCILED"
         );
     }
 }

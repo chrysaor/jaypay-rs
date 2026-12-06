@@ -38,6 +38,7 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
+  'GET /merchants/[0-9]+/reconciliation',
 ]
 
 type Route = { key: string; service: string; pattern: RegExp }

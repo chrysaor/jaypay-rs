@@ -64,10 +64,13 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
     - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
     - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
+    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation }
+    - { role: operator, service: payment, method: POST, path: "/settlement/merchant-reconciliation/[0-9]+/reconcile-again" }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }
@@ -106,6 +109,7 @@ customerSite:
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }

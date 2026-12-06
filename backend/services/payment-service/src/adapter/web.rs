@@ -23,14 +23,14 @@ use serde_json::value::RawValue;
 use crate::{
     application::{
         ApprovalRefused, AskRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
-        PaymentUseCases, ReviewRefused, SessionRefused, SettlementRefused, Swept,
+        PaymentUseCases, ReconcileRefused, ReviewRefused, SessionRefused, SettlementRefused, Swept,
     },
     domain::{
         ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, Listed, MembershipId, Merchant,
-        MerchantPayout, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
-        PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
-        ReceivedFilter, ReceivedPayment, Refusal, RequestId, ReturnUrl, Sales, SessionId,
-        UnpaidPayment,
+        MerchantPayout, MerchantReconciliation, MerchantStatus, NewPayment, NewSession, OrderId,
+        Page, Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
+        ReasonCode, ReceivedFilter, ReceivedPayment, Refusal, RequestId, ReturnUrl, Sales,
+        SessionId, StoredMismatch, UnpaidPayment,
     },
 };
 
@@ -86,6 +86,10 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
         .route("/merchants/{merchantId}/payouts", get(payouts_of::<S>))
         .route(
+            "/merchants/{merchantId}/reconciliation",
+            get(reconciliation_of::<S>),
+        )
+        .route(
             "/merchants/{merchantId}/api-keys",
             get(keys::<S>).post(issue_key::<S>),
         )
@@ -110,6 +114,14 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/settlement/payouts/{payoutId}/ask-again",
             post(ask_bank_again::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation",
+            get(merchant_mismatches::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/{merchantId}/reconcile-again",
+            post(reconcile_again::<S>),
         )
         .with_state(Arc::new(Web {
             payments,
@@ -836,6 +848,151 @@ async fn ask_bank_again<S: PaymentUseCases>(
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MismatchDetail {
+    mismatch_id: i64,
+    merchant_id: Option<String>,
+    equation: &'static str,
+    expected: i64,
+    in_flight: i64,
+    found: i64,
+    first_seen_at: String,
+    last_checked_at: String,
+    holds_payouts: bool,
+}
+
+impl From<&StoredMismatch> for MismatchDetail {
+    fn from(stored: &StoredMismatch) -> Self {
+        Self {
+            mismatch_id: stored.id,
+            merchant_id: stored
+                .mismatch
+                .merchant
+                .map(|merchant| merchant.to_string()),
+            equation: stored.mismatch.equation.as_str(),
+            expected: stored.mismatch.expected,
+            in_flight: stored.mismatch.in_flight,
+            found: stored.mismatch.found,
+            first_seen_at: instant(&stored.first_seen_at),
+            last_checked_at: instant(&stored.last_checked_at),
+            holds_payouts: stored.holds_payouts(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MismatchList {
+    checked_at: Option<String>,
+    mismatches: Vec<MismatchDetail>,
+}
+
+impl From<&MerchantReconciliation> for MismatchList {
+    fn from(reconciliation: &MerchantReconciliation) -> Self {
+        Self {
+            checked_at: reconciliation.checked_at.as_ref().map(instant),
+            mismatches: reconciliation
+                .mismatches
+                .iter()
+                .map(MismatchDetail::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReconciliationDetail {
+    merchant_id: String,
+    status: &'static str,
+    checked_at: Option<String>,
+    since: Option<String>,
+}
+
+impl ReconciliationDetail {
+    fn of(merchant: &MembershipId, reconciliation: &MerchantReconciliation) -> Self {
+        Self {
+            merchant_id: merchant.as_str().to_owned(),
+            status: reconciliation.state().as_str(),
+            checked_at: reconciliation.checked_at.as_ref().map(instant),
+            since: reconciliation.since().as_ref().map(instant),
+        }
+    }
+}
+
+async fn merchant_mismatches<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.merchant_mismatches().await {
+        Ok(reconciliation) => Json(MismatchList::from(&reconciliation)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn reconciliation_of<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    match web.payments.merchant_reconciliation(&merchant).await {
+        Ok(reconciliation) => {
+            Json(ReconciliationDetail::of(&merchant, &reconciliation)).into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn reconcile_again<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let merchant = match merchant_id(&merchant) {
+        Ok(merchant) => merchant,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.reconcile_merchant_again(&merchant, reason).await {
+        Ok(reconciliation) => Json(MerchantReconciledAgain {
+            reconciliation: ReconciliationDetail::of(&merchant, &reconciliation),
+            mismatches: MismatchList::from(&reconciliation).mismatches,
+        })
+        .into_response(),
+        Err(ReconcileRefused::LedgerNotRead) => Answer {
+            error: "LEDGER_NOT_READ",
+            message: "The ledger of each merchant could not be read, so the payments were not reconciled. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(ReconcileRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantReconciledAgain {
+    #[serde(flatten)]
+    reconciliation: ReconciliationDetail,
+    mismatches: Vec<MismatchDetail>,
 }
 
 async fn finish_settlement<S: PaymentUseCases>(

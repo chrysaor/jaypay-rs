@@ -12,7 +12,7 @@ use std::{
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -72,6 +72,7 @@ const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
+const EVERY_MERCHANT_RECONCILES: &str = "once every payment ended, the payments of every merchant reconcile with the ledger and the payouts, and no mismatch stays open";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 enum Answering {
@@ -297,6 +298,7 @@ impl World {
                 .route("/ledger/payouts", post(record_payout))
                 .route("/ledger/payouts/confirm", post(confirm_payout))
                 .route("/ledger/reconciliation", get(reconciliation))
+                .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
                 .route("/banking/firmbanking/request", post(firmbanking))
                 .with_state(self.clone()),
@@ -497,6 +499,64 @@ async fn reconciliation(State(world): State<World>) -> Response {
         "mismatchedWalletCount": 0,
     }))
     .into_response()
+}
+
+fn payment_of(key: &str) -> Option<i64> {
+    key.strip_prefix("payment-")
+        .and_then(|rest| rest.strip_suffix("-decrease"))
+        .unwrap_or(key)
+        .parse()
+        .ok()
+}
+
+async fn merchant_ledgers(
+    State(world): State<World>,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let up_to = asked
+        .iter()
+        .find(|(name, _)| name == "upTo")
+        .and_then(|(_, value)| value.parse::<i64>().ok())
+        .unwrap_or(i64::MAX);
+    let counted = |key: &str| payment_of(key).is_none_or(|payment| payment <= up_to);
+    world.with(|books| {
+        if books.reconciling == Reconciling::DoesNotAnswer {
+            return unavailable();
+        }
+        let mut fee_revenue = 0;
+        let mut merchants: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+        for (key, debit) in &books.debits {
+            if debit.applied && counted(key) {
+                fee_revenue += debit.fee;
+                merchants.entry(debit.merchant.clone()).or_default()[0] += debit.amount - debit.fee;
+            }
+        }
+        for (payment, recorded) in &books.recorded {
+            if counted(payment) {
+                let held = merchants.entry(recorded.merchant.clone()).or_default();
+                held[0] -= recorded.amount;
+                if books.confirmed.contains(payment) {
+                    held[2] += recorded.amount;
+                } else {
+                    held[1] += recorded.amount;
+                }
+            }
+        }
+        Json(json!({
+            "feeRevenue": fee_revenue,
+            "merchants": merchants
+                .iter()
+                .map(|(merchant, [payables, open, confirmed])| json!({
+                    "merchantId": merchant,
+                    "payables": payables,
+                    "openPayouts": open,
+                    "confirmedPayouts": confirmed,
+                }))
+                .collect::<Vec<_>>(),
+            "nextAfter": null,
+        }))
+        .into_response()
+    })
 }
 
 async fn account(State(world): State<World>, Path(member): Path<String>) -> Response {
@@ -1041,8 +1101,8 @@ impl Stack {
 
     async fn starts_empty(&self, opening: &[i64]) {
         sqlx::query(
-            "TRUNCATE payment, merchant, payout, payout_payment, payout_stop, review_action \
-             RESTART IDENTITY CASCADE",
+            "TRUNCATE payment, merchant, payout, payout_payment, payout_stop, review_action, \
+             merchant_reconciliation_mismatch, merchant_reconciliation_run RESTART IDENTITY CASCADE",
         )
         .execute(self.pool())
         .await
@@ -2013,6 +2073,12 @@ impl Run<'_> {
                     "the settled payments have payouts of {settled} and {paid_out} landed at the bank, and the ledger confirmed {confirmed} payouts of {settled_payments} settled payments"
                 )
             },
+        )?;
+        let reconciled = stack.payments.reconcile_merchants().await;
+        holds(
+            EVERY_MERCHANT_RECONCILES,
+            matches!(&reconciled, Ok(Some(reconciliation)) if reconciliation.mismatches.is_empty()),
+            || format!("the reconciliation of each merchant answered {reconciled:?}"),
         )
     }
 }
