@@ -37,7 +37,7 @@ Only one was recorded. The owner decided on 2026-12-06 that no state stays that 
 
 ## What we gave up
 
-- The fake bank answers from what it remembers, which it forgets when banking-service restarts. After a restart it answers an inquiry about a transfer it accepted as never received.
+- The fake bank keeps what it received in the table `pretend_bank_received_transfer` of the database of banking-service, so a restart does not make it answer a transfer it accepted as never received. A real bank keeps its own records.
 - An inquiry trusts the lease as a send does. A send that stalled past its lease can still reach the bank after an inquiry heard never received and closed the id.
 - A refusal that a send gets is stored as not moved, because only an inquiry answers whether the money moved.
 - A version of banking-service before this one cannot read a row stored as `REFUSED_BUT_MOVED` and answers 500 for its request id.

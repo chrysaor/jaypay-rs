@@ -119,7 +119,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let banking = banking(
         database.clone(),
         membership,
-        PretendBank::default(),
+        PretendBank::new(database.clone()),
         metrics.clone(),
         REQUEST_TIMEOUT,
     )?

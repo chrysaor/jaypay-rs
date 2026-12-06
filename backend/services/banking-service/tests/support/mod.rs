@@ -265,11 +265,7 @@ struct BankScript {
 }
 
 #[derive(Clone, Default)]
-pub struct RecordingBank(
-    Arc<Mutex<BankScript>>,
-    Arc<PretendBank>,
-    Arc<watch::Sender<bool>>,
-);
+pub struct RecordingBank(Arc<Mutex<BankScript>>, Arc<watch::Sender<bool>>);
 
 struct Visit {
     script: Arc<Mutex<BankScript>>,
@@ -366,11 +362,11 @@ impl RecordingBank {
     }
 
     pub fn hold(&self) {
-        self.2.send_replace(true);
+        self.1.send_replace(true);
     }
 
     pub fn let_go(&self) {
-        self.2.send_replace(false);
+        self.1.send_replace(false);
     }
 
     pub fn asked(&self, request_id: &str) -> usize {
@@ -404,11 +400,11 @@ impl RecordingBank {
     }
 
     async fn answer(&self, transfer: &BankTransfer) -> BankAnswer {
-        let mut held = self.2.subscribe();
+        let mut held = self.1.subscribe();
         held.wait_for(|held| !*held).await.unwrap();
         let delay = self.0.lock().unwrap().delay;
         sleep(delay).await;
-        let pretended = self.1.send(transfer).await;
+        let pretended = PretendBank::decides(transfer);
         let mut script = self.0.lock().unwrap();
         *script.asked.entry(transfer.request_id.clone()).or_default() += 1;
         let accounts = [
@@ -467,7 +463,7 @@ impl RecordingBank {
             .inquired
             .entry(request_id.to_owned())
             .or_default() += 1;
-        let mut held = self.2.subscribe();
+        let mut held = self.1.subscribe();
         held.wait_for(|held| !*held).await.unwrap();
         let delay = self.0.lock().unwrap().delay;
         sleep(delay).await;
