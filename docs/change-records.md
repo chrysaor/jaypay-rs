@@ -36,7 +36,7 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
 | payment-service | `PUT /merchants/{merchantId}` | Exempt | Already recorded in `merchant_term_change` by decision 0066 |
 | payment-service | `POST /payment/request` | Exempt | Moves money. The `payment` row keeps the payment, its request id and its state |
-| payment-service | `POST /payment/finish-settlement` | Exempt | Moves money. The `payment` and `payout` rows keep the settlement |
+| payment-service | `POST /payment/finish-settlement` | Exempt | Settles only a payment whose last `payout` attempt moved money at the bank, so the `payout` row of that attempt keeps the payout and the `payment` row its settlement. It sends nothing and names no person, and refuses any other payment with 409 `PAYOUT_NOT_PAID` |
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |

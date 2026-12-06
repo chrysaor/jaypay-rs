@@ -1457,6 +1457,11 @@ async fn finish_settlement<S: PaymentUseCases>(
                     "PAYMENT_NOT_PAID",
                     "Only a paid payment can be settled.",
                 ),
+                SettlementRefused::PayoutNotPaid => (
+                    StatusCode::CONFLICT,
+                    "PAYOUT_NOT_PAID",
+                    "The bank has not paid this payment out, so only the settlement run settles it.",
+                ),
                 SettlementRefused::PayoutNotRecorded => (
                     StatusCode::SERVICE_UNAVAILABLE,
                     "PAYOUT_NOT_RECORDED",

@@ -118,6 +118,7 @@ impl From<MembershipNotConfirmed> for PaymentRefused {
 pub enum SettlementRefused {
     PaymentNotFound,
     PaymentNotPaid,
+    PayoutNotPaid,
     PayoutNotRecorded,
     StoreFailed,
 }
@@ -1471,11 +1472,18 @@ where
             .find(payment_id)
             .await?
             .ok_or(SettlementRefused::PaymentNotFound)?;
-        if paid.status == PaymentStatus::Paid
-            && !(self.wallet.record_payout(&paid).await == LedgerAnswer::Recorded
-                && self.wallet.confirm_payout(&paid).await)
-        {
-            return Err(SettlementRefused::PayoutNotRecorded);
+        if paid.status == PaymentStatus::Paid {
+            let paid_out = self
+                .store
+                .last_attempt(payment_id)
+                .await?
+                .is_some_and(|(_, status)| status.moved_money());
+            if !paid_out {
+                return Err(SettlementRefused::PayoutNotPaid);
+            }
+            if !self.wallet.confirm_payout(&paid).await {
+                return Err(SettlementRefused::PayoutNotRecorded);
+            }
         }
         let settled_now = self.store.settle(payment_id).await?;
         let payment = self
