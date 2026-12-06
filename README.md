@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/images/jaypay.svg" alt="JayPay" width="300"></p>
+
 # JayPay
 
 [![CI](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml?query=branch%3Adevelop)
