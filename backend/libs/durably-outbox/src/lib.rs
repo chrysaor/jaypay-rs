@@ -20,6 +20,50 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_durably_outbox_published_at.sql"),
 ];
 
+/// The places where a test can stop a [`Dispatcher`], compiled only with the
+/// feature `failpoints`. Each is the name of a fail point of the
+/// `fail-parallel` crate, looked up in the registry given to
+/// [`Dispatcher::with_failpoints`].
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    /// Before the dispatcher takes a message.
+    pub const BEFORE_CLAIM: &str = "outbox-before-claim";
+    /// The lease is committed and the transport is not called yet.
+    pub const BEFORE_SEND: &str = "outbox-before-send";
+    /// The transport sent the message and the message is still in the outbox.
+    pub const AFTER_SEND: &str = "outbox-after-send";
+    /// The delete of the sent message is committed.
+    pub const AFTER_DELETE: &str = "outbox-after-delete";
+    /// The transport failed and the retry is not stored yet.
+    pub const BEFORE_RETRY: &str = "outbox-before-retry";
+    /// The retry of the failed message is committed.
+    pub const AFTER_RETRY: &str = "outbox-after-retry";
+
+    /// Every fail point of this crate, in the order a dispatcher passes them.
+    pub const ALL: &[&str] = &[
+        BEFORE_CLAIM,
+        BEFORE_SEND,
+        AFTER_SEND,
+        AFTER_DELETE,
+        BEFORE_RETRY,
+        AFTER_RETRY,
+    ];
+}
+
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($dispatcher:expr, $name:ident) => {
+        fail_parallel::fail_point!($dispatcher.failpoints.clone(), failpoints::$name)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($dispatcher:expr, $name:ident) => {};
+}
+
 /// The messages that are not sent yet.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Waiting {
@@ -165,6 +209,8 @@ pub struct Dispatcher<T> {
     transport: T,
     kinds: Vec<String>,
     config: DispatcherConfig,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<failpoints::FailPointRegistry>,
 }
 
 struct Claim {
@@ -182,26 +228,44 @@ impl<T: Transport> Dispatcher<T> {
             transport,
             kinds,
             config,
+            #[cfg(feature = "failpoints")]
+            failpoints: Default::default(),
         }
+    }
+
+    /// Stops this dispatcher where `registry` says, at the places that
+    /// [`failpoints`] names.
+    #[cfg(feature = "failpoints")]
+    pub fn with_failpoints(
+        mut self,
+        registry: std::sync::Arc<failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = registry;
+        self
     }
 
     /// Takes one message that can be sent, if there is one, and sends it.
     pub async fn run_once(&self) -> Result<Option<Outcome>, sqlx::Error> {
+        failpoint!(self, BEFORE_CLAIM);
         let Some(claim) = self.claim().await? else {
             return Ok(None);
         };
+        failpoint!(self, BEFORE_SEND);
         let id = claim.message.id;
         let outcome = match self.transport.send(&claim.message).await {
             Ok(()) => {
+                failpoint!(self, AFTER_SEND);
                 let deleted =
                     sqlx::query("DELETE FROM durably_outbox WHERE id = $1 AND lease_token = $2")
                         .bind(claim.row)
                         .bind(claim.lease_token)
                         .execute(&self.pool)
                         .await?;
+                failpoint!(self, AFTER_DELETE);
                 (deleted.rows_affected() == 1).then_some(Outcome::Delivered(id))
             }
             Err(error) => {
+                failpoint!(self, BEFORE_RETRY);
                 let attempt = claim.message.attempt;
                 tracing::warn!(message = %id, attempt, %error, "outbox transport failed");
                 let retry_in = self.config.backoff.delay(attempt);
@@ -217,6 +281,7 @@ impl<T: Transport> Dispatcher<T> {
                 .bind(error.to_string())
                 .execute(&self.pool)
                 .await?;
+                failpoint!(self, AFTER_RETRY);
                 (updated.rows_affected() == 1).then_some(Outcome::Retrying {
                     id,
                     attempt,

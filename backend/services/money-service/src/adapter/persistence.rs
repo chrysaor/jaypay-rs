@@ -499,7 +499,10 @@ impl Work for PgWork {
     }
 
     async fn commit(self) -> Result<(), StoreFailed> {
-        self.transaction.commit().await.map_err(failed)
+        failpoint!(self.recharge, MONEY_BEFORE_COMMIT);
+        self.transaction.commit().await.map_err(failed)?;
+        failpoint!(self.recharge, MONEY_AFTER_COMMIT);
+        Ok(())
     }
 }
 
@@ -616,14 +619,17 @@ impl Books for PgConnection {
 
     async fn audit(&mut self, action: &ReviewAction) -> Result<(), StoreFailed> {
         sqlx::query(
-            "INSERT INTO review_action (request_id, action, outcome, reason, staff) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO review_action \
+             (request_id, action, outcome, reason, staff, reason_code, reference) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
         )
         .bind(&action.request_id)
         .bind(action.action.name())
         .bind(action.outcome)
-        .bind(&action.reason)
-        .bind(&action.staff)
+        .bind(&action.reason.note)
+        .bind(&action.reason.staff)
+        .bind(action.reason.code.name())
+        .bind(&action.reason.reference)
         .execute(&mut *self)
         .await
         .map_err(failed)?;

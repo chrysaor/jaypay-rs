@@ -64,6 +64,19 @@ async fn run_dispatcher(pool: PgPool, shutdown: impl Future<Output = ()>) {
 
 `run_once` takes and sends at most one message and returns its `Outcome`. Use it in tests to drive a dispatcher one step at a time.
 
+## Fail points
+
+With the feature `failpoints` a dispatcher stops where a test tells it to, so the test names the place where the process dies. The feature brings the `fail-parallel` crate and is off by default: without it the crate holds no fail point and does not depend on `fail-parallel`. Give a registry to `Dispatcher::with_failpoints` and set a name of `durably_outbox::failpoints` to `panic` in it. `tests/failpoints.rs` stops a dispatcher at each of them and checks that the message is still sent by the next dispatcher, at most twice.
+
+| Name | Where `run_once` is |
+| --- | --- |
+| `outbox-before-claim` | Before it takes a message. |
+| `outbox-before-send` | The lease is committed and the transport is not called yet. |
+| `outbox-after-send` | The transport sent the message and the message is still in the outbox. |
+| `outbox-after-delete` | The delete of the sent message is committed. |
+| `outbox-before-retry` | The transport failed and the retry is not stored yet. |
+| `outbox-after-retry` | The retry of the failed message is committed. |
+
 ## The table
 
 | Column | Meaning |

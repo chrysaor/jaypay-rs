@@ -21,6 +21,7 @@ money-service = { path = "services/money-service" }
 aes-gcm = "0.11.1"
 axum = "0.8.9"
 base64 = "0.23.1"
+fail-parallel = "0.6.0"
 getrandom = "0.4.3"
 opentelemetry = "0.33.1"
 opentelemetry-http = "0.33.1"

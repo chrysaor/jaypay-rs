@@ -3,6 +3,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
+import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { actOnReview, findReviews, type Review, type ReviewAction } from '../api/review'
 import { useAccess } from '../permissions'
 import { RemittanceReviews } from './RemittanceReviews'
@@ -17,20 +18,38 @@ const outcomes: Record<string, string> = {
 
 function Actions({ review }: { review: Review }) {
   const queryClient = useQueryClient()
+  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
   const [reason, setReason] = useState('')
+  const [reference, setReference] = useState('')
   const act = useMutation({
     mutationFn: actOnReview,
     onSuccess: () => {
       setReason('')
+      setReference('')
       void queryClient.invalidateQueries({ queryKey: ['reviews'] })
     },
   })
   const send = (action: ReviewAction['action']) => {
-    act.mutate({ requestId: review.requestId, reason: reason.trim(), action })
+    act.mutate({ requestId: review.requestId, action, reasonCode, reason: reason.trim(), reference: reference.trim() })
   }
   const blocked = act.isPending || reason.trim() === ''
   return (
     <div className="stack">
+      <label>
+        Reason code for {review.requestId}
+        <select
+          value={reasonCode}
+          onChange={(event) => {
+            setReasonCode(event.target.value as ReasonCode)
+          }}
+        >
+          {Object.entries(reasonCodes).map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
       <label>
         Reason for {review.requestId}
         <input
@@ -38,6 +57,16 @@ function Actions({ review }: { review: Review }) {
           maxLength={1000}
           onChange={(event) => {
             setReason(event.target.value)
+          }}
+        />
+      </label>
+      <label>
+        Reference for {review.requestId}
+        <input
+          value={reference}
+          maxLength={200}
+          onChange={(event) => {
+            setReference(event.target.value)
           }}
         />
       </label>
@@ -100,7 +129,8 @@ export function Reviews() {
       </div>
       <p className="summary">
         Top-ups whose charge nobody can place: the bank never said whether it refunded them. Their amount waits in the
-        ledger until someone settles them here, and every action is recorded with its reason.
+        ledger until someone settles them here, and every action is recorded with its reason code, reason and reference,
+        and the record is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
       {reviews.data?.length === 0 ? <p className="empty">Nothing needs review.</p> : null}
