@@ -112,4 +112,26 @@ mod tests {
 
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_step_that_has_started_finishes_when_the_shutdown_comes_in_its_middle() {
+        let finished = Arc::new(AtomicUsize::new(0));
+        let counted = finished.clone();
+
+        run_until(
+            Duration::from_secs(3600),
+            tokio::time::sleep(Duration::from_secs(1)),
+            move || {
+                let counted = counted.clone();
+                async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    counted.fetch_add(1, Ordering::SeqCst);
+                    Ok::<_, String>(Some(()))
+                }
+            },
+        )
+        .await;
+
+        assert_eq!(finished.load(Ordering::SeqCst), 1);
+    }
 }
