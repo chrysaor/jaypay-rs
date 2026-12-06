@@ -16,7 +16,6 @@ durably-inbox = { path = "libs/durably-inbox", version = "0.1.0" }
 durably-outbox = { path = "libs/durably-outbox", version = "0.1.0" }
 durably-saga = { path = "libs/durably-saga", version = "0.1.0" }
 durably-testkit = { path = "libs/durably-testkit", version = "0.1.0" }
-banking-service = { path = "services/banking-service" }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
 aes-gcm = "0.11.1"
