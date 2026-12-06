@@ -64,10 +64,13 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-46 endpoints.
+49 endpoints.
 
 ## banking-service
 
@@ -927,6 +930,24 @@ Response body: `object`
 
 ## remittance-service
 
+### GET `/remittance/reviews`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].attempts` | `int32` |
+| `[].fromMembershipId` | `string` |
+| `[].lastError` | `string` |
+| `[].remittanceId` | `string` |
+| `[].requestId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, REFUNDING` |
+
 ### GET `/remittance/{membershipId}`
 
 Request body: none
@@ -959,6 +980,56 @@ Request body: `object`
 | `toBankAccountNumber` | `string` |
 | `toBankName` | `string` |
 | `toMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/refund`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/retry`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 

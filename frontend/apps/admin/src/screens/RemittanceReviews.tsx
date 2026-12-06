@@ -1,0 +1,167 @@
+import { ErrorNotice } from "@jaypay/ui/ErrorNotice";
+import { formatDateTime, formatWon } from "@jaypay/ui/format";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useState } from "react";
+import { Link } from "react-router";
+import {
+  actOnRemittanceReview,
+  findRemittanceReviews,
+  reasonCodes,
+  type ReasonCode,
+  type RemittanceReview,
+  type RemittanceReviewAction,
+} from "../api/remittanceReview";
+import { useAccess } from "../permissions";
+
+function Actions({ review }: { review: RemittanceReview }) {
+  const queryClient = useQueryClient();
+  const [reasonCode, setReasonCode] = useState<ReasonCode>("SYSTEM_FAULT");
+  const [reason, setReason] = useState("");
+  const [reference, setReference] = useState("");
+  const act = useMutation({
+    mutationFn: actOnRemittanceReview,
+    onSuccess: () => {
+      setReason("");
+      setReference("");
+      void queryClient.invalidateQueries({ queryKey: ["remittance-reviews"] });
+    },
+  });
+  const send = (action: RemittanceReviewAction["action"]) => {
+    act.mutate({
+      remittanceId: review.remittanceId,
+      action,
+      reasonCode,
+      reason: reason.trim(),
+      reference: reference.trim(),
+    });
+  };
+  const blocked = act.isPending || reason.trim() === "";
+  return (
+    <div className="stack">
+      <label>
+        Reason code for {review.requestId}
+        <select
+          value={reasonCode}
+          onChange={(event) => {
+            setReasonCode(event.target.value as ReasonCode);
+          }}
+        >
+          {Object.entries(reasonCodes).map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Reason for {review.requestId}
+        <input
+          value={reason}
+          maxLength={1000}
+          onChange={(event) => {
+            setReason(event.target.value);
+          }}
+        />
+      </label>
+      <label>
+        Reference for {review.requestId}
+        <input
+          value={reference}
+          maxLength={200}
+          onChange={(event) => {
+            setReference(event.target.value);
+          }}
+        />
+      </label>
+      <div className="toolbar">
+        <button
+          type="button"
+          disabled={blocked}
+          onClick={() => {
+            send("retry");
+          }}
+        >
+          Try again
+        </button>
+        <button
+          type="button"
+          disabled={blocked || review.state === "REQUESTED"}
+          onClick={() => {
+            send("refund");
+          }}
+        >
+          Refund the sender
+        </button>
+      </div>
+      {act.data ? (
+        <p className="notice notice-success" role="status">
+          The remittance is now {act.data.remittanceStatus}.
+        </p>
+      ) : null}
+      <ErrorNotice error={act.error} />
+    </div>
+  );
+}
+
+export function RemittanceReviews() {
+  const { editMembers } = useAccess();
+  const reviews = useQuery({
+    queryKey: ["remittance-reviews"],
+    queryFn: findRemittanceReviews,
+  });
+  const rows = reviews.data ?? [];
+  return (
+    <>
+      <h2>Remittances</h2>
+      <p className="summary">
+        Remittances the sweep gave up on. Trying again sends the call that got
+        no answer once more. A refund gives the sender the amount back through
+        the ledger, and is off while nobody knows whether the sender was
+        debited. Every action is recorded with its reason code, reason and
+        reference, and the record is never changed.
+      </p>
+      <ErrorNotice error={reviews.error} />
+      {reviews.data?.length === 0 ? (
+        <p className="empty">No remittance needs review.</p>
+      ) : null}
+      {rows.length > 0 ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Remittance</th>
+              <th>Sender</th>
+              <th>Amount</th>
+              <th>Requested</th>
+              <th>State</th>
+              <th>Waits for</th>
+              {editMembers ? <th>Remittance action</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((review) => (
+              <tr key={review.remittanceId}>
+                <td>{review.requestId}</td>
+                <td>
+                  <Link
+                    to={`/members/${encodeURIComponent(review.fromMembershipId)}`}
+                  >
+                    {review.fromMembershipId}
+                  </Link>
+                </td>
+                <td>{formatWon(review.amount)}</td>
+                <td>{formatDateTime(review.requestedAt)}</td>
+                <td>{review.state}</td>
+                <td>{review.lastError}</td>
+                {editMembers ? (
+                  <td>
+                    <Actions review={review} />
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </>
+  );
+}

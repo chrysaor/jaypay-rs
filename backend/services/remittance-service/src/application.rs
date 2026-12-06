@@ -4,8 +4,8 @@ use tracing::{error, info};
 use uuid::Uuid;
 
 use crate::domain::{
-    BankAccount, MembershipId, NewRemittance, Outcome, Receiver, Refusal, Remittance, RequestId,
-    Status, Step,
+    BankAccount, MembershipId, NewRemittance, Outcome, Reason, Receiver, Refusal, Remittance,
+    RequestId, ReviewAction, ReviewActionKind, Status, Step,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -85,6 +85,26 @@ pub trait Remittances {
     ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
 
     fn given_up(&self, attempts: i32) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn reviews(
+        &self,
+        attempts: i32,
+    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn act(&self, action: &ReviewAction) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewRefused {
+    NotInReview,
+    DebitNotConfirmed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ReviewRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
 }
 
 pub trait Members {
@@ -151,6 +171,15 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
         &self,
         membership_id: &MembershipId,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+
+    fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn act_on_review(
+        &self,
+        id: Uuid,
+        kind: ReviewActionKind,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Remittance, ReviewRefused>> + Send;
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -362,5 +391,49 @@ where
         self.remittances
             .sent_or_received_by(membership_id, HISTORY_SIZE)
             .await
+    }
+
+    async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
+        self.remittances.reviews(self.sweep.attempts).await
+    }
+
+    async fn act_on_review(
+        &self,
+        id: Uuid,
+        kind: ReviewActionKind,
+        reason: Reason,
+    ) -> Result<Remittance, ReviewRefused> {
+        let waiting = self
+            .remittances
+            .reviews(self.sweep.attempts)
+            .await?
+            .into_iter()
+            .map(|swept| swept.remittance)
+            .find(|remittance| remittance.id == id)
+            .ok_or(ReviewRefused::NotInReview)?;
+        if kind == ReviewActionKind::Refund && waiting.status == Status::Requested {
+            return Err(ReviewRefused::DebitNotConfirmed);
+        }
+        let action = ReviewAction {
+            remittance_id: id,
+            kind,
+            status_before: waiting.status,
+            reason,
+        };
+        if !self.remittances.act(&action).await? {
+            return Err(ReviewRefused::NotInReview);
+        }
+        info!(
+            remittance_id = %id,
+            action = kind.as_str(),
+            staff = action.reason.staff,
+            reason_code = action.reason.code.as_str(),
+            "A staff member acted on remittance {id} that waited for review"
+        );
+        if let Some(moved) = action.moves_to() {
+            self.flow.advanced(&waiting, moved);
+        }
+        let current = self.remittances.find(id).await?;
+        Ok(self.drive(current).await?)
     }
 }
