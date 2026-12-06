@@ -5,13 +5,14 @@ use tracing::{error, info, warn};
 
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, BankAccount, BankAnswer, ChangedBy, Charge,
-    Checkout, CheckoutSession, Debit, FeeRate, IssuedKey, KeyChange, KeyDigest, LedgerAnswer,
-    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
-    MerchantReconciliation, MerchantStanding, Mismatch, NewPayment, NewSession, Page, Payment,
-    PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle,
-    Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refusal, RequestId, SESSION_RANDOM_BYTES,
-    Sales, ScheduleChange, SessionId, SettlementHold, TransferCancel, UnpaidPayment, mismatches,
+    Checkout, CheckoutSession, CloseOutcome, Debit, FeeRate, IssuedKey, KeyChange, KeyDigest,
+    LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger,
+    MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch, NewPayment, NewSession,
+    Page, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop,
+    PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
+    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refusal, RequestId,
+    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, TransferCancel,
+    UnpaidPayment, mismatches,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -394,6 +395,7 @@ pub trait Payouts {
     fn acknowledge(
         &self,
         payout_id: i64,
+        acknowledged: PayoutStatus,
         reason: &Reason,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
@@ -401,8 +403,24 @@ pub trait Payouts {
         &self,
         payout_id: i64,
         closed_as: PayoutStatus,
+        outcome: Option<CloseOutcome>,
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn closed_without_the_bank(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PayoutAttempt>, StoreFailed>> + Send;
+
+    fn answered_after_close(
+        &self,
+        attempt: &PayoutAttempt,
+        answer: &BankAnswer,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn paid_after_close(
+        &self,
+        payment_id: i64,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn note_settle_again(
         &self,
@@ -622,6 +640,7 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     fn acknowledge(
         &self,
         payout_id: i64,
+        acknowledged: PayoutStatus,
         reason: Reason,
     ) -> impl Future<Output = Result<Payout, ActionRefused>> + Send;
 
@@ -914,6 +933,7 @@ where
     }
 
     pub async fn settle_paid_payments(&self) -> Result<(), RunStopped> {
+        self.ask_about_payouts_closed_without_the_bank().await?;
         if self.store.latest().await?.is_some_and(|stop| stop.active()) {
             return Ok(());
         }
@@ -1048,6 +1068,24 @@ where
         Ok(Some(self.store.merchant_reconciliation(None).await?))
     }
 
+    async fn ask_about_payouts_closed_without_the_bank(&self) -> Result<(), StoreFailed> {
+        for attempt in self.store.closed_without_the_bank().await? {
+            failpoint!(self, SETTLEMENT_BEFORE_INQUIRY);
+            let answer = self.bank.inquire(&attempt.request_id()).await;
+            failpoint!(self, SETTLEMENT_AFTER_INQUIRY);
+            if self.store.answered_after_close(&attempt, &answer).await? {
+                error!(
+                    payment_id = attempt.payment_id,
+                    request_id = attempt.request_id(),
+                    "A person closed attempt {} of the payout of payment {} as not paid without the bank, and the bank paid it later, so it is CLOSED_BUT_PAID, no new attempt is sent for the payment and it is listed until a person acknowledges it",
+                    attempt.attempt,
+                    attempt.payment_id
+                );
+            }
+        }
+        Ok(())
+    }
+
     async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
         let reconciliation = self.wallet.reconcile().await;
@@ -1115,11 +1153,16 @@ where
         status: PayoutStatus,
         account: &BankAccount,
     ) -> Result<PayoutStatus, StoreFailed> {
+        let paid_after_close =
+            !status.moved_money() && self.store.paid_after_close(payment.id).await?;
         let status = if status.open() {
-            self.inquire(&attempt, payment, true).await?
+            self.inquire(&attempt, payment, !paid_after_close).await?
         } else {
             status
         };
+        if paid_after_close && !status.open() && !status.moved_money() {
+            return Ok(PayoutStatus::ClosedButPaid);
+        }
         let replaced = match status {
             PayoutStatus::Refused => attempt.account != *account,
             status => status.allows_a_new_attempt(),
@@ -1503,9 +1546,14 @@ where
         self.payout_now(new_payout).await
     }
 
-    async fn acknowledge(&self, payout_id: i64, reason: Reason) -> Result<Payout, ActionRefused> {
+    async fn acknowledge(
+        &self,
+        payout_id: i64,
+        status: PayoutStatus,
+        reason: Reason,
+    ) -> Result<Payout, ActionRefused> {
         failpoint!(self, ACTION_BEFORE_NOTE);
-        let acknowledged = self.store.acknowledge(payout_id, &reason).await?;
+        let acknowledged = self.store.acknowledge(payout_id, status, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);
         if !acknowledged {
             return Err(ActionRefused::NotWaiting);
@@ -1514,8 +1562,9 @@ where
             payout_id,
             staff = reason.staff,
             reason_code = reason.code.as_str(),
-            "A staff member acknowledged the payout {} that the bank refused although its money moved",
-            payout_id
+            "A staff member acknowledged the payout {} that is {}",
+            payout_id,
+            status.as_str()
         );
         self.payout_now(payout_id).await
     }
@@ -1539,32 +1588,49 @@ where
         if answer != BankAnswer::NotAnswered {
             return self.follow_the_bank(&payout.attempt, &answer).await;
         }
+        let mut outcome = None;
         if closed_as == PayoutStatus::ClosedAsNotPaid {
-            let cancel = match self.bank.void(&request_id).await {
+            failpoint!(self, SETTLEMENT_BEFORE_VOID);
+            let voided = self.bank.void(&request_id).await;
+            failpoint!(self, SETTLEMENT_AFTER_VOID);
+            let cancel = match voided {
                 Some(TransferCancel::BankAnswerUnknown) => {
-                    self.bank.close_as_not_paid(&request_id).await
+                    failpoint!(self, SETTLEMENT_BEFORE_CLOSE_BY_HAND);
+                    let closed = self.bank.close_as_not_paid(&request_id).await;
+                    failpoint!(self, SETTLEMENT_AFTER_CLOSE_BY_HAND);
+                    closed
                 }
                 cancel => cancel,
             };
-            match cancel {
-                Some(cancel) if cancel.never_sends_it() => info!(
-                    payout_id,
-                    request_id,
-                    "banking-service never sends the transfer of payout {} after it was closed as not paid",
-                    payout_id
-                ),
-                Some(TransferCancel::Applied) => {
-                    let answer = match self.bank.inquire(&request_id).await {
-                        BankAnswer::NotAnswered => BankAnswer::Landed,
-                        answer => answer,
-                    };
-                    return self.follow_the_bank(&payout.attempt, &answer).await;
+            match cancel.and_then(TransferCancel::closed_as) {
+                Some(closed) => {
+                    outcome = Some(closed);
+                    info!(
+                        payout_id,
+                        request_id,
+                        outcome = closed.as_str(),
+                        "banking-service never sends the transfer of payout {} after it was closed as not paid, {}",
+                        payout_id,
+                        closed.as_str()
+                    );
                 }
-                _ => return Err(ActionRefused::TransferNotCancelled),
+                None => match cancel {
+                    Some(TransferCancel::Applied) => {
+                        let answer = match self.bank.inquire(&request_id).await {
+                            BankAnswer::NotAnswered => BankAnswer::Landed,
+                            answer => answer,
+                        };
+                        return self.follow_the_bank(&payout.attempt, &answer).await;
+                    }
+                    _ => return Err(ActionRefused::TransferNotCancelled),
+                },
             }
         }
         failpoint!(self, ACTION_BEFORE_NOTE);
-        let closed = self.store.close(payout_id, closed_as, &reason).await?;
+        let closed = self
+            .store
+            .close(payout_id, closed_as, outcome, &reason)
+            .await?;
         failpoint!(self, ACTION_AFTER_NOTE);
         let payment = closed.ok_or(ActionRefused::NotWaiting)?;
         info!(

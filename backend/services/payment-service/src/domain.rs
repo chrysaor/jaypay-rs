@@ -156,10 +156,11 @@ pub enum PayoutStatus {
     NeedsReview,
     ClosedAsPaid,
     ClosedAsNotPaid,
+    ClosedButPaid,
 }
 
 impl PayoutStatus {
-    pub const ALL: [PayoutStatus; 9] = [
+    pub const ALL: [PayoutStatus; 10] = [
         PayoutStatus::Unconfirmed,
         PayoutStatus::Processing,
         PayoutStatus::Paid,
@@ -169,6 +170,7 @@ impl PayoutStatus {
         PayoutStatus::NeedsReview,
         PayoutStatus::ClosedAsPaid,
         PayoutStatus::ClosedAsNotPaid,
+        PayoutStatus::ClosedButPaid,
     ];
     pub const OPEN: [PayoutStatus; 3] = [
         PayoutStatus::Unconfirmed,
@@ -192,6 +194,7 @@ impl PayoutStatus {
             PayoutStatus::NeedsReview => "NEEDS_REVIEW",
             PayoutStatus::ClosedAsPaid => "CLOSED_AS_PAID",
             PayoutStatus::ClosedAsNotPaid => "CLOSED_AS_NOT_PAID",
+            PayoutStatus::ClosedButPaid => "CLOSED_BUT_PAID",
         }
     }
 
@@ -208,7 +211,10 @@ impl PayoutStatus {
     pub fn moved_money(self) -> bool {
         matches!(
             self,
-            PayoutStatus::Paid | PayoutStatus::PaidDespiteRefusal | PayoutStatus::ClosedAsPaid
+            PayoutStatus::Paid
+                | PayoutStatus::PaidDespiteRefusal
+                | PayoutStatus::ClosedAsPaid
+                | PayoutStatus::ClosedButPaid
         )
     }
 
@@ -278,17 +284,55 @@ impl TransferCancel {
     pub fn never_sends_it(self) -> bool {
         matches!(self, Self::Voided | Self::Failed | Self::ClosedAsNotPaid)
     }
+
+    pub fn closed_as(self) -> Option<CloseOutcome> {
+        match self {
+            Self::Voided => Some(CloseOutcome::BankVoided),
+            Self::Failed => Some(CloseOutcome::BankSaidNotPaid),
+            Self::ClosedAsNotPaid => Some(CloseOutcome::ClosedWithoutTheBank),
+            Self::Applied | Self::BankAnswerUnknown => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseOutcome {
+    BankVoided,
+    BankSaidNotPaid,
+    ClosedWithoutTheBank,
+}
+
+impl CloseOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BankVoided => "BANK_VOIDED",
+            Self::BankSaidNotPaid => "BANK_SAID_NOT_PAID",
+            Self::ClosedWithoutTheBank => "CLOSED_WITHOUT_THE_BANK",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [
+            Self::BankVoided,
+            Self::BankSaidNotPaid,
+            Self::ClosedWithoutTheBank,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.as_str() == value)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutSituation {
+    ClosedButPaid,
     ProcessingOverdue,
     NeedsReview,
     PaidDespiteRefusal,
 }
 
 impl PayoutSituation {
-    pub const ALL: [PayoutSituation; 3] = [
+    pub const ALL: [PayoutSituation; 4] = [
+        PayoutSituation::ClosedButPaid,
         PayoutSituation::ProcessingOverdue,
         PayoutSituation::NeedsReview,
         PayoutSituation::PaidDespiteRefusal,
@@ -296,6 +340,7 @@ impl PayoutSituation {
 
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ClosedButPaid => "CLOSED_BUT_PAID",
             Self::ProcessingOverdue => "PROCESSING_OVERDUE",
             Self::NeedsReview => "NEEDS_REVIEW",
             Self::PaidDespiteRefusal => "PAID_DESPITE_REFUSAL",
@@ -339,12 +384,13 @@ pub enum UnpaidReason {
     PayoutNotSent,
     PayoutRefused,
     PayoutNotSettled,
+    PayoutClosedButPaid,
     NotTried,
     MerchantNotReconciled,
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 16] = [
+    pub const ALL: [UnpaidReason; 17] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantNotReconciled,
         UnpaidReason::NoBankAccount,
@@ -359,6 +405,7 @@ impl UnpaidReason {
         UnpaidReason::PayoutNeedsReview,
         UnpaidReason::PayoutNotSent,
         UnpaidReason::PayoutRefused,
+        UnpaidReason::PayoutClosedButPaid,
         UnpaidReason::PayoutNotSettled,
         UnpaidReason::NotTried,
     ];
@@ -379,6 +426,7 @@ impl UnpaidReason {
             Self::PayoutNotSent => "PAYOUT_NOT_SENT",
             Self::PayoutRefused => "PAYOUT_REFUSED",
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
+            Self::PayoutClosedButPaid => "PAYOUT_CLOSED_BUT_PAID",
             Self::NotTried => "NOT_TRIED",
             Self::MerchantNotReconciled => "MERCHANT_NOT_RECONCILED",
         }
@@ -414,6 +462,7 @@ impl UnpaidReason {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
             (Some(PayoutStatus::Processing), _) => Self::PayoutProcessing,
             (Some(PayoutStatus::NeedsReview), _) => Self::PayoutNeedsReview,
+            (Some(PayoutStatus::ClosedButPaid), _) => Self::PayoutClosedButPaid,
             (Some(status), _) if status.moved_money() => Self::PayoutNotSettled,
             (_, Some(hold)) => hold.reason(),
             (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
@@ -536,14 +585,16 @@ pub struct Payout {
     pub acknowledged_at: Option<OffsetDateTime>,
     pub payment_status: PaymentStatus,
     pub last_attempt: bool,
+    pub outcome: Option<CloseOutcome>,
 }
 
 impl PayoutStatus {
     pub fn unpaid_reason(self) -> Option<UnpaidReason> {
         match self {
-            PayoutStatus::Paid | PayoutStatus::PaidDespiteRefusal | PayoutStatus::ClosedAsPaid => {
-                None
-            }
+            PayoutStatus::Paid
+            | PayoutStatus::PaidDespiteRefusal
+            | PayoutStatus::ClosedAsPaid
+            | PayoutStatus::ClosedButPaid => None,
             PayoutStatus::Unconfirmed => Some(UnpaidReason::PayoutUnconfirmed),
             PayoutStatus::Processing => Some(UnpaidReason::PayoutProcessing),
             PayoutStatus::NeedsReview => Some(UnpaidReason::PayoutNeedsReview),
@@ -1543,8 +1594,8 @@ mod tests {
     #[test]
     fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
         use PayoutStatus::{
-            ClosedAsNotPaid, ClosedAsPaid, NeedsReview, NotSent, Paid, PaidDespiteRefusal,
-            Processing, Refused, Unconfirmed,
+            ClosedAsNotPaid, ClosedAsPaid, ClosedButPaid, NeedsReview, NotSent, Paid,
+            PaidDespiteRefusal, Processing, Refused, Unconfirmed,
         };
         use SettlementHold::{BankAccountNotValid, LedgerRefused, NoBankAccount};
         for (switched_on, last_payout, hold, reason) in [
@@ -1578,6 +1629,13 @@ mod tests {
             (false, Some(NeedsReview), None, "MERCHANT_SWITCHED_OFF"),
             (true, Some(NotSent), None, "PAYOUT_NOT_SENT"),
             (true, Some(ClosedAsNotPaid), None, "PAYOUT_NOT_SENT"),
+            (true, Some(ClosedButPaid), None, "PAYOUT_CLOSED_BUT_PAID"),
+            (
+                true,
+                Some(ClosedButPaid),
+                Some(LedgerRefused),
+                "PAYOUT_CLOSED_BUT_PAID",
+            ),
             (true, Some(NotSent), Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
@@ -1709,6 +1767,7 @@ mod tests {
             (PayoutStatus::Paid, None),
             (PayoutStatus::PaidDespiteRefusal, None),
             (PayoutStatus::ClosedAsPaid, None),
+            (PayoutStatus::ClosedButPaid, None),
             (PayoutStatus::Unconfirmed, Some("PAYOUT_UNCONFIRMED")),
             (PayoutStatus::Processing, Some("PAYOUT_PROCESSING")),
             (PayoutStatus::NeedsReview, Some("PAYOUT_NEEDS_REVIEW")),

@@ -163,6 +163,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /settlement/payouts/[0-9]+/ask-again',
       'operator POST /settlement/payouts/[0-9]+/new-attempt',
       'operator POST /settlement/payouts/[0-9]+/acknowledge',
+      'operator POST /settlement/payouts/[0-9]+/acknowledge-closed-but-paid',
       'operator POST /settlement/payouts/[0-9]+/close-as-paid',
       'operator POST /settlement/payouts/[0-9]+/close-as-not-paid',
       'operator POST /settlement/unpaid-payments/[0-9]+/settle-again',

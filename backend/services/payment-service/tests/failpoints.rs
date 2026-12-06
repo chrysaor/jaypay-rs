@@ -3,9 +3,10 @@ mod support;
 use std::sync::Arc;
 
 use payment_service::failpoints::{
-    FailPointRegistry, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY,
-    OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY, PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT,
-    REVIEW_BEFORE_NOTE, SETTLEMENT_BEFORE_CONFIRM, SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
+    FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REQUEST,
+    OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY, PAYMENT_BEFORE_CLAIM,
+    PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, SETTLEMENT_BEFORE_CONFIRM, SWEEP_AFTER_PICK,
+    SWEEP_BEFORE_PICK,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -111,6 +112,62 @@ impl Stack {
             .await
             .ok()
             .map(|answer| answer.status())
+    }
+
+    async fn close_as_not_paid(&self, payout_id: i64) -> Option<StatusCode> {
+        self.payment
+            .client()
+            .post(format!(
+                "{}/settlement/payouts/{payout_id}/close-as-not-paid",
+                self.payment.service
+            ))
+            .header("x-jaypay-staff", STAFF)
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank cannot find the transfer"}))
+            .send()
+            .await
+            .ok()
+            .map(|answer| answer.status())
+    }
+
+    async fn needs_review(&self, number: &str) -> i64 {
+        let merchant = self
+            .payment
+            .jaypay
+            .merchant_with_account("jay-bank", number);
+        let payment_id = self.payment.paid(&merchant, PAYOUT).await;
+        self.payment
+            .jaypay
+            .with(|ledger| ledger.silent_accounts.insert(number.to_owned()));
+        self.payment.settle().await;
+        self.payment.settle().await;
+        sqlx::query(
+            "UPDATE payout SET unanswered_since = unanswered_since - interval '2 hours' \
+             WHERE request_id = $1",
+        )
+        .bind(format!("settlement-{payment_id}"))
+        .execute(self.payment.database.pool())
+        .await
+        .unwrap();
+        self.payment.settle().await;
+        let payout_id = self.payout_id(payment_id, 1).await;
+        self.payment.jaypay.with(|ledger| {
+            ledger
+                .transfers
+                .get_mut(&format!("settlement-{payment_id}"))
+                .unwrap()
+                .1 = "PENDING".to_owned();
+        });
+        payout_id
+    }
+
+    async fn closes_of(&self, payout_id: i64) -> Vec<String> {
+        sqlx::query_scalar(
+            "SELECT action || ' ' || coalesce(outcome, '-') FROM review_action WHERE payout_id = $1 ORDER BY action_id",
+        )
+        .bind(payout_id)
+        .fetch_all(self.payment.database.pool())
+        .await
+        .unwrap()
     }
 
     async fn payout_id(&self, payment_id: i64, attempt: i32) -> i64 {
@@ -776,5 +833,72 @@ async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_r
             .lift(Some(STAFF), r#"{"reason":"The next point stops again"}"#)
             .await;
         assert_eq!(status, StatusCode::OK, "{point}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_as_not_paid_whose_process_dies_at_any_of_its_points_closes_the_payout_once_and_its_late_payment_is_named()
+ {
+    let stack = Stack::start().await;
+    for point in OF_A_CLOSE_AS_NOT_PAID {
+        let number = account("closed-by-hand", point);
+        let payout_id = stack.needs_review(&number).await;
+        let payment_id = sqlx::query_scalar::<_, i64>(
+            "SELECT payment_id FROM payout_payment WHERE payout_id = $1",
+        )
+        .bind(payout_id)
+        .fetch_one(stack.payment.database.pool())
+        .await
+        .unwrap();
+        assert_eq!(
+            stack.paid_out(payment_id).await.attempts,
+            [format!("1 {number} NEEDS_REVIEW")],
+            "{point}"
+        );
+
+        let answer = stack
+            .dying_at(point, DIES, stack.close_as_not_paid(payout_id))
+            .await;
+        let left_by_the_dead = stack.closes_of(payout_id).await;
+        let repeated = stack.close_as_not_paid(payout_id).await;
+
+        assert_ne!(answer, Some(StatusCode::OK), "{point}");
+        let repeat_answers = if left_by_the_dead.is_empty() {
+            StatusCode::OK
+        } else {
+            StatusCode::CONFLICT
+        };
+        assert_eq!(repeated, Some(repeat_answers), "{point}");
+        assert_eq!(
+            stack.closes_of(payout_id).await,
+            ["CLOSE_AS_NOT_PAID CLOSED_WITHOUT_THE_BANK"],
+            "{point}"
+        );
+
+        stack.payment.jaypay.with(|ledger| {
+            ledger.silent_accounts.remove(&number);
+            ledger
+                .transfers
+                .get_mut(&format!("settlement-{payment_id}"))
+                .unwrap()
+                .1 = "SUCCEEDED".to_owned();
+        });
+        stack.payment.settle().await;
+        stack.payment.settle().await;
+
+        let paid_out = stack.paid_out(payment_id).await;
+        assert_eq!(paid_out.status, "SETTLED", "{point}");
+        assert_eq!(
+            paid_out.attempts,
+            [format!("1 {number} CLOSED_BUT_PAID")],
+            "{point}"
+        );
+        assert_eq!(
+            paid_out.landed,
+            [(format!("settlement-{payment_id}"), number.clone(), PAYOUT)],
+            "{point}"
+        );
+        assert_eq!(paid_out.asked, 1, "{point}");
+        assert_eq!(paid_out.confirmed, 1, "{point}");
     }
 }

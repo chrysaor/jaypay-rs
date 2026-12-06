@@ -19,7 +19,7 @@ pub const OLDEST_UNPAID_PAYMENT_AGE: &str = "jaypay_settlement_oldest_unpaid_pay
 pub const OLDEST_UNPAID_PAYMENT_AGE_HELP: &str = "Seconds since the oldest paid payment that no settlement run has paid out was paid, by the reason it waits, 0 when none waits";
 
 pub const PAYOUTS_TO_HANDLE: &str = "jaypay_settlement_payouts_to_handle";
-pub const PAYOUTS_TO_HANDLE_HELP: &str = "Payouts a person has to look at, by situation: PROCESSING_OVERDUE the bank has processed longer than PAYOUT_PROCESSING_ALERT_SECONDS, NEEDS_REVIEW nobody could ask the bank for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, PAID_DESPITE_REFUSAL the bank refused although the money moved and nobody acknowledged it";
+pub const PAYOUTS_TO_HANDLE_HELP: &str = "Payouts a person has to look at, by situation: CLOSED_BUT_PAID a person closed it as not paid without the bank and the bank paid it later and nobody acknowledged it, PROCESSING_OVERDUE the bank has processed longer than PAYOUT_PROCESSING_ALERT_SECONDS, NEEDS_REVIEW nobody could ask the bank for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, PAID_DESPITE_REFUSAL the bank refused although the money moved and nobody acknowledged it";
 
 #[derive(Clone, Debug, Default)]
 struct Read {

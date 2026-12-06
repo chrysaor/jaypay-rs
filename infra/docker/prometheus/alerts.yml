@@ -29,6 +29,10 @@ groups:
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PAID_DESPITE_REFUSAL"}) > 0
         annotations:
           summary: The bank refused {{ $value }} payouts and still moved their money, so they are settled and never sent again, and an operator acknowledges each on the Payouts page of the admin console
+      - alert: PayoutClosedButPaid
+        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="CLOSED_BUT_PAID"}) > 0
+        annotations:
+          summary: The bank paid {{ $value }} payouts a person had closed as not paid without the bank, so no new attempt is sent for their payments, a merchant paid twice is held by the reconciliation, and an operator acknowledges each with the evidence on the Payouts page of the admin console
       - alert: PaymentDebitDoesNotMatchTheLedger
         expr: max by (namespace, reason) (jaypay_settlement_unpaid_payments{reason=~"PAYMENT_DEBIT_.+"}) > 0
         annotations:

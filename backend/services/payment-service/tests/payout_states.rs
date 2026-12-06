@@ -483,6 +483,7 @@ async fn a_person_closes_a_payout_that_needs_review_as_not_paid_and_the_next_run
     let (status, closed) = act_on_payout(&service, one, "close-as-not-paid").await;
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert_eq!(closed["payoutStatus"], "CLOSED_AS_NOT_PAID");
+    assert_eq!(closed["outcome"], "CLOSED_WITHOUT_THE_BANK");
     assert_eq!(
         service.jaypay.with(|ledger| ledger.voids.clone()),
         [
@@ -535,6 +536,7 @@ async fn closing_a_payout_as_not_paid_cancels_its_transfer_when_the_bank_answers
 
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert_eq!(closed["payoutStatus"], "CLOSED_AS_NOT_PAID");
+    assert_eq!(closed["outcome"], "BANK_VOIDED");
     assert_eq!(
         service.jaypay.with(|ledger| ledger.voids.clone()),
         [format!("void settlement-{one}")]
@@ -542,8 +544,14 @@ async fn closing_a_payout_as_not_paid_cancels_its_transfer_when_the_bank_answers
     service
         .jaypay
         .with(|ledger| ledger.inquiries_unanswered = false);
+    let inquired_before = service.jaypay.inquired().len();
     service.settle().await;
     service.settle().await;
+    assert!(
+        !service.jaypay.inquired()[inquired_before..].contains(&format!("settlement-{one}")),
+        "{:?}",
+        service.jaypay.inquired()
+    );
     assert_eq!(
         service.payouts().await,
         [
@@ -591,6 +599,231 @@ async fn a_payout_is_not_closed_as_not_paid_while_banking_service_cannot_cancel_
     assert!(actions(&service).await.is_empty());
 }
 
+async fn closed_without_the_bank() -> (Payment, i64) {
+    let (service, one) = unanswered(ACCOUNT).await;
+    pending_at_the_bank(&service);
+    let (status, closed) = act_on_payout(&service, one, "close-as-not-paid").await;
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["outcome"], "CLOSED_WITHOUT_THE_BANK", "{closed}");
+    (service, one)
+}
+
+fn the_bank_ends(service: &Payment, payment: i64, attempt: &str, status: &str) {
+    service.jaypay.with(|ledger| {
+        ledger.silent_accounts.clear();
+        ledger.inquiries_unanswered = false;
+        ledger
+            .transfers
+            .get_mut(&format!("settlement-{payment}{attempt}"))
+            .unwrap()
+            .1 = status.to_owned();
+    });
+}
+
+async fn outcomes(service: &Payment) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT action || ' ' || coalesce(outcome, '-') FROM review_action ORDER BY action_id",
+    )
+    .fetch_all(service.database.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_payout_closed_without_the_bank_that_the_bank_pays_later_settles_the_payment_and_sends_no_new_attempt()
+ {
+    let (service, one) = closed_without_the_bank().await;
+    the_bank_ends(&service, one, "", "SUCCEEDED");
+
+    service.settle().await;
+    service.settle().await;
+
+    assert_eq!(
+        service.payouts().await,
+        [format!("settlement-{one} 1 100-1 CLOSED_BUT_PAID")]
+    );
+    assert_eq!(service.jaypay.asked_ids().len(), 1);
+    assert_eq!(service.jaypay.landed(), 1);
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    assert_eq!(service.jaypay.confirmed_payouts(), [one.to_string()]);
+    assert_eq!(reason_of(&service, one).await, None);
+    reconciles(&service).await;
+    assert_eq!(
+        to_handle(&service, "CLOSED_BUT_PAID").await.as_deref(),
+        Some("1")
+    );
+    let (status, listed) = service
+        .get("/settlement/payouts?status=CLOSED_BUT_PAID")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed[0]["paymentId"], one, "{listed}");
+    assert_eq!(listed[0]["acknowledgedAt"], Value::Null, "{listed}");
+    let inquired = service.jaypay.inquired().len();
+    service.settle().await;
+    assert_eq!(service.jaypay.inquired().len(), inquired);
+
+    let (status, acknowledged) = act_on_payout(&service, one, "acknowledge-closed-but-paid").await;
+    assert_eq!(status, StatusCode::OK, "{acknowledged}");
+    assert!(acknowledged["acknowledgedAt"].is_string(), "{acknowledged}");
+    let (again, body) = act_on_payout(&service, one, "acknowledge-closed-but-paid").await;
+    assert_eq!(again, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error(&body), "PAYOUT_NOT_WAITING");
+    assert_eq!(
+        to_handle(&service, "CLOSED_BUT_PAID").await.as_deref(),
+        Some("0")
+    );
+    let payout = payout_of(&service, one).await["payout_id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        actions(&service).await,
+        [
+            format!(
+                "{one} {payout} CLOSE_AS_NOT_PAID NEEDS_REVIEW CONFIRMED_WITH_THE_OTHER_SIDE BANK-STATEMENT-279 {STAFF}"
+            ),
+            format!(
+                "{one} {payout} ACKNOWLEDGE_CLOSED_BUT_PAID CLOSED_BUT_PAID CONFIRMED_WITH_THE_OTHER_SIDE BANK-STATEMENT-279 {STAFF}"
+            )
+        ]
+    );
+    assert_eq!(
+        outcomes(&service).await,
+        [
+            "CLOSE_AS_NOT_PAID CLOSED_WITHOUT_THE_BANK",
+            "ACKNOWLEDGE_CLOSED_BUT_PAID -"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_payout_closed_without_the_bank_that_the_bank_pays_after_a_new_attempt_landed_is_named_and_holds_the_merchant()
+ {
+    let (service, one) = closed_without_the_bank().await;
+    service.jaypay.with(|ledger| {
+        ledger.silent_accounts.clear();
+        ledger.inquiries_unanswered = false;
+    });
+    service.settle().await;
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    reconciles(&service).await;
+    the_bank_ends(&service, one, "", "SUCCEEDED");
+
+    service.settle().await;
+
+    assert_eq!(
+        service.payouts().await,
+        [
+            format!("settlement-{one} 1 100-1 CLOSED_BUT_PAID"),
+            format!("settlement-{one}-2 2 100-1 PAID")
+        ]
+    );
+    assert_eq!(service.jaypay.landed(), 2);
+    assert_eq!(
+        to_handle(&service, "CLOSED_BUT_PAID").await.as_deref(),
+        Some("1")
+    );
+    let merchant = service
+        .payments
+        .reconcile_merchants()
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(merchant.mismatches.len(), 1, "{merchant:?}");
+    assert_eq!(
+        merchant.mismatches[0].mismatch.equation.as_str(),
+        "SETTLED_PAYOUTS",
+        "{merchant:?}"
+    );
+    let payee = payout_of(&service, one).await["merchant_id"]
+        .as_i64()
+        .unwrap();
+    let two = service.paid(&payee.to_string(), 9700).await;
+    service.settle().await;
+    assert_eq!(
+        reason_of(&service, two).await.as_deref(),
+        Some("MERCHANT_NOT_RECONCILED")
+    );
+    assert_eq!(service.jaypay.landed(), 2);
+
+    let first = sqlx::query_scalar::<_, i64>(
+        "SELECT payout_id FROM payout_payment WHERE payment_id = $1 AND attempt = 1",
+    )
+    .bind(one)
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    let (status, body) = act(
+        &service,
+        &format!("/settlement/payouts/{first}/acknowledge-closed-but-paid"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    reconciles(&service).await;
+    service.settle().await;
+    assert_eq!(service.status_of(two).await, "SETTLED");
+}
+
+#[tokio::test]
+async fn a_payout_closed_without_the_bank_is_asked_about_until_the_bank_says_it_never_sent_it() {
+    let (service, one) = closed_without_the_bank().await;
+    the_bank_ends(&service, one, "", "FAILED");
+
+    service.settle().await;
+    service.settle().await;
+    let inquired = service.jaypay.inquired().len();
+    service.settle().await;
+
+    assert!(
+        service.jaypay.inquired()[..inquired].contains(&format!("settlement-{one}")),
+        "{:?}",
+        service.jaypay.inquired()
+    );
+    assert_eq!(service.jaypay.inquired().len(), inquired);
+    assert_eq!(
+        service.payouts().await,
+        [
+            format!("settlement-{one} 1 100-1 CLOSED_AS_NOT_PAID"),
+            format!("settlement-{one}-2 2 100-1 PAID")
+        ]
+    );
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    assert_eq!(
+        to_handle(&service, "CLOSED_BUT_PAID").await.as_deref(),
+        Some("0")
+    );
+    reconciles(&service).await;
+}
+
+#[tokio::test]
+async fn acknowledging_a_payout_closed_but_paid_needs_the_reference_of_the_evidence() {
+    let (service, one) = closed_without_the_bank().await;
+    the_bank_ends(&service, one, "", "SUCCEEDED");
+    service.settle().await;
+    let payout = payout_of(&service, one).await["payout_id"]
+        .as_i64()
+        .unwrap();
+
+    let (status, body) = service
+        .send(
+            service
+                .client()
+                .post(format!(
+                    "{}/settlement/payouts/{payout}/acknowledge-closed-but-paid",
+                    service.service
+                ))
+                .header("x-jaypay-staff", STAFF)
+                .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "The bank paid it late"})),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(error(&body), "REVIEW_REFERENCE_REQUIRED");
+    assert_eq!(
+        to_handle(&service, "CLOSED_BUT_PAID").await.as_deref(),
+        Some("1")
+    );
+}
+
 #[tokio::test]
 async fn a_close_follows_the_bank_when_it_answers_the_inquiry_made_before_it() {
     let (service, one) = unanswered(ACCOUNT).await;
@@ -614,6 +847,7 @@ async fn only_a_payout_in_the_state_an_action_is_for_takes_it() {
     for action in [
         "new-attempt",
         "acknowledge",
+        "acknowledge-closed-but-paid",
         "close-as-paid",
         "close-as-not-paid",
     ] {
@@ -650,6 +884,7 @@ async fn the_payouts_of_every_state_can_be_listed() {
         "NEEDS_REVIEW",
         "CLOSED_AS_PAID",
         "CLOSED_AS_NOT_PAID",
+        "CLOSED_BUT_PAID",
     ] {
         let (answered, body) = service
             .get(&format!("/settlement/payouts?status={status}"))

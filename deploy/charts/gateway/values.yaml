@@ -80,6 +80,7 @@ adminConsole:
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/new-attempt" }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge-closed-but-paid" }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-paid" }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-not-paid" }
     - { role: operator, service: payment, method: POST, path: "/settlement/unpaid-payments/[0-9]+/settle-again" }

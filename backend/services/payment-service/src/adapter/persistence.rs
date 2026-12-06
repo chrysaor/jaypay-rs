@@ -12,9 +12,9 @@ use crate::{
         StoreFailed, Swept,
     },
     domain::{
-        BankAccount, BankAnswer, BankRefusal, ChangedBy, Charge, CheckoutSession, ENROLLED,
-        ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest, Lift,
-        MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantReconciliation,
+        BankAccount, BankAnswer, BankRefusal, ChangedBy, Charge, CheckoutSession, CloseOutcome,
+        ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest,
+        Lift, MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantReconciliation,
         MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, Payment,
         PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutSituation, PayoutStatus,
         PayoutStop, PayoutsToHandle, Period, Price, Reason, ReceivedFilter, ReceivedPayment,
@@ -65,7 +65,10 @@ macro_rules! select_payouts_where {
              payout_payment.payment_id, payout_payment.attempt, payment.payment_status, \
              NOT EXISTS (SELECT 1 FROM payout_payment later \
                          WHERE later.payment_id = payout_payment.payment_id \
-                           AND later.attempt > payout_payment.attempt) AS last_attempt \
+                           AND later.attempt > payout_payment.attempt) AS last_attempt, \
+             (SELECT review_action.outcome FROM review_action \
+              WHERE review_action.payout_id = payout.payout_id AND review_action.outcome IS NOT NULL \
+              ORDER BY review_action.action_id DESC LIMIT 1) AS outcome \
              FROM payout \
              JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
              JOIN payment ON payment.payment_id = payout_payment.payment_id WHERE ",
@@ -346,6 +349,11 @@ fn payout(row: &PgRow) -> Result<Payout, StoreFailed> {
         payment_status: PaymentStatus::parse(&payment_status)
             .ok_or_else(|| unreadable("payment_status"))?,
         last_attempt: row.try_get("last_attempt").map_err(failed)?,
+        outcome: row
+            .try_get::<Option<String>, _>("outcome")
+            .map_err(failed)?
+            .as_deref()
+            .and_then(CloseOutcome::parse),
     })
 }
 
@@ -374,11 +382,12 @@ async fn insert_action(
     action: &str,
     status_before: &str,
     reason: &Reason,
+    outcome: Option<CloseOutcome>,
 ) -> Result<(), StoreFailed> {
     sqlx::query(
         "INSERT INTO review_action \
-         (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+         (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff, outcome) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
     )
     .bind(payment_id)
     .bind(payout_id)
@@ -388,6 +397,7 @@ async fn insert_action(
     .bind(&reason.note)
     .bind(&reason.reference)
     .bind(&reason.staff)
+    .bind(outcome.map(CloseOutcome::as_str))
     .execute(transaction)
     .await
     .map_err(failed)?;
@@ -1161,6 +1171,9 @@ impl Payouts for PgStore {
                      SELECT $1, $2, $3, $4, $5, 'UNCONFIRMED', now() \
                      WHERE coalesce((SELECT attempt FROM previous), 0) = $7 - 1 \
                        AND coalesce((SELECT payout_status = ANY($8) FROM previous), true) \
+                       AND NOT EXISTS (SELECT 1 FROM payout_payment earlier \
+                                       JOIN payout closed ON closed.payout_id = earlier.payout_id \
+                                       WHERE earlier.payment_id = $6 AND closed.payout_status = 'CLOSED_BUT_PAID') \
                      ON CONFLICT (request_id) DO NOTHING \
                      RETURNING payout_id) \
                  INSERT INTO payout_payment (payout_id, payment_id, attempt) \
@@ -1286,12 +1299,14 @@ impl Payouts for PgStore {
             .row(
                 sqlx::query(
                     "SELECT \
+                     count(*) FILTER (WHERE payout_status = 'CLOSED_BUT_PAID' \
+                                        AND acknowledged_at IS NULL) AS closed_but_paid, \
                      count(*) FILTER (WHERE payout_status = 'PROCESSING' \
                                         AND requested_at <= now() - make_interval(secs => $1)) AS processing_overdue, \
                      count(*) FILTER (WHERE payout_status = 'NEEDS_REVIEW') AS needs_review, \
                      count(*) FILTER (WHERE payout_status = 'PAID_DESPITE_REFUSAL' \
                                         AND acknowledged_at IS NULL) AS paid_despite_refusal \
-                     FROM payout WHERE payout_status IN ('PROCESSING', 'NEEDS_REVIEW', 'PAID_DESPITE_REFUSAL')",
+                     FROM payout WHERE payout_status IN ('CLOSED_BUT_PAID', 'PROCESSING', 'NEEDS_REVIEW', 'PAID_DESPITE_REFUSAL')",
                 )
                 .bind(processing_alert.as_secs_f64()),
             )
@@ -1408,6 +1423,7 @@ impl Payouts for PgStore {
             "ASK_BANK_AGAIN",
             status.as_str(),
             reason,
+            None,
         )
         .await?;
         transaction.commit().await.map_err(failed)?;
@@ -1424,7 +1440,11 @@ impl Payouts for PgStore {
             "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
              payout.bank_account_number, payout.payout_status, payout.merchant_id, payout.amount \
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
-             WHERE payout.payout_id = $1 AND payout.payout_status = 'REFUSED' AND ",
+             WHERE payout.payout_id = $1 AND payout.payout_status = 'REFUSED' \
+               AND NOT EXISTS (SELECT 1 FROM payout_payment earlier \
+                               JOIN payout closed ON closed.payout_id = earlier.payout_id \
+                               WHERE earlier.payment_id = payout_payment.payment_id \
+                                 AND closed.payout_status = 'CLOSED_BUT_PAID') AND ",
             the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
             " AND NOT ",
             merchant_held!("payout.merchant_id"),
@@ -1475,6 +1495,7 @@ impl Payouts for PgStore {
             "NEW_ATTEMPT",
             PayoutStatus::Refused.as_str(),
             reason,
+            None,
         )
         .await?;
         let paid = sqlx::query(select_where!("payment_id = $1"))
@@ -1486,23 +1507,34 @@ impl Payouts for PgStore {
         Ok(Some((new_payout, next, payment(&paid)?)))
     }
 
-    async fn acknowledge(&self, payout_id: i64, reason: &Reason) -> Result<bool, StoreFailed> {
+    async fn acknowledge(
+        &self,
+        payout_id: i64,
+        acknowledged: PayoutStatus,
+        reason: &Reason,
+    ) -> Result<bool, StoreFailed> {
+        let action = match acknowledged {
+            PayoutStatus::ClosedButPaid => "ACKNOWLEDGE_CLOSED_BUT_PAID",
+            _ => "ACKNOWLEDGE",
+        };
         self.changed(
             sqlx::query(
                 "WITH acknowledged AS ( \
                      UPDATE payout SET acknowledged_at = now() \
-                     WHERE payout_id = $1 AND payout_status = 'PAID_DESPITE_REFUSAL' AND acknowledged_at IS NULL \
+                     WHERE payout_id = $1 AND payout_status = $6 AND acknowledged_at IS NULL \
                      RETURNING payout_id) \
                  INSERT INTO review_action \
                  (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
-                 SELECT payout_payment.payment_id, $1, 'ACKNOWLEDGE', 'PAID_DESPITE_REFUSAL', $2, $3, $4, $5 \
+                 SELECT payout_payment.payment_id, $1, $7, $6, $2, $3, $4, $5 \
                  FROM acknowledged JOIN payout_payment ON payout_payment.payout_id = acknowledged.payout_id",
             )
             .bind(payout_id)
             .bind(reason.code.as_str())
             .bind(&reason.note)
             .bind(&reason.reference)
-            .bind(&reason.staff),
+            .bind(&reason.staff)
+            .bind(acknowledged.as_str())
+            .bind(action),
         )
         .await
     }
@@ -1511,11 +1543,13 @@ impl Payouts for PgStore {
         &self,
         payout_id: i64,
         closed_as: PayoutStatus,
+        outcome: Option<CloseOutcome>,
         reason: &Reason,
     ) -> Result<Option<Payment>, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         let Some(payment_id) = sqlx::query_scalar::<_, i64>(
-            "UPDATE payout SET payout_status = $2, answered_at = now(), unanswered_since = NULL \
+            "UPDATE payout SET payout_status = $2, answered_at = now(), unanswered_since = NULL, \
+                    closed_without_the_bank = $3 \
              FROM payout_payment \
              WHERE payout.payout_id = $1 AND payout.payout_status = 'NEEDS_REVIEW' \
                AND payout_payment.payout_id = payout.payout_id \
@@ -1526,6 +1560,7 @@ impl Payouts for PgStore {
         )
         .bind(payout_id)
         .bind(closed_as.as_str())
+        .bind(outcome == Some(CloseOutcome::ClosedWithoutTheBank))
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?
@@ -1543,6 +1578,7 @@ impl Payouts for PgStore {
             action,
             PayoutStatus::NeedsReview.as_str(),
             reason,
+            outcome,
         )
         .await?;
         let paid = sqlx::query(select_where!("payment_id = $1"))
@@ -1552,6 +1588,63 @@ impl Payouts for PgStore {
             .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(Some(payment(&paid)?))
+    }
+
+    async fn closed_without_the_bank(&self) -> Result<Vec<PayoutAttempt>, StoreFailed> {
+        self.rows(sqlx::query(
+            "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
+             payout.bank_account_number, payout.payout_status \
+             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
+             WHERE payout.payout_status = 'CLOSED_AS_NOT_PAID' AND payout.closed_without_the_bank \
+               AND payout.bank_answered_after_close_at IS NULL \
+             ORDER BY payout.payout_id",
+        ))
+        .await?
+        .iter()
+        .map(|row| {
+            let payment_id = row.try_get("payment_id").map_err(failed)?;
+            attempt_of(payment_id, row).map(|(attempt, _)| attempt)
+        })
+        .collect()
+    }
+
+    async fn answered_after_close(
+        &self,
+        attempt: &PayoutAttempt,
+        answer: &BankAnswer,
+    ) -> Result<bool, StoreFailed> {
+        let status = match answer.status() {
+            Some(status) if status.moved_money() => PayoutStatus::ClosedButPaid,
+            Some(PayoutStatus::Refused | PayoutStatus::NotSent) => PayoutStatus::ClosedAsNotPaid,
+            _ => return Ok(false),
+        };
+        self.changed(
+            sqlx::query(
+                "UPDATE payout SET payout_status = $2, bank_answered_after_close_at = now(), \
+                        refusal_code = coalesce($3, refusal_code), refusal_message = coalesce($4, refusal_message) \
+                 WHERE request_id = $1 AND payout_status = 'CLOSED_AS_NOT_PAID' \
+                   AND closed_without_the_bank AND bank_answered_after_close_at IS NULL",
+            )
+            .bind(attempt.request_id())
+            .bind(status.as_str())
+            .bind(answer.refusal().map(|refusal| refusal.code.clone()))
+            .bind(answer.refusal().map(|refusal| refusal.message.clone())),
+        )
+        .await
+        .map(|changed| changed && status == PayoutStatus::ClosedButPaid)
+    }
+
+    async fn paid_after_close(&self, payment_id: i64) -> Result<bool, StoreFailed> {
+        Ok(self
+            .row(
+                sqlx::query(
+                    "SELECT 1 FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id \
+                     WHERE payout_payment.payment_id = $1 AND payout.payout_status = 'CLOSED_BUT_PAID'",
+                )
+                .bind(payment_id),
+            )
+            .await?
+            .is_some())
     }
 
     async fn note_settle_again(
@@ -1590,6 +1683,7 @@ impl Payouts for PgStore {
             "SETTLE_AGAIN",
             &held,
             reason,
+            None,
         )
         .await?;
         let released = sqlx::query(concat!(
@@ -1665,7 +1759,8 @@ impl MerchantReconciliations for PgStore {
                     coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
                     coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED'), 0)::bigint AS requested_payouts, \
                     coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED'), 0)::bigint AS requested_fees, \
-                    count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts <> 1) \
+                    count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts \
+                                              - CASE WHEN paid_payouts > 1 THEN acknowledged_closed_but_paid ELSE 0 END <> 1) \
                                         OR (payment_status NOT IN ('PAID', 'SETTLED') AND paid_payouts > 0)) AS out_of_step \
              FROM (SELECT payment.franchise_id, payment.payment_status, payment.request_price, payment.fee, payment.payout, \
                           EXISTS (SELECT 1 FROM payout_payment \
@@ -1673,7 +1768,12 @@ impl MerchantReconciliations for PgStore {
                           (SELECT count(*) FROM payout_payment \
                            JOIN payout ON payout.payout_id = payout_payment.payout_id \
                            WHERE payout_payment.payment_id = payment.payment_id \
-                             AND payout.payout_status = ANY($1)) AS paid_payouts \
+                             AND payout.payout_status = ANY($1)) AS paid_payouts, \
+                          (SELECT count(*) FROM payout_payment \
+                           JOIN payout ON payout.payout_id = payout_payment.payout_id \
+                           WHERE payout_payment.payment_id = payment.payment_id \
+                             AND payout.payout_status = 'CLOSED_BUT_PAID' \
+                             AND payout.acknowledged_at IS NOT NULL) AS acknowledged_closed_but_paid \
                    FROM payment) counted \
              GROUP BY franchise_id",
         )

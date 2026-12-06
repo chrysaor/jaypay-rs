@@ -108,7 +108,9 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
             "select version::text from _sqlx_migrations order by _sqlx_migrations.version"
         )
         .await,
-        ["1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "13"]
+        [
+            "1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "13", "16"
+        ]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
     assert_eq!(

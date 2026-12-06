@@ -44,6 +44,7 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /settlement/payouts/{payoutId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/new-attempt` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/acknowledge` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/unpaid-payments/{paymentId}/settle-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |

@@ -569,6 +569,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/acknowledge-closed-but-paid
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/payouts/[0-9]+/close-as-paid
         - method: POST
           path:

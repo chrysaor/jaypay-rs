@@ -355,6 +355,21 @@ tests:
         alertname: PayoutPaidDespiteRefusal
         exp_alerts: []
 
+  - name: a payout the bank paid after a person closed it as not paid raises the alert until an operator acknowledges it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payouts_to_handle{situation="CLOSED_BUT_PAID", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '1x5 0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PayoutClosedButPaid
+        exp_alerts:
+          - exp_annotations:
+              summary: The bank paid 1 payouts a person had closed as not paid without the bank, so no new attempt is sent for their payments, a merchant paid twice is held by the reconciliation, and an operator acknowledges each with the evidence on the Payouts page of the admin console
+      - eval_time: 8m
+        alertname: PayoutClosedButPaid
+        exp_alerts: []
+
   - name: an old item in the direct top-up clearing account raises no alert
     interval: 1m
     input_series:

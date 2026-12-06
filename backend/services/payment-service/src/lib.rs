@@ -48,6 +48,10 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
     pub const SETTLEMENT_BEFORE_INQUIRY: &str = "settlement-before-inquiry";
     pub const SETTLEMENT_AFTER_INQUIRY: &str = "settlement-after-inquiry";
+    pub const SETTLEMENT_BEFORE_VOID: &str = "settlement-before-void";
+    pub const SETTLEMENT_AFTER_VOID: &str = "settlement-after-void";
+    pub const SETTLEMENT_BEFORE_CLOSE_BY_HAND: &str = "settlement-before-close-by-hand";
+    pub const SETTLEMENT_AFTER_CLOSE_BY_HAND: &str = "settlement-after-close-by-hand";
     pub const ASK_BEFORE_NOTE: &str = "ask-before-note";
     pub const ASK_AFTER_NOTE: &str = "ask-after-note";
     pub const ACTION_BEFORE_NOTE: &str = "action-before-note";
@@ -121,6 +125,16 @@ pub mod failpoints {
         SETTLEMENT_AFTER_CONFIRM,
         SETTLEMENT_BEFORE_SETTLE,
         SETTLEMENT_AFTER_SETTLE,
+    ];
+    pub const OF_A_CLOSE_AS_NOT_PAID: &[&str] = &[
+        SETTLEMENT_BEFORE_INQUIRY,
+        SETTLEMENT_AFTER_INQUIRY,
+        SETTLEMENT_BEFORE_VOID,
+        SETTLEMENT_AFTER_VOID,
+        SETTLEMENT_BEFORE_CLOSE_BY_HAND,
+        SETTLEMENT_AFTER_CLOSE_BY_HAND,
+        ACTION_BEFORE_NOTE,
+        ACTION_AFTER_NOTE,
     ];
     pub const OF_A_SETTLEMENT: &[&str] = &[
         SETTLEMENT_BEFORE_RECONCILIATION,

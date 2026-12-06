@@ -13,6 +13,9 @@ const closeRoute = 'POST /api/payment/settlement/payouts/5/close-as-not-paid'
 const newAttemptRoute = 'POST /api/payment/settlement/payouts/6/new-attempt'
 const despiteRoute = 'GET /api/payment/settlement/payouts?status=PAID_DESPITE_REFUSAL'
 const acknowledgeRoute = 'POST /api/payment/settlement/payouts/7/acknowledge'
+const closedButPaidRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_BUT_PAID'
+const closedAsNotPaidRoute = 'GET /api/payment/settlement/payouts?status=CLOSED_AS_NOT_PAID'
+const acknowledgeClosedButPaidRoute = 'POST /api/payment/settlement/payouts/10/acknowledge-closed-but-paid'
 const settleAgainRoute = 'POST /api/payment/settlement/unpaid-payments/44/settle-again'
 const scheduleRoute = 'GET /api/payment/settlement/merchant-reconciliation/schedule'
 const changeScheduleRoute = 'PUT /api/payment/settlement/merchant-reconciliation/schedule'
@@ -65,6 +68,7 @@ const payout = {
   requestedAt: '2026-12-06T01:00:00.000Z',
   answeredAt: null,
   acknowledgedAt: null,
+  outcome: null,
   waitingSeconds: 120,
 }
 const refused = {
@@ -148,6 +152,7 @@ describe('payouts', () => {
 
     const options = within(await screen.findByLabelText('Payout status')).getAllByRole('option')
     expect(options.map((option) => option.getAttribute('value'))).toEqual([
+      'CLOSED_BUT_PAID',
       'UNCONFIRMED',
       'PROCESSING',
       'NEEDS_REVIEW',
@@ -219,6 +224,55 @@ describe('payouts', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent('The bank refused the payout, and its money moved.')
     expect(received.some((request) => `${request.method} ${request.url}` === acknowledgeRoute)).toBe(true)
+  })
+
+  test('a payout the bank paid after a close without the bank is acknowledged with the reference of the evidence', async () => {
+    const closedButPaid = {
+      ...payout,
+      payoutId: 10,
+      requestId: 'settlement-46',
+      payoutStatus: 'CLOSED_BUT_PAID',
+      outcome: 'CLOSED_WITHOUT_THE_BANK',
+      answeredAt: '2026-12-06T02:00:00.000Z',
+    }
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [unpaidRoute]: { body: [{ ...unpaid, paymentId: 42, reason: 'PAYOUT_CLOSED_BUT_PAID', payoutId: 10, payoutStatus: 'CLOSED_BUT_PAID' }] },
+      [closedButPaidRoute]: { body: [closedButPaid] },
+      [acknowledgeClosedButPaidRoute]: { body: { ...closedButPaid, paymentStatus: 'SETTLED', acknowledgedAt: '2026-12-06T03:00:00.000Z' } },
+    })
+    renderApp('/payouts?status=CLOSED_BUT_PAID')
+    const user = userEvent.setup()
+
+    expect(await screen.findByText('The bank paid a payout a person had closed as not paid without the bank')).toBeInTheDocument()
+    const row = within(await screen.findByRole('row', { name: /settlement-46/ }))
+    expect(row.getByText('Closed without the bank')).toBeInTheDocument()
+    const acknowledge = row.getByRole('button', { name: 'Acknowledge the late payment' })
+    await user.type(row.getByLabelText('Reason for settlement-46'), 'The bank paid the closed payout')
+    expect(acknowledge).toBeDisabled()
+    await user.type(row.getByLabelText('Reference for settlement-46'), 'STATEMENT-13')
+    await user.click(acknowledge)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The bank paid the payout after it was closed as not paid.')
+    const sent = received.find((request) => `${request.method} ${request.url}` === acknowledgeClosedButPaidRoute)
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The bank paid the closed payout', reference: 'STATEMENT-13' })
+  })
+
+  test('a payout closed as not paid shows how it was closed', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [unpaidRoute]: { body: [] },
+      [closedAsNotPaidRoute]: {
+        body: [
+          { ...payout, payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'BANK_VOIDED' },
+          { ...payout, payoutId: 11, requestId: 'settlement-47', payoutStatus: 'CLOSED_AS_NOT_PAID', outcome: 'BANK_SAID_NOT_PAID' },
+        ],
+      },
+    })
+    renderApp('/payouts?status=CLOSED_AS_NOT_PAID')
+
+    expect(within(await screen.findByRole('row', { name: /settlement-42/ })).getByText('The bank voided it')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /settlement-47/ })).getByText('The bank said it was not paid')).toBeInTheDocument()
   })
 
   test('an operator settles again a payment the ledger refused', async () => {

@@ -28,12 +28,13 @@ use crate::{
         SettlementRefused, Swept,
     },
     domain::{
-        ApiKey, ChangedBy, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed,
-        MembershipId, Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding,
-        MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout,
-        PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RequestId,
-        ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch, UnpaidPayment,
+        ApiKey, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
+        KeyChange, Listed, MembershipId, Merchant, MerchantPayout, MerchantReconciliation,
+        MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
+        PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
+        ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        Refusal, RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch,
+        UnpaidPayment,
     },
 };
 
@@ -132,6 +133,10 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/settlement/payouts/{payoutId}/acknowledge",
             post(acknowledge::<S>),
+        )
+        .route(
+            "/settlement/payouts/{payoutId}/acknowledge-closed-but-paid",
+            post(acknowledge_closed_but_paid::<S>),
         )
         .route(
             "/settlement/payouts/{payoutId}/close-as-paid",
@@ -869,6 +874,7 @@ struct PayoutDetail<'a> {
     requested_at: String,
     answered_at: Option<String>,
     acknowledged_at: Option<String>,
+    outcome: Option<&'static str>,
     waiting_seconds: i64,
 }
 
@@ -894,6 +900,7 @@ impl<'a> From<&'a Payout> for PayoutDetail<'a> {
             requested_at: instant(&payout.requested_at),
             answered_at: payout.answered_at.as_ref().map(instant),
             acknowledged_at: payout.acknowledged_at.as_ref().map(instant),
+            outcome: payout.outcome.map(CloseOutcome::as_str),
             waiting_seconds: (payout.answered_at.unwrap_or_else(OffsetDateTime::now_utc)
                 - payout.requested_at)
                 .whole_seconds()
@@ -912,7 +919,7 @@ async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -
     let Some(status) = status else {
         return rejected(
             "PAYOUT_STATUS_UNKNOWN",
-            "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID or CLOSED_AS_NOT_PAID as a query parameter.",
+            "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
         )
         .into_response();
     };
@@ -928,6 +935,7 @@ enum PayoutAction {
     AskAgain,
     NewAttempt,
     Acknowledge,
+    AcknowledgeClosedButPaid,
     Close(PayoutStatus),
 }
 
@@ -944,6 +952,9 @@ impl PayoutAction {
                 }
                 Self::Acknowledge => {
                     "No payout with this id was refused by the bank although its money moved and waits to be acknowledged, so nothing changed."
+                }
+                Self::AcknowledgeClosedButPaid => {
+                    "No payout with this id was closed as not paid without the bank, paid by the bank later and waits to be acknowledged, so nothing changed."
                 }
                 Self::Close(_) => {
                     "No payout with this id is the last attempt of a paid payment that needs review, so nothing changed."
@@ -1001,6 +1012,13 @@ async fn act_on_payout<S: PaymentUseCases>(
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
+    if matches!(action, PayoutAction::AcknowledgeClosedButPaid) && reason.reference.is_none() {
+        return rejected(
+            "REVIEW_REFERENCE_REQUIRED",
+            "Send the reference of the evidence from the bank, 1 to 200 characters.",
+        )
+        .into_response();
+    }
     let not_waiting = action.not_waiting();
     let Ok(id) = payout_id.parse::<i64>() else {
         return not_waiting.answer(StatusCode::CONFLICT);
@@ -1008,7 +1026,16 @@ async fn act_on_payout<S: PaymentUseCases>(
     let acted = match action {
         PayoutAction::AskAgain => web.payments.ask_bank_again(id, reason).await,
         PayoutAction::NewAttempt => web.payments.send_new_attempt(id, reason).await,
-        PayoutAction::Acknowledge => web.payments.acknowledge(id, reason).await,
+        PayoutAction::Acknowledge => {
+            web.payments
+                .acknowledge(id, PayoutStatus::PaidDespiteRefusal, reason)
+                .await
+        }
+        PayoutAction::AcknowledgeClosedButPaid => {
+            web.payments
+                .acknowledge(id, PayoutStatus::ClosedButPaid, reason)
+                .await
+        }
         PayoutAction::Close(closed_as) => web.payments.close_payout(id, closed_as, reason).await,
     };
     match acted {
@@ -1069,6 +1096,17 @@ async fn acknowledge<S: PaymentUseCases>(
         &body,
     )
     .await
+}
+
+async fn acknowledge_closed_but_paid<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payout_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let action = PayoutAction::AcknowledgeClosedButPaid;
+    act_on_payout(&web, action, &payout_id, &uri, &headers, &body).await
 }
 
 async fn close_as_paid<S: PaymentUseCases>(
