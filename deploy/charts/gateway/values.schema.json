@@ -147,7 +147,9 @@
         "audience",
         "nameClaim",
         "nameHeader",
-        "roles"
+        "roles",
+        "rolesHeader",
+        "groupsHeader"
       ],
       "properties": {
         "issuer": {
@@ -180,6 +182,14 @@
               "$ref": "#/definitions/name"
             }
           }
+        },
+        "rolesHeader": {
+          "type": "string",
+          "pattern": "^X-[A-Za-z0-9-]+$"
+        },
+        "groupsHeader": {
+          "type": "string",
+          "pattern": "^X-[A-Za-z0-9-]+$"
         }
       }
     },

@@ -67,7 +67,7 @@ tests:
         alertname: GatewayRateLimitFailedOpen
         exp_alerts: []
 
-  - name: the payout stop raises the alert until an admin lifts it
+  - name: the payout stop raises the alert until a settlement manager lifts it
     interval: 10s
     input_series:
       - series: 'jaypay_settlement_payouts_stopped{instance="payment-service:9080", job="jaypay", service="payment-service"}'
@@ -84,7 +84,7 @@ tests:
               job: jaypay
               service: payment-service
             exp_annotations:
-              summary: Settlement on payment-service:9080 pays no merchant until an admin lifts the payout stop, because the ledger did not reconcile or could not be read
+              summary: Settlement on payment-service:9080 pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
       - eval_time: 16m
         alertname: SettlementPayoutsStopped
         exp_alerts: []
@@ -251,7 +251,7 @@ tests:
           - exp_labels:
               reason: NO_BANK_ACCOUNT
             exp_annotations:
-              summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Unpaid payments page of the settlement site lists it
 
   - name: a payout the ledger refuses for the debit of its payment raises the alert at once and another refusal does not
     interval: 1m
@@ -293,12 +293,12 @@ tests:
               namespace: dev
               reason: NO_BANK_ACCOUNT
             exp_annotations:
-              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Unpaid payments page of the settlement site lists it
           - exp_labels:
               namespace: prod
               reason: PAYOUT_UNCONFIRMED
             exp_annotations:
-              summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Unpaid payments page of the settlement site lists it
 
   - name: a payout the bank processes too long raises the alert while it lasts
     interval: 1m

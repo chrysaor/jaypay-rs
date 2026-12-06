@@ -148,6 +148,8 @@ spec:
     earlyRequestHeaders:
       remove:
         - {{ .Values.staff.nameHeader }}
+        - {{ .Values.staff.rolesHeader }}
+        - {{ .Values.staff.groupsHeader }}
         - {{ $.Values.serviceHeader }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

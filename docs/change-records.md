@@ -40,7 +40,8 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
-| payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required |
+| payment-service | `POST /settlement/payout-stop` | Exempt | Already recorded in `payout_stop` with the cause `STAFF`, whose `stopped_by`, `reason_code` and `reason` are required, in the transaction of the stop. A trigger refuses to change or delete the row |
+| payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required. A trigger lets a row get its lift once |
 | payment-service | `POST /settlement/payouts/{payoutId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/new-attempt` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/acknowledge` | Exempt | Already recorded in `review_action` with the staff member and the reason |

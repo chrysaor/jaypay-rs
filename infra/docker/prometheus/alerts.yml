@@ -12,11 +12,11 @@ groups:
       - alert: SettlementPayoutsStopped
         expr: jaypay_settlement_payouts_stopped == 1
         annotations:
-          summary: Settlement on {{ $labels.instance }} pays no merchant until an admin lifts the payout stop, because the ledger did not reconcile or could not be read
+          summary: Settlement on {{ $labels.instance }} pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
       - alert: PaidPaymentNotPaidOut
         expr: max by (namespace, reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds{reason!="MERCHANT_SWITCHED_OFF"}) > 3600
         annotations:
-          summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Payouts page of the admin console lists it
+          summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Unpaid payments page of the settlement site lists it
       - alert: PayoutProcessingOverdue
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PROCESSING_OVERDUE"}) > 0
         annotations:

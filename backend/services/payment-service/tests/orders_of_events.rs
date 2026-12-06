@@ -1301,7 +1301,7 @@ impl Stack {
             service: format!("http://{}", serve(app.service).await),
             database,
             world,
-            client: reqwest::Client::new(),
+            client: support::settlement_manager_client(),
             steps: Mutex::new(steps),
             _postgres: postgres,
         }
@@ -1522,6 +1522,7 @@ impl Stack {
         let answer = self
             .client
             .get(format!("{}{path}", self.service))
+            .header("x-jaypay-service", support::TEST_SERVICE)
             .send()
             .await
             .unwrap();

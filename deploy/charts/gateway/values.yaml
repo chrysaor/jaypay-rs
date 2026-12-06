@@ -23,6 +23,8 @@ staff:
   audience: jaypay-admin-console
   nameClaim: preferred_username
   nameHeader: X-JayPay-Staff
+  rolesHeader: X-JayPay-Staff-Roles
+  groupsHeader: X-JayPay-Staff-Groups
   roles:
     viewer: [viewer, operator, admin]
     operator: [operator, admin]
@@ -160,4 +162,6 @@ settlementSite:
     - { view: reconciliation-schedule, role: settlement-viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule/changes }
     - { view: reconciliation-schedule, role: settlement-manager, service: payment, method: PUT, path: /settlement/merchant-reconciliation/schedule }
     - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop }
+    - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop/merchants }
+    - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop }
     - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }

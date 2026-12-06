@@ -68,6 +68,10 @@ spec:
         claimToHeaders:
           - claim: {{ $.Values.staff.nameClaim }}
             header: {{ $.Values.staff.nameHeader }}
+          - claim: realm_access.roles
+            header: {{ $.Values.staff.rolesHeader }}
+          - claim: {{ $site.groupsClaim }}
+            header: {{ $.Values.staff.groupsHeader }}
   authorization:
     defaultAction: Deny
     rules:
@@ -140,6 +144,8 @@ spec:
     earlyRequestHeaders:
       remove:
         - {{ .Values.staff.nameHeader }}
+        - {{ .Values.staff.rolesHeader }}
+        - {{ .Values.staff.groupsHeader }}
         - {{ $.Values.serviceHeader }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

@@ -77,6 +77,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule` |
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes` |
 | payment-service | GET | `/settlement/payout-stop` |
+| payment-service | GET | `/settlement/payout-stop/merchants` |
 | payment-service | GET | `/settlement/payouts` |
 | payment-service | GET | `/settlement/unpaid-payments` |
 | payment-service | POST | `/checkout/sessions` |
@@ -86,6 +87,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
+| payment-service | POST | `/settlement/payout-stop` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge-closed-but-paid` |
@@ -1013,7 +1015,7 @@ Response body: `object`
 | `payments[].payout` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -1220,12 +1222,37 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
 | `liftReason` | `string` |
 | `liftedAt` | `instant` |
 | `liftedBy` | `string` |
+| `merchantId` | `string` |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+| `stoppedBy` | `string` |
+
+### GET `/settlement/payout-stop/merchants`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `[].liftReason` | `string` |
+| `[].liftedAt` | `instant` |
+| `[].liftedBy` | `string` |
+| `[].merchantId` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `[].reference` | `string` |
+| `[].stopped` | `boolean` |
+| `[].stoppedAt` | `instant` |
+| `[].stoppedBy` | `string` |
 
 ### GET `/settlement/payouts`
 
@@ -1274,7 +1301,7 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
@@ -1444,24 +1471,57 @@ Response body: `object`
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
 
+### POST `/settlement/payout-stop`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `liftReason` | `string` |
+| `liftedAt` | `instant` |
+| `liftedBy` | `string` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `stopped` | `boolean` |
+| `stoppedAt` | `instant` |
+| `stoppedBy` | `string` |
+
 ### POST `/settlement/payout-stop/lift`
 
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `merchantId` | `string` |
 | `reason` | `string` |
 
 Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
 | `liftReason` | `string` |
 | `liftedAt` | `instant` |
 | `liftedBy` | `string` |
+| `merchantId` | `string` |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+| `stoppedBy` | `string` |
 
 ### POST `/settlement/payouts/{payoutId}/acknowledge`
 

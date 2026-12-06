@@ -45,7 +45,7 @@ pub fn service_named(headers: &HeaderMap) -> Option<&str> {
 
 pub const SERVICE_NOT_NAMED: Refusal = Refusal {
     error: "SERVICE_NOT_NAMED",
-    message: "Name the calling service in X-JayPay-Service, or act through the admin console or the customer site.",
+    message: "Name the calling service in X-JayPay-Service, or act through the admin console, the settlement site or the customer site.",
 };
 
 pub fn names_staff(headers: &HeaderMap) -> bool {
@@ -70,7 +70,7 @@ pub struct StaffReason {
 
 pub const STAFF_NOT_NAMED: Refusal = Refusal {
     error: "STAFF_NOT_NAMED",
-    message: "Act through the admin console, which names the staff member who acts.",
+    message: "Act through the admin console or the settlement site, which name the staff member who acts.",
 };
 
 pub fn staff_reason(fields: &Fields, headers: &HeaderMap) -> Result<StaffReason, Box<Response>> {
@@ -154,6 +154,13 @@ mod tests {
             (SITE_HEADER, "true"),
             (STAFF_HEADER, "kim")
         ])));
+    }
+
+    #[test]
+    fn the_refusals_name_both_sites_of_the_staff() {
+        assert!(STAFF_NOT_NAMED.message.contains("the settlement site"));
+        assert!(SERVICE_NOT_NAMED.message.contains("the settlement site"));
+        assert!(STAFF_NOT_NAMED.message.contains("the admin console"));
     }
 
     #[test]

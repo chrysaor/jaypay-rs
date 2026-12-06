@@ -1209,11 +1209,14 @@ log "the events of each wallet give the balance that the wallet recorded with th
 request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
 [ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
 
-log "the settlement site opens each view to its role and groups, and only a settlement manager lifts the payout stop"
+log "the settlement site opens each view to its role and groups, and only a settlement manager stops and lifts the payouts"
 request "the settlement site" GET "$settlement/" "$(hex 16)"
 as_settlement SETTLEMENT_VIEWER request "the payout stop for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 [ "$(json_field stopped)" = False ] || fail "settlement stopped its payouts on a ledger that reconciles: $(response)"
 [ "$(token_claim "$signed_in" groups)" = finance ] || fail "the default settlement viewer is in the groups $(token_claim "$signed_in" groups)"
+as "$signed_in" request "the merchants whose payouts are stopped for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop/merchants" "$(hex 16)"
+python3 -c 'import json, sys; sys.exit(len(json.load(open(sys.argv[1]))))' "$work/body" || fail "a merchant has its payouts stopped on a stack nobody stopped: $(response)"
+as "$signed_in" expect "stopping the payouts as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
 as "$signed_in" expect "the payouts for a settlement viewer" 403 GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
 [ "$(json_field error)" = FORBIDDEN ] || fail "the payouts for a settlement viewer answered $(response)"
 as "$signed_in" expect "lifting the payout stop as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
@@ -1222,6 +1225,8 @@ as "$signed_in" expect "the payout stop for a settlement operator in merchant op
 as "$signed_in" expect "the reconciliation schedule for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/merchant-reconciliation/schedule" "$(hex 16)"
 as_settlement SETTLEMENT_MANAGER expect "lifting the payout stop while none is in force" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
 [ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop as a settlement manager answered $(response)"
+as "$signed_in" expect "lifting the payout stop of a merchant nobody stopped" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke","merchantId":"1"}'
+[ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop of a merchant as a settlement manager answered $(response)"
 expect "the payout stop without a token" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 for role in ADMIN OPERATOR VIEWER; do
   as_settlement "$role" expect "the payout stop for the admin console role $role" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"

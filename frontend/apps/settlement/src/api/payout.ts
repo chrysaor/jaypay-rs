@@ -96,6 +96,11 @@ const payoutStopSchema = z.object({
   liftedAt: z.string().nullable(),
   liftedBy: z.string().nullable(),
   liftReason: z.string().nullable(),
+  cause: z.string().nullable(),
+  merchantId: z.string().nullable(),
+  stoppedBy: z.string().nullable(),
+  reasonCode: z.string().nullable(),
+  reference: z.string().nullable(),
 })
 
 const reconcileSchedulePath = '/settlement/merchant-reconciliation/schedule'
@@ -193,6 +198,18 @@ export function findPayoutStop() {
   return call('payment', '/settlement/payout-stop', payoutStopSchema)
 }
 
-export function liftPayoutStop({ reason }: { reason: string }) {
-  return call('payment', '/settlement/payout-stop/lift', payoutStopSchema, postJson({ reason }))
+export function findMerchantPayoutStops() {
+  return call('payment', '/settlement/payout-stop/merchants', z.array(payoutStopSchema))
+}
+
+export type StopPayouts = Evidence & { merchantId?: string }
+
+export function stopPayouts({ merchantId, ...evidence }: StopPayouts) {
+  const body = merchantId === undefined ? bodyOf(evidence) : { ...bodyOf(evidence), merchantId }
+  return call('payment', '/settlement/payout-stop', payoutStopSchema, postJson(body))
+}
+
+export function liftPayoutStop({ reason, merchantId }: { reason: string; merchantId?: string }) {
+  const body = merchantId === undefined ? { reason } : { reason, merchantId }
+  return call('payment', '/settlement/payout-stop/lift', payoutStopSchema, postJson(body))
 }

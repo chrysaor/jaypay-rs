@@ -22,7 +22,12 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.findReconcileScheduleChanges(),
     () => payout.changeReconcileSchedule({ ...evidence, everySeconds: 600 }),
   ],
-  'payout-stop': [() => payout.findPayoutStop(), () => payout.liftPayoutStop({ reason: 'Checked' })],
+  'payout-stop': [
+    () => payout.findPayoutStop(),
+    () => payout.findMerchantPayoutStops(),
+    () => payout.stopPayouts({ ...evidence, merchantId: '1009001' }),
+    () => payout.liftPayoutStop({ reason: 'Checked', merchantId: '1009001' }),
+  ],
 }
 
 type Route = { key: string; view: string; role: string; read: boolean; pattern: RegExp }

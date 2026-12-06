@@ -171,6 +171,8 @@ spec:
     earlyRequestHeaders:
       remove:
         - {{ $site.memberHeader }}
+        - {{ $.Values.staff.rolesHeader }}
+        - {{ $.Values.staff.groupsHeader }}
         - {{ $.Values.serviceHeader }}
       set:
         - name: {{ $site.siteHeader }}

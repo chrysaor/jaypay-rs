@@ -26,6 +26,7 @@ const reasons: Record<string, string> = {
   PAYOUT_CLOSED_BUT_PAID: 'The bank paid a payout a person had closed as not paid without the bank',
   PAYOUT_NOT_SETTLED: 'The bank paid, and the ledger has not confirmed it',
   NOT_TRIED: 'No settlement run has tried it',
+  MERCHANT_PAYOUTS_STOPPED: 'A settlement manager stopped the payouts of the merchant',
   MERCHANT_NOT_RECONCILED: 'The payments of the merchant do not reconcile with the ledger',
 }
 
