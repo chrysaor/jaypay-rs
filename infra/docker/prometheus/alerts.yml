@@ -17,6 +17,23 @@ groups:
         expr: max by (namespace, reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds) > 3600
         annotations:
           summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Payouts page of the admin console lists it
+      - alert: PaymentDebitDoesNotMatchTheLedger
+        expr: max by (namespace, reason) (jaypay_settlement_unpaid_payments{reason=~"PAYMENT_DEBIT_.+"}) > 0
+        annotations:
+          summary: The ledger refused the payout of {{ $value }} paid payments, reason {{ $labels.reason }}, so nothing was sent to the bank and the Payouts page of the admin console lists them
+      - alert: MerchantPaymentsDoNotReconcile
+        expr: max by (namespace) (jaypay_merchant_reconciliation_mismatched_merchants) > 0
+        annotations:
+          summary: Settlement holds the payouts of {{ $value }} merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
+      - alert: MerchantMismatchUnresolved
+        expr: max by (namespace) (jaypay_merchant_reconciliation_oldest_mismatch_age_seconds) > 3600
+        annotations:
+          summary: A mismatch between the payments and the ledger has stayed open for {{ $value | humanizeDuration }}, and GET /settlement/merchant-reconciliation lists it
+      - alert: MerchantsNotReconciled
+        expr: time() - max by (namespace) (max_over_time(jaypay_merchant_reconciliation_timestamp_seconds[25h])) > max by (namespace) (jaypay_merchant_reconciliation_every_seconds) + 900 or absent(jaypay_merchant_reconciliation_timestamp_seconds)
+        for: 5m
+        annotations:
+          summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
   - name: ledger
     rules:
       - alert: LedgerDoesNotReconcile

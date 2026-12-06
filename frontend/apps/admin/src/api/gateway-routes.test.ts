@@ -76,6 +76,10 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findUnpaidPayments: () => payout.findUnpaidPayments(),
   findPayouts: () => payout.findPayouts('UNCONFIRMED'),
   askBankAgain: () => payout.askBankAgain({ payoutId: 5, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findReconcileSchedule: () => payout.findReconcileSchedule(),
+  findReconcileScheduleChanges: () => payout.findReconcileScheduleChanges(),
+  changeReconcileSchedule: () =>
+    payout.changeReconcileSchedule({ everySeconds: 600, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -86,7 +90,10 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
+  'GET /merchants/[0-9]+/reconciliation',
   'GET /settlement/payout-stop',
+  'GET /settlement/merchant-reconciliation',
+  'POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
   'POST /settlement/payout-stop/lift',
 ]
 
@@ -136,7 +143,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member, a merchant or the reconciliation schedule, act on a review or reconcile a merchant again, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
@@ -150,6 +157,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
       'operator POST /settlement/payouts/[0-9]+/ask-again',
+      'operator POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
+      'operator PUT /settlement/merchant-reconciliation/schedule',
       'admin POST /settlement/payout-stop/lift',
     ])
   })

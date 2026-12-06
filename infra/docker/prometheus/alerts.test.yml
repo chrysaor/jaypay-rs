@@ -253,6 +253,27 @@ tests:
             exp_annotations:
               summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
 
+  - name: a payout the ledger refuses for the debit of its payment raises the alert at once and another refusal does not
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_unpaid_payments{reason="PAYMENT_DEBIT_NOT_IN_LEDGER", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 2x10'
+      - series: 'jaypay_settlement_unpaid_payments{reason="PAYMENT_DEBIT_OF_ANOTHER_FEE", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x12'
+      - series: 'jaypay_settlement_unpaid_payments{reason="LEDGER_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3x12'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentDebitDoesNotMatchTheLedger
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PaymentDebitDoesNotMatchTheLedger
+        exp_alerts:
+          - exp_labels:
+              reason: PAYMENT_DEBIT_NOT_IN_LEDGER
+            exp_annotations:
+              summary: The ledger refused the payout of 2 paid payments, reason PAYMENT_DEBIT_NOT_IN_LEDGER, so nothing was sent to the bank and the Payouts page of the admin console lists them
+
   - name: paid payments that wait in two environments for two reasons raise an alert each
     interval: 1m
     input_series:
@@ -479,6 +500,87 @@ tests:
         alertname: FlowStepsDropped
         exp_alerts: []
 
+  - name: a merchant whose payments do not reconcile raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_mismatched_merchants{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MerchantPaymentsDoNotReconcile
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MerchantPaymentsDoNotReconcile
+        exp_alerts:
+          - exp_annotations:
+              summary: Settlement holds the payouts of 2 merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
+
+  - name: a mismatch open for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_oldest_mismatch_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3000+60x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: MerchantMismatchUnresolved
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: MerchantMismatchUnresolved
+        exp_alerts:
+          - exp_annotations:
+              summary: A mismatch between the payments and the ledger has stayed open for 1h 1m 0s, and GET /settlement/merchant-reconciliation lists it
+
+  - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its schedule
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x10 600x100'
+      - series: 'jaypay_merchant_reconciliation_every_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3600x110'
+    alert_rule_test:
+      - eval_time: 80m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 89m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 91m
+        alertname: MerchantsNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+
+  - name: a shorter schedule of the reconciliation of each merchant raises the alert sooner
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x10 600x40'
+      - series: 'jaypay_merchant_reconciliation_every_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '60x50'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 33m
+        alertname: MerchantsNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+
+  - name: no payment-service reporting a reconciliation of each merchant raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_reconciliation_timestamp_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+60x5 stale'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: MerchantsNotReconciled
+        exp_alerts: []
+      - eval_time: 13m
+        alertname: MerchantsNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
   - name: a worker that panicked raises the alert for ten minutes after the last panic
     interval: 1m
     input_series:

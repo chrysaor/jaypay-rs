@@ -192,6 +192,59 @@ async fn every_paid_payment_no_run_paid_out_is_listed_with_its_reason() {
 }
 
 #[tokio::test]
+async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_what_differs_and_nothing_is_sent()
+ {
+    let service = Payment::start().await;
+    let mut held = Vec::new();
+    for (account, error) in [
+        ("700-7", "PAYMENT_DEBIT_NOT_IN_LEDGER"),
+        ("800-8", "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT"),
+        ("900-9", "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT"),
+        ("110-1", "PAYMENT_DEBIT_OF_ANOTHER_FEE"),
+    ] {
+        let merchant = merchant_with(&service, ("jaybank", account));
+        service.jaypay.with(|ledger| {
+            ledger
+                .ledger_refusing_with
+                .insert(merchant.clone(), error.to_owned())
+        });
+        held.push((service.paid(&merchant, 1000).await, error.to_owned()));
+    }
+
+    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments).await;
+
+    assert_eq!(reasons(&service).await, held);
+    assert_eq!(service.jaypay.sent(), Vec::<String>::new());
+    assert_eq!(payouts(&service, "UNCONFIRMED").await, Vec::<Value>::new());
+    assert_eq!(service.jaypay.payout_records().len(), 8);
+    let metrics = service.metrics().await;
+    for (_, reason) in &held {
+        assert_eq!(
+            gauge(&metrics, "jaypay_settlement_unpaid_payments", reason).as_deref(),
+            Some("1"),
+            "{reason}"
+        );
+    }
+    assert_eq!(
+        gauge(
+            &metrics,
+            "jaypay_settlement_unpaid_payments",
+            "LEDGER_REFUSED"
+        )
+        .as_deref(),
+        Some("0")
+    );
+
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_refusing_with.clear());
+    payment_service::settle_once(&service.payments).await;
+
+    assert_eq!(reasons(&service).await, []);
+}
+
+#[tokio::test]
 async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_its_last_payout() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();
@@ -293,6 +346,10 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     for reason in [
         "MERCHANT_SWITCHED_OFF",
         "LEDGER_REFUSED",
+        "PAYMENT_DEBIT_NOT_IN_LEDGER",
+        "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+        "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+        "PAYMENT_DEBIT_OF_ANOTHER_FEE",
         "PAYOUT_UNCONFIRMED",
         "PAYOUT_REFUSED",
         "PAYOUT_NOT_SETTLED",

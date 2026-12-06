@@ -70,12 +70,18 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
     - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
     - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
+    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation }
+    - { role: operator, service: payment, method: POST, path: "/settlement/merchant-reconciliation/[0-9]+/reconcile-again" }
+    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule }
+    - { role: operator, service: payment, method: PUT, path: /settlement/merchant-reconciliation/schedule }
+    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule/changes }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }
@@ -116,6 +122,7 @@ customerSite:
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
   limits:

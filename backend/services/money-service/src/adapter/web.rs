@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -27,11 +27,12 @@ use crate::{
     },
     application::{
         ChangeFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED, MoneyService,
-        PayoutFailed, ReviewFailed, StoreFailed,
+        PayoutFailed, PayoutRequest, ReviewFailed, StoreFailed,
     },
     domain::{
-        Clearing, LateDeadline, LateMessage, LateWork, Payee, Reason, ReasonCode, Reconciliation,
-        Resolution, Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
+        Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, Payee, Reason, ReasonCode, Reconciliation, Resolution,
+        Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
         well_formed_request_id,
     },
 };
@@ -43,6 +44,8 @@ type Service = State<Arc<Money>>;
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
+pub const MERCHANT_LEDGER_PAGE: i64 = 200;
+pub const LARGEST_MERCHANT_LEDGER_PAGE: i64 = 1000;
 
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
@@ -69,6 +72,7 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
+        .route("/ledger/merchants", get(merchant_ledgers))
         .route(
             "/ledger/wallet-events/mismatches",
             get(wallet_event_mismatches),
@@ -231,6 +235,30 @@ impl From<PayoutFailed> for Refused {
                 "PAYOUT_RECORDED_OTHERWISE",
                 "The payout of this paymentId was already recorded for another merchant or amount.",
             )),
+            PayoutFailed::DebitMismatch(DebitMismatch::NotInLedger) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_NOT_IN_LEDGER",
+                    "The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::ForAnotherMerchant) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+                    "The debit under this debitRequestId paid another merchant, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::OfAnotherAmount) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+                    "The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::OfAnotherFee) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+                    "The debit under this debitRequestId took another fee, so the payout was not recorded.",
+                ))
+            }
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
@@ -290,6 +318,23 @@ fn amount(value: Option<Decimal>) -> Result<i64, Rejection> {
                 format!("Send an amount that is a whole number from 1 to {AMOUNT_MAX}."),
             )
         })
+}
+
+fn payout_fee(value: Option<Decimal>) -> Result<Option<i64>, Rejection> {
+    value
+        .map(|fee| {
+            fee.whole_number_from_zero_up_to(AMOUNT_MAX.unsigned_abs())
+                .and_then(|fee| i64::try_from(fee).ok())
+                .ok_or_else(|| {
+                    Rejection::new(
+                        "INVALID_FEE",
+                        format!(
+                            "Send a fee that is a whole number from 0 to {AMOUNT_MAX}, or no fee."
+                        ),
+                    )
+                })
+        })
+        .transpose()
 }
 
 struct ChangeBody {
@@ -858,19 +903,27 @@ async fn record_payout(
 ) -> Response {
     let answer = async {
         let fields = Fields::json(&headers, &body)?;
-        let (payment, debit, merchant, sent) = (
+        let (payment, debit, merchant, sent, fee) = (
             fields.text("paymentId")?,
             fields.text("debitRequestId")?,
             fields.text("merchantId")?,
             fields.decimal("amount")?,
+            fields.decimal("fee")?,
         );
-        let payment_id = payment_id(payment)?;
-        let debit_request_id = request_id(debit)?;
-        let merchant_id = member_number(merchant, "merchantId")?;
-        let amount = amount(sent)?;
-        money
-            .record_payout(&payment_id, &debit_request_id, &merchant_id, amount)
-            .await?;
+        let asked = PayoutRequest {
+            payment_id: payment_id(payment)?,
+            debit_request_id: request_id(debit)?,
+            merchant_id: member_number(merchant, "merchantId")?,
+            amount: amount(sent)?,
+            fee: payout_fee(fee)?,
+        };
+        money.record_payout(&asked).await?;
+        let PayoutRequest {
+            payment_id,
+            merchant_id,
+            amount,
+            ..
+        } = asked;
         Ok(PayoutDetail {
             payment_id,
             merchant_id,
@@ -1009,6 +1062,115 @@ async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
         Ok(WalletEventMismatches {
             mismatched_wallet_count: money.wallets_not_matching_events().await?,
         })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantLedgerDetail {
+    merchant_id: String,
+    payables: i64,
+    open_payouts: i64,
+    confirmed_payouts: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantLedgersDetail {
+    fee_revenue: i64,
+    merchants: Vec<MerchantLedgerDetail>,
+    next_after: Option<String>,
+}
+
+impl From<MerchantLedgers> for MerchantLedgersDetail {
+    fn from(ledgers: MerchantLedgers) -> Self {
+        Self {
+            fee_revenue: ledgers.fee_revenue,
+            merchants: ledgers
+                .merchants
+                .into_iter()
+                .map(
+                    |MerchantLedger {
+                         merchant_id,
+                         payables,
+                         open_payouts,
+                         confirmed_payouts,
+                     }| MerchantLedgerDetail {
+                        merchant_id,
+                        payables,
+                        open_payouts,
+                        confirmed_payouts,
+                    },
+                )
+                .collect(),
+            next_after: ledgers.next_after,
+        }
+    }
+}
+
+fn merchant_ledger_page(asked: &[(String, String)]) -> Result<MerchantLedgerPage, Rejection> {
+    let one = |name: &str| -> Result<Option<&str>, ()> {
+        let mut values = asked
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str());
+        match (values.next(), values.next()) {
+            (value, None) => Ok(value),
+            _ => Err(()),
+        }
+    };
+    let invalid_up_to = || {
+        Rejection::new(
+            "INVALID_PAYMENT_ID",
+            "Send upTo as the number of the last payment to count, or leave it out.",
+        )
+    };
+    let up_to = match one("upTo") {
+        Ok(None) => None,
+        Ok(Some(text)) if well_formed_number(text) => {
+            Some(text.parse::<i64>().map_err(|_| invalid_up_to())?)
+        }
+        _ => return Err(invalid_up_to()),
+    };
+    let page = || {
+        Rejection::new(
+            "INVALID_PAGE",
+            format!(
+                "Send size as a whole number from 1 to {LARGEST_MERCHANT_LEDGER_PAGE} and after as the nextAfter of the page before."
+            ),
+        )
+    };
+    let after = one("after")
+        .map_err(|_| page())?
+        .map(|text| {
+            if well_formed_number(text) {
+                Ok(text.to_owned())
+            } else {
+                Err(page())
+            }
+        })
+        .transpose()?;
+    let size = match one("size").map_err(|_| page())? {
+        None => MERCHANT_LEDGER_PAGE,
+        Some(text) => text
+            .parse::<i64>()
+            .ok()
+            .filter(|size| (1..=LARGEST_MERCHANT_LEDGER_PAGE).contains(size))
+            .ok_or_else(page)?,
+    };
+    Ok(MerchantLedgerPage { up_to, after, size })
+}
+
+async fn merchant_ledgers(
+    State(money): Service,
+    uri: Uri,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let page = merchant_ledger_page(&asked)?;
+        let ledgers = money.merchant_ledgers(&page).await?;
+        Ok(MerchantLedgersDetail::from(ledgers))
     };
     answered(uri.path(), answer.await)
 }

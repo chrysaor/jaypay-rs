@@ -120,20 +120,22 @@ use jaypay_common::{
     server::App,
 };
 use tokio::time::sleep;
-use tracing::error;
+use tracing::{error, warn};
 
 use crate::{
     adapter::{
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
-        metrics::UnpaidGauges,
+        metrics::{MerchantReconciliationGauges, UnpaidGauges},
         money::MoneyService,
         persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, migrations},
         web,
     },
-    application::{PaymentService, PaymentUseCases, RunStopped, SweepPolicy},
-    domain::FeeRate,
+    application::{
+        PaymentService, PaymentUseCases, Rules, RunStopped, ScheduledReconciliation, SweepPolicy,
+    },
+    domain::{FeeRate, ReconcileEvery},
 };
 
 pub const NAME: &str = "payment-service";
@@ -144,6 +146,9 @@ pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished payments that the sweep tried as often as it may and no longer tries";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
+pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
+pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
+pub const MERCHANT_RECONCILE_DUE_CHECK_EVERY: Duration = Duration::from_secs(30);
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
@@ -173,6 +178,7 @@ pub struct Policy {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
     pub request_timeout: Duration,
+    pub merchant_reconcile_every: ReconcileEvery,
 }
 
 impl Default for Policy {
@@ -181,12 +187,29 @@ impl Default for Policy {
             fee_rate: FeeRate::new(FEE_RATE_BASIS_POINTS).expect("300 basis points is a fee rate"),
             sweep: SWEEP,
             request_timeout: REQUEST_TIMEOUT,
+            merchant_reconcile_every: ReconcileEvery::of_seconds(MERCHANT_RECONCILE_EVERY_SECONDS)
+                .expect("an hour is a schedule of the reconciliation of each merchant"),
         }
     }
 }
 
+pub fn merchant_reconcile_every(value: &str) -> Option<ReconcileEvery> {
+    value
+        .parse::<i64>()
+        .ok()
+        .and_then(ReconcileEvery::of_seconds)
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
+    let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
+        .ok_or_else(|| {
+            format!(
+                "{MERCHANT_RECONCILE_EVERY} must be a whole number of seconds from {} to {}",
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS
+            )
+        })?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
@@ -195,7 +218,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         neighbours,
         flow,
         metrics.clone(),
-        Policy::default(),
+        Policy {
+            merchant_reconcile_every: reconcile_every,
+            ..Policy::default()
+        },
     )?);
     tokio::spawn(sweep_every(
         payments.clone(),
@@ -203,6 +229,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         SWEEP_EVERY,
     ));
     tokio::spawn(settle_every(payments.clone(), SETTLE_EVERY));
+    tokio::spawn(reconcile_merchants_on_schedule(
+        payments.clone(),
+        MERCHANT_RECONCILE_DUE_CHECK_EVERY,
+    ));
     Ok(App::with_database(
         router(payments, AMOUNT_MAX),
         metrics,
@@ -219,15 +249,19 @@ pub fn payments(
 ) -> Result<Payments, reqwest::Error> {
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
     let unpaid = UnpaidGauges::new(&metrics);
+    let reconciliation = MerchantReconciliationGauges::new(&metrics);
     let client = HttpClient::new(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
-        PgStore::new(database, payouts_stopped, unpaid),
+        PgStore::new(database, payouts_stopped, unpaid, reconciliation),
         MembershipService::new(client.clone(), neighbours.membership),
         MoneyService::new(client.clone(), neighbours.money),
         BankingService::new(client, neighbours.banking),
         Flow::new(flow, NAME),
-        policy.fee_rate,
-        policy.sweep,
+        Rules {
+            fee_rate: policy.fee_rate,
+            sweep: policy.sweep,
+            reconcile_every: policy.merchant_reconcile_every,
+        },
     ))
 }
 
@@ -262,5 +296,24 @@ async fn settle_every(payments: Arc<Payments>, every: Duration) {
     loop {
         settle_once(&payments).await;
         sleep(every).await;
+    }
+}
+
+pub async fn reconcile_merchants_once(payments: &Payments) {
+    match payments.reconcile_merchants_when_due().await {
+        Ok(ScheduledReconciliation::NotDue | ScheduledReconciliation::Reconciled) => {}
+        Ok(ScheduledReconciliation::LedgerNotRead) => warn!(
+            "The payments of each merchant were not reconciled in this run, because money-service did not answer the ledger of each merchant"
+        ),
+        Err(_) => warn!(
+            "The payments of each merchant were not reconciled in this run, because the payment store failed"
+        ),
+    }
+}
+
+async fn reconcile_merchants_on_schedule(payments: Arc<Payments>, check_every: Duration) {
+    loop {
+        reconcile_merchants_once(&payments).await;
+        sleep(check_every).await;
     }
 }

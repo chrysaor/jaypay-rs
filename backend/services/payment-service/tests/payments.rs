@@ -133,6 +133,7 @@ async fn settling_a_payment_records_its_payout_to_its_merchant_once() {
         format!("payment-{payment_id}-decrease")
     );
     assert_eq!(record["amount"], 2925);
+    assert_eq!(record["fee"], 75);
     assert_eq!(
         service.jaypay.confirmed_payouts(),
         vec![payment_id.to_string()]
