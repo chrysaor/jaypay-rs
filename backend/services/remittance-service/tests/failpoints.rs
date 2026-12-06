@@ -7,6 +7,7 @@ use remittance_service::failpoints::{
 };
 use reqwest::StatusCode;
 use serde_json::json;
+use std::sync::{Arc, Barrier};
 use support::{Remittance, request_id, status, to_bank, to_member};
 
 const OPENING: i64 = 10_000;
@@ -254,6 +255,45 @@ async fn a_refused_credit_whose_process_dies_at_any_point_is_refunded_once() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refused_transfer_whose_process_dies_at_any_point_is_refunded_once_and_never_lands() {
     dies_at_every_point_and_is_carried_on(Flow::BankRefusesTheTransfer).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_first_copies_of_a_request_that_meet_at_the_claim_publish_the_request_once() {
+    let remittance = Remittance::start().await;
+    let asked = Flow::MemberTakesIt.ask(&remittance, 0);
+    let both_found_no_remittance = Arc::new(Barrier::new(2));
+    let meets_the_other_copy = both_found_no_remittance.clone();
+    fail_parallel::cfg_callback(
+        remittance.failpoints.clone(),
+        CLAIM_BEFORE_COMMIT,
+        move || {
+            tokio::task::block_in_place(|| meets_the_other_copy.wait());
+        },
+    )
+    .unwrap();
+
+    let (one, other) = tokio::join!(remittance.post(&asked.body), remittance.post(&asked.body));
+    fail_parallel::remove(remittance.failpoints.clone(), CLAIM_BEFORE_COMMIT);
+
+    assert!(
+        [&one, &other]
+            .iter()
+            .any(|(answered, _)| *answered == StatusCode::OK),
+        "{one:?} {other:?}"
+    );
+    assert_eq!(status(&remittance.remit(&asked.body).await), "COMPLETED");
+    let mut in_any_order = remittance.steps_and_outcomes(&asked.request_id);
+    in_any_order.sort();
+    assert_eq!(
+        in_any_order,
+        [
+            "RECEIVER_CREDITED SUCCEEDED",
+            "REMITTANCE_REQUESTED SUCCEEDED",
+            "SENDER_DEBITED SUCCEEDED"
+        ]
+    );
+    assert_eq!(remittance.jaypay.balance(&asked.sender), OPENING - AMOUNT);
+    assert_eq!(remittance.jaypay.balance(&asked.receiver), AMOUNT);
 }
 
 struct Waiting {
