@@ -10,7 +10,7 @@ A refund by hand of a remittance in the review list refunded the sender although
 
 ## Fix
 
-The refund voids the request id of the credit or of the transfer first, at the service that would apply it, and refunds only once that service answers that the id is void, decision [0054](../decisions/0054-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md). The test `a_refund_by_hand_of_a_remittance_whose_credit_was_applied_is_refused_and_the_remittance_is_completed` of `tests/reviews.rs` failed before the change with `left: 200`, `right: 409` and the body of a remittance that was `REFUNDED`.
+The refund voids the request id of the credit or of the transfer first, at the service that would apply it, and refunds only once that service answers that the id is void, decision [0055](../decisions/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md). The test `a_refund_by_hand_of_a_remittance_whose_credit_was_applied_is_refused_and_the_remittance_is_completed` of `tests/reviews.rs` failed before the change with `left: 200`, `right: 409` and the body of a remittance that was `REFUNDED`.
 
 ## Why the checks missed it
 

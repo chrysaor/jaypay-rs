@@ -86,7 +86,7 @@ banking-service. The truth is `bank_transfer`.
 | --- | --- | --- |
 | 1 | A failed deadline and a message that waits in the outbox have an alert and no list, and a failed deadline cannot be run again. A top-up whose deadline failed stays running | No issue yet |
 | 2 | A top-up the Java version left running has no alert and no list | No issue yet. A line in [limitations.md](limitations.md) instead, if the owner accepts it |
-| 3 | Closed. A refund by hand voids the credit or the bank transfer first, decision [0054](decisions/0054-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md) | [#256](https://github.com/chrysaor/jaypay-rs/issues/256) |
+| 3 | Closed. A refund by hand voids the credit or the bank transfer first, decision [0055](decisions/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md) | [#256](https://github.com/chrysaor/jaypay-rs/issues/256) |
 | 4 | A refund that money-service refuses with `NOT_REFUNDABLE` cannot leave the review list | No issue yet |
 | 5 | A payment stuck while money-service is down cannot be closed, and nothing asks whether a debit happened | No issue yet, see decision [0051](decisions/0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) |
 | 6 | A paid payment that waits for a bank account or for a merchant that is switched off is in no alert and no list | No issue yet, one with gap 7 |
