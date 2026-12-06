@@ -253,6 +253,27 @@ tests:
             exp_annotations:
               summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
 
+  - name: a payout the ledger refuses for the debit of its payment raises the alert at once and another refusal does not
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_unpaid_payments{reason="PAYMENT_DEBIT_NOT_IN_LEDGER", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 2x10'
+      - series: 'jaypay_settlement_unpaid_payments{reason="PAYMENT_DEBIT_OF_ANOTHER_FEE", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x12'
+      - series: 'jaypay_settlement_unpaid_payments{reason="LEDGER_REFUSED", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3x12'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PaymentDebitDoesNotMatchTheLedger
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: PaymentDebitDoesNotMatchTheLedger
+        exp_alerts:
+          - exp_labels:
+              reason: PAYMENT_DEBIT_NOT_IN_LEDGER
+            exp_annotations:
+              summary: The ledger refused the payout of 2 paid payments, reason PAYMENT_DEBIT_NOT_IN_LEDGER, so nothing was sent to the bank and the Payouts page of the admin console lists them
+
   - name: paid payments that wait in two environments for two reasons raise an alert each
     interval: 1m
     input_series:

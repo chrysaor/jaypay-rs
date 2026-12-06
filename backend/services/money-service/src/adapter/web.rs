@@ -22,10 +22,12 @@ use crate::{
     adapter::{
         banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
     },
-    application::{ChangeFailed, MoneyService, PayoutFailed, ReviewFailed, StoreFailed},
+    application::{
+        ChangeFailed, MoneyService, PayoutFailed, PayoutRequest, ReviewFailed, StoreFailed,
+    },
     domain::{
-        Clearing, Payee, Reason, ReasonCode, Reconciliation, Resolution, Review, TopUp, Wallet,
-        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        Clearing, DebitMismatch, Payee, Reason, ReasonCode, Reconciliation, Resolution, Review,
+        TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -182,6 +184,30 @@ impl From<PayoutFailed> for Refused {
                 "PAYOUT_RECORDED_OTHERWISE",
                 "The payout of this paymentId was already recorded for another merchant or amount.",
             )),
+            PayoutFailed::DebitMismatch(DebitMismatch::NotInLedger) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_NOT_IN_LEDGER",
+                    "The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::ForAnotherMerchant) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+                    "The debit under this debitRequestId paid another merchant, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::OfAnotherAmount) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+                    "The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::OfAnotherFee) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+                    "The debit under this debitRequestId took another fee, so the payout was not recorded.",
+                ))
+            }
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
@@ -241,6 +267,23 @@ fn amount(value: Option<Decimal>) -> Result<i64, Rejection> {
                 format!("Send an amount that is a whole number from 1 to {AMOUNT_MAX}."),
             )
         })
+}
+
+fn payout_fee(value: Option<Decimal>) -> Result<Option<i64>, Rejection> {
+    value
+        .map(|fee| {
+            fee.whole_number_from_zero_up_to(AMOUNT_MAX.unsigned_abs())
+                .and_then(|fee| i64::try_from(fee).ok())
+                .ok_or_else(|| {
+                    Rejection::new(
+                        "INVALID_FEE",
+                        format!(
+                            "Send a fee that is a whole number from 0 to {AMOUNT_MAX}, or no fee."
+                        ),
+                    )
+                })
+        })
+        .transpose()
 }
 
 struct ChangeBody {
@@ -672,19 +715,27 @@ async fn record_payout(
 ) -> Response {
     let answer = async {
         let fields = Fields::json(&headers, &body)?;
-        let (payment, debit, merchant, sent) = (
+        let (payment, debit, merchant, sent, fee) = (
             fields.text("paymentId")?,
             fields.text("debitRequestId")?,
             fields.text("merchantId")?,
             fields.decimal("amount")?,
+            fields.decimal("fee")?,
         );
-        let payment_id = payment_id(payment)?;
-        let debit_request_id = request_id(debit)?;
-        let merchant_id = member_number(merchant, "merchantId")?;
-        let amount = amount(sent)?;
-        money
-            .record_payout(&payment_id, &debit_request_id, &merchant_id, amount)
-            .await?;
+        let asked = PayoutRequest {
+            payment_id: payment_id(payment)?,
+            debit_request_id: request_id(debit)?,
+            merchant_id: member_number(merchant, "merchantId")?,
+            amount: amount(sent)?,
+            fee: payout_fee(fee)?,
+        };
+        money.record_payout(&asked).await?;
+        let PayoutRequest {
+            payment_id,
+            merchant_id,
+            amount,
+            ..
+        } = asked;
         Ok(PayoutDetail {
             payment_id,
             merchant_id,

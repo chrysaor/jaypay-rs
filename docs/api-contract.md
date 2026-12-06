@@ -479,6 +479,7 @@ Request body: `object`
 | --- | --- |
 | `amount` | `decimal` |
 | `debitRequestId` | `string` |
+| `fee` | `decimal` |
 | `merchantId` | `string` |
 | `paymentId` | `string` |
 
@@ -858,7 +859,7 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 

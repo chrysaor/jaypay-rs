@@ -173,7 +173,7 @@ impl PayoutStatus {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LedgerAnswer {
     Recorded,
-    Refused,
+    Refused(SettlementHold),
     NotAnswered,
 }
 
@@ -182,6 +182,10 @@ pub enum UnpaidReason {
     MerchantSwitchedOff,
     NoBankAccount,
     LedgerRefused,
+    DebitNotInLedger,
+    DebitForAnotherMerchant,
+    DebitOfAnotherAmount,
+    DebitOfAnotherFee,
     PayoutUnconfirmed,
     PayoutRefused,
     PayoutNotSettled,
@@ -189,10 +193,14 @@ pub enum UnpaidReason {
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 7] = [
+    pub const ALL: [UnpaidReason; 11] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::NoBankAccount,
         UnpaidReason::LedgerRefused,
+        UnpaidReason::DebitNotInLedger,
+        UnpaidReason::DebitForAnotherMerchant,
+        UnpaidReason::DebitOfAnotherAmount,
+        UnpaidReason::DebitOfAnotherFee,
         UnpaidReason::PayoutUnconfirmed,
         UnpaidReason::PayoutRefused,
         UnpaidReason::PayoutNotSettled,
@@ -204,6 +212,10 @@ impl UnpaidReason {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
             Self::NoBankAccount => "NO_BANK_ACCOUNT",
             Self::LedgerRefused => "LEDGER_REFUSED",
+            Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
+            Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+            Self::DebitOfAnotherAmount => "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+            Self::DebitOfAnotherFee => "PAYMENT_DEBIT_OF_ANOTHER_FEE",
             Self::PayoutUnconfirmed => "PAYOUT_UNCONFIRMED",
             Self::PayoutRefused => "PAYOUT_REFUSED",
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
@@ -228,8 +240,7 @@ impl UnpaidReason {
         match (last_payout, hold) {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
             (Some(PayoutStatus::Paid), _) => Self::PayoutNotSettled,
-            (_, Some(SettlementHold::NoBankAccount)) => Self::NoBankAccount,
-            (_, Some(SettlementHold::LedgerRefused)) => Self::LedgerRefused,
+            (_, Some(hold)) => hold.reason(),
             (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
             (None, None) => Self::NotTried,
         }
@@ -240,20 +251,56 @@ impl UnpaidReason {
 pub enum SettlementHold {
     NoBankAccount,
     LedgerRefused,
+    DebitNotInLedger,
+    DebitForAnotherMerchant,
+    DebitOfAnotherAmount,
+    DebitOfAnotherFee,
 }
 
 impl SettlementHold {
-    pub fn as_str(self) -> &'static str {
+    pub const ALL: [SettlementHold; 6] = [
+        SettlementHold::NoBankAccount,
+        SettlementHold::LedgerRefused,
+        SettlementHold::DebitNotInLedger,
+        SettlementHold::DebitForAnotherMerchant,
+        SettlementHold::DebitOfAnotherAmount,
+        SettlementHold::DebitOfAnotherFee,
+    ];
+
+    pub fn reason(self) -> UnpaidReason {
         match self {
-            Self::NoBankAccount => "NO_BANK_ACCOUNT",
-            Self::LedgerRefused => "LEDGER_REFUSED",
+            Self::NoBankAccount => UnpaidReason::NoBankAccount,
+            Self::LedgerRefused => UnpaidReason::LedgerRefused,
+            Self::DebitNotInLedger => UnpaidReason::DebitNotInLedger,
+            Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
+            Self::DebitOfAnotherAmount => UnpaidReason::DebitOfAnotherAmount,
+            Self::DebitOfAnotherFee => UnpaidReason::DebitOfAnotherFee,
         }
     }
 
+    pub fn as_str(self) -> &'static str {
+        self.reason().as_str()
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
-        [Self::NoBankAccount, Self::LedgerRefused]
-            .into_iter()
-            .find(|hold| hold.as_str() == value)
+        Self::ALL.into_iter().find(|hold| hold.as_str() == value)
+    }
+
+    pub fn of_the_ledger_refusal(error: Option<&str>) -> Self {
+        error
+            .and_then(Self::parse)
+            .filter(|hold| hold.names_the_debit())
+            .unwrap_or(Self::LedgerRefused)
+    }
+
+    fn names_the_debit(self) -> bool {
+        matches!(
+            self,
+            Self::DebitNotInLedger
+                | Self::DebitForAnotherMerchant
+                | Self::DebitOfAnotherAmount
+                | Self::DebitOfAnotherFee
+        )
     }
 }
 
@@ -720,6 +767,40 @@ mod tests {
         FeeRate::new(basis_points)
             .unwrap()
             .charge(Price::new(amount).unwrap())
+    }
+
+    #[test]
+    fn a_refusal_of_the_ledger_that_names_the_debit_holds_the_payment_for_what_differs() {
+        for (error, reason) in [
+            (
+                Some("PAYMENT_DEBIT_NOT_IN_LEDGER"),
+                "PAYMENT_DEBIT_NOT_IN_LEDGER",
+            ),
+            (
+                Some("PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT"),
+                "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+            ),
+            (
+                Some("PAYMENT_DEBIT_OF_ANOTHER_AMOUNT"),
+                "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+            ),
+            (
+                Some("PAYMENT_DEBIT_OF_ANOTHER_FEE"),
+                "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+            ),
+            (Some("PAYOUT_RECORDED_OTHERWISE"), "LEDGER_REFUSED"),
+            (Some("NO_BANK_ACCOUNT"), "LEDGER_REFUSED"),
+            (None, "LEDGER_REFUSED"),
+        ] {
+            let hold = SettlementHold::of_the_ledger_refusal(error);
+            assert_eq!(hold.as_str(), reason, "{error:?}");
+            assert_eq!(SettlementHold::parse(reason), Some(hold));
+            assert_eq!(
+                UnpaidReason::of(true, None, Some(hold)).as_str(),
+                reason,
+                "{error:?}"
+            );
+        }
     }
 
     #[test]

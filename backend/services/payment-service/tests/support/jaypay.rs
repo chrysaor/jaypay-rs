@@ -38,6 +38,7 @@ pub struct Ledger {
     pub debits: Vec<Value>,
     pub ledger_silent: HashSet<String>,
     pub ledger_refusing: HashSet<String>,
+    pub ledger_refusing_with: HashMap<String, String>,
     pub records_lost: i32,
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
@@ -279,6 +280,12 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
                 respond(409, r#"{"error":"PAYOUT_RECORDED_OTHERWISE"}"#),
                 false,
             );
+        }
+        if let Some(error) = ledger
+            .ledger_refusing_with
+            .get(&text(&record["merchantId"]))
+        {
+            return (respond(409, json!({ "error": error }).to_string()), false);
         }
         if ledger.records_lost > 0 {
             ledger.records_lost -= 1;

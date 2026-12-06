@@ -695,23 +695,18 @@ where
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
         match recorded {
             LedgerAnswer::Recorded => {
-                self.store
-                    .release(
-                        payment.id,
-                        &[SettlementHold::NoBankAccount, SettlementHold::LedgerRefused],
-                    )
-                    .await?;
+                self.store.release(payment.id, &SettlementHold::ALL).await?;
             }
-            LedgerAnswer::Refused => {
+            LedgerAnswer::Refused(hold) => {
                 error!(
                     payment_id = payment.id,
                     merchant_id = payment.request.merchant.as_str(),
-                    "The ledger refused to record the payout of payment {} as sent, so nothing is sent and it stays paid until the ledger takes it",
-                    payment.id
+                    reason = hold.as_str(),
+                    "The ledger refused to record the payout of payment {} as sent, for {}, so nothing is sent and it stays paid until the ledger takes it",
+                    payment.id,
+                    hold.as_str()
                 );
-                self.store
-                    .hold(payment.id, SettlementHold::LedgerRefused)
-                    .await?;
+                self.store.hold(payment.id, hold).await?;
                 return Ok(());
             }
             LedgerAnswer::NotAnswered => {

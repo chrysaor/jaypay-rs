@@ -480,50 +480,175 @@ async fn refuses_a_confirmation_without_a_usable_id() {
     );
 }
 
-#[tokio::test]
-async fn a_payout_of_a_payment_taken_before_the_ledger_first_opens_its_payables_from_the_bank_once()
-{
-    let money = Money::start().await;
-    let merchant = new_member();
-    let payment_id = new_payment();
-    let debit = format!("payment-{payment_id}-decrease");
-    let before = money.reconciliation().await;
-
-    let recorded = payout(&money, &payment_id, &debit, &merchant, 2910).await;
-    let lines_of_the_first_payout = payables_lines_of(&money, &merchant).await;
-    assert_eq!(
-        payout(&money, &payment_id, &debit, &merchant, 2910).await,
-        recorded
-    );
-    confirm_payout(&money, &payment_id).await;
-
-    assert_eq!(change_since(&money, &before).await, changes(&[]));
-    assert_eq!(payables_of(&money, &merchant).await, 0);
-    assert_eq!(lines_of_the_first_payout, 2);
-    assert_eq!(payables_lines_of(&money, &merchant).await, 2);
+async fn paid(money: &Money, merchant: &str, price: i64, fee: &str) -> String {
+    let debit = new_request_id();
+    money
+        .pay(
+            &debit,
+            &member_with_balance(money, price).await,
+            merchant,
+            price,
+            fee,
+        )
+        .await;
+    debit
 }
 
 #[tokio::test]
-async fn a_payout_of_a_payment_whose_debit_named_no_merchant_opens_its_payables_from_the_bank() {
+async fn refuses_a_payout_whose_payment_has_no_debit_in_the_ledger_and_writes_nothing() {
     let money = Money::start().await;
     let merchant = new_member();
-    let debit = new_request_id();
+    let payment_id = new_payment();
+    let plain_debit = new_request_id();
     money
         .applied(
             "/money/decrease",
-            &debit,
+            &plain_debit,
             &member_with_balance(&money, 5000).await,
             3000,
         )
         .await;
-    let payment_id = new_payment();
     let before = money.reconciliation().await;
 
-    payout(&money, &payment_id, &debit, &merchant, 2910).await;
-    confirm_payout(&money, &payment_id).await;
+    for debit in [format!("payment-{payment_id}-decrease"), plain_debit] {
+        let (status, refused) = money
+            .post_json(
+                "/ledger/payouts",
+                &payout_body(&payment_id, &debit, &merchant, "2910"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{debit}");
+        assert_refused(
+            &refused,
+            "PAYMENT_DEBIT_NOT_IN_LEDGER",
+            "The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded.",
+        );
+    }
 
     assert_eq!(change_since(&money, &before).await, changes(&[]));
+    assert_eq!(payables_lines_of(&money, &merchant).await, 0);
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key LIKE '%' || $1",
+                &payment_id
+            )
+            .await,
+        0
+    );
+}
+
+#[tokio::test]
+async fn refuses_a_payout_that_does_not_match_the_debit_of_its_payment_and_names_what_differs() {
+    let money = Money::start().await;
+    let merchant = new_member();
+    let debit = paid(&money, &merchant, 3000, "90").await;
+    let before = money.reconciliation().await;
+
+    for (merchant, amount, fee, error, message) in [
+        (
+            new_member(),
+            "2910",
+            "",
+            "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+            "The debit under this debitRequestId paid another merchant, so the payout was not recorded.",
+        ),
+        (
+            merchant.clone(),
+            "2911",
+            "",
+            "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+            "The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded.",
+        ),
+        (
+            merchant.clone(),
+            "2910",
+            r#","fee":91"#,
+            "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+            "The debit under this debitRequestId took another fee, so the payout was not recorded.",
+        ),
+    ] {
+        let (status, refused) = money
+            .post_json(
+                "/ledger/payouts",
+                &format!(
+                    r#"{{"paymentId":"{}","debitRequestId":"{debit}","merchantId":"{merchant}","amount":{amount}{fee}}}"#,
+                    new_payment()
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{error}");
+        assert_refused(&refused, error, message);
+    }
+
+    assert_eq!(change_since(&money, &before).await, changes(&[]));
+}
+
+#[tokio::test]
+async fn a_payout_that_names_the_fee_of_its_debit_is_recorded() {
+    let money = Money::start().await;
+    let merchant = new_member();
+    let debit = paid(&money, &merchant, 3000, "90").await;
+    let all_fee = paid(&money, &merchant, 1000, "1000").await;
+    let payment_id = new_payment();
+
+    let (status, recorded) = money
+        .post_json(
+            "/ledger/payouts",
+            &format!(
+                r#"{{"paymentId":"{payment_id}","debitRequestId":"{debit}","merchantId":"{merchant}","amount":2910,"fee":90}}"#
+            ),
+        )
+        .await;
+    let (_, nothing_owed) = money
+        .post_json(
+            "/ledger/payouts",
+            &format!(
+                r#"{{"paymentId":"{}","debitRequestId":"{all_fee}","merchantId":"{merchant}","amount":1,"fee":1000}}"#,
+                new_payment()
+            ),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert_eq!(
+        recorded,
+        json!({ "paymentId": payment_id, "merchantId": merchant, "amount": 2910 })
+    );
+    assert_eq!(nothing_owed["error"], "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT");
     assert_eq!(payables_of(&money, &merchant).await, 0);
+}
+
+#[tokio::test]
+async fn a_payout_recorded_with_an_opening_entry_before_this_release_is_answered_again_and_nothing_is_written()
+ {
+    let money = Money::start().await;
+    let merchant = new_member();
+    let payment_id = new_payment();
+    let debit = format!("payment-{payment_id}-decrease");
+    money
+        .execute(&format!(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('opening:payment:{payment_id}', now()), ('payout:{payment_id}', now()); \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES \
+             ('opening:payment:{payment_id}', 'BANK', '', 2910), ('opening:payment:{payment_id}', 'MERCHANT_PAYABLES', '{merchant}', -2910), \
+             ('payout:{payment_id}', 'MERCHANT_PAYABLES', '{merchant}', 2910), ('payout:{payment_id}', 'BANK_TRANSFER_CLEARING', 'payout:{payment_id}', -2910)"
+        ))
+        .await;
+    let before = money.reconciliation().await;
+
+    let recorded = payout(&money, &payment_id, &debit, &merchant, 2910).await;
+    confirm_payout(&money, &payment_id).await;
+
+    assert_eq!(
+        recorded,
+        json!({ "paymentId": payment_id, "merchantId": merchant, "amount": 2910 })
+    );
+    assert_eq!(
+        change_since(&money, &before).await,
+        changes(&[("/bank", -2910), ("/bankTransferClearing/balance", -2910)])
+    );
+    assert_eq!(payables_of(&money, &merchant).await, 0);
+    assert_eq!(payables_lines_of(&money, &merchant).await, 2);
 }
 
 #[tokio::test]
@@ -531,7 +656,7 @@ async fn refuses_a_payout_that_reuses_a_payment_for_another_merchant_or_amount()
     let money = Money::start().await;
     let merchant = new_member();
     let payment_id = new_payment();
-    let debit = format!("payment-{payment_id}-decrease");
+    let debit = paid(&money, &merchant, 3000, "90").await;
     payout(&money, &payment_id, &debit, &merchant, 2910).await;
     let before = money.reconciliation().await;
 
@@ -575,6 +700,14 @@ async fn refuses_a_payout_without_a_payment_its_debit_a_merchant_and_an_amount()
         (
             r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":0"#,
             "INVALID_AMOUNT",
+        ),
+        (
+            r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":10,"fee":-1"#,
+            "INVALID_FEE",
+        ),
+        (
+            r#""paymentId":"1","debitRequestId":"d-1","merchantId":"5","amount":10,"fee":1.5"#,
+            "INVALID_FEE",
         ),
     ] {
         let (status, refused) = money
@@ -793,39 +926,6 @@ async fn concurrent_copies_of_one_payout_record_it_once() {
         changes(&[("/bank", -2910), ("/merchantPayables", -2910)])
     );
     assert_eq!(payables_of(&money, &merchant).await, 0);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn concurrent_copies_of_one_payout_of_a_payment_taken_before_the_ledger_open_its_payables_once()
- {
-    let money = Arc::new(Money::start().await);
-    let merchant = Arc::new(new_member());
-    let payment_id = Arc::new(new_payment());
-    let before = money.reconciliation().await;
-
-    concurrently(CONCURRENT_REQUESTS, || {
-        let (money, payment_id, merchant) = (money.clone(), payment_id.clone(), merchant.clone());
-        async move {
-            payout(
-                &money,
-                &payment_id,
-                &format!("payment-{payment_id}-decrease"),
-                &merchant,
-                2910,
-            )
-            .await
-        }
-    })
-    .await;
-    concurrently(CONCURRENT_REQUESTS, || {
-        let (money, payment_id) = (money.clone(), payment_id.clone());
-        async move { confirm_payout(&money, &payment_id).await }
-    })
-    .await;
-
-    assert_eq!(change_since(&money, &before).await, changes(&[]));
-    assert_eq!(payables_of(&money, &merchant).await, 0);
-    assert_eq!(payables_lines_of(&money, &merchant).await, 2);
 }
 
 #[tokio::test]

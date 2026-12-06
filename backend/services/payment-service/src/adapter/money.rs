@@ -1,11 +1,11 @@
-use jaypay_common::http_client::{HttpClient, Url};
+use jaypay_common::http_client::{HttpClient, Method, Url};
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::{
     application::Wallet,
-    domain::{Debit, LedgerAnswer, Payment, Reconciliation},
+    domain::{Debit, LedgerAnswer, Payment, Reconciliation, SettlementHold},
 };
 
 const SUCCEEDED: i64 = 1;
@@ -42,6 +42,7 @@ struct PayoutRecord<'a> {
     debit_request_id: &'a str,
     merchant_id: &'a str,
     amount: i64,
+    fee: i64,
 }
 
 #[derive(Serialize)]
@@ -55,6 +56,8 @@ struct PayoutConfirmation<'a> {
 struct PayoutAnswer {
     #[serde(default)]
     payment_id: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -81,13 +84,17 @@ impl MoneyService {
     ) -> LedgerAnswer {
         match self
             .client
-            .post::<_, PayoutAnswer>(&self.base, route, &[], request)
+            .exchange(Method::POST, &self.base, route, &[], |builder| {
+                builder.json(request)
+            })
             .await
         {
             Ok(reply) => {
-                if reply
-                    .body
-                    .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
+                let answer = serde_json::from_slice::<PayoutAnswer>(&reply.body).ok();
+                if reply.status.is_success()
+                    && answer
+                        .as_ref()
+                        .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
                 {
                     return LedgerAnswer::Recorded;
                 }
@@ -98,7 +105,9 @@ impl MoneyService {
                     "money-service did not record the payout of a payment in the ledger"
                 );
                 if matches!(reply.status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-                    return LedgerAnswer::Refused;
+                    return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(
+                        answer.and_then(|answer| answer.error).as_deref(),
+                    ));
                 }
             }
             Err(unanswered) => {
@@ -154,6 +163,7 @@ impl Wallet for MoneyService {
             debit_request_id: &payment.debit_request_id(),
             merchant_id: payment.request.merchant.as_str(),
             amount: payment.charge.payout,
+            fee: payment.charge.fee,
         };
         self.ledger("/ledger/payouts", &payment_id, &request).await
     }
