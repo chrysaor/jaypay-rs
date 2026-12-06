@@ -256,21 +256,22 @@ async fn act<S: RemittanceUseCases>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Response {
-    let body = serde_json::from_slice::<serde_json::Value>(body).unwrap_or_default();
-    let text = |field: &str, longest: usize| {
-        body.get(field)
-            .and_then(|value| value.as_str())
+    let fields: HashMap<String, Box<RawValue>> = serde_json::from_slice(body).unwrap_or_default();
+    let trimmed = |field: &str, longest: usize| {
+        text(fields.get(field).map(|raw| raw.get()))
+            .ok()
+            .flatten()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty() && value.chars().count() <= longest)
     };
-    let Some(note) = text("reason", LONGEST_REVIEW_REASON) else {
+    let Some(note) = trimmed("reason", LONGEST_REVIEW_REASON) else {
         return rejected(
             "REVIEW_REASON_REQUIRED",
             "Send the reason for this action, 1 to 1000 characters.",
         )
         .into_response();
     };
-    let Some(code) = text("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
+    let Some(code) = trimmed("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
         return rejected(
             "REVIEW_REASON_CODE_UNKNOWN",
             "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
@@ -299,7 +300,7 @@ async fn act<S: RemittanceUseCases>(
     let reason = Reason {
         code,
         note,
-        reference: text("reference", LONGEST_REVIEW_REFERENCE),
+        reference: trimmed("reference", LONGEST_REVIEW_REFERENCE),
         staff: staff.to_owned(),
     };
     match web.remittances.act_on_review(id, kind, reason).await {

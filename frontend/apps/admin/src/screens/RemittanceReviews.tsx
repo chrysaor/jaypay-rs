@@ -1,8 +1,8 @@
-import { ErrorNotice } from "@jaypay/ui/ErrorNotice";
-import { formatDateTime, formatWon } from "@jaypay/ui/format";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
-import { Link } from "react-router";
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link } from 'react-router'
 import {
   actOnRemittanceReview,
   findRemittanceReviews,
@@ -10,32 +10,32 @@ import {
   type ReasonCode,
   type RemittanceReview,
   type RemittanceReviewAction,
-} from "../api/remittanceReview";
-import { useAccess } from "../permissions";
+} from '../api/remittanceReview'
+import { useAccess } from '../permissions'
 
 function Actions({ review }: { review: RemittanceReview }) {
-  const queryClient = useQueryClient();
-  const [reasonCode, setReasonCode] = useState<ReasonCode>("SYSTEM_FAULT");
-  const [reason, setReason] = useState("");
-  const [reference, setReference] = useState("");
+  const queryClient = useQueryClient()
+  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
+  const [reason, setReason] = useState('')
+  const [reference, setReference] = useState('')
   const act = useMutation({
     mutationFn: actOnRemittanceReview,
     onSuccess: () => {
-      setReason("");
-      setReference("");
-      void queryClient.invalidateQueries({ queryKey: ["remittance-reviews"] });
+      setReason('')
+      setReference('')
+      void queryClient.invalidateQueries({ queryKey: ['remittance-reviews'] })
     },
-  });
-  const send = (action: RemittanceReviewAction["action"]) => {
+  })
+  const send = (action: RemittanceReviewAction['action']) => {
     act.mutate({
       remittanceId: review.remittanceId,
       action,
       reasonCode,
       reason: reason.trim(),
       reference: reference.trim(),
-    });
-  };
-  const blocked = act.isPending || reason.trim() === "";
+    })
+  }
+  const blocked = act.isPending || reason.trim() === ''
   return (
     <div className="stack">
       <label>
@@ -43,7 +43,7 @@ function Actions({ review }: { review: RemittanceReview }) {
         <select
           value={reasonCode}
           onChange={(event) => {
-            setReasonCode(event.target.value as ReasonCode);
+            setReasonCode(event.target.value as ReasonCode)
           }}
         >
           {Object.entries(reasonCodes).map(([code, label]) => (
@@ -59,7 +59,7 @@ function Actions({ review }: { review: RemittanceReview }) {
           value={reason}
           maxLength={1000}
           onChange={(event) => {
-            setReason(event.target.value);
+            setReason(event.target.value)
           }}
         />
       </label>
@@ -69,7 +69,7 @@ function Actions({ review }: { review: RemittanceReview }) {
           value={reference}
           maxLength={200}
           onChange={(event) => {
-            setReference(event.target.value);
+            setReference(event.target.value)
           }}
         />
       </label>
@@ -78,16 +78,16 @@ function Actions({ review }: { review: RemittanceReview }) {
           type="button"
           disabled={blocked}
           onClick={() => {
-            send("retry");
+            send('retry')
           }}
         >
           Try again
         </button>
         <button
           type="button"
-          disabled={blocked || review.state === "REQUESTED"}
+          disabled={blocked || review.state === 'REQUESTED'}
           onClick={() => {
-            send("refund");
+            send('refund')
           }}
         >
           Refund the sender
@@ -100,30 +100,26 @@ function Actions({ review }: { review: RemittanceReview }) {
       ) : null}
       <ErrorNotice error={act.error} />
     </div>
-  );
+  )
 }
 
 export function RemittanceReviews() {
-  const { editMembers } = useAccess();
+  const { editMembers } = useAccess()
   const reviews = useQuery({
-    queryKey: ["remittance-reviews"],
+    queryKey: ['remittance-reviews'],
     queryFn: findRemittanceReviews,
-  });
-  const rows = reviews.data ?? [];
+  })
+  const rows = reviews.data ?? []
   return (
     <>
       <h2>Remittances</h2>
       <p className="summary">
-        Remittances the sweep gave up on. Trying again sends the call that got
-        no answer once more. A refund gives the sender the amount back through
-        the ledger, and is off while nobody knows whether the sender was
-        debited. Every action is recorded with its reason code, reason and
-        reference, and the record is never changed.
+        Remittances the sweep gave up on. Trying again sends the call that got no answer once more. A refund gives the
+        sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. Every
+        action is recorded with its reason code, reason and reference, and the record is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
-      {reviews.data?.length === 0 ? (
-        <p className="empty">No remittance needs review.</p>
-      ) : null}
+      {reviews.data?.length === 0 ? <p className="empty">No remittance needs review.</p> : null}
       {rows.length > 0 ? (
         <table>
           <thead>
@@ -142,11 +138,7 @@ export function RemittanceReviews() {
               <tr key={review.remittanceId}>
                 <td>{review.requestId}</td>
                 <td>
-                  <Link
-                    to={`/members/${encodeURIComponent(review.fromMembershipId)}`}
-                  >
-                    {review.fromMembershipId}
-                  </Link>
+                  <Link to={`/members/${encodeURIComponent(review.fromMembershipId)}`}>{review.fromMembershipId}</Link>
                 </td>
                 <td>{formatWon(review.amount)}</td>
                 <td>{formatDateTime(review.requestedAt)}</td>
@@ -163,5 +155,5 @@ export function RemittanceReviews() {
         </table>
       ) : null}
     </>
-  );
+  )
 }
