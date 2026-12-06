@@ -10,6 +10,7 @@ use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 async fn database() -> Postgres {
     Postgres::start(MIGRATIONS).await
@@ -509,4 +510,48 @@ async fn a_message_that_keeps_failing_waits_since_it_was_published_however_often
         oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
+}
+
+#[derive(Clone, Default)]
+struct RefusingOnce {
+    seen: Arc<Mutex<Vec<(Uuid, u32)>>>,
+}
+
+impl Transport for RefusingOnce {
+    fn kinds(&self) -> Vec<String> {
+        vec!["note".to_owned()]
+    }
+
+    async fn send(&self, message: &Message) -> Result<(), BoxError> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push((message.id, message.attempt));
+        if seen.len() == 1 {
+            return Err("the broker refused".into());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_carries_the_id_it_was_published_with_on_every_attempt() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    let wire = RefusingOnce::default();
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+
+    let refused = dispatcher.run_once().await.unwrap();
+    make_available(&pool).await;
+    let delivered = dispatcher.run_once().await.unwrap();
+
+    assert!(
+        matches!(refused, Some(Outcome::Retrying { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(delivered, Some(Outcome::Delivered(id)));
+    assert_eq!(*wire.seen.lock().unwrap(), vec![(id, 1), (id, 2)]);
 }

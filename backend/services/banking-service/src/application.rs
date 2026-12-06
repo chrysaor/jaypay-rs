@@ -1,3 +1,6 @@
+use std::time::Duration;
+
+use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
 use crate::domain::{
@@ -78,26 +81,61 @@ pub trait Accounts: Send + Sync {
     ) -> impl Future<Output = Result<Option<RegisteredBankAccount>, StoreFailed>> + Send;
 }
 
-pub trait Transfers: Send + Sync {
-    type Work: TransferWork;
-
-    fn begin(&self) -> impl Future<Output = Result<Self::Work, StoreFailed>> + Send;
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Lease {
+    pub until: String,
 }
 
-pub trait TransferWork: Send {
-    fn claim(
-        &mut self,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Taken {
+    Ours(Lease),
+    Theirs,
+    Settled(TransferStatus),
+}
+
+pub trait Transfers: Send + Sync {
+    fn record(
+        &self,
         transfer: &BankTransfer,
         status: TransferStatus,
     ) -> impl Future<Output = Result<RecordedTransfer, StoreFailed>> + Send;
 
+    fn take(
+        &self,
+        request_id: &str,
+        lease: Duration,
+    ) -> impl Future<Output = Result<Taken, StoreFailed>> + Send;
+
     fn settle(
-        &mut self,
+        &self,
         request_id: &str,
         status: TransferStatus,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
-    fn commit(self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    fn release(
+        &self,
+        request_id: &str,
+        lease: &Lease,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SendTiming {
+    pub lease: Duration,
+    pub bank_answer: Duration,
+    pub another_sender: Duration,
+    pub look_again: Duration,
+}
+
+impl Default for SendTiming {
+    fn default() -> Self {
+        Self {
+            lease: Duration::from_secs(30),
+            bank_answer: Duration::from_secs(10),
+            another_sender: Duration::from_secs(5),
+            look_again: Duration::from_millis(50),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -119,6 +157,9 @@ pub struct BankingService<S, B, M> {
     bank: B,
     members: M,
     company: CompanyAccount,
+    timing: SendTiming,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
 impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
@@ -128,7 +169,24 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             bank,
             members,
             company,
+            timing: SendTiming::default(),
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
         }
+    }
+
+    pub fn with_timing(mut self, timing: SendTiming) -> Self {
+        self.timing = timing;
+        self
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn with_failpoints(
+        mut self,
+        registry: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = registry;
+        self
     }
 
     pub fn company(&self) -> &CompanyAccount {
@@ -187,8 +245,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         &self,
         transfer: &BankTransfer,
     ) -> Result<RecordedTransfer, TransferFailed> {
-        let mut work = self.store.begin().await?;
-        let recorded = work.claim(transfer, TransferStatus::Pending).await?;
+        let recorded = self.store.record(transfer, TransferStatus::Pending).await?;
         if recorded.status == TransferStatus::Cancelled {
             return Ok(RecordedTransfer {
                 transfer: transfer.clone(),
@@ -199,9 +256,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         {
             return Err(TransferFailed::RequestIdReused);
         }
-        let sent = self.send(&mut work, recorded).await?;
-        work.commit().await?;
-        Ok(sent)
+        Ok(self.sent(recorded).await?)
     }
 
     pub async fn reverse(
@@ -209,25 +264,26 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         request_id: &str,
         reversal_request_id: &str,
     ) -> Result<TransferStatus, StoreFailed> {
-        let mut work = self.store.begin().await?;
-        let claimed = work
-            .claim(
+        let recorded = self
+            .store
+            .record(
                 &BankTransfer::cancelled(request_id),
                 TransferStatus::Cancelled,
             )
             .await?;
-        let original = self.send(&mut work, claimed).await?;
-        let status = if !original.is_final() {
-            TransferStatus::Pending
-        } else if original.status != TransferStatus::Succeeded {
-            TransferStatus::Cancelled
-        } else {
-            let reversal = original.transfer.reversed(reversal_request_id);
-            let claimed = work.claim(&reversal, TransferStatus::Pending).await?;
-            self.send(&mut work, claimed).await?.status
-        };
-        work.commit().await?;
-        Ok(status)
+        let original = self.sent(recorded).await?;
+        if !original.is_final() {
+            return Ok(TransferStatus::Pending);
+        }
+        if original.status != TransferStatus::Succeeded {
+            return Ok(TransferStatus::Cancelled);
+        }
+        let reversal = original.transfer.reversed(reversal_request_id);
+        let recorded = self
+            .store
+            .record(&reversal, TransferStatus::Pending)
+            .await?;
+        Ok(self.sent(recorded).await?.status)
     }
 
     pub async fn charge(&self, recharge: &Recharge) -> Result<Charge, TransferFailed> {
@@ -269,29 +325,50 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         Ok(RollbackOutcome::of(refund))
     }
 
-    async fn send(
-        &self,
-        work: &mut S::Work,
-        recorded: RecordedTransfer,
-    ) -> Result<RecordedTransfer, StoreFailed> {
+    async fn sent(&self, recorded: RecordedTransfer) -> Result<RecordedTransfer, StoreFailed> {
         if recorded.is_final() {
             return Ok(recorded);
         }
-        let status = match self.bank.send(&recorded.transfer).await {
-            BankAnswer::NoAnswer => {
-                warn!(
-                    request_id = recorded.transfer.request_id,
-                    "the bank did not answer a transfer"
-                );
-                return Ok(recorded);
+        let request_id = &recorded.transfer.request_id;
+        let gives_up_at = Instant::now() + self.timing.another_sender;
+        let status = loop {
+            match self.store.take(request_id, self.timing.lease).await? {
+                Taken::Ours(lease) => break self.send(&recorded.transfer, &lease).await?,
+                Taken::Settled(status) => break status,
+                Taken::Theirs if Instant::now() >= gives_up_at => break TransferStatus::Pending,
+                Taken::Theirs => sleep(self.timing.look_again).await,
             }
-            BankAnswer::Accepted => TransferStatus::Succeeded,
-            BankAnswer::Refused => TransferStatus::Failed,
         };
-        work.settle(&recorded.transfer.request_id, status).await?;
         Ok(RecordedTransfer {
             transfer: recorded.transfer,
             status,
         })
+    }
+
+    async fn send(
+        &self,
+        transfer: &BankTransfer,
+        lease: &Lease,
+    ) -> Result<TransferStatus, StoreFailed> {
+        failpoint!(self, TRANSFER_BEFORE_BANK);
+        let answer = timeout(self.timing.bank_answer, self.bank.send(transfer))
+            .await
+            .unwrap_or(BankAnswer::NoAnswer);
+        failpoint!(self, TRANSFER_AFTER_BANK);
+        let status = match answer {
+            BankAnswer::NoAnswer => {
+                warn!(
+                    request_id = transfer.request_id,
+                    "the bank did not answer a transfer"
+                );
+                self.store.release(&transfer.request_id, lease).await?;
+                return Ok(TransferStatus::Pending);
+            }
+            BankAnswer::Accepted => TransferStatus::Succeeded,
+            BankAnswer::Refused => TransferStatus::Failed,
+        };
+        self.store.settle(&transfer.request_id, status).await?;
+        failpoint!(self, TRANSFER_AFTER_SETTLE);
+        Ok(status)
     }
 }
