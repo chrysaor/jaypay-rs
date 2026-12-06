@@ -545,6 +545,21 @@ tests:
           - exp_annotations:
               summary: A refund has waited 16m 0s for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
 
+  - name: a refund that waits for approval for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refunds_awaiting_approval_oldest_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3300+60x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundAwaitingApprovalTooLong
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RefundAwaitingApprovalTooLong
+        exp_alerts:
+          - exp_annotations:
+              summary: A refund over the limit of a day of its merchant has waited 1h 1m 0s for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
+
   - name: a refund to a payer without a wallet raises the alert
     interval: 1m
     input_series:

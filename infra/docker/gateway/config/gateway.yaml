@@ -572,6 +572,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/refunds/[0-9]+/close
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/refunds/[0-9]+/approve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/refunds/[0-9]+/refuse
+        - method: PUT
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/refund-controls
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -892,6 +904,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/refunds
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/refund-controls
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/refund-controls/changes
       filters:
         - type: ExtensionRef
           extensionRef:

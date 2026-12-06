@@ -67,6 +67,11 @@ const routesWithoutAScreenYet = [
   'GET /settlement/refunds',
   'POST /settlement/refunds/[0-9]+/ask-again',
   'POST /settlement/refunds/[0-9]+/close',
+  'POST /settlement/refunds/[0-9]+/approve',
+  'POST /settlement/refunds/[0-9]+/refuse',
+  'GET /merchants/[0-9]+/refund-controls',
+  'PUT /merchants/[0-9]+/refund-controls',
+  'GET /merchants/[0-9]+/refund-controls/changes',
   'POST /settlement/payout-stop/lift',
 ]
 
@@ -116,7 +121,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review or a refund, refund a payment or reconcile a merchant again, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review or a refund, approve or refuse a refund, control the refunds of a merchant, refund a payment or reconcile a merchant again, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
@@ -132,6 +137,9 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /payments/[0-9]+/refunds',
       'operator POST /settlement/refunds/[0-9]+/ask-again',
       'operator POST /settlement/refunds/[0-9]+/close',
+      'operator POST /settlement/refunds/[0-9]+/approve',
+      'operator POST /settlement/refunds/[0-9]+/refuse',
+      'operator PUT /merchants/[0-9]+/refund-controls',
       'admin POST /settlement/payout-stop/lift',
     ])
   })

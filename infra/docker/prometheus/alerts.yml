@@ -38,6 +38,10 @@ groups:
         expr: max by (namespace) (jaypay_refunds_requested_oldest_age_seconds) > 900
         annotations:
           summary: A refund has waited {{ $value | humanizeDuration }} for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
+      - alert: RefundAwaitingApprovalTooLong
+        expr: max by (namespace) (jaypay_refunds_awaiting_approval_oldest_age_seconds) > 3600
+        annotations:
+          summary: A refund over the limit of a day of its merchant has waited {{ $value | humanizeDuration }} for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
       - alert: RefundHasNoWalletToReceiveIt
         expr: max by (namespace) (jaypay_refunds_no_wallet_to_receive) > 0
         annotations:

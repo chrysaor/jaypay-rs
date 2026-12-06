@@ -34,6 +34,10 @@ use crate::{
         SessionId, StoredMismatch, UnpaidPayment,
     },
     domain::{
+        ApprovalDecision, KeyHolder, KeyScope, LONGEST_REFUND_REFERENCE, RefundControlChange,
+        RefundControls,
+    },
+    domain::{
         AskedRefund, LONGEST_IDEMPOTENCY_KEY, LONGEST_REFUND_MEMO, NegativeBalance, Refund,
         RefundAsked, RefundReason, RefundRefusal, RefundStatus, Requester,
     },
@@ -46,6 +50,18 @@ const LONGEST_REVIEW_REFERENCE: usize = 200;
 const FEE_RATE_MAX: i64 = 10_000;
 const LONGEST_ORDER_NAME: usize = 100;
 const BEARER: &str = "Bearer ";
+const DAILY_AMOUNT_LIMIT_MAX: i64 = 1_000_000_000_000;
+const DAILY_COUNT_LIMIT_MAX: i64 = 100_000;
+
+const API_KEY_SCOPE_MISSING: Answer = Answer {
+    error: "API_KEY_SCOPE_MISSING",
+    message: "The API key may not do this. Issue a key whose scopes name it.",
+};
+
+const STAFF_NOT_NAMED: Answer = Answer {
+    error: "STAFF_NOT_NAMED",
+    message: "Act through the admin console, which names the staff member who acts.",
+};
 
 const INVALID_API_KEY: Answer = Answer {
     error: "INVALID_API_KEY",
@@ -128,6 +144,22 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/settlement/refunds/{refundId}/close",
             post(close_refund::<S>),
+        )
+        .route(
+            "/settlement/refunds/{refundId}/approve",
+            post(approve_refund::<S>),
+        )
+        .route(
+            "/settlement/refunds/{refundId}/refuse",
+            post(refuse_refund::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/refund-controls",
+            get(refund_controls_of::<S>).put(change_refund_controls::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/refund-controls/changes",
+            get(refund_control_changes::<S>),
         )
         .route("/settlement/payout-stop", get(payout_stop::<S>))
         .route("/settlement/payout-stop/lift", post(lift::<S>))
@@ -277,6 +309,7 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
 struct KeyDetail<'a> {
     key_id: i64,
     prefix: &'a str,
+    scopes: Vec<&'static str>,
     created_at: String,
     revoked_at: Option<String>,
 }
@@ -286,6 +319,7 @@ impl<'a> From<&'a IssuedKey> for KeyDetail<'a> {
         Self {
             key_id: key.id,
             prefix: &key.prefix,
+            scopes: scope_names(&key.scopes),
             created_at: instant(&key.created_at),
             revoked_at: key.revoked_at.as_ref().map(instant),
         }
@@ -298,7 +332,12 @@ struct ShownKey<'a> {
     key_id: i64,
     key: &'a str,
     prefix: &'a str,
+    scopes: Vec<&'static str>,
     created_at: String,
+}
+
+fn scope_names(scopes: &[KeyScope]) -> Vec<&'static str> {
+    scopes.iter().map(|scope| scope.as_str()).collect()
 }
 
 #[derive(Serialize)]
@@ -353,21 +392,61 @@ fn of_merchant(headers: &HeaderMap, merchant: &str) -> Result<MembershipId, NotT
     merchant_id(merchant).map_err(NotTheMerchant::NoMerchant)
 }
 
+fn asked_scopes(
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &str,
+) -> Result<Vec<KeyScope>, Box<Response>> {
+    if body.iter().all(u8::is_ascii_whitespace) {
+        return Ok(KeyScope::ALL.to_vec());
+    }
+    let fields = Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))?;
+    let invalid = || {
+        rejected(
+            "INVALID_SCOPES",
+            "Send scopes as a list of one or more of CHECKOUT, READ and REFUND, or no body for every scope.",
+        )
+        .into_response()
+        .into()
+    };
+    let Ok(Some(named)) = texts(fields.raw("scopes")) else {
+        return Err(invalid());
+    };
+    let mut scopes = Vec::new();
+    for name in &named {
+        let scope = KeyScope::parse(name).ok_or_else(invalid)?;
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
+    if scopes.is_empty() {
+        return Err(invalid());
+    }
+    scopes.sort_by_key(|scope| KeyScope::ALL.iter().position(|known| known == scope));
+    Ok(scopes)
+}
+
 async fn issue_key<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(merchant): Path<String>,
     uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let merchant = match of_merchant(&headers, &merchant) {
         Ok(merchant) => merchant,
         Err(refused) => return refused.into_response(),
     };
-    match web.payments.issue_key(&merchant).await {
+    let scopes = match asked_scopes(&headers, &body, uri.path()) {
+        Ok(scopes) => scopes,
+        Err(refused) => return *refused,
+    };
+    match web.payments.issue_key(&merchant, &scopes).await {
         Ok((key, issued)) => Json(ShownKey {
             key_id: issued.id,
             key: key.reveal(),
             prefix: &issued.prefix,
+            scopes: scope_names(&issued.scopes),
             created_at: instant(&issued.created_at),
         })
         .into_response(),
@@ -433,6 +512,7 @@ fn presented_key(headers: &HeaderMap) -> Option<ApiKey> {
 
 enum KeyNotTaken {
     Invalid,
+    ScopeMissing,
     StoreFailed,
 }
 
@@ -440,6 +520,7 @@ impl KeyNotTaken {
     fn answer(self, path: &str) -> Response {
         match self {
             KeyNotTaken::Invalid => INVALID_API_KEY.answer(StatusCode::UNAUTHORIZED),
+            KeyNotTaken::ScopeMissing => API_KEY_SCOPE_MISSING.answer(StatusCode::FORBIDDEN),
             KeyNotTaken::StoreFailed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
         }
     }
@@ -448,13 +529,20 @@ impl KeyNotTaken {
 async fn key_holder<S: PaymentUseCases>(
     web: &Web<S>,
     headers: &HeaderMap,
+    scope: KeyScope,
 ) -> Result<MembershipId, KeyNotTaken> {
     let key = presented_key(headers).ok_or(KeyNotTaken::Invalid)?;
-    web.payments
+    let holder: KeyHolder = web
+        .payments
         .key_holder(&key)
         .await
         .map_err(|_| KeyNotTaken::StoreFailed)?
-        .ok_or(KeyNotTaken::Invalid)
+        .ok_or(KeyNotTaken::Invalid)?;
+    if holder.may(scope) {
+        Ok(holder.merchant)
+    } else {
+        Err(KeyNotTaken::ScopeMissing)
+    }
 }
 
 async fn open_session<S: PaymentUseCases>(
@@ -463,7 +551,7 @@ async fn open_session<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let merchant = match key_holder(&web, &headers).await {
+    let merchant = match key_holder(&web, &headers, KeyScope::Checkout).await {
         Ok(merchant) => merchant,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -490,7 +578,7 @@ async fn session_of_merchant<S: PaymentUseCases>(
     uri: Uri,
     headers: HeaderMap,
 ) -> Response {
-    let merchant = match key_holder(&web, &headers).await {
+    let merchant = match key_holder(&web, &headers, KeyScope::Checkout).await {
         Ok(merchant) => merchant,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1142,7 +1230,7 @@ async fn reader<S: PaymentUseCases>(
     {
         return Ok(merchant);
     }
-    match key_holder(web, headers).await {
+    match key_holder(web, headers, KeyScope::Read).await {
         Ok(holder) if holder == merchant => Ok(merchant),
         Ok(_) => Err(refused(NOT_YOUR_MERCHANT.answer(StatusCode::FORBIDDEN))),
         Err(not_taken) => Err(refused(not_taken.answer(path))),
@@ -1636,13 +1724,44 @@ struct RefundDetail<'a> {
     reason: &'static str,
     memo: Option<&'a str>,
     requester_kind: &'static str,
-    requester: &'a str,
+    requester: Option<&'a str>,
+    reference: Option<&'a str>,
     refund_status: &'static str,
     refusal_reason: Option<&'static str>,
+    approval_reason: Option<&'static str>,
     after_payout: bool,
     ledger_entry_key: Option<&'a str>,
     requested_at: String,
     concluded_at: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Viewer {
+    Staff,
+    Merchant,
+}
+
+impl Viewer {
+    fn of(headers: &HeaderMap) -> Self {
+        if staff_named(headers).is_some() {
+            Self::Staff
+        } else {
+            Self::Merchant
+        }
+    }
+}
+
+impl<'a> RefundDetail<'a> {
+    fn seen_by(viewer: Viewer) -> impl Fn(&'a Refund) -> Self {
+        move |refund| {
+            let mut detail = Self::from(refund);
+            if viewer == Viewer::Merchant && matches!(refund.requester, Requester::Staff(_)) {
+                detail.requester = None;
+                detail.reference = None;
+            }
+            detail
+        }
+    }
 }
 
 impl<'a> From<&'a Refund> for RefundDetail<'a> {
@@ -1658,9 +1777,11 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
             reason: refund.reason.as_str(),
             memo: refund.memo.as_deref(),
             requester_kind: refund.requester.kind(),
-            requester: refund.requester.name(),
+            requester: Some(refund.requester.name()),
+            reference: refund.reference.as_deref(),
             refund_status: refund.status.as_str(),
             refusal_reason: refund.refusal.map(RefundRefusal::as_str),
+            approval_reason: refund.approval_reason.map(|reason| reason.as_str()),
             after_payout: refund.after_payout,
             ledger_entry_key: refund.ledger_entry_key.as_deref(),
             requested_at: instant(&refund.requested_at),
@@ -1706,21 +1827,32 @@ fn refusal_message(refusal: RefundRefusal) -> &'static str {
         | RefundRefusal::RefundedOtherwise
         | RefundRefusal::LedgerRefused => "The ledger refused the refund, so no money moved.",
         RefundRefusal::ClosedByStaff => "A staff member closed the refund, so no money moved.",
+        RefundRefusal::RefundsDisabled => "Refunds of this merchant are switched off.",
+        RefundRefusal::EvidenceRequired => {
+            "A refund past the window or the count of refunds of a payment needs a reference to its evidence."
+        }
+        RefundRefusal::RefusedByApprover => {
+            "An operator refused the refund that waited for approval, so no money moved."
+        }
     }
 }
 
-fn refund_answer(refund: &Refund) -> Response {
+fn refund_answer(refund: &Refund, viewer: Viewer) -> Response {
     match (refund.status, refund.refusal) {
         (RefundStatus::Refused, Some(refusal)) => (
             StatusCode::CONFLICT,
             Json(RefusedRefund {
                 error: refusal.as_str(),
                 message: refusal_message(refusal),
-                refund: RefundDetail::from(refund),
+                refund: RefundDetail::seen_by(viewer)(refund),
             }),
         )
             .into_response(),
-        _ => (StatusCode::CREATED, Json(RefundDetail::from(refund))).into_response(),
+        _ => (
+            StatusCode::CREATED,
+            Json(RefundDetail::seen_by(viewer)(refund)),
+        )
+            .into_response(),
     }
 }
 
@@ -1737,11 +1869,12 @@ async fn refund_requester<S: PaymentUseCases>(
     web: &Web<S>,
     headers: &HeaderMap,
     path: &str,
+    scope: KeyScope,
 ) -> Result<(Option<MembershipId>, Requester), Box<Response>> {
     if let Some(staff) = staff_named(headers) {
         return Ok((None, Requester::Staff(staff)));
     }
-    let merchant = key_holder(web, headers)
+    let merchant = key_holder(web, headers, scope)
         .await
         .map_err(|not_taken| Box::new(not_taken.answer(path)))?;
     let prefix = presented_key(headers)
@@ -1767,6 +1900,7 @@ struct RefundBody {
     reason: Option<String>,
     memo: Option<String>,
     expected_refundable: Option<Decimal>,
+    reference: Option<String>,
 }
 
 impl RefundBody {
@@ -1776,6 +1910,7 @@ impl RefundBody {
             reason: fields.text("reason")?,
             memo: fields.text("memo")?,
             expected_refundable: fields.decimal("expectedRefundableAmount")?,
+            reference: fields.text("reference")?,
         })
     }
 
@@ -1831,6 +1966,19 @@ impl RefundBody {
                 "Send a memo of at most 500 characters.",
             ));
         }
+        let reference = self
+            .reference
+            .map(|reference| reference.trim().to_owned())
+            .filter(|reference| !reference.is_empty());
+        if reference
+            .as_ref()
+            .is_some_and(|reference| reference.chars().count() > LONGEST_REFUND_REFERENCE)
+        {
+            return Err(rejected(
+                "INVALID_REFERENCE",
+                "Send a reference of at most 200 characters.",
+            ));
+        }
         if matches!(requester, Requester::Staff(_)) && memo.is_none() {
             return Err(rejected(
                 "REFUND_MEMO_REQUIRED",
@@ -1845,6 +1993,7 @@ impl RefundBody {
             memo,
             expected_refundable,
             requester,
+            reference,
         })
     }
 }
@@ -1856,10 +2005,11 @@ async fn ask_refund<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let (merchant, requester) = match refund_requester(&web, &headers, uri.path()).await {
-        Ok(requester) => requester,
-        Err(refused) => return *refused,
-    };
+    let (merchant, requester) =
+        match refund_requester(&web, &headers, uri.path(), KeyScope::Refund).await {
+            Ok(requester) => requester,
+            Err(refused) => return *refused,
+        };
     let Some(payment_id) = member_number(&payment_id) else {
         return PAYMENT_NOT_FOUND.answer(StatusCode::NOT_FOUND);
     };
@@ -1886,7 +2036,7 @@ async fn ask_refund<S: PaymentUseCases>(
             RefundAsked::Taken(refund)
             | RefundAsked::Refused(refund)
             | RefundAsked::Repeated(refund),
-        ) => refund_answer(&refund),
+        ) => refund_answer(&refund, Viewer::of(&headers)),
         Ok(RefundAsked::KeyReused) => Answer {
             error: "IDEMPOTENCY_KEY_REUSED",
             message: "This Idempotency-Key was sent with another refund. Send a new key for a new refund.",
@@ -1904,7 +2054,7 @@ async fn refunds_of_payment<S: PaymentUseCases>(
     headers: HeaderMap,
     Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
-    let (merchant, _) = match refund_requester(&web, &headers, uri.path()).await {
+    let (merchant, _) = match refund_requester(&web, &headers, uri.path(), KeyScope::Read).await {
         Ok(requester) => requester,
         Err(refused) => return *refused,
     };
@@ -1921,7 +2071,10 @@ async fn refunds_of_payment<S: PaymentUseCases>(
         .await
     {
         Ok(Some(Listed { items, next_before })) => Json(RefundList {
-            refunds: items.iter().map(RefundDetail::from).collect(),
+            refunds: items
+                .iter()
+                .map(RefundDetail::seen_by(Viewer::of(&headers)))
+                .collect(),
             next_before,
         })
         .into_response(),
@@ -1989,7 +2142,10 @@ async fn refunds_of_merchant<S: PaymentUseCases>(
     };
     match web.payments.refunds_of_merchant(&merchant, page).await {
         Ok(Listed { items, next_before }) => Json(RefundList {
-            refunds: items.iter().map(RefundDetail::from).collect(),
+            refunds: items
+                .iter()
+                .map(RefundDetail::seen_by(Viewer::of(&headers)))
+                .collect(),
             next_before,
         })
         .into_response(),
@@ -2034,7 +2190,7 @@ async fn ask_refund_again<S: PaymentUseCases>(
     act_on_refund(
         &web,
         &refund_id,
-        StaffRefundAction::AskAgain,
+        RefundStep::Action(StaffRefundAction::AskAgain),
         &uri,
         &headers,
         &body,
@@ -2052,7 +2208,7 @@ async fn close_refund<S: PaymentUseCases>(
     act_on_refund(
         &web,
         &refund_id,
-        StaffRefundAction::Close,
+        RefundStep::Action(StaffRefundAction::Close),
         &uri,
         &headers,
         &body,
@@ -2060,10 +2216,51 @@ async fn close_refund<S: PaymentUseCases>(
     .await
 }
 
+async fn approve_refund<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(refund_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act_on_refund(
+        &web,
+        &refund_id,
+        RefundStep::Decision(ApprovalDecision::Approve),
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
+async fn refuse_refund<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(refund_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act_on_refund(
+        &web,
+        &refund_id,
+        RefundStep::Decision(ApprovalDecision::Refuse),
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
+enum RefundStep {
+    Action(StaffRefundAction),
+    Decision(ApprovalDecision),
+}
+
 async fn act_on_refund<S: PaymentUseCases>(
     web: &Web<S>,
     refund_id: &str,
-    action: StaffRefundAction,
+    step: RefundStep,
     uri: &Uri,
     headers: &HeaderMap,
     body: &[u8],
@@ -2083,14 +2280,195 @@ async fn act_on_refund<S: PaymentUseCases>(
     let Some(id) = member_number(refund_id) else {
         return not_waiting.answer(StatusCode::CONFLICT);
     };
-    match web.payments.act_on_refund(id, action, reason).await {
+    let acted = match step {
+        RefundStep::Action(action) => web.payments.act_on_refund(id, action, reason).await,
+        RefundStep::Decision(decision) => web.payments.decide_approval(id, decision, reason).await,
+    };
+    match acted {
         Ok(refund) => Json(RefundDetail::from(&refund)).into_response(),
         Err(RefundRefused::NotWaiting | RefundRefused::NotFound) => {
             not_waiting.answer(StatusCode::CONFLICT)
         }
+        Err(RefundRefused::EvidenceRequired) => Answer {
+            error: "REFUND_EVIDENCE_REQUIRED",
+            message: "A refund to a payer without a wallet is acted on with a reference to its evidence.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(RefundRefused::ApproverIsRequester) => Answer {
+            error: "REFUND_APPROVER_IS_REQUESTER",
+            message: "Another operator approves a refund than the one who asked for it.",
+        }
+        .answer(StatusCode::CONFLICT),
         Err(RefundRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundControlsDetail<'a> {
+    merchant_id: &'a str,
+    refunds_enabled: bool,
+    daily_amount_limit: Option<i64>,
+    daily_count_limit: Option<i32>,
+}
+
+impl<'a> RefundControlsDetail<'a> {
+    fn of(merchant: &'a MembershipId, controls: RefundControls) -> Self {
+        Self {
+            merchant_id: merchant.as_str(),
+            refunds_enabled: controls.refunds_enabled,
+            daily_amount_limit: controls.daily_amount_limit,
+            daily_count_limit: controls.daily_count_limit,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundControlChangeDetail<'a> {
+    change_id: i64,
+    merchant_id: &'a str,
+    refunds_enabled_before: bool,
+    refunds_enabled: bool,
+    daily_amount_limit_before: Option<i64>,
+    daily_amount_limit: Option<i64>,
+    daily_count_limit_before: Option<i32>,
+    daily_count_limit: Option<i32>,
+    changed_by: &'static str,
+    staff: &'a str,
+    reason_code: &'static str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> From<&'a RefundControlChange> for RefundControlChangeDetail<'a> {
+    fn from(change: &'a RefundControlChange) -> Self {
+        Self {
+            change_id: change.id,
+            merchant_id: change.merchant.as_str(),
+            refunds_enabled_before: change.before.refunds_enabled,
+            refunds_enabled: change.controls.refunds_enabled,
+            daily_amount_limit_before: change.before.daily_amount_limit,
+            daily_amount_limit: change.controls.daily_amount_limit,
+            daily_count_limit_before: change.before.daily_count_limit,
+            daily_count_limit: change.controls.daily_count_limit,
+            changed_by: "STAFF",
+            staff: &change.reason.staff,
+            reason_code: change.reason.code.as_str(),
+            reason: &change.reason.note,
+            reference: change.reason.reference.as_deref(),
+            changed_at: instant(&change.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundControlChangeList<'a> {
+    changes: Vec<RefundControlChangeDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn refund_controls_of<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    match web.payments.refund_controls(&merchant).await {
+        Ok(controls) => Json(RefundControlsDetail::of(&merchant, controls)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+fn asked_controls(fields: &Fields) -> Option<RefundControls> {
+    let limit = |name: &str, max: i64| -> Option<Option<i64>> {
+        fields
+            .decimal(name)
+            .ok()?
+            .map(|limit| limit.whole_within(0, max))
+            .map_or(Some(None), |limit| limit.map(Some))
+    };
+    Some(RefundControls {
+        refunds_enabled: boolean(fields.raw("refundsEnabled"))?,
+        daily_amount_limit: limit("dailyAmountLimit", DAILY_AMOUNT_LIMIT_MAX)?,
+        daily_count_limit: limit("dailyCountLimit", DAILY_COUNT_LIMIT_MAX)?
+            .map(i32::try_from)
+            .transpose()
+            .ok()?,
+    })
+}
+
+async fn change_refund_controls<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let merchant = match merchant_id(&merchant) {
+        Ok(merchant) => merchant,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let Some(controls) = asked_controls(&fields) else {
+        return rejected(
+            "INVALID_REFUND_CONTROLS",
+            format!(
+                "Send refundsEnabled as true or false, dailyAmountLimit as null or a whole number from 0 to {DAILY_AMOUNT_LIMIT_MAX}, and dailyCountLimit as null or a whole number from 0 to {DAILY_COUNT_LIMIT_MAX}."
+            ),
+        )
+        .into_response();
+    };
+    match web
+        .payments
+        .change_refund_controls(&merchant, controls, reason)
+        .await
+    {
+        Ok(change) => Json(RefundControlsDetail::of(&merchant, change.controls)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn refund_control_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    if staff_named(&headers).is_none() {
+        return STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    }
+    let merchant = match merchant_id(&merchant) {
+        Ok(merchant) => merchant,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.refund_control_changes(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(RefundControlChangeList {
+            changes: items.iter().map(RefundControlChangeDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 
@@ -2281,6 +2659,25 @@ fn text(raw: Option<&str>) -> Result<Option<String>, Unreadable> {
         Some(b'n') => Ok(None),
         Some(b'{' | b'[') | None => Err(Unreadable),
         Some(_) => Ok(Some(raw.to_owned())),
+    }
+}
+
+fn boolean(raw: Option<&str>) -> Option<bool> {
+    match raw? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
+
+fn texts(raw: Option<&str>) -> Result<Option<Vec<String>>, Unreadable> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    match raw.as_bytes().first() {
+        Some(b'[') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
+        Some(b'n') => Ok(None),
+        _ => Err(Unreadable),
     }
 }
 

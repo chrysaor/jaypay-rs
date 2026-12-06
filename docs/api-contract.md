@@ -59,6 +59,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/merchants/{merchantId}/payments/summary` |
 | payment-service | GET | `/merchants/{merchantId}/payouts` |
 | payment-service | GET | `/merchants/{merchantId}/reconciliation` |
+| payment-service | GET | `/merchants/{merchantId}/refund-controls` |
+| payment-service | GET | `/merchants/{merchantId}/refund-controls/changes` |
 | payment-service | GET | `/merchants/{merchantId}/refunds` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
@@ -81,16 +83,19 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/ask-again` |
+| payment-service | POST | `/settlement/refunds/{refundId}/approve` |
 | payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
 | payment-service | POST | `/settlement/refunds/{refundId}/close` |
+| payment-service | POST | `/settlement/refunds/{refundId}/refuse` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-68 endpoints.
+74 endpoints.
 
 ## banking-service
 
@@ -790,6 +795,7 @@ Response body: `list of object`
 | `[].keyId` | `int64` |
 | `[].prefix` | `string` |
 | `[].revokedAt` | `instant` |
+| `[].scopes` | `list of string` |
 
 ### GET `/merchants/{merchantId}/payments`
 
@@ -898,6 +904,51 @@ Response body: `object`
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
 
+### GET `/merchants/{merchantId}/refund-controls`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `merchantId` | `string` |
+| `refundsEnabled` | `boolean` |
+
+### GET `/merchants/{merchantId}/refund-controls/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].dailyAmountLimit` | `int64` |
+| `changes[].dailyAmountLimitBefore` | `int64` |
+| `changes[].dailyCountLimit` | `int32` |
+| `changes[].dailyCountLimitBefore` | `int32` |
+| `changes[].merchantId` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].refundsEnabled` | `boolean` |
+| `changes[].refundsEnabledBefore` | `boolean` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
+
 ### GET `/merchants/{merchantId}/refunds`
 
 Query parameters:
@@ -917,6 +968,7 @@ Response body: `object`
 | `refunds` | `list of object` |
 | `refunds[].afterPayout` | `boolean` |
 | `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `refunds[].concludedAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
 | `refunds[].ledgerEntryKey` | `string` |
@@ -926,9 +978,10 @@ Response body: `object`
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
 | `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `refunds[].requestedAt` | `instant` |
 | `refunds[].requester` | `string` |
 | `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
@@ -1030,6 +1083,7 @@ Response body: `object`
 | `refunds` | `list of object` |
 | `refunds[].afterPayout` | `boolean` |
 | `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `refunds[].concludedAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
 | `refunds[].ledgerEntryKey` | `string` |
@@ -1039,9 +1093,10 @@ Response body: `object`
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
 | `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `refunds[].requestedAt` | `instant` |
 | `refunds[].requester` | `string` |
 | `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
@@ -1144,6 +1199,7 @@ Response body: `object`
 | `refunds` | `list of object` |
 | `refunds[].afterPayout` | `boolean` |
 | `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `refunds[].concludedAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
 | `refunds[].ledgerEntryKey` | `string` |
@@ -1153,9 +1209,10 @@ Response body: `object`
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
 | `refunds[].refundId` | `int64` |
 | `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `refunds[].requestedAt` | `instant` |
 | `refunds[].requester` | `string` |
 | `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
@@ -1206,7 +1263,11 @@ Response body: `object`
 
 ### POST `/merchants/{merchantId}/api-keys`
 
-Request body: none
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `scopes` | `list of string` |
 
 Response body: `object`
 
@@ -1216,6 +1277,7 @@ Response body: `object`
 | `key` | `string` |
 | `keyId` | `int64` |
 | `prefix` | `string` |
+| `scopes` | `list of string` |
 
 ### POST `/payment/checkout/{sessionId}/approve`
 
@@ -1319,6 +1381,7 @@ Request body: `object`
 | `expectedRefundableAmount` | `decimal` |
 | `memo` | `string` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
 
 Response body: `object`
 
@@ -1326,6 +1389,7 @@ Response body: `object`
 | --- | --- |
 | `afterPayout` | `boolean` |
 | `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
@@ -1335,9 +1399,10 @@ Response body: `object`
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
 | `refundId` | `int64` |
 | `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, STAFF` |
@@ -1419,6 +1484,41 @@ Response body: `object`
 | `requestedAt` | `instant` |
 | `waitingSeconds` | `int64` |
 
+### POST `/settlement/refunds/{refundId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+
 ### POST `/settlement/refunds/{refundId}/ask-again`
 
 Request body: `object`
@@ -1435,6 +1535,7 @@ Response body: `object`
 | --- | --- |
 | `afterPayout` | `boolean` |
 | `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
@@ -1444,9 +1545,10 @@ Response body: `object`
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
 | `refundId` | `int64` |
 | `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, STAFF` |
@@ -1467,6 +1569,7 @@ Response body: `object`
 | --- | --- |
 | `afterPayout` | `boolean` |
 | `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
 | `concludedAt` | `instant` |
 | `feeBack` | `int64` |
 | `ledgerEntryKey` | `string` |
@@ -1476,9 +1579,45 @@ Response body: `object`
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
 | `refundId` | `int64` |
 | `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
-| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+
+### POST `/settlement/refunds/{refundId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, STAFF` |
@@ -1499,6 +1638,28 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+
+### PUT `/merchants/{merchantId}/refund-controls`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `refundsEnabled` | `boolean` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `merchantId` | `string` |
+| `refundsEnabled` | `boolean` |
 
 ## remittance-service
 

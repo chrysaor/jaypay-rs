@@ -194,6 +194,12 @@ pub const REFUNDS_NO_WALLET_HELP: &str =
 pub const REFUNDS_NO_WALLET_OLDEST: &str = "jaypay_refunds_no_wallet_to_receive_oldest_age_seconds";
 pub const REFUNDS_NO_WALLET_OLDEST_HELP: &str =
     "How long the oldest refund that waits for a wallet to receive it has waited, in seconds";
+pub const REFUNDS_AWAITING_APPROVAL: &str = "jaypay_refunds_awaiting_approval";
+pub const REFUNDS_AWAITING_APPROVAL_HELP: &str = "Refunds over the limit of a day of their merchant that wait for an operator to approve or refuse them";
+pub const REFUNDS_AWAITING_APPROVAL_OLDEST: &str =
+    "jaypay_refunds_awaiting_approval_oldest_age_seconds";
+pub const REFUNDS_AWAITING_APPROVAL_OLDEST_HELP: &str =
+    "How long the oldest refund that waits for an operator to approve it has waited, in seconds";
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
@@ -375,6 +381,8 @@ pub struct RefundGauges {
     requested_oldest: Gauge,
     no_wallet: Gauge,
     no_wallet_oldest: Gauge,
+    awaiting_approval: Gauge,
+    awaiting_approval_oldest: Gauge,
 }
 
 impl RefundGauges {
@@ -386,6 +394,12 @@ impl RefundGauges {
             no_wallet: metrics.gauge(REFUNDS_NO_WALLET, REFUNDS_NO_WALLET_HELP),
             no_wallet_oldest: metrics
                 .gauge(REFUNDS_NO_WALLET_OLDEST, REFUNDS_NO_WALLET_OLDEST_HELP),
+            awaiting_approval: metrics
+                .gauge(REFUNDS_AWAITING_APPROVAL, REFUNDS_AWAITING_APPROVAL_HELP),
+            awaiting_approval_oldest: metrics.gauge(
+                REFUNDS_AWAITING_APPROVAL_OLDEST,
+                REFUNDS_AWAITING_APPROVAL_OLDEST_HELP,
+            ),
         }
     }
 }
@@ -401,6 +415,10 @@ pub async fn sweep_refunds_once(payments: &Payments, gauges: &RefundGauges) {
         gauges
             .no_wallet_oldest
             .set(open.oldest_no_wallet_age_seconds);
+        gauges.awaiting_approval.set(open.awaiting_approval);
+        gauges
+            .awaiting_approval_oldest
+            .set(open.oldest_awaiting_approval_age_seconds);
     }
 }
 

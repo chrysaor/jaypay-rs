@@ -4,14 +4,15 @@ use time::format_description::well_known::Rfc3339;
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, ApiKey, AskedRefund, BankAccount, Charge, Checkout, CheckoutSession,
-    Debit, FeeRate, IssuedKey, KeyDigest, LedgerAnswer, LedgerBooks, Listed, Membership,
-    MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, Mismatch,
-    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
-    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period,
-    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, Reconciliation, Refund,
-    RefundAsked, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
-    SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold, UnpaidPayment, mismatches,
+    API_KEY_RANDOM_BYTES, ApiKey, ApprovalDecision, AskedRefund, BankAccount, Charge, Checkout,
+    CheckoutSession, Debit, FeeRate, IssuedKey, KeyDigest, KeyHolder, KeyScope, LedgerAnswer,
+    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
+    MerchantReconciliation, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment,
+    NewSession, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
+    PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, Reconciliation, Refund, RefundAsked, RefundControlChange, RefundControls,
+    RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES,
+    Sales, SessionId, SettlementHold, UnpaidPayment, mismatches,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -103,7 +104,26 @@ pub enum SettlementRefused {
 pub enum RefundRefused {
     NotFound,
     NotWaiting,
+    EvidenceRequired,
+    ApproverIsRequester,
     StoreFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundActed {
+    Acted(Box<Refund>),
+    NotWaiting,
+    EvidenceRequired,
+    ApproverIsRequester,
+}
+
+fn acted(acted: RefundActed) -> Result<Refund, RefundRefused> {
+    match acted {
+        RefundActed::Acted(refund) => Ok(*refund),
+        RefundActed::NotWaiting => Err(RefundRefused::NotWaiting),
+        RefundActed::EvidenceRequired => Err(RefundRefused::EvidenceRequired),
+        RefundActed::ApproverIsRequester => Err(RefundRefused::ApproverIsRequester),
+    }
 }
 
 impl From<StoreFailed> for RefundRefused {
@@ -438,7 +458,33 @@ pub trait Refunds {
         id: i64,
         action: StaffRefundAction,
         reason: &Reason,
-    ) -> impl Future<Output = Result<Option<Refund>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<RefundActed, StoreFailed>> + Send;
+
+    fn decide_approval(
+        &self,
+        id: i64,
+        decision: ApprovalDecision,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<RefundActed, StoreFailed>> + Send;
+
+    fn refund_controls(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<RefundControls, StoreFailed>> + Send;
+
+    fn change_refund_controls(
+        &self,
+        merchant: &MembershipId,
+        controls: RefundControls,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<RefundControlChange, StoreFailed>> + Send;
+
+    fn refund_control_changes(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<RefundControlChange>, StoreFailed>> + Send;
 
     fn start_payout(
         &self,
@@ -469,6 +515,7 @@ pub trait ApiKeys {
         merchant: &MembershipId,
         prefix: &str,
         digest: &KeyDigest,
+        scopes: &[KeyScope],
     ) -> impl Future<Output = Result<IssuedKey, StoreFailed>> + Send;
 
     fn keys_of(
@@ -485,7 +532,7 @@ pub trait ApiKeys {
     fn holder(
         &self,
         digest: &KeyDigest,
-    ) -> impl Future<Output = Result<Option<MembershipId>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<KeyHolder>, StoreFailed>> + Send;
 }
 
 pub trait Sessions {
@@ -632,6 +679,7 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     fn issue_key(
         &self,
         merchant: &MembershipId,
+        scopes: &[KeyScope],
     ) -> impl Future<Output = Result<(ApiKey, IssuedKey), MerchantRefused>> + Send;
 
     fn keys(
@@ -648,7 +696,7 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     fn key_holder(
         &self,
         key: &ApiKey,
-    ) -> impl Future<Output = Result<Option<MembershipId>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<KeyHolder>, StoreFailed>> + Send;
 
     fn open_session(
         &self,
@@ -702,6 +750,31 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         action: StaffRefundAction,
         reason: Reason,
     ) -> impl Future<Output = Result<Refund, RefundRefused>> + Send;
+
+    fn decide_approval(
+        &self,
+        id: i64,
+        decision: ApprovalDecision,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Refund, RefundRefused>> + Send;
+
+    fn refund_controls(
+        &self,
+        merchant: &MembershipId,
+    ) -> impl Future<Output = Result<RefundControls, StoreFailed>> + Send;
+
+    fn change_refund_controls(
+        &self,
+        merchant: &MembershipId,
+        controls: RefundControls,
+        reason: Reason,
+    ) -> impl Future<Output = Result<RefundControlChange, StoreFailed>> + Send;
+
+    fn refund_control_changes(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<RefundControlChange>, StoreFailed>> + Send;
 
     fn merchant_mismatches(
         &self,
@@ -1492,6 +1565,7 @@ where
     async fn issue_key(
         &self,
         merchant: &MembershipId,
+        scopes: &[KeyScope],
     ) -> Result<(ApiKey, IssuedKey), MerchantRefused> {
         if !self.members.membership(merchant).await?.corp {
             return Err(MerchantRefused::NotFound);
@@ -1499,7 +1573,7 @@ where
         let key = ApiKey::from_random(random::<API_KEY_RANDOM_BYTES>());
         let issued = self
             .store
-            .issue(merchant, key.prefix(), &key.digest())
+            .issue(merchant, key.prefix(), &key.digest(), scopes)
             .await?;
         info!(
             merchant_id = merchant.as_str(),
@@ -1535,7 +1609,7 @@ where
         Ok(revoked)
     }
 
-    async fn key_holder(&self, key: &ApiKey) -> Result<Option<MembershipId>, StoreFailed> {
+    async fn key_holder(&self, key: &ApiKey) -> Result<Option<KeyHolder>, StoreFailed> {
         self.store.holder(&key.digest()).await
     }
 
@@ -1620,7 +1694,21 @@ where
                     refund.payment_id
                 );
                 self.flow.refund_asked(&refund);
-                RefundAsked::Taken(self.send_refund(refund).await?)
+                if refund.status == RefundStatus::AwaitingApproval {
+                    warn!(
+                        refund_id = refund.id,
+                        payment_id = refund.payment_id,
+                        merchant_id = refund.merchant.as_str(),
+                        approval_reason = refund.approval_reason.map(|reason| reason.as_str()),
+                        "Refund {} of payment {} waits for an operator to approve it, because it goes over the limit of a day of merchant {}",
+                        refund.id,
+                        refund.payment_id,
+                        refund.merchant.as_str()
+                    );
+                    RefundAsked::Taken(refund)
+                } else {
+                    RefundAsked::Taken(self.send_refund(refund).await?)
+                }
             }
             RefundAsked::Refused(refund) => {
                 info!(
@@ -1685,7 +1773,7 @@ where
         failpoint!(self, REFUND_BEFORE_STAFF);
         let noted = self.store.note_refund_action(id, action, &reason).await?;
         failpoint!(self, REFUND_AFTER_STAFF);
-        let refund = noted.ok_or(RefundRefused::NotWaiting)?;
+        let refund = acted(noted)?;
         info!(
             refund_id = id,
             payment_id = refund.payment_id,
@@ -1704,6 +1792,78 @@ where
                 Ok(refund)
             }
         }
+    }
+
+    async fn decide_approval(
+        &self,
+        id: i64,
+        decision: ApprovalDecision,
+        reason: Reason,
+    ) -> Result<Refund, RefundRefused> {
+        failpoint!(self, REFUND_BEFORE_STAFF);
+        let decided = self.store.decide_approval(id, decision, &reason).await?;
+        failpoint!(self, REFUND_AFTER_STAFF);
+        let refund = acted(decided)?;
+        info!(
+            refund_id = id,
+            payment_id = refund.payment_id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            decision = decision.as_str(),
+            "A staff member {} refund {} of payment {}",
+            decision.as_str(),
+            id,
+            refund.payment_id
+        );
+        match decision {
+            ApprovalDecision::Approve => Ok(self.send_refund(refund).await?),
+            ApprovalDecision::Refuse => {
+                self.flow.refund_concluded(&refund);
+                Ok(refund)
+            }
+        }
+    }
+
+    async fn refund_controls(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<RefundControls, StoreFailed> {
+        self.store.refund_controls(merchant).await
+    }
+
+    async fn change_refund_controls(
+        &self,
+        merchant: &MembershipId,
+        controls: RefundControls,
+        reason: Reason,
+    ) -> Result<RefundControlChange, StoreFailed> {
+        let change = self
+            .store
+            .change_refund_controls(merchant, controls, &reason)
+            .await?;
+        info!(
+            merchant_id = merchant.as_str(),
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            refunds_enabled = controls.refunds_enabled,
+            daily_amount_limit = controls.daily_amount_limit,
+            daily_count_limit = controls.daily_count_limit,
+            "A staff member changed the refund controls of merchant {}",
+            merchant.as_str()
+        );
+        Ok(change)
+    }
+
+    async fn refund_control_changes(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<RefundControlChange>, StoreFailed> {
+        let found = self
+            .store
+            .refund_control_changes(merchant, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |change| change.id))
     }
 
     async fn merchant_mismatches(&self) -> Result<MerchantReconciliation, StoreFailed> {

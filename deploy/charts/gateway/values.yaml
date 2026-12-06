@@ -78,6 +78,11 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /settlement/refunds }
     - { role: operator, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/ask-again" }
     - { role: operator, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/close" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/approve" }
+    - { role: operator, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/refuse" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls" }
+    - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+/refund-controls" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls/changes" }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }

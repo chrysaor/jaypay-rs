@@ -719,10 +719,13 @@ pub enum RefundRefusal {
     RefundedOtherwise,
     LedgerRefused,
     ClosedByStaff,
+    RefundsDisabled,
+    EvidenceRequired,
+    RefusedByApprover,
 }
 
 impl RefundRefusal {
-    pub const ALL: [RefundRefusal; 12] = [
+    pub const ALL: [RefundRefusal; 15] = [
         RefundRefusal::PaymentNotPaid,
         RefundRefusal::PayoutStarted,
         RefundRefusal::RefundWindowExpired,
@@ -735,6 +738,9 @@ impl RefundRefusal {
         RefundRefusal::RefundedOtherwise,
         RefundRefusal::LedgerRefused,
         RefundRefusal::ClosedByStaff,
+        RefundRefusal::RefundsDisabled,
+        RefundRefusal::EvidenceRequired,
+        RefundRefusal::RefusedByApprover,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -751,6 +757,9 @@ impl RefundRefusal {
             Self::RefundedOtherwise => "PAYMENT_REFUNDED_OTHERWISE",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::ClosedByStaff => "CLOSED_BY_STAFF",
+            Self::RefundsDisabled => "REFUNDS_DISABLED",
+            Self::EvidenceRequired => "REFUND_EVIDENCE_REQUIRED",
+            Self::RefusedByApprover => "REFUSED_BY_APPROVER",
         }
     }
 
@@ -827,6 +836,135 @@ impl Default for RefundPolicy {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefundControls {
+    pub refunds_enabled: bool,
+    pub daily_amount_limit: Option<i64>,
+    pub daily_count_limit: Option<i32>,
+}
+
+impl Default for RefundControls {
+    fn default() -> Self {
+        Self {
+            refunds_enabled: true,
+            daily_amount_limit: None,
+            daily_count_limit: None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RefundUsage {
+    pub amount: i64,
+    pub count: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalReason {
+    DailyAmountLimit,
+    DailyCountLimit,
+}
+
+impl ApprovalReason {
+    pub const ALL: [ApprovalReason; 2] = [
+        ApprovalReason::DailyAmountLimit,
+        ApprovalReason::DailyCountLimit,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::DailyAmountLimit => "DAILY_AMOUNT_LIMIT",
+            Self::DailyCountLimit => "DAILY_COUNT_LIMIT",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
+    }
+}
+
+impl RefundControls {
+    pub fn approval_needed(&self, used: RefundUsage, amount: i64) -> Option<ApprovalReason> {
+        if self
+            .daily_count_limit
+            .is_some_and(|limit| used.count + 1 > i64::from(limit))
+        {
+            return Some(ApprovalReason::DailyCountLimit);
+        }
+        if self
+            .daily_amount_limit
+            .is_some_and(|limit| used.amount + amount > limit)
+        {
+            return Some(ApprovalReason::DailyAmountLimit);
+        }
+        None
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RefundControlChange {
+    pub id: i64,
+    pub merchant: MembershipId,
+    pub before: RefundControls,
+    pub controls: RefundControls,
+    pub reason: Reason,
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalDecision {
+    Approve,
+    Refuse,
+}
+
+impl ApprovalDecision {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Approve => "APPROVED",
+            Self::Refuse => "REFUSED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyScope {
+    Checkout,
+    Read,
+    Refund,
+}
+
+impl KeyScope {
+    pub const ALL: [KeyScope; 3] = [KeyScope::Checkout, KeyScope::Read, KeyScope::Refund];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Checkout => "CHECKOUT",
+            Self::Read => "READ",
+            Self::Refund => "REFUND",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scope| scope.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyHolder {
+    pub merchant: MembershipId,
+    pub scopes: Vec<KeyScope>,
+}
+
+impl KeyHolder {
+    pub fn may(&self, scope: KeyScope) -> bool {
+        self.scopes.contains(&scope)
+    }
+}
+
+pub const LONGEST_REFUND_REFERENCE: usize = 200;
+
 pub const NEGATIVE_BALANCE_OVERDUE_AFTER: Duration = Duration::from_secs(7 * SECONDS_A_DAY);
 
 pub const LONGEST_REFUND_MEMO: usize = 500;
@@ -841,6 +979,7 @@ pub struct AskedRefund {
     pub memo: Option<String>,
     pub expected_refundable: Option<i64>,
     pub requester: Requester,
+    pub reference: Option<String>,
 }
 
 impl AskedRefund {
@@ -850,12 +989,14 @@ impl AskedRefund {
             && self.reason == refund.reason
             && self.memo == refund.memo
             && self.expected_refundable == refund.expected_refundable
+            && self.reference == refund.reference
     }
 
     pub fn decide(
         &self,
         payment: &Payment,
         policy: RefundPolicy,
+        controls: RefundControls,
         now: OffsetDateTime,
     ) -> Result<RefundSplit, RefundRefusal> {
         match payment.status {
@@ -864,13 +1005,20 @@ impl AskedRefund {
                 return Err(RefundRefusal::PaymentNotPaid);
             }
         }
-        if matches!(self.requester, Requester::MerchantKey(_))
-            && now - payment.paid_at() > policy.window
-        {
+        let by_a_merchant = matches!(self.requester, Requester::MerchantKey(_));
+        if by_a_merchant && !controls.refunds_enabled {
+            return Err(RefundRefusal::RefundsDisabled);
+        }
+        let past_the_window = now - payment.paid_at() > policy.window;
+        let past_the_limit = payment.refunded.count >= policy.limit;
+        if by_a_merchant && past_the_window {
             return Err(RefundRefusal::RefundWindowExpired);
         }
-        if payment.refunded.count >= policy.limit {
+        if by_a_merchant && past_the_limit {
             return Err(RefundRefusal::RefundLimitReached);
+        }
+        if (past_the_window || past_the_limit) && self.reference.is_none() {
+            return Err(RefundRefusal::EvidenceRequired);
         }
         if self
             .expected_refundable
@@ -899,8 +1047,10 @@ pub struct Refund {
     pub reason: RefundReason,
     pub memo: Option<String>,
     pub requester: Requester,
+    pub reference: Option<String>,
     pub status: RefundStatus,
     pub refusal: Option<RefundRefusal>,
+    pub approval_reason: Option<ApprovalReason>,
     pub after_payout: bool,
     pub ledger_entry_key: Option<String>,
     pub requested_at: OffsetDateTime,
@@ -960,6 +1110,8 @@ pub struct OpenRefunds {
     pub oldest_requested_age_seconds: i64,
     pub no_wallet_to_receive: i64,
     pub oldest_no_wallet_age_seconds: i64,
+    pub awaiting_approval: i64,
+    pub oldest_awaiting_approval_age_seconds: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1067,6 +1219,7 @@ pub struct IssuedKey {
     pub id: i64,
     pub merchant: MembershipId,
     pub prefix: String,
+    pub scopes: Vec<KeyScope>,
     pub created_at: OffsetDateTime,
     pub revoked_at: Option<OffsetDateTime>,
 }
@@ -2366,26 +2519,34 @@ mod tests {
             memo: None,
             expected_refundable: None,
             requester,
+            reference: None,
         };
         let merchant = Requester::MerchantKey("1".to_owned());
         let staff = Requester::Staff("ops".to_owned());
         let policy = RefundPolicy::default();
+        let open = RefundControls::default();
         let payment = paid_for(10000, 300, Refunded::default());
         let paid_at = payment.paid_at();
         let late = paid_at + time::Duration::days(181);
         assert_eq!(
-            asked(None, merchant.clone()).decide(&payment, policy, paid_at),
+            asked(None, merchant.clone()).decide(&payment, policy, open, paid_at),
             Ok(payment.split_refund(10000))
         );
         assert_eq!(
-            asked(Some(10001), merchant.clone()).decide(&payment, policy, paid_at),
+            asked(Some(10001), merchant.clone()).decide(&payment, policy, open, paid_at),
             Err(RefundRefusal::OverThePayment)
         );
         assert_eq!(
-            asked(Some(1), merchant.clone()).decide(&payment, policy, late),
+            asked(Some(1), merchant.clone()).decide(&payment, policy, open, late),
             Err(RefundRefusal::RefundWindowExpired)
         );
-        assert!(asked(Some(1), staff).decide(&payment, policy, late).is_ok());
+        assert_eq!(
+            asked(Some(1), staff.clone()).decide(&payment, policy, open, late),
+            Err(RefundRefusal::EvidenceRequired)
+        );
+        let mut with_evidence = asked(Some(1), staff.clone());
+        with_evidence.reference = Some("ticket-7".to_owned());
+        assert!(with_evidence.decide(&payment, policy, open, late).is_ok());
         let limited = paid_for(
             10000,
             300,
@@ -2396,26 +2557,93 @@ mod tests {
             },
         );
         assert_eq!(
-            asked(Some(1), merchant.clone()).decide(&limited, policy, paid_at),
+            asked(Some(1), merchant.clone()).decide(&limited, policy, open, paid_at),
             Err(RefundRefusal::RefundLimitReached)
+        );
+        assert_eq!(
+            asked(Some(1), staff.clone()).decide(&limited, policy, open, paid_at),
+            Err(RefundRefusal::EvidenceRequired)
+        );
+        assert!(
+            with_evidence
+                .decide(&limited, policy, open, paid_at)
+                .is_ok()
+        );
+        let switched_off = RefundControls {
+            refunds_enabled: false,
+            ..open
+        };
+        assert_eq!(
+            asked(Some(1), merchant.clone()).decide(&payment, policy, switched_off, paid_at),
+            Err(RefundRefusal::RefundsDisabled)
+        );
+        assert!(
+            asked(Some(1), staff)
+                .decide(&payment, policy, switched_off, paid_at)
+                .is_ok()
         );
         let mut expected = asked(Some(1), merchant.clone());
         expected.expected_refundable = Some(9999);
         assert_eq!(
-            expected.decide(&payment, policy, paid_at),
+            expected.decide(&payment, policy, open, paid_at),
             Err(RefundRefusal::RefundableAmountChanged)
         );
         let mut settled = payment.clone();
         settled.status = PaymentStatus::Settled;
         assert_eq!(
-            asked(Some(1), merchant.clone()).decide(&settled, policy, paid_at),
+            asked(Some(1), merchant.clone()).decide(&settled, policy, open, paid_at),
             Ok(settled.split_refund(1))
         );
         settled.status = PaymentStatus::Failed;
         assert_eq!(
-            asked(Some(1), merchant).decide(&settled, policy, paid_at),
+            asked(Some(1), merchant).decide(&settled, policy, open, paid_at),
             Err(RefundRefusal::PaymentNotPaid)
         );
+    }
+
+    #[test]
+    fn a_refund_over_the_limit_of_a_day_waits_for_approval_and_one_within_it_does_not() {
+        let limited = RefundControls {
+            refunds_enabled: true,
+            daily_amount_limit: Some(10_000),
+            daily_count_limit: Some(3),
+        };
+        let used = |amount: i64, count: i64| RefundUsage { amount, count };
+        assert_eq!(limited.approval_needed(used(6_000, 2), 4_000), None);
+        assert_eq!(
+            limited.approval_needed(used(6_000, 2), 4_001),
+            Some(ApprovalReason::DailyAmountLimit)
+        );
+        assert_eq!(
+            limited.approval_needed(used(0, 3), 1),
+            Some(ApprovalReason::DailyCountLimit)
+        );
+        assert_eq!(
+            RefundControls::default().approval_needed(used(i64::MAX / 2, 1_000_000), 1),
+            None
+        );
+        let nothing = RefundControls {
+            daily_amount_limit: Some(0),
+            ..RefundControls::default()
+        };
+        assert_eq!(
+            nothing.approval_needed(used(0, 0), 1),
+            Some(ApprovalReason::DailyAmountLimit)
+        );
+    }
+
+    #[test]
+    fn a_key_does_only_what_its_scopes_name() {
+        let holder = KeyHolder {
+            merchant: MembershipId::parse("900").unwrap(),
+            scopes: vec![KeyScope::Checkout, KeyScope::Read],
+        };
+        assert!(holder.may(KeyScope::Checkout));
+        assert!(!holder.may(KeyScope::Refund));
+        for scope in KeyScope::ALL {
+            assert_eq!(KeyScope::parse(scope.as_str()), Some(scope));
+        }
+        assert_eq!(KeyScope::parse("WRITE"), None);
     }
 
     #[test]

@@ -8,8 +8,12 @@ use tracing::error;
 use crate::{
     adapter::metrics::{MerchantReconciliationGauges, UnpaidGauges},
     application::{
-        ApiKeys, MerchantReconciliations, Merchants, Payments, PayoutStops, Payouts, Refunds,
-        Sessions, StaffRefundAction, StoreFailed, Swept,
+        ApiKeys, MerchantReconciliations, Merchants, Payments, PayoutStops, Payouts, RefundActed,
+        Refunds, Sessions, StaffRefundAction, StoreFailed, Swept,
+    },
+    domain::{
+        ApprovalDecision, ApprovalReason, KeyHolder, KeyScope, ReasonCode, RefundControlChange,
+        RefundControls, RefundUsage,
     },
     domain::{
         AskedRefund, NegativeBalance, OpenRefunds, Refund, RefundAsked, RefundLedgerAnswer,
@@ -118,7 +122,7 @@ macro_rules! refund_columns {
         "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
-         sweep_attempts, after_payout"
+         sweep_attempts, after_payout, reference, approval_reason"
     };
 }
 
@@ -152,7 +156,7 @@ macro_rules! select_payouts_where {
 
 macro_rules! key_columns {
     () => {
-        "key_id, merchant_id, key_prefix, created_at, revoked_at"
+        "key_id, merchant_id, key_prefix, created_at, revoked_at, scopes"
     };
 }
 
@@ -311,9 +315,17 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         memo: row.try_get("memo").map_err(failed)?,
         requester: Requester::of(&text("requester_kind")?, text("requester")?)
             .ok_or_else(|| unreadable("requester_kind"))?,
+        reference: row.try_get("reference").map_err(failed)?,
         status: RefundStatus::parse(&text("refund_status")?)
             .ok_or_else(|| unreadable("refund_status"))?,
         refusal,
+        approval_reason: row
+            .try_get::<Option<String>, _>("approval_reason")
+            .map_err(failed)?
+            .map(|reason| {
+                ApprovalReason::parse(&reason).ok_or_else(|| unreadable("approval_reason"))
+            })
+            .transpose()?,
         after_payout: row.try_get("after_payout").map_err(failed)?,
         ledger_entry_key: row.try_get("ledger_entry_key").map_err(failed)?,
         requested_at: row.try_get("requested_at").map_err(failed)?,
@@ -522,8 +534,91 @@ fn issued_key(row: &PgRow) -> Result<IssuedKey, StoreFailed> {
         id: row.try_get("key_id").map_err(failed)?,
         merchant: member(row, "merchant_id")?,
         prefix: row.try_get("key_prefix").map_err(failed)?,
+        scopes: scopes(row)?,
         created_at: row.try_get("created_at").map_err(failed)?,
         revoked_at: row.try_get("revoked_at").map_err(failed)?,
+    })
+}
+
+fn scopes(row: &PgRow) -> Result<Vec<KeyScope>, StoreFailed> {
+    row.try_get::<Vec<String>, _>("scopes")
+        .map_err(failed)?
+        .iter()
+        .map(|scope| KeyScope::parse(scope).ok_or_else(|| unreadable("scopes")))
+        .collect()
+}
+
+fn refund_controls(row: Option<&PgRow>) -> Result<RefundControls, StoreFailed> {
+    let Some(row) = row else {
+        return Ok(RefundControls::default());
+    };
+    Ok(RefundControls {
+        refunds_enabled: row.try_get("refunds_enabled").map_err(failed)?,
+        daily_amount_limit: row.try_get("daily_amount_limit").map_err(failed)?,
+        daily_count_limit: row.try_get("daily_count_limit").map_err(failed)?,
+    })
+}
+
+fn refund_control_change(row: &PgRow) -> Result<RefundControlChange, StoreFailed> {
+    let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
+    Ok(RefundControlChange {
+        id: row.try_get("change_id").map_err(failed)?,
+        merchant: member(row, "merchant_id")?,
+        before: RefundControls {
+            refunds_enabled: row.try_get("refunds_enabled_before").map_err(failed)?,
+            daily_amount_limit: row.try_get("daily_amount_limit_before").map_err(failed)?,
+            daily_count_limit: row.try_get("daily_count_limit_before").map_err(failed)?,
+        },
+        controls: RefundControls {
+            refunds_enabled: row.try_get("refunds_enabled").map_err(failed)?,
+            daily_amount_limit: row.try_get("daily_amount_limit").map_err(failed)?,
+            daily_count_limit: row.try_get("daily_count_limit").map_err(failed)?,
+        },
+        reason: Reason {
+            code: ReasonCode::parse(&text("reason_code")?)
+                .ok_or_else(|| unreadable("reason_code"))?,
+            note: text("reason")?,
+            reference: row.try_get("reference").map_err(failed)?,
+            staff: row
+                .try_get::<Option<String>, _>("staff")
+                .map_err(failed)?
+                .unwrap_or_default(),
+        },
+        changed_at: row.try_get("changed_at").map_err(failed)?,
+    })
+}
+
+async fn controls_of(
+    transaction: &mut Transaction<'_>,
+    merchant: i64,
+) -> Result<RefundControls, StoreFailed> {
+    let row = sqlx::query(
+        "SELECT refunds_enabled, daily_amount_limit, daily_count_limit \
+         FROM merchant_refund_control WHERE merchant_id = $1",
+    )
+    .bind(merchant)
+    .fetch_optional(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    refund_controls(row.as_ref())
+}
+
+async fn used_in_a_day(
+    transaction: &mut Transaction<'_>,
+    merchant: i64,
+) -> Result<RefundUsage, StoreFailed> {
+    let row = sqlx::query(
+        "SELECT coalesce(sum(amount), 0)::bigint AS amount, count(*) AS count FROM refund \
+         WHERE merchant_id = $1 AND requested_at > now() - interval '24 hours' \
+           AND refund_status IN ('REQUESTED', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')",
+    )
+    .bind(merchant)
+    .fetch_one(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    Ok(RefundUsage {
+        amount: row.try_get("amount").map_err(failed)?,
+        count: row.try_get("count").map_err(failed)?,
     })
 }
 
@@ -552,16 +647,18 @@ impl ApiKeys for PgStore {
         merchant: &MembershipId,
         prefix: &str,
         digest: &KeyDigest,
+        scopes: &[KeyScope],
     ) -> Result<IssuedKey, StoreFailed> {
         self.row(
             sqlx::query(concat!(
-                "INSERT INTO merchant_api_key (merchant_id, key_prefix, key_hash, created_at) \
-                 VALUES ($1, $2, $3, now()) RETURNING ",
+                "INSERT INTO merchant_api_key (merchant_id, key_prefix, key_hash, created_at, scopes) \
+                 VALUES ($1, $2, $3, now(), $4) RETURNING ",
                 key_columns!()
             ))
             .bind(merchant.number())
             .bind(prefix)
-            .bind(digest.as_bytes()),
+            .bind(digest.as_bytes())
+            .bind(scopes.iter().map(|scope| scope.as_str()).collect::<Vec<_>>()),
         )
         .await?
         .as_ref()
@@ -605,17 +702,22 @@ impl ApiKeys for PgStore {
         .transpose()
     }
 
-    async fn holder(&self, digest: &KeyDigest) -> Result<Option<MembershipId>, StoreFailed> {
+    async fn holder(&self, digest: &KeyDigest) -> Result<Option<KeyHolder>, StoreFailed> {
         self.row(
             sqlx::query(
-                "SELECT merchant_id FROM merchant_api_key \
+                "SELECT merchant_id, scopes FROM merchant_api_key \
                  WHERE key_hash = $1 AND revoked_at IS NULL",
             )
             .bind(digest.as_bytes()),
         )
         .await?
         .as_ref()
-        .map(|row| member(row, "merchant_id"))
+        .map(|row| {
+            Ok(KeyHolder {
+                merchant: member(row, "merchant_id")?,
+                scopes: scopes(row)?,
+            })
+        })
         .transpose()
     }
 }
@@ -1569,9 +1671,32 @@ impl Refunds for PgStore {
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(failed)?;
-        let decided = asked.decide(&paid, policy, OffsetDateTime::now_utc());
+        let merchant_number = paid.request.merchant.number();
+        let controls = controls_of(&mut transaction, merchant_number).await?;
+        if controls.daily_amount_limit.is_some() || controls.daily_count_limit.is_some() {
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock(hashtextextended('merchant-refund-limit:' || $1, 0))",
+            )
+            .bind(merchant_number.to_string())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        }
+        let decided = asked.decide(&paid, policy, controls, OffsetDateTime::now_utc());
+        let mut approval_reason = None;
         let (split, status, refusal) = match decided {
-            Ok(split) => (split, RefundStatus::Requested, None),
+            Ok(split) => {
+                approval_reason = controls.approval_needed(
+                    used_in_a_day(&mut transaction, merchant_number).await?,
+                    split.amount,
+                );
+                let status = if approval_reason.is_some() {
+                    RefundStatus::AwaitingApproval
+                } else {
+                    RefundStatus::Requested
+                };
+                (split, status, None)
+            }
             Err(refusal) => {
                 let amount = asked.amount.unwrap_or(paid.refundable()).max(0);
                 (
@@ -1588,9 +1713,10 @@ impl Refunds for PgStore {
         let inserted = sqlx::query(concat!(
             "INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
              expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
-             requester, refund_status, refusal_reason, requested_at, concluded_at, last_tried_at, after_payout) \
+             requester, refund_status, refusal_reason, requested_at, concluded_at, last_tried_at, after_payout, \
+             reference, approval_reason) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), \
-             CASE WHEN $14 = 'REFUSED' THEN now() END, now(), $16) \
+             CASE WHEN $14 = 'REFUSED' THEN now() END, now(), $16, $17, $18) \
              ON CONFLICT (merchant_id, idempotency_key) DO NOTHING RETURNING ",
             refund_columns!()
         ))
@@ -1610,6 +1736,8 @@ impl Refunds for PgStore {
         .bind(status.as_str())
         .bind(refusal.map(RefundRefusal::as_str))
         .bind(after_payout)
+        .bind(&asked.reference)
+        .bind(approval_reason.map(ApprovalReason::as_str))
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -1633,7 +1761,7 @@ impl Refunds for PgStore {
             });
         };
         let taken = refund(&inserted)?;
-        if status == RefundStatus::Requested {
+        if status != RefundStatus::Refused {
             sqlx::query(
                 "UPDATE payment SET refunded_amount = refunded_amount + $2, \
                  refunded_fee = refunded_fee + $3, refund_count = refund_count + 1 \
@@ -1647,7 +1775,7 @@ impl Refunds for PgStore {
             .map_err(failed)?;
         }
         transaction.commit().await.map_err(failed)?;
-        Ok(if status == RefundStatus::Requested {
+        Ok(if status != RefundStatus::Refused {
             RefundAsked::Taken(taken)
         } else {
             RefundAsked::Refused(taken)
@@ -1818,8 +1946,10 @@ impl Refunds for PgStore {
                 "SELECT count(*) FILTER (WHERE refund_status = 'REQUESTED') AS requested, \
                  coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'REQUESTED')), 0)::bigint AS requested_age, \
                  count(*) FILTER (WHERE refund_status = 'NO_WALLET_TO_RECEIVE') AS no_wallet, \
-                 coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'NO_WALLET_TO_RECEIVE')), 0)::bigint AS no_wallet_age \
-                 FROM refund WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE')",
+                 coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'NO_WALLET_TO_RECEIVE')), 0)::bigint AS no_wallet_age, \
+                 count(*) FILTER (WHERE refund_status = 'AWAITING_APPROVAL') AS awaiting, \
+                 coalesce(extract(epoch FROM now() - min(requested_at) FILTER (WHERE refund_status = 'AWAITING_APPROVAL')), 0)::bigint AS awaiting_age \
+                 FROM refund WHERE refund_status IN ('REQUESTED', 'NO_WALLET_TO_RECEIVE', 'AWAITING_APPROVAL')",
             ))
             .await?
             .ok_or_else(|| unreadable("refund_status"))?;
@@ -1829,6 +1959,8 @@ impl Refunds for PgStore {
             oldest_requested_age_seconds: whole("requested_age")?,
             no_wallet_to_receive: whole("no_wallet")?,
             oldest_no_wallet_age_seconds: whole("no_wallet_age")?,
+            awaiting_approval: whole("awaiting")?,
+            oldest_awaiting_approval_age_seconds: whole("awaiting_age")?,
         })
     }
 
@@ -1837,11 +1969,14 @@ impl Refunds for PgStore {
         id: i64,
         action: StaffRefundAction,
         reason: &Reason,
-    ) -> Result<Option<Refund>, StoreFailed> {
+    ) -> Result<RefundActed, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
-            return Ok(None);
+            return Ok(RefundActed::NotWaiting);
         };
+        if held.status == RefundStatus::NoWalletToReceive && reason.reference.is_none() {
+            return Ok(RefundActed::EvidenceRequired);
+        }
         let acted = match (action, held.status) {
             (
                 StaffRefundAction::AskAgain,
@@ -1872,7 +2007,7 @@ impl Refunds for PgStore {
                 )
                 .await?
             }
-            _ => return Ok(None),
+            _ => return Ok(RefundActed::NotWaiting),
         };
         sqlx::query(
             "INSERT INTO review_action \
@@ -1891,7 +2026,176 @@ impl Refunds for PgStore {
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(Some(acted))
+        Ok(RefundActed::Acted(Box::new(acted)))
+    }
+
+    async fn decide_approval(
+        &self,
+        id: i64,
+        decision: ApprovalDecision,
+        reason: &Reason,
+    ) -> Result<RefundActed, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
+            return Ok(RefundActed::NotWaiting);
+        };
+        if held.status != RefundStatus::AwaitingApproval {
+            return Ok(RefundActed::NotWaiting);
+        }
+        if decision == ApprovalDecision::Approve
+            && held.requester == Requester::Staff(reason.staff.clone())
+        {
+            return Ok(RefundActed::ApproverIsRequester);
+        }
+        let decided = match decision {
+            ApprovalDecision::Approve => {
+                refund_moved(
+                    &mut transaction,
+                    sqlx::query(concat!(
+                        "UPDATE refund SET refund_status = 'REQUESTED', last_tried_at = now() \
+                         WHERE refund_id = $1 RETURNING ",
+                        refund_columns!()
+                    ))
+                    .bind(id),
+                )
+                .await?
+            }
+            ApprovalDecision::Refuse => {
+                give_back(&mut transaction, &held).await?;
+                refund_moved(
+                    &mut transaction,
+                    sqlx::query(concat!(
+                        "UPDATE refund SET refund_status = 'REFUSED', refusal_reason = $2, \
+                         concluded_at = now() WHERE refund_id = $1 RETURNING ",
+                        refund_columns!()
+                    ))
+                    .bind(id)
+                    .bind(RefundRefusal::RefusedByApprover.as_str()),
+                )
+                .await?
+            }
+        };
+        sqlx::query(
+            "INSERT INTO refund_approval \
+             (refund_id, payment_id, merchant_id, amount, requester_kind, requester, decision, \
+              changed_by, staff, reason_code, reason, reference) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'STAFF', $8, $9, $10, $11)",
+        )
+        .bind(id)
+        .bind(held.payment_id)
+        .bind(held.merchant.number())
+        .bind(held.split.amount)
+        .bind(held.requester.kind())
+        .bind(held.requester.name())
+        .bind(decision.as_str())
+        .bind(&reason.staff)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(RefundActed::Acted(Box::new(decided)))
+    }
+
+    async fn refund_controls(
+        &self,
+        merchant: &MembershipId,
+    ) -> Result<RefundControls, StoreFailed> {
+        let row = self
+            .row(
+                sqlx::query(
+                    "SELECT refunds_enabled, daily_amount_limit, daily_count_limit \
+                     FROM merchant_refund_control WHERE merchant_id = $1",
+                )
+                .bind(merchant.number()),
+            )
+            .await?;
+        refund_controls(row.as_ref())
+    }
+
+    async fn change_refund_controls(
+        &self,
+        merchant: &MembershipId,
+        controls: RefundControls,
+        reason: &Reason,
+    ) -> Result<RefundControlChange, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO merchant_refund_control (merchant_id, refunds_enabled, changed_at) \
+             VALUES ($1, true, now()) ON CONFLICT (merchant_id) DO NOTHING",
+        )
+        .bind(merchant.number())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let before = sqlx::query(
+            "SELECT refunds_enabled, daily_amount_limit, daily_count_limit \
+             FROM merchant_refund_control WHERE merchant_id = $1 FOR UPDATE",
+        )
+        .bind(merchant.number())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let before = refund_controls(before.as_ref())?;
+        sqlx::query(
+            "UPDATE merchant_refund_control SET refunds_enabled = $2, daily_amount_limit = $3, \
+             daily_count_limit = $4, changed_at = now() WHERE merchant_id = $1",
+        )
+        .bind(merchant.number())
+        .bind(controls.refunds_enabled)
+        .bind(controls.daily_amount_limit)
+        .bind(controls.daily_count_limit)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let change = sqlx::query(
+            "INSERT INTO merchant_refund_control_change \
+             (merchant_id, refunds_enabled_before, refunds_enabled, daily_amount_limit_before, \
+              daily_amount_limit, daily_count_limit_before, daily_count_limit, changed_by, staff, \
+              reason_code, reason, reference) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, 'STAFF', $8, $9, $10, $11) RETURNING *",
+        )
+        .bind(merchant.number())
+        .bind(before.refunds_enabled)
+        .bind(controls.refunds_enabled)
+        .bind(before.daily_amount_limit)
+        .bind(controls.daily_amount_limit)
+        .bind(before.daily_count_limit)
+        .bind(controls.daily_count_limit)
+        .bind(&reason.staff)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let change = refund_control_change(&change)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(change)
+    }
+
+    async fn refund_control_changes(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<RefundControlChange>, StoreFailed> {
+        self.rows(
+            sqlx::query(
+                "SELECT * FROM merchant_refund_control_change \
+                 WHERE merchant_id = $1 AND ($2::bigint IS NULL OR change_id < $2) \
+                 ORDER BY change_id DESC LIMIT $3",
+            )
+            .bind(merchant.number())
+            .bind(before)
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(refund_control_change)
+        .collect()
     }
 
     async fn start_payout(&self, payment_id: i64) -> Result<Option<Payment>, StoreFailed> {

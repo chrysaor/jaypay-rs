@@ -427,7 +427,7 @@ async fn a_refund_is_refused_for_a_named_reason_and_staff_refunds_after_the_wind
         By::Staff,
         paid.payment_id,
         Some(&idempotency()),
-        json!({"amount": 100, "reason": "FRAUDULENT", "memo": "card stolen, ticket 7"}),
+        json!({"amount": 100, "reason": "FRAUDULENT", "memo": "card stolen, ticket 7", "reference": "ticket 7"}),
     )
     .await;
     assert_eq!(status, StatusCode::CREATED, "{answer}");
@@ -929,7 +929,7 @@ async fn a_refund_to_a_payer_without_a_wallet_waits_for_staff_who_close_it_with_
                     service.service
                 ))
                 .header("x-jaypay-staff", STAFF)
-                .json(&json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "the payer closed the account"})),
+                .json(&json!({"reasonCode": "CUSTOMER_REQUEST", "reason": "the payer closed the account", "reference": "call 31"})),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{closed}");
