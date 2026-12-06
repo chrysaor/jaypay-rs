@@ -22,6 +22,7 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("development", "platform")
+AUTHORITY_DIR = "/etc/jaypay/authority"
 DOCKER_LOGS = "/var/lib/docker/containers"
 COLLECTOR_PLACE = "/var/lib/otelcol"
 
@@ -179,6 +180,24 @@ def unpulled_images(root, rendered_dir):
             for name, container in sorted(rendered_containers(os.path.join(rendered_dir, file_name), kind).items()):
                 if container.get("imagePullPolicy") == "Never":
                     problems.append(f"{env}: {name} uses imagePullPolicy Never, which only an environment that Argo CD reads from the local mirror may use")
+    return problems
+
+
+def authorities_named_and_not_mounted(rendered_dir):
+    problems = []
+    for file_name in sorted(os.listdir(rendered_dir)):
+        env, extension = os.path.splitext(file_name)
+        if extension != ".json":
+            continue
+        for line in read(os.path.join(rendered_dir, file_name)).splitlines():
+            manifest = json.loads(line)
+            if manifest.get("kind") not in ("Deployment", "StatefulSet", "DaemonSet", "Job"):
+                continue
+            for container in manifest["spec"]["template"]["spec"]["containers"]:
+                mounted = any(mount["mountPath"] == AUTHORITY_DIR for mount in container.get("volumeMounts") or [])
+                for variable in container.get("env") or []:
+                    if f"{AUTHORITY_DIR}/" in (variable.get("value") or "") and not mounted:
+                        problems.append(f"{env}: {container['name']} names {AUTHORITY_DIR} in {variable['name']} but mounts no certificate authority, its values set no authority")
     return problems
 
 
@@ -457,6 +476,7 @@ def main():
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
+    problems += authorities_named_and_not_mounted(rendered_dir)
     problems += repo_server_mount(rendered_dir)
     problems += network_policies(root, rendered_dir, write=False)
     problems += gateway_config(root, rendered_dir, write=False)

@@ -35,7 +35,6 @@ log() { echo "k8s: $*"; }
 fail() { echo "k8s: FAILED: $*" >&2; exit 1; }
 cluster() { kubectl --context "$context" "$@"; }
 kube() { cluster --namespace "$namespace" "$@"; }
-argocd() { cluster --namespace argocd "$@"; }
 mirror_git() { git --git-dir "$mirror" "$@"; }
 in_node() { docker exec --interactive "$node" "$@"; }
 loaded_image() { in_node cat "/var/lib/jaypay-images/$1" 2>/dev/null </dev/null || true; }
@@ -43,29 +42,9 @@ changed_images=()
 published=""
 repository_envs=()
 
-until_true() {
-  local what=$1 deadline=$((SECONDS + timeout)) next_report=$((SECONDS + 30))
-  shift
-  : >build/k8s/last
-  until "$@"; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "$what did not happen within ${timeout}s: $(cat build/k8s/last)"
-    if [ "$SECONDS" -ge "$next_report" ]; then
-      log "waiting until $what: $(cat build/k8s/last)"
-      next_report=$((SECONDS + 30))
-    fi
-    sleep 2
-  done
-}
-
-with_retries() {
-  local attempt
-  for attempt in 1 2 3 4 5; do
-    "$@" && return
-    log "attempt $attempt of: $* failed, retrying"
-    sleep 10
-  done
-  fail "$* failed five times"
-}
+state=build/k8s
+argocd_install=build/charts/argocd/local.yaml
+. scripts/k8s-lib.sh
 
 rendered_containers() {
   python3 - "$1" "${envs[@]/#/build/charts/}" <<'PY'
@@ -187,11 +166,6 @@ publish_working_tree() {
   log "published the working tree to $revision in $mirror as ${published:0:12}"
 }
 
-applications() {
-  argocd get applications --selector "app.kubernetes.io/part-of=jaypay${1:+,app.kubernetes.io/component=$1}" \
-    --output jsonpath='{range .items[*]}{.metadata.name} {.status.sync.revision}{.status.sync.revisions[*]} {.status.sync.status} {.status.health.status}{"\n"}{end}'
-}
-
 is_repository_env() { [[ " ${repository_envs[*]-} " == *" $1 "* ]]; }
 chart_revision() { sed -n 's/^chartRevision: *//p' "$environments/$1/$1/charts.yaml"; }
 
@@ -218,25 +192,12 @@ converged() {
     ready=$((ready + $(grep -c "^$env-[^ ]* $(env_revision "$env") Synced Healthy$" <<<"$listing" || true)))
     total=$((total + $(grep -c "^$env-" <<<"$listing" || true)))
   done
-  echo "$ready of $expected ${component:-applications} of $* synced and healthy, $total generated" >build/k8s/last
+  echo "$ready of $expected ${component:-applications} of $* synced and healthy, $total generated" >"$state/last"
   [ "$total" -eq "$expected" ] && [ "$ready" -eq "$expected" ]
 }
 
-environment_git() {
-  GIT_SSH_COMMAND="ssh -i $(printf %q "$K8S_ENV_REPO_KEY") -o IdentitiesOnly=yes -o BatchMode=yes" git "$@"
-}
-
-unpinned_workloads() {
-  local file name
-  for file in "$1/$2"/*.yaml; do
-    [ -e "$file" ] || continue
-    name=$(basename "$file" .yaml)
-    grep -Eqx "    $name: sha256:[0-9a-f]{64}" "$1/$2.yaml" 2>/dev/null || printf '%s ' "$name"
-  done
-}
-
 read_environment_repository() {
-  local env clone branch unpulled unpinned chart readers=()
+  local env clone branch readers=()
   repository_envs=()
   [ -n "${K8S_ENV_REPO:-}${K8S_ENV_REPO_KEY:-}" ] || return 0
   [ -n "${K8S_ENV_REPO:-}" ] && [ -n "${K8S_ENV_REPO_KEY:-}" ] ||
@@ -254,14 +215,7 @@ read_environment_repository() {
       log "$K8S_ENV_REPO has no directory $env, so $env reads the local mirror"
       continue
     fi
-    grep -Eqx "chartRevision: *[0-9a-f]{40}" "$clone/$env/charts.yaml" 2>/dev/null ||
-      fail "$env/charts.yaml of $K8S_ENV_REPO must set chartRevision to the full commit of $(env_setting "$env" chartRepoURL) whose charts $env runs"
-    unpulled=$(cd "$clone" && grep -rlE "^ *(pullPolicy: *Never|tag: *working-tree) *$" "$env" | tr '\n' ' ' || true)
-    [ -z "$unpulled" ] || fail "${unpulled% } of $K8S_ENV_REPO name an image that only make k8s-up loads, set a released tag and leave pullPolicy out"
-    for chart in service frontend; do
-      unpinned=$(unpinned_workloads "$clone/$env" "$chart")
-      [ -z "$unpinned" ] || fail "$env/$chart.yaml of $K8S_ENV_REPO pins no digest of ${unpinned% }, which make deploy-staging and make promote-production write"
-    done
+    require_released_environment "$clone" "$env" "$(env_setting "$env" chartRepoURL)"
     repository_envs+=("$env")
     log "$env reads $K8S_ENV_REPO at $(git -C "$clone" rev-parse --short=12 HEAD) and the charts at $(chart_revision "$env" | cut -c1-12)"
   done
@@ -283,36 +237,7 @@ connect_environment_repository() {
     argocd delete secret environment-repository --ignore-not-found >/dev/null
     return
   fi
-  argocd create secret generic environment-repository --from-literal=type=git --from-literal=url="$K8S_ENV_REPO" \
-    --from-file=sshPrivateKey="$K8S_ENV_REPO_KEY" --dry-run=client --output yaml |
-    cluster label --local --filename - argocd.argoproj.io/secret-type=repository --output yaml |
-    argocd apply --server-side --filename - >/dev/null
-}
-
-install_argocd() {
-  cluster apply --server-side --force-conflicts --filename build/charts/argocd/local.yaml >/dev/null
-}
-
-install_envoy_gateway() {
-  cluster apply --server-side --force-conflicts --filename build/charts/envoy-gateway/local.yaml >/dev/null
-}
-
-gateway_system() { cluster --namespace envoy-gateway-system "$@"; }
-
-gateway_certificates() {
-  local job=eg-gateway-helm-certgen deadline=$((SECONDS + 600))
-  until gateway_system get secret envoy-gateway >/dev/null 2>&1; do
-    [ "$SECONDS" -lt "$deadline" ] || fail "the certificate Job of Envoy Gateway made no Secret envoy-gateway in 600s"
-    if [ "$(gateway_system get job "$job" --ignore-not-found --output 'jsonpath={.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null)" = True ]; then
-      log "the certificate Job of Envoy Gateway failed, creating it again: $(gateway_system logs "job/$job" --tail=3 2>&1 | tr '\n' ' ')"
-      gateway_system delete job "$job" --ignore-not-found --wait >/dev/null
-      with_retries install_envoy_gateway
-    elif [ -z "$(gateway_system get job "$job" --ignore-not-found --output name 2>/dev/null)" ]; then
-      log "the certificate Job of Envoy Gateway is gone and left no Secret, creating it again"
-      with_retries install_envoy_gateway
-    fi
-    sleep "${K8S_POLL:-2}"
-  done
+  connect_repository
 }
 
 gateway_service() {
@@ -321,7 +246,7 @@ gateway_service() {
 }
 
 up() {
-  local started=$SECONDS deployed name
+  local started=$SECONDS deployed name env
   scripts/verify.sh charts
   read_environment_repository
   render_repository_gitops
@@ -341,15 +266,9 @@ up() {
   publish_working_tree
   deployed=$(for env in "${app_envs[@]}"; do cluster --namespace "$(env_namespace "$env")" get deployment --output name | sed "s|^|$(env_namespace "$env")/|"; done)
   load_images
-  argocd wait --for=condition=Established crd/applicationsets.argoproj.io crd/applications.argoproj.io --timeout=60s >/dev/null
-  argocd rollout status statefulset/argocd-application-controller --timeout=600s >/dev/null
-  for name in argocd-applicationset-controller argocd-repo-server argocd-redis; do
-    argocd rollout status "deployment/$name" --timeout=600s >/dev/null
-  done
+  wait_for_argocd
   log "Argo CD ready after $((SECONDS - started))s"
-  cluster wait --for=condition=Established crd/gateways.gateway.networking.k8s.io crd/envoyproxies.gateway.envoyproxy.io --timeout=60s >/dev/null
-  gateway_certificates
-  gateway_system wait --for=condition=Available deployment/envoy-gateway deployment/valkey --timeout=600s >/dev/null
+  wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
     cluster apply --server-side --filename "build/charts/$env/gitops.yaml" >/dev/null
@@ -366,22 +285,9 @@ up() {
   log "dependencies ready after $((SECONDS - started))s"
   until_true "every application is synced and healthy" converged "" "${envs[@]}"
   wait
-  log "$(cat build/k8s/last) after $((SECONDS - started))s, the local mirror at ${published:0:12}"
+  log "$(cat "$state/last") after $((SECONDS - started))s, the local mirror at ${published:0:12}"
   report_restarts
   log "KUBECONFIG=$KUBECONFIG kubectl --namespace $namespace get pods"
-}
-
-report_restarts() {
-  local restarted pod_namespace pod container text
-  restarted=$(cluster get pods --all-namespaces --output json | python3 scripts/pod_restarts.py)
-  if [ -z "$restarted" ]; then
-    log "no container restarted"
-    return
-  fi
-  while IFS=$'\t' read -r pod_namespace pod container text; do
-    log "RESTARTED: $text"
-    cluster --namespace "$pod_namespace" logs "$pod" --container "$container" --previous --tail=5 2>/dev/null | cut -c1-600 | sed 's/^/k8s:   /' || true
-  done <<<"$restarted"
 }
 
 forwards=()
@@ -413,7 +319,7 @@ smoke() {
     log "smoke test of $env"
     if is_repository_env "$env"; then
       until_true "$env runs what $K8S_ENV_REPO holds" converged "" "$env"
-      log "$(cat build/k8s/last) at $(env_revision "$env"), images: $(cluster --namespace "$(env_namespace "$env")" get deployments \
+      log "$(cat "$state/last") at $(env_revision "$env"), images: $(cluster --namespace "$(env_namespace "$env")" get deployments \
         --output jsonpath='{range .items[*]}{.spec.template.spec.containers[0].image}{"\n"}{end}' | sort -u | tr '\n' ' ')"
     fi
     (namespace=$(env_namespace "$env"); smoke_environment)
@@ -471,14 +377,14 @@ commit_to_mirror() {
 replicas_are() {
   local deployment=$1 want=$2 actual
   actual=$(kube get deployment "$deployment" --output jsonpath='{.spec.replicas} {.status.availableReplicas}')
-  echo "$deployment has replicas ${actual% *}, ${actual#* } available" >build/k8s/last
+  echo "$deployment has replicas ${actual% *}, ${actual#* } available" >"$state/last"
   [ "$actual" = "$want $want" ]
 }
 
 application_at() {
   local application=$1 commit=$2 status
   status=$(argocd get application "$application" --output jsonpath='{.status.sync.revision} {.status.sync.status}')
-  echo "$application is at ${status:0:12}, ${status#* }" >build/k8s/last
+  echo "$application is at ${status:0:12}, ${status#* }" >"$state/last"
   [ "$status" = "$commit Synced" ]
 }
 

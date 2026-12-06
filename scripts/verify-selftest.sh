@@ -266,7 +266,7 @@ expect terraform fail "$dir" "undeclared input variable"
 
 dir=$(copy_repo terraform-test)
 mkdir -p "$dir/infra/terraform/examples/environment/tests"
-printf 'mock_provider "aws" {}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
+printf 'mock_provider "aws" {\n  mock_data "aws_iam_policy_document" {\n    defaults = {\n      json = "{}"\n    }\n  }\n\n  mock_data "aws_partition" {\n    defaults = {\n      partition = "aws"\n    }\n  }\n}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
 expect terraform fail "$dir" "the planted test fails"
 
 dir=$(copy_repo terraform-module)
@@ -289,14 +289,22 @@ dir=$(copy_repo charts-digest)
 perl -ni -e 'print unless /^    frontend: sha256:/' "$dir/deploy/charts/frontend/ci/registry.yaml"
 expect charts fail "$dir" "image.digests pins no digest of frontend"
 
+dir=$(copy_repo scripts-cluster-context)
+perl -pi -e 's/kubectl --context "\$context"/kubectl/' "$dir/scripts/cluster.sh"
+expect scripts fail "$dir" "test_every_call_names_the_context"
+
+dir=$(copy_repo charts-authority)
+perl -ni -e 'print unless /^authority:/' "$dir/deploy/charts/service/ci/authority.yaml"
+expect charts fail "$dir" "service names /etc/jaypay/authority in DATABASE_URL but mounts no certificate authority"
+
 dir=$(copy_repo charts-unpulled)
 cp -R "$dir/deploy/envs/development" "$dir/deploy/envs/cloud"
 perl -pi -e 's#^repoURL: .*#repoURL: https://example.invalid/jaypay.git#; s/^environment: .*/environment: cloud/; s/^namespace: .*/namespace: cloud/' "$dir/deploy/envs/cloud/gitops.yaml"
 expect charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
 
 dir=$(copy_repo charts-dependency)
-perl -pi -e 's/^image: postgres:19\.0/image: postgres:18.0/' "$dir/deploy/envs/development/dependency/postgres.yaml"
-expect charts fail "$dir" "postgres: image postgres:18.0"
+perl -pi -e 's/^image: postgres:18\.4/image: postgres:17.0/' "$dir/deploy/envs/development/dependency/postgres.yaml"
+expect charts fail "$dir" "postgres: image postgres:17.0"
 
 dir=$(copy_repo charts-built-dependency)
 perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.165\.0/FROM otel\/opentelemetry-collector-contrib:0.164.0/' "$dir/infra/docker/otel-collector/Dockerfile"

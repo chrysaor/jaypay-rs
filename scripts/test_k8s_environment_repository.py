@@ -40,7 +40,7 @@ class EnvironmentRepository(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.work = pathlib.Path(directory.name)
         self.root = self.work / "jaypay"
-        for path in ["scripts/k8s.sh", "scripts/verify.sh", "scripts/service_images.py", "infra/docker/service-images.yaml", *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]:
+        for path in ["scripts/k8s.sh", "scripts/k8s-lib.sh", "scripts/verify.sh", "scripts/service_images.py", "infra/docker/service-images.yaml", *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
         for name, script in (("kubectl", KUBECTL), ("docker", DOCKER)):

@@ -16,6 +16,8 @@ deploy/
     gateway/                 the Gateway of one environment and the settings of its Envoy proxies
   argocd/
     local/                   the patches that the local cluster applies to the pinned Argo CD install
+    cluster/                 the pinned Argo CD install as a cluster that exists gets it, without those patches
+  cluster/                   the default StorageClass that `make cluster-up` gives a cluster with the EBS driver and none
   envoy-gateway/
     local/                   the settings, the GatewayClass, the Valkey and the metrics Service that the local cluster adds to the pinned Envoy Gateway install
   envs/
@@ -73,6 +75,7 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 | `env` | service | Plain environment variables, by name. `RUST_LOG` here changes the log levels of one service, see [Log levels](../docs/services.md#log-levels). No environment sets it, so all three log at `INFO`, decision [0033](../docs/decisions/0033-every-environment-logs-at-info.md). |
 | `secretEnv` | service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
 | `secretName` | service | The Secret that `secretEnv` reads. `jaypay` by default. |
+| `authority` | service | Empty by default. The name of a file in `deploy/authorities` without `.pem`, such as `aws-rds-ap-northeast-1`. The chart then renders the ConfigMap `<release>-authority` and mounts it at `/etc/jaypay/authority`, so `DATABASE_URL` can end in `?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`, see [A database outside the cluster](#a-database-outside-the-cluster). |
 | `resources` | both | Requests and limits. The memory limit equals the `mem_limit` of the workload in `compose.yaml`. |
 
 
@@ -82,12 +85,13 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 
 ### The dependency chart
 
-Each file in `deploy/envs/<env>/dependency/` is one release, and the release name picks the template: `postgres`, `kafka`, `vault`, `clickhouse`, `otel-collector`, `prometheus`, `grafana` or `keycloak`. Any other name fails to render. Each release is a StatefulSet and a Service with the name that the workloads already use, such as `postgres:5432` or `kafka:9092`. The one exception is `otel-collector`, a DaemonSet, see below. Every one except `vault`, `otel-collector` and `keycloak` keeps its data on a `data` volume claim. Keycloak keeps its data in the `keycloak` database of `postgres`, and its release also renders the Job `keycloak-config`, see [The sites and Keycloak in a cluster](#the-sites-and-keycloak-in-a-cluster).
+Each file in `deploy/envs/<env>/dependency/` is one release, and the release name picks the template: `postgres`, `kafka`, `vault`, `clickhouse`, `otel-collector`, `prometheus`, `grafana`, `keycloak` or `databases`. Any other name fails to render. `databases` is a Job, see [A database outside the cluster](#a-database-outside-the-cluster). Each other release is a StatefulSet and a Service with the name that the workloads already use, such as `postgres:5432` or `kafka:9092`. The one exception is `otel-collector`, a DaemonSet, see below. Every one except `vault`, `otel-collector` and `keycloak` keeps its data on a `data` volume claim. Keycloak keeps its data in the `keycloak` database of `postgres`, and its release also renders the Job `keycloak-config`, see [The sites and Keycloak in a cluster](#the-sites-and-keycloak-in-a-cluster).
 
 | Key | Meaning |
 | --- | --- |
 | `image` | The image with its digest, the same reference as in `compose.yaml`. For a service that Compose builds, such as `otel-collector`, the image of the last `FROM` in its Dockerfile. |
 | `env`, `secretEnv`, `secretName` | As in the service chart. |
+| `authority` | As in the service chart. `keycloak` and `databases` mount it. |
 | `storage` | The size of the `data` volume claim, `1Gi` by default. |
 | `resources` | The memory limit equals `mem_limit` in `compose.yaml`. |
 
@@ -114,6 +118,19 @@ KUBECONFIG=build/k8s/kubeconfig kubectl --namespace platform port-forward servic
 ```
 
 Grafana shows `development`, `staging` and `production` together. The variable Environment at the top of each dashboard picks one: the service overview filters the metrics by their label `namespace`, and the logs and traces by the resource attribute `deployment.environment.name`. All shows every environment. In Compose the metrics have no `namespace`, so the service overview offers only All, and the logs and traces offer `compose`. `make verify STEPS=charts` fails when a dashboard query does not filter by the variable.
+
+### A database outside the cluster
+
+`development`, `staging` and `production` in this repository run PostgreSQL as the release `postgres`. An environment whose PostgreSQL is outside the cluster, such as the Aurora cluster of `infra/terraform/modules/database`, has no `dependency/postgres.yaml` and changes four things in its values. Decision [0037](../docs/decisions/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) says why the connections are verified.
+
+- `service.yaml` sets `authority: aws-rds-ap-northeast-1`, and each `service/<workload>.yaml` that has a database sets `DATABASE_URL` to `postgres://jaypay@<endpoint>:5432/<database>?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`.
+- `dependency/keycloak.yaml` sets the same `authority` and `KC_DB_URL` to `jdbc:postgresql://<endpoint>:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`.
+- `dependency/databases.yaml` is the release `databases`: a Job that runs `infra/docker/postgres/create-databases.sh` with the image of `postgres` and creates each database of `01-databases.sql` that the server does not have yet, the same file and the same script as in Compose. Its `env` sets `PGHOST`, `PGUSER`, `PGSSLMODE: verify-full` and `PGSSLROOTCERT`, and its `secretEnv` takes `PGPASSWORD` from the Secret. The name of the Job ends in a hash of its files and its `env`, so a change of either runs it again.
+- The key `POSTGRES_PASSWORD` of the Secret holds the password of that server.
+
+`deploy/authorities/aws-rds-ap-northeast-1.pem` holds the three root certificates of Amazon RDS in Tokyo, from `https://truststore.pki.rds.amazonaws.com/ap-northeast-1/ap-northeast-1-bundle.pem`. Another region or provider adds its file there.
+
+`deploy/charts/service/ci/authority.yaml` and the two `--outside-the-cluster.yaml` files in `deploy/charts/dependency/ci` render these cases in the gate. A file in `ci/` named `<release>--<case>.yaml` renders with that release name, which the dependency chart needs to pick its template.
 
 ## Secrets
 
@@ -232,11 +249,12 @@ The comparison checks the facts that break a workload when they drift. It leaves
 - Every dependency is a Compose service, with the same image and the same memory limit.
 - Only an environment whose `repoURL` is the local mirror, `file://`, uses `imagePullPolicy: Never`.
 - No environment renders a Secret.
+- A workload whose environment names a file in `/etc/jaypay/authority` mounts a certificate authority there, in every environment and in every `ci/` case.
 - The Argo CD repo server mounts the published repository.
 - Every environment denies ingress by default, and its NetworkPolicies admit exactly the calls that its workloads make. See [Network policy](#network-policy).
 - Compose publishes each listener port of the gateway on the same port and no other, and the site addresses name those ports: `CUSTOMER_SITE_URL`, `KC_HOSTNAME` and `PARTNER_SITE_URL` of Keycloak in Compose and in `deploy/envs/development`, and `jayPayUrl` in `frontend/apps/partner/src/keycloak.ts`.
 
-`make verify-selftest` plants a field Kubernetes does not know, a `latest` tag, a registry image without its digest, `Never` in a second environment, a dependency image that differs from Compose, a missing dependency file, a missing workload, a missing variable, a rendered Secret, a field the ApplicationSet does not know, with and without an environment repository, a wrong checksum of the Argo CD install, a repo server patch that matches nothing, a wrong checksum of the Envoy Gateway install, a rate limit image that differs from the install, a rate limit image without its digest, a field the Gateway does not know, a route with a limit that has no definition, a limit that a query string escapes, a dependency whose pods do not restart when its files change, a Collector image that differs from its Dockerfile, an alert rule that misses the first failed call to the rate limit service, a policy that admits a call nobody makes, a policy that lets a site reach a management port, a call that no policy admits, a default policy that selects nothing, a call to a port the Service does not expose, a site address and a published gateway port that differ from the listeners, and checks that the step fails on each one.
+`make verify-selftest` plants a field Kubernetes does not know, a `latest` tag, a registry image without its digest, a database URL that names a certificate authority the workload does not mount, `Never` in a second environment, a dependency image that differs from Compose, a missing dependency file, a missing workload, a missing variable, a rendered Secret, a field the ApplicationSet does not know, with and without an environment repository, a wrong checksum of the Argo CD install, a repo server patch that matches nothing, a wrong checksum of the Envoy Gateway install, a rate limit image that differs from the install, a rate limit image without its digest, a field the Gateway does not know, a route with a limit that has no definition, a limit that a query string escapes, a dependency whose pods do not restart when its files change, a Collector image that differs from its Dockerfile, an alert rule that misses the first failed call to the rate limit service, a policy that admits a call nobody makes, a policy that lets a site reach a management port, a call that no policy admits, a default policy that selects nothing, a call to a port the Service does not expose, a site address and a published gateway port that differ from the listeners, and checks that the step fails on each one.
 
 ## Local cluster
 
@@ -266,6 +284,34 @@ To look around, point kubectl at the cluster's own kubeconfig:
 KUBECONFIG=build/k8s/kubeconfig kubectl --namespace development get pods
 KUBECONFIG=build/k8s/kubeconfig kubectl --namespace argocd get applications
 ```
+
+## A cluster that exists
+
+`make cluster-up` hands a cluster that something else created, such as the EKS cluster of `infra/terraform/modules/cluster`, to Argo CD and the [environment repository](#the-environment-repository). It creates no cluster, loads no image and publishes no working tree. Everything the cluster runs comes from the environment repository and the registry.
+
+```sh
+export K8S_CONTEXT=<context of the cluster in the kubeconfig>
+export K8S_ENV_REPO=git@github.com:<owner>/<environment-repository>.git
+export K8S_ENV_REPO_KEY=<path of the private key of its read-only deploy key>
+export K8S_SECRETS=<path of the file of secret values of this cluster>
+make cluster-up
+```
+
+- Every `kubectl` call names `K8S_CONTEXT`. The command fails without it and never falls back to the current context of the kubeconfig.
+- `K8S_SECRETS` is a file with the keys of `infra/docker/.env.example` and the values of this cluster. It becomes the Secret `jaypay` of each namespace through `kubectl create secret --from-env-file`, so the values go from the file to the cluster and are never printed. Do not use the file of the local stack for a cluster that others can reach.
+- It reads `platform`, `staging` and `production` from the repository, at `environmentRevision` of `deploy/envs/<env>/gitops.yaml`, and hands over each one that has a directory there. It fails before it changes the cluster when the repository has none of them, and on the conditions [`make k8s-up`](#the-environment-repository) checks: a `chartRevision` that is no full commit, an image that only a local cluster holds, a workload without a digest.
+- A cluster needs a default StorageClass, because the charts ask for volumes without naming one. When the cluster has none and runs the driver `ebs.csi.aws.com`, as the cluster module installs it, the command creates `gp3` from `deploy/cluster/ebs-storage-class.yaml`: encrypted `gp3` volumes that bind when a pod is scheduled. Without that driver it fails and asks for a default StorageClass.
+- It applies Argo CD from `deploy/argocd/cluster`, the pinned core install without the mount of the local mirror, and Envoy Gateway from `deploy/envoy-gateway/local`. It creates the namespaces, the repository Secret of Argo CD and one ApplicationSet for each environment, which polls the repository every `K8S_POLL_SECONDS`, 180 by default.
+- It waits, `K8S_TIMEOUT` seconds at most and 1800 by default, until every Application runs `chartRevision` and the head of the branch and is healthy, then lists the containers that restarted and the address of each `LoadBalancer` Service.
+- Running it again changes nothing that is already there. A new version reaches the cluster through a pull request in the environment repository, not through this command.
+
+`make cluster-down` removes what `make cluster-up` put there, in the order that leaves nothing behind outside the cluster:
+
+```sh
+K8S_CONTEXT=<context> K8S_CONFIRM="down <context>" make cluster-down
+```
+
+It deletes the ApplicationSets and their Applications, then the namespaces of the environments, waits until no `LoadBalancer` Service and no PersistentVolume is left, and only then deletes Envoy Gateway and Argo CD. Run it before `terraform destroy`: a load balancer or a volume that a controller created is not in the Terraform state, so destroying the cluster first leaves it running in the account, and a load balancer keeps the VPC from being deleted. It deletes every volume, and with it the data of the dependencies in the cluster. It does not delete the StorageClass `gp3`.
 
 ## GitOps
 

@@ -8,12 +8,13 @@ Outbox, inbox, deadlines and sagas on PostgreSQL, for services that run as sever
 | [`durably-inbox`](../durably-inbox) | Drops repeated messages, in the transaction that handles them. |
 | [`durably-deadline`](../durably-deadline) | Stores deadlines in your transaction and runs each due one through a handler you write, with retries. |
 | [`durably-saga`](../durably-saga) | Runs state machines whose steps each commit in one transaction of yours, with their outbox messages, their deadline and the inbox record of the message. It builds on the three above. |
-| `durably` | Re-exports the four crates above, each under a feature. |
+| [`durably-events`](../durably-events) | Appends events to streams in your transaction, at the version you expect, and reads every event in one order that never skips one. |
+| `durably` | Re-exports the five crates above, each under a feature. |
 | [`durably-core`](../durably-core) | The retry delay and the worker loop that the outbox and the deadlines share. |
 
 ## Features
 
-`durably` re-exports `durably-outbox`, `durably-inbox`, `durably-deadline` and `durably-saga`, each under a feature of the same name. Every feature is on by default.
+`durably` re-exports `durably-outbox`, `durably-inbox`, `durably-deadline`, `durably-saga` and `durably-events`, each under a feature of the same name. Every feature is on by default.
 
 ```toml
 [dependencies]
@@ -32,7 +33,7 @@ The `saga` feature turns on the other three, since a saga needs their tables and
 
 ## Tables and schemas
 
-Each crate exposes its SQL as `MIGRATIONS`, a list to apply once, in order, with your migration tool. Apply the saga's after the other three. The table names are fixed: `durably_outbox`, `durably_inbox`, `durably_deadline` and `durably_saga`. To put them in another schema, set the `search_path` of the connections that migrate and use them. The crates take no table prefix and no schema name.
+Each crate exposes its SQL as `MIGRATIONS`, a list to apply once, in order, with your migration tool. Apply the saga's after the outbox, the inbox and the deadlines. The table names are fixed: `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_saga` and `durably_event`. To put them in another schema, set the `search_path` of the connections that migrate and use them. The crates take no table prefix and no schema name.
 
 ## Run the tests
 

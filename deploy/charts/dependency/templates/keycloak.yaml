@@ -1,5 +1,6 @@
 {{- if eq .Release.Name "keycloak" }}
 {{ include "dependency.files" (dict "root" . "files" (dict "staff.json" "files/keycloak/import/staff.json" "customer.json" "files/keycloak/import/customer.json" "partner.json" "files/keycloak/import/partner.json" "common-passwords.txt" "files/keycloak/password-blacklists/common-passwords.txt" "theme.properties" "files/keycloak/themes/jaypay/login/theme.properties" "messages_en.properties" "files/keycloak/themes/jaypay/login/messages/messages_en.properties" "jaypay.css" "files/keycloak/themes/jaypay/login/resources/css/jaypay.css")) }}
+{{ include "dependency.authorityConfigMap" . }}
 ---
 {{ include "dependency.service" . }}
     - name: http
@@ -29,6 +30,7 @@
             timeoutSeconds: 5
           volumeMounts:
             {{- include "dependency.scratchMounts" . | nindent 12 }}
+            {{- include "dependency.authorityMount" . | nindent 12 }}
             - name: import
               mountPath: /opt/keycloak/data/import
               readOnly: true
@@ -40,6 +42,7 @@
               readOnly: true
       volumes:
         {{- include "dependency.scratchVolumes" . | nindent 8 }}
+        {{- include "dependency.authorityVolume" . | nindent 8 }}
         - name: import
           configMap:
             name: keycloak-files
