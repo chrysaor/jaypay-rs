@@ -8,7 +8,7 @@ use std::{
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations},
     application::{Bank, BankAnswer},
-    domain::{BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
+    domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
 use durably_deadline::Outcome;
 use durably_outbox::Outcome as Sent;
@@ -69,6 +69,10 @@ impl Bank for RecordingBank {
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
         self.asked.lock().unwrap().push(transfer.request_id.clone());
         self.pretend.send(transfer).await
+    }
+
+    async fn inquire(&self, request_id: &str) -> Option<BankLookup> {
+        self.pretend.inquire(request_id).await
     }
 }
 

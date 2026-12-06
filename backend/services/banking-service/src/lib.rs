@@ -27,6 +27,13 @@ pub mod failpoints {
         TRANSFER_AFTER_BANK,
         TRANSFER_AFTER_SETTLE,
     ];
+
+    pub const INQUIRY_BEFORE_BANK: &str = "inquiry-before-bank";
+    pub const INQUIRY_AFTER_BANK: &str = "inquiry-after-bank";
+    pub const INQUIRY_AFTER_NOTE: &str = "inquiry-after-note";
+
+    pub const OF_AN_INQUIRY: &[&str] =
+        &[INQUIRY_BEFORE_BANK, INQUIRY_AFTER_BANK, INQUIRY_AFTER_NOTE];
 }
 
 use std::{env, error::Error, sync::Arc, time::Duration};
@@ -57,6 +64,9 @@ pub const COMPANY_BANK_NAME: &str = "jaypay-company";
 pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 pub const BANK_ANSWER_SECONDS: &str = "BANKING_BANK_ANSWER_SECONDS";
 pub const TRANSFER_LEASE_SECONDS: &str = "BANKING_TRANSFER_LEASE_SECONDS";
+pub const REFUSED_BUT_MOVED: &str = "jaypay_bank_transfers_refused_but_moved";
+pub const REFUSED_BUT_MOVED_HELP: &str =
+    "Bank transfers the bank refused although their money moved, which are never sent again";
 const LONGEST_SECONDS: u64 = 3600;
 
 pub type Banking = web::Banking<PretendBank>;
@@ -114,6 +124,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         REQUEST_TIMEOUT,
     )?
     .with_timing(timing);
+    let _ = banking.recount_refused_but_moved().await;
     Ok(App::with_database(
         router(Arc::new(banking)),
         metrics,
@@ -129,7 +140,10 @@ pub fn banking<B: Bank>(
     request_timeout: Duration,
 ) -> Result<web::Banking<B>, Box<dyn Error>> {
     Ok(BankingService::new(
-        PgBanking::new(database),
+        PgBanking::new(
+            database,
+            metrics.gauge(REFUSED_BUT_MOVED, REFUSED_BUT_MOVED_HELP),
+        ),
         bank,
         MembershipService::new(HttpClient::new(metrics, request_timeout)?, membership),
         company_account(),

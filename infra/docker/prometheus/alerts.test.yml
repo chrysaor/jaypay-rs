@@ -413,6 +413,21 @@ tests:
           - exp_annotations:
               summary: 3 payments are unfinished and the sweep no longer tries them
 
+  - name: a bank transfer refused although its money moved raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_transfers_refused_but_moved{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankTransferRefusedButMoved
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankTransferRefusedButMoved
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid
+
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m
     input_series:

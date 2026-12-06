@@ -25,7 +25,7 @@ use axum::{
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations},
     application::{Bank, BankAnswer, SendTiming},
-    domain::{BankTransfer, ExternalBankingInfo},
+    domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
     failpoints::FailPointRegistry,
 };
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, server::App};
@@ -252,7 +252,11 @@ async fn member(State(members): State<Members>, Path(id): Path<String>) -> Respo
 #[derive(Default)]
 struct BankScript {
     silenced: HashSet<String>,
-    refused: HashSet<String>,
+    refused: HashMap<String, RefusalCode>,
+    lost: HashSet<String>,
+    kept: HashMap<String, BankLookup>,
+    inquiries: HashMap<String, Option<BankLookup>>,
+    inquired: HashMap<String, usize>,
     asked: HashMap<String, usize>,
     reached: HashMap<String, usize>,
     left: HashMap<String, usize>,
@@ -313,17 +317,48 @@ impl RecordingBank {
     }
 
     pub fn refuse(&self, bank_account_number: &str) {
+        self.refuse_as(bank_account_number, RefusalCode::Other);
+    }
+
+    pub fn refuse_as(&self, bank_account_number: &str, code: RefusalCode) {
         self.0
             .lock()
             .unwrap()
             .refused
+            .insert(bank_account_number.to_owned(), code);
+    }
+
+    pub fn lose_answers(&self, bank_account_number: &str) {
+        self.0
+            .lock()
+            .unwrap()
+            .lost
             .insert(bank_account_number.to_owned());
+    }
+
+    pub fn answers_inquiry(&self, request_id: &str, lookup: Option<BankLookup>) {
+        self.0
+            .lock()
+            .unwrap()
+            .inquiries
+            .insert(request_id.to_owned(), lookup);
+    }
+
+    pub fn inquired(&self, request_id: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .inquired
+            .get(request_id)
+            .copied()
+            .unwrap_or_default()
     }
 
     pub fn reset(&self) {
         let mut script = self.0.lock().unwrap();
         script.silenced.clear();
         script.refused.clear();
+        script.lost.clear();
     }
 
     pub fn slow_down(&self, delay: Duration) {
@@ -376,23 +411,77 @@ impl RecordingBank {
         let pretended = self.1.send(transfer).await;
         let mut script = self.0.lock().unwrap();
         *script.asked.entry(transfer.request_id.clone()).or_default() += 1;
-        let names = |accounts: &HashSet<String>| {
-            [
-                &transfer.from_bank_account_number,
-                &transfer.to_bank_account_number,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|number| accounts.contains(number))
+        let accounts = [
+            &transfer.from_bank_account_number,
+            &transfer.to_bank_account_number,
+        ];
+        let names = |listed: &HashSet<String>| {
+            accounts
+                .into_iter()
+                .flatten()
+                .any(|number| listed.contains(number))
         };
         if names(&script.silenced) {
             return BankAnswer::NoAnswer;
         }
-        if names(&script.refused) || pretended == BankAnswer::Refused {
-            return BankAnswer::Refused;
+        let refusal = accounts
+            .into_iter()
+            .flatten()
+            .find_map(|number| script.refused.get(number))
+            .map(|code| refused_as(*code))
+            .or(match pretended {
+                BankAnswer::Refused(refusal) => Some(refusal),
+                _ => None,
+            });
+        let (answer, kept) = match refusal {
+            Some(refusal) => (
+                BankAnswer::Refused(refusal.clone()),
+                BankLookup::Received {
+                    decision: BankDecision::Refused(refusal),
+                    money_moved: false,
+                },
+            ),
+            None => {
+                script.delivered.push(transfer.clone());
+                (
+                    BankAnswer::Accepted,
+                    BankLookup::Received {
+                        decision: BankDecision::Accepted,
+                        money_moved: true,
+                    },
+                )
+            }
+        };
+        script.kept.insert(transfer.request_id.clone(), kept);
+        if names(&script.lost) {
+            return BankAnswer::NoAnswer;
         }
-        script.delivered.push(transfer.clone());
-        BankAnswer::Accepted
+        answer
+    }
+
+    async fn look_up(&self, request_id: &str) -> Option<BankLookup> {
+        *self
+            .0
+            .lock()
+            .unwrap()
+            .inquired
+            .entry(request_id.to_owned())
+            .or_default() += 1;
+        let mut held = self.2.subscribe();
+        held.wait_for(|held| !*held).await.unwrap();
+        let delay = self.0.lock().unwrap().delay;
+        sleep(delay).await;
+        let script = self.0.lock().unwrap();
+        if let Some(scripted) = script.inquiries.get(request_id) {
+            return scripted.clone();
+        }
+        Some(
+            script
+                .kept
+                .get(request_id)
+                .cloned()
+                .unwrap_or(BankLookup::NeverReceived),
+        )
     }
 
     pub fn sent(&self, request_id: &str) -> usize {
@@ -425,6 +514,31 @@ impl Bank for RecordingBank {
         let answer = self.answer(transfer).await;
         visit.answered = true;
         answer
+    }
+
+    async fn inquire(&self, request_id: &str) -> Option<BankLookup> {
+        self.look_up(request_id).await
+    }
+}
+
+pub fn refused_as(code: RefusalCode) -> Refusal {
+    Refusal {
+        code,
+        message: format!("The test bank refused it as {}", code.name()),
+    }
+}
+
+pub fn refused_but_moved(code: RefusalCode) -> BankLookup {
+    BankLookup::Received {
+        decision: BankDecision::Refused(refused_as(code)),
+        money_moved: true,
+    }
+}
+
+pub fn still_processing() -> BankLookup {
+    BankLookup::Received {
+        decision: BankDecision::Accepted,
+        money_moved: false,
     }
 }
 
@@ -627,6 +741,45 @@ impl Banking {
             .to_string(),
         )
         .await
+    }
+
+    pub async fn inquire(&self, request_id: &str) -> (StatusCode, Value) {
+        self.post_json(
+            "/banking/firmbanking/inquire",
+            &json!({ "requestId": request_id }).to_string(),
+        )
+        .await
+    }
+
+    pub async fn answer_of_the_bank(&self, request_id: &str) -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT concat_ws(' ', status, coalesce(bank_decision, '-'), coalesce(money_moved::text, '-'), \
+             coalesce(failure_reason, '-'), coalesce(refusal_code, '-'), coalesce(inquiry_answer, '-'), \
+             (inquired_at IS NOT NULL)::text) FROM bank_transfer WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_optional(self.database.pool())
+        .await
+        .unwrap()
+    }
+
+    pub async fn refusal_message_of(&self, request_id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT refusal_message FROM bank_transfer WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.management))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     pub async fn roll_back(&self, recharge_request_id: &str) -> (StatusCode, Value) {

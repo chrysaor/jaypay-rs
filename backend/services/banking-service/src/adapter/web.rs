@@ -19,11 +19,13 @@ use tracing::Instrument;
 
 use crate::{
     adapter::{membership::MembershipService, persistence::PgBanking},
-    application::{Bank, BankingService, Recharge, RegisterFailed, StoreFailed, TransferFailed},
+    application::{
+        Bank, BankingService, Inquired, Recharge, RegisterFailed, StoreFailed, TransferFailed,
+    },
     domain::{
-        BankTransfer, CompanyAccount, ExternalBankingInfo, LONGEST_REQUEST_ID, RECHARGE_PREFIX,
-        REFUND_SUFFIX, RecordedTransfer, RegisteredBankAccount, Registration, TransferStatus,
-        well_formed_request_id,
+        BankDecision, BankTransfer, CompanyAccount, ExternalBankingInfo, LONGEST_REQUEST_ID,
+        RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer, RegisteredBankAccount, Registration,
+        Settlement, TransferStatus, well_formed_request_id,
     },
 };
 
@@ -45,6 +47,7 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
         .route("/banking/info", post(info::<B>))
         .route("/banking/firmbanking/request", post(firm_banking::<B>))
         .route("/banking/firmbanking/void", post(void::<B>))
+        .route("/banking/firmbanking/inquire", post(inquire::<B>))
         .route("/banking/firmbanking/recharge", post(charge::<B>))
         .route(
             "/banking/firmbanking/recharge/rollback",
@@ -136,13 +139,39 @@ struct TransferDetail<'a> {
     to_bank_account_number: Option<&'a str>,
     money_amount: i64,
     transfer_status: &'static str,
+    #[serde(flatten)]
+    answer: BankAnswerDetail<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BankAnswerDetail<'a> {
+    bank_decision: Option<&'static str>,
+    money_moved: Option<bool>,
+    refusal_code: Option<&'static str>,
+    refusal_message: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a Settlement>> for BankAnswerDetail<'a> {
+    fn from(settlement: Option<&'a Settlement>) -> Self {
+        let refusal = settlement.and_then(Settlement::refusal);
+        Self {
+            bank_decision: settlement
+                .and_then(|settlement| settlement.decision.as_ref())
+                .map(BankDecision::name),
+            money_moved: settlement.and_then(Settlement::moved_money),
+            refusal_code: refusal.map(|refusal| refusal.code.name()),
+            refusal_message: refusal.map(|refusal| refusal.message.as_str()),
+        }
+    }
 }
 
 impl<'a> From<&'a RecordedTransfer> for TransferDetail<'a> {
     fn from(recorded: &'a RecordedTransfer) -> Self {
         let transfer = &recorded.transfer;
-        let status = match recorded.status {
+        let status = match recorded.status() {
             TransferStatus::Cancelled => TransferStatus::Failed,
+            TransferStatus::RefusedButMoved => TransferStatus::Succeeded,
             status => status,
         };
         Self {
@@ -153,6 +182,7 @@ impl<'a> From<&'a RecordedTransfer> for TransferDetail<'a> {
             to_bank_account_number: transfer.to_bank_account_number.as_deref(),
             money_amount: transfer.amount,
             transfer_status: status.name(),
+            answer: BankAnswerDetail::from(Some(&recorded.settlement)),
         }
     }
 }
@@ -391,6 +421,55 @@ async fn void<B: Bank + 'static>(
             outcome: voiding.name(),
         })
         .into_response(),
+        Err(StoreFailed) => store_failed(path),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InquiryDetail<'a> {
+    request_id: &'a str,
+    outcome: &'static str,
+    #[serde(flatten)]
+    answer: BankAnswerDetail<'a>,
+}
+
+impl<'a> InquiryDetail<'a> {
+    fn of(request_id: &'a str, inquired: &'a Inquired) -> Self {
+        Self {
+            request_id,
+            outcome: inquired.inquiry.name(),
+            answer: BankAnswerDetail::from(inquired.settlement.as_ref()),
+        }
+    }
+}
+
+async fn inquire<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(BodyRefused::Unreadable) => return invalid_request(),
+        Err(refused) => return refused.answer(path),
+    };
+    let Ok(sent) = fields.text("requestId") else {
+        return invalid_request();
+    };
+    let request_id = match request_id(sent) {
+        Ok(request_id) => request_id,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    let inquired = outliving_its_caller({
+        let request_id = request_id.clone();
+        async move { banking.inquire(&request_id).await }
+    })
+    .await;
+    match inquired {
+        Ok(inquired) => Json(InquiryDetail::of(&request_id, &inquired)).into_response(),
         Err(StoreFailed) => store_failed(path),
     }
 }
