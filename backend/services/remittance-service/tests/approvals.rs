@@ -3,7 +3,7 @@ mod support;
 use remittance_service::failpoints::APPROVAL_BEFORE_CARRY_OUT;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Remittance, request_id, to_bank};
+use support::{Remittance, request_id, to_bank, to_member};
 
 const KIM: &str = "operator-kim";
 const LEE: &str = "operator-lee";
@@ -451,4 +451,43 @@ async fn an_approval_and_the_answer_of_the_bank_at_once_end_the_transfer_once_an
             "{outcome:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn a_refund_by_hand_above_the_first_tier_waits_for_a_second_person_and_refunds_the_sender_once()
+ {
+    let remittance = Remittance::start().await;
+    let sender = remittance.jaypay.member_with_balance(500_000);
+    let receiver = remittance.jaypay.member_with_balance(0);
+    remittance
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(receiver.clone()));
+    let request_id = request_id();
+    let (status, _) = remittance
+        .post(&to_member(&request_id, &sender, &receiver, "200000"))
+        .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    for _ in 0..3 {
+        remittance.sweep().await;
+    }
+    let id = remittance.stored_remittance_id(&request_id).await;
+    let waiting = Waiting {
+        remittance,
+        sender,
+        account: String::new(),
+        request_id,
+        id,
+    };
+
+    let (status, asked) = waiting.close_as(KIM, "refund").await;
+    let still = waiting.status().await;
+    let (approved, body) = waiting.decide(LEE, &asked["approvalId"], "approve").await;
+
+    assert_eq!(status, StatusCode::ACCEPTED, "{asked}");
+    assert_eq!(asked["action"], "REFUND", "{asked}");
+    assert_eq!(still, "DEBITED");
+    assert_eq!(approved, StatusCode::OK, "{body}");
+    assert_eq!(body["status"], "CARRIED_OUT", "{body}");
+    assert_eq!(waiting.status().await, "REFUNDED");
+    assert_eq!(waiting.remittance.jaypay.balance(&waiting.sender), 500_000);
 }

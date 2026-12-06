@@ -502,7 +502,7 @@ async fn acts(remittance: &Remittance, id: &str, action: &str) -> Option<StatusC
         .header("content-type", "application/json")
         .header("x-jaypay-staff", STAFF)
         .body(
-            json!({"reasonCode": "SYSTEM_FAULT", "reason": "the wallet did not answer"})
+            json!({"reasonCode": "SYSTEM_FAULT", "reason": "the wallet did not answer", "reference": "CASE-9"})
                 .to_string(),
         )
         .send()

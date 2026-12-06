@@ -155,7 +155,7 @@ impl ReviewActionKind {
     }
 
     pub fn needs_approval_by_amount(self) -> bool {
-        matches!(self, Self::ConfirmBankMismatch) || self.closes()
+        matches!(self, Self::Refund) || self.closes()
     }
 
     pub fn named(name: &str) -> Option<Self> {
@@ -165,7 +165,7 @@ impl ReviewActionKind {
     pub fn needs_evidence(self) -> bool {
         matches!(
             self,
-            Self::ConfirmBankMismatch | Self::AcknowledgeRefundedButPaid
+            Self::Refund | Self::ConfirmBankMismatch | Self::AcknowledgeRefundedButPaid
         ) || self.closes()
     }
 }
@@ -1056,7 +1056,7 @@ mod tests {
         for kind in ReviewActionKind::ALL {
             assert_eq!(
                 kind.needs_evidence(),
-                !matches!(kind, ReviewActionKind::Retry | ReviewActionKind::Refund),
+                kind != ReviewActionKind::Retry,
                 "{kind:?}"
             );
         }
