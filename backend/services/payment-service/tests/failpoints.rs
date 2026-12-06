@@ -1,6 +1,6 @@
 mod support;
 
-use std::sync::Arc;
+use std::sync::{Arc, Barrier};
 
 use payment_service::failpoints::{
     FailPointRegistry, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT,
@@ -351,6 +351,40 @@ async fn a_payment_whose_process_dies_at_any_point_of_the_request_is_finished_by
             assert_eq!(left.balance, 500, "{point}");
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_first_copies_of_a_request_that_meet_at_the_claim_publish_the_request_once() {
+    let stack = Stack::start().await;
+    let asked = stack.asked_with_balance(PRICE + 500);
+    let both_found_no_payment = Arc::new(Barrier::new(2));
+    let meets_the_other_copy = both_found_no_payment.clone();
+    fail_parallel::cfg_callback(stack.failpoints.clone(), PAYMENT_BEFORE_CLAIM, move || {
+        tokio::task::block_in_place(|| meets_the_other_copy.wait());
+    })
+    .unwrap();
+
+    let (one, other) = tokio::join!(stack.ask(&asked), stack.ask(&asked));
+    fail_parallel::remove(stack.failpoints.clone(), PAYMENT_BEFORE_CLAIM);
+
+    assert!(
+        [&one, &other].iter().any(|answer| answer
+            .as_ref()
+            .is_some_and(|(status, _)| *status == StatusCode::OK)),
+        "{one:?} {other:?}"
+    );
+    let (status, repeated) = stack.ask(&asked).await.unwrap();
+    assert_eq!(status, StatusCode::OK, "{repeated}");
+    assert_eq!(repeated["paymentStatus"], "PAID");
+    let mut in_any_order = stack.payment.steps_and_outcomes(&asked.request_id);
+    in_any_order.sort();
+    assert_eq!(
+        in_any_order,
+        ["PAYER_DEBITED SUCCEEDED", "PAYMENT_REQUESTED SUCCEEDED"]
+    );
+    let left = stack.left(&asked).await;
+    assert_eq!(left.debits_applied, 1);
+    assert_eq!(left.balance, 500);
 }
 
 #[tokio::test(flavor = "multi_thread")]
