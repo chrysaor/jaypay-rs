@@ -443,10 +443,6 @@ fn edges() -> Vec<Ask> {
         asks.push(post("/money/increase", change("{id}", "1", amount)));
         asks.push(post("/money/increase-eda", change("{id}", "1", amount)));
         asks.push(post("/money/decrease", change("{id}", "3", amount)));
-        asks.push(post(
-            "/ledger/payouts",
-            payout("{payment}", "d-1", "12", amount),
-        ));
     }
     for member in [
         "3",

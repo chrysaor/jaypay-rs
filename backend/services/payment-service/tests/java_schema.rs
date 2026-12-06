@@ -108,7 +108,7 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
             "select version::text from _sqlx_migrations order by _sqlx_migrations.version"
         )
         .await,
-        ["1", "2", "3", "4", "5", "6", "8", "11"]
+        ["1", "2", "3", "4", "5", "6", "8", "10", "11", "13"]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
     assert_eq!(
@@ -182,8 +182,9 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
     let poor = service.jaypay.member_with_balance(0);
     let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
     let suspended = service.jaypay.merchant();
+    let finished_by_hand = service.jaypay.merchant_with_account("otherbank", "200-2");
     let settled = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
+        .pay(&payment(&request_id(), &payer, &finished_by_hand, "3000"))
         .await);
     let paid = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))

@@ -42,6 +42,8 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
 | payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required |
 | payment-service | `POST /settlement/payouts/{payoutId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member and the reason, and it changes no money and no entry |
+| payment-service | `PUT /settlement/merchant-reconciliation/schedule` | Exempt | Already recorded in `merchant_reconciliation_schedule_change` with the staff member, the reason code and the reason |
 | money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |

@@ -3,10 +3,10 @@ use std::time::Duration;
 use tracing::info;
 
 use crate::domain::{
-    Account, ChangeStatus, ChangeType, DeadlineRunAgain, Entry, LateWork, MessageCancelled, Payee,
-    Reason, RechargeFailure, Reconciliation, RefundAsked, RegisteredAccount, Resolution, Review,
-    ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
-    debit_of_the_remittance,
+    ChangeStatus, ChangeType, DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage,
+    MerchantLedgers, MessageCancelled, Payee, Reason, RechargeFailure, Reconciliation, RefundAsked,
+    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
+    WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -67,8 +67,18 @@ impl From<StoreFailed> for VoidFailed {
 #[derive(Debug, PartialEq, Eq)]
 pub enum PayoutFailed {
     RecordedOtherwise,
+    DebitMismatch(DebitMismatch),
     NotRecorded,
     StoreFailed,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PayoutRequest {
+    pub payment_id: String,
+    pub debit_request_id: String,
+    pub merchant_id: String,
+    pub amount: i64,
+    pub fee: Option<i64>,
 }
 
 impl From<StoreFailed> for PayoutFailed {
@@ -172,6 +182,11 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
 
     fn wallets_not_matching_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn merchant_ledgers(
+        &self,
+        page: &MerchantLedgerPage,
+    ) -> impl Future<Output = Result<MerchantLedgers, StoreFailed>> + Send;
 }
 
 pub trait Work: Send {
@@ -570,26 +585,32 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         self.store.top_ups(membership_id, TOP_UPS_SHOWN).await
     }
 
-    pub async fn record_payout(
-        &self,
-        payment_id: &str,
-        debit_request_id: &str,
-        merchant_id: &str,
-        amount: i64,
-    ) -> Result<(), PayoutFailed> {
+    pub async fn record_payout(&self, asked: &PayoutRequest) -> Result<(), PayoutFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
-        let payables = Account::merchant_payables(merchant_id);
-        if !books
-            .find_entry(debit_request_id)
-            .await?
-            .is_some_and(|debit| debit.credits(&payables))
-        {
-            books
-                .record(&Entry::payables_opening(payment_id, merchant_id, amount))
-                .await?;
+        let payout = Entry::payout(&asked.payment_id, &asked.merchant_id, asked.amount);
+        if let Some(recorded) = books.find_entry(&payout.key).await? {
+            return if recorded == payout {
+                Ok(())
+            } else {
+                Err(PayoutFailed::RecordedOtherwise)
+            };
         }
-        let payout = Entry::payout(payment_id, merchant_id, amount);
+        let backed = match books.find_entry(&asked.debit_request_id).await? {
+            Some(debit) => debit.backs_the_payout(&asked.merchant_id, asked.amount, asked.fee),
+            None => Err(DebitMismatch::NotInLedger),
+        };
+        if let Err(mismatch) = backed {
+            info!(
+                payment_id = asked.payment_id,
+                debit_request_id = asked.debit_request_id,
+                merchant_id = asked.merchant_id,
+                ?mismatch,
+                "The payout of payment {} is refused, because the ledger does not hold its debit as it was asked",
+                asked.payment_id
+            );
+            return Err(PayoutFailed::DebitMismatch(mismatch));
+        }
         if !books.record(&payout).await? {
             match books.find_entry(&payout.key).await? {
                 Some(recorded) if recorded == payout => {}
@@ -729,6 +750,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
 
     pub async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
         self.store.wallets_not_matching_events().await
+    }
+
+    pub async fn merchant_ledgers(
+        &self,
+        page: &MerchantLedgerPage,
+    ) -> Result<MerchantLedgers, StoreFailed> {
+        self.store.merchant_ledgers(page).await
     }
 }
 

@@ -10,7 +10,6 @@ const CREDIT_PREFIX: &str = "remittance-";
 const CREDIT_SUFFIX: &str = "-increase";
 const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
-const PAYABLES_OPENING_PREFIX: &str = "opening:payment:";
 const CONFIRMED_PREFIX: &str = "confirmed:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
@@ -326,6 +325,14 @@ pub struct Payee {
     pub fee: i64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebitMismatch {
+    NotInLedger,
+    ForAnotherMerchant,
+    OfAnotherAmount,
+    OfAnotherFee,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub key: String,
@@ -443,20 +450,41 @@ impl Entry {
         )
     }
 
-    pub fn payables_opening(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
-        Self::of(
-            &format!("{PAYABLES_OPENING_PREFIX}{payment_id}"),
-            [
-                debit(Account::bank(), amount),
-                credit(Account::merchant_payables(merchant_id), amount),
-            ],
-        )
-    }
-
-    pub fn credits(&self, account: &Account) -> bool {
+    fn credited(&self, kind: AccountType) -> impl Iterator<Item = &Line> {
         self.lines
             .iter()
-            .any(|line| &line.account == account && line.amount < 0)
+            .filter(move |line| line.account.kind == kind && line.amount < 0)
+    }
+
+    pub fn backs_the_payout(
+        &self,
+        merchant_id: &str,
+        amount: i64,
+        fee: Option<i64>,
+    ) -> Result<(), DebitMismatch> {
+        let wallet_debited = self
+            .lines
+            .iter()
+            .any(|line| line.account.kind == AccountType::Wallet && line.amount > 0);
+        let payables = Account::merchant_payables(merchant_id);
+        let mut owed = self.credited(AccountType::MerchantPayables).peekable();
+        let mut fees = self.credited(AccountType::FeeRevenue).peekable();
+        if !wallet_debited || (owed.peek().is_none() && fees.peek().is_none()) {
+            return Err(DebitMismatch::NotInLedger);
+        }
+        let (to_the_merchant, to_others): (Vec<&Line>, Vec<&Line>) =
+            owed.partition(|line| line.account == payables);
+        if to_the_merchant.is_empty() && !to_others.is_empty() {
+            return Err(DebitMismatch::ForAnotherMerchant);
+        }
+        if -to_the_merchant.iter().map(|line| line.amount).sum::<i64>() != amount {
+            return Err(DebitMismatch::OfAnotherAmount);
+        }
+        let fee_taken = -fees.map(|line| line.amount).sum::<i64>();
+        if fee.is_some_and(|fee| fee != fee_taken) {
+            return Err(DebitMismatch::OfAnotherFee);
+        }
+        Ok(())
     }
 
     pub fn credits_the_bank(&self, amount: i64) -> bool {
@@ -530,6 +558,28 @@ pub struct Reconciliation {
     pub unbalanced_entries: i64,
     pub mismatched_wallet_count: i64,
     pub mismatched_wallets: Vec<WalletMismatch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedger {
+    pub merchant_id: String,
+    pub payables: i64,
+    pub open_payouts: i64,
+    pub confirmed_payouts: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedgers {
+    pub fee_revenue: i64,
+    pub merchants: Vec<MerchantLedger>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedgerPage {
+    pub up_to: Option<i64>,
+    pub after: Option<String>,
+    pub size: i64,
 }
 
 impl Reconciliation {
@@ -1023,6 +1073,72 @@ mod tests {
         ] {
             assert_eq!(Entry::found("k", lines.clone()), None, "{lines:?}");
         }
+    }
+
+    #[test]
+    fn a_payout_is_backed_only_by_the_debit_of_a_payment_to_its_merchant_by_its_amount_and_fee() {
+        let payee = |merchant_id: &str, fee| Payee {
+            merchant_id: merchant_id.to_owned(),
+            fee,
+        };
+        let paid = Entry::payment("p", "7", 3000, &payee("5", 90));
+
+        assert_eq!(paid.backs_the_payout("5", 2910, Some(90)), Ok(()));
+        assert_eq!(paid.backs_the_payout("5", 2910, None), Ok(()));
+        for (entry, merchant, amount, fee, mismatch) in [
+            (
+                Entry::wallet_to_bank("p", "7", 3000),
+                "5",
+                3000,
+                None,
+                DebitMismatch::NotInLedger,
+            ),
+            (
+                Entry::payment("p", "7", 3000, &payee("5", 90)).reversed_as("r"),
+                "5",
+                2910,
+                None,
+                DebitMismatch::NotInLedger,
+            ),
+            (
+                paid.clone(),
+                "6",
+                2910,
+                None,
+                DebitMismatch::ForAnotherMerchant,
+            ),
+            (
+                paid.clone(),
+                "5",
+                2911,
+                None,
+                DebitMismatch::OfAnotherAmount,
+            ),
+            (
+                paid.clone(),
+                "5",
+                2910,
+                Some(89),
+                DebitMismatch::OfAnotherFee,
+            ),
+            (
+                Entry::payment("p", "7", 1000, &payee("5", 1000)),
+                "5",
+                1,
+                None,
+                DebitMismatch::OfAnotherAmount,
+            ),
+        ] {
+            assert_eq!(
+                entry.backs_the_payout(merchant, amount, fee),
+                Err(mismatch),
+                "{entry:?}"
+            );
+        }
+        assert_eq!(
+            Entry::payment("p", "7", 1000, &payee("5", 0)).backs_the_payout("5", 1000, Some(0)),
+            Ok(())
+        );
     }
 
     #[test]
