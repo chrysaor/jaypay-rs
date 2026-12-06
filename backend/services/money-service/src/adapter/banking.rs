@@ -9,8 +9,8 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use tracing::warn;
 
 use crate::{
-    application::{AccountNotConfirmed, Accounts},
-    domain::RegisteredAccount,
+    application::{AccountNotConfirmed, Accounts, Refunds},
+    domain::{RefundAsked, RegisteredAccount},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -191,6 +191,20 @@ impl BankingService {
 enum Answer<T> {
     Body(T),
     Refused,
+}
+
+impl Refunds for BankingService {
+    async fn ask_refund(&self, request_id: &str) -> RefundAsked {
+        match self.roll_back(request_id).await {
+            Ok(RefundAnswer::Finished) => RefundAsked::Finished,
+            Ok(RefundAnswer::Unconfirmed) => RefundAsked::Unconfirmed,
+            Ok(RefundAnswer::Refused) => RefundAsked::Refused,
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered.0, "banking-service did not answer an operator who asked about a refund again");
+                RefundAsked::NotAnswered
+            }
+        }
+    }
 }
 
 impl Accounts for BankingService {

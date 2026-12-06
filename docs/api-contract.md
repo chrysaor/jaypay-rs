@@ -433,6 +433,23 @@ Response body: `object`
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
+### GET `/money/reviews`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].attempts` | `int32` |
+| `[].lastError` | `string` |
+| `[].membershipId` | `string` |
+| `[].requestId` | `string` |
+| `[].reviewNeededAt` | `instant` |
+| `[].state` | `one of ROLLBACK_UNCONFIRMED` |
+
 ### GET `/money/top-ups/{membershipId}`
 
 Request body: none
@@ -584,6 +601,37 @@ Response body: `list of object`
 | `[].balance` | `int64` |
 | `[].memberMoneyId` | `string` |
 | `[].membershipId` | `string` |
+
+### POST `/money/reviews/{requestId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of REFUNDED, UNCONFIRMED, REFUSED, NOT_ANSWERED` |
+| `requestId` | `string` |
+
+### POST `/money/reviews/{requestId}/resolve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of REFUNDED, CHARGED` |
+| `reason` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of REFUNDED, CHARGED` |
+| `requestId` | `string` |
 
 ### POST `/money/refund`
 

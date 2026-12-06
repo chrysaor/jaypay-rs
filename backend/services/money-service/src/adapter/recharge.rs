@@ -24,7 +24,7 @@ use crate::{
         Members, Recharging, StoreFailed, fail_recharging, finish_recharging, hold_in_suspense,
         need_review, release_from_suspense,
     },
-    domain::{RechargeFailure, RegisteredAccount, WalletChange},
+    domain::{RechargeFailure, RefundAsked, RegisteredAccount, WalletChange},
 };
 
 pub const CHECK_MEMBERSHIP: &str = "check-membership";
@@ -143,6 +143,8 @@ pub enum RechargeEffect {
     },
     NeedReview {
         recharge_id: String,
+        attempts: u32,
+        error: RefundAsked,
     },
 }
 
@@ -229,10 +231,32 @@ fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
     })
 }
 
-fn review(order: &RechargeOrder) -> RechargeStep {
+fn review(order: &RechargeOrder, attempts: u32, error: RefundAsked) -> RechargeStep {
     Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::NeedReview {
         recharge_id: order.recharge_id.clone(),
+        attempts,
+        error,
     })
+}
+
+pub async fn tell_recharged(
+    connection: &mut PgConnection,
+    change: &WalletChange,
+) -> Result<(), sqlx::Error> {
+    let recharged = WalletRecharged {
+        recharging_request_id: change.request_id.clone(),
+        membership_id: change.membership_id.clone(),
+        amount: change.amount,
+        recharged_at: text_in_millis(OffsetDateTime::now_utc()),
+    };
+    durably_outbox::publish(
+        connection,
+        &format!("{WALLET_RECHARGED}:{}", change.membership_id),
+        WALLET_RECHARGED,
+        &recharged,
+    )
+    .await
+    .map(|_| ())
 }
 
 impl Saga for Recharge {
@@ -296,12 +320,23 @@ impl Saga for Recharge {
                 recharge_id: order.recharge_id,
             }),
             (
-                S::RollingBack { order, .. } | S::Asking { order, .. },
+                S::RollingBack { order, sent },
                 M::RolledBack {
                     answer: RefundAnswer::Refused,
                     ..
                 },
-            ) => review(&order),
+            ) => review(&order, sent, RefundAsked::Refused),
+            (
+                S::Asking { order, asked },
+                M::RolledBack {
+                    answer: RefundAnswer::Refused,
+                    ..
+                },
+            ) => review(
+                &order,
+                self.timing.rollback_attempts + asked,
+                RefundAsked::Refused,
+            ),
             (state, _) => Step::to(state),
         }
     }
@@ -324,7 +359,11 @@ impl Saga for Recharge {
             }
             S::RollingBack { order, .. } => self.hold(order),
             S::Asking { order, asked } if asked < self.timing.asks => self.ask(order, asked),
-            S::Asking { order, .. } => review(&order),
+            S::Asking { order, asked } => review(
+                &order,
+                self.timing.rollback_attempts + asked,
+                RefundAsked::Unconfirmed,
+            ),
             state => Step::to(state),
         }
     }
@@ -353,19 +392,7 @@ impl Saga for Recharge {
                     .map_err(store)?
                 {
                     Recharging::SettledNow(change) => {
-                        let recharged = WalletRecharged {
-                            recharging_request_id: change.request_id.clone(),
-                            membership_id: change.membership_id.clone(),
-                            amount: change.amount,
-                            recharged_at: text_in_millis(OffsetDateTime::now_utc()),
-                        };
-                        durably_outbox::publish(
-                            connection,
-                            &format!("{WALLET_RECHARGED}:{}", change.membership_id),
-                            WALLET_RECHARGED,
-                            &recharged,
-                        )
-                        .await?;
+                        tell_recharged(connection, &change).await?;
                         info!(recharge_id, "A recharge credited the wallet");
                         self.flow.wallet_increased(&change);
                     }
@@ -396,12 +423,18 @@ impl Saga for Recharge {
                     );
                 }
             }
-            RechargeEffect::NeedReview { recharge_id } => {
+            RechargeEffect::NeedReview {
+                recharge_id,
+                attempts,
+                error: asked,
+            } => {
                 error!(
                     recharge_id,
                     "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
                 );
-                need_review(connection, &recharge_id).await.map_err(store)?;
+                need_review(connection, &recharge_id, attempts, asked.error())
+                    .await
+                    .map_err(store)?;
             }
         }
         Ok(())

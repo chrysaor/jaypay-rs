@@ -8,6 +8,7 @@ import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
+import * as review from './review'
 import * as settlement from './settlement'
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
@@ -24,6 +25,11 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
+  findReviews: () => review.findReviews(),
+  actOnReview: async () => {
+    await review.actOnReview({ requestId: 'r-1', reason: 'Checked', action: 'ask-again' }).catch(() => undefined)
+    await review.actOnReview({ requestId: 'r-1', reason: 'Checked', action: 'REFUNDED' })
+  },
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -58,7 +64,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -78,11 +84,13 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
+      'operator POST /money/reviews/[^/]+/ask-again',
+      'operator POST /money/reviews/[^/]+/resolve',
       'operator PUT /merchants/[0-9]+',
       'admin POST /settlement/payout-stop/lift',
     ])
