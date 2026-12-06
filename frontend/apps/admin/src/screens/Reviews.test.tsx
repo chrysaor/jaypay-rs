@@ -65,11 +65,18 @@ describe('reviews', () => {
     const resolve = await screen.findByRole('button', { name: 'Resolve as charged' })
     expect(resolve).toBeDisabled()
     await user.type(screen.getByLabelText('Reason for r-1'), ' The bank kept the charge ')
+    await user.selectOptions(screen.getByLabelText('Reason code for r-1'), 'CONFIRMED_WITH_THE_OTHER_SIDE')
+    await user.type(screen.getByLabelText('Reference for r-1'), ' CASE-7 ')
     await user.click(resolve)
 
     expect(await screen.findByRole('status')).toHaveTextContent('The wallet got the amount')
     const sent = received.find((request) => `${request.method} ${request.url}` === resolveRoute)
-    expect(jsonBody(sent)).toEqual({ outcome: 'CHARGED', reason: 'The bank kept the charge' })
+    expect(jsonBody(sent)).toEqual({
+      outcome: 'CHARGED',
+      reason: 'The bank kept the charge',
+      reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
+      reference: 'CASE-7',
+    })
   })
 
   test('asking the bank again shows what it answered', async () => {
@@ -87,6 +94,6 @@ describe('reviews', () => {
 
     expect(await screen.findByRole('status')).toHaveTextContent('The bank has not confirmed the refund yet.')
     const sent = received.find((request) => `${request.method} ${request.url}` === askRoute)
-    expect(jsonBody(sent)).toEqual({ reason: 'The bank is back' })
+    expect(jsonBody(sent)).toEqual({ reason: 'The bank is back', reasonCode: 'SYSTEM_FAULT' })
   })
 })

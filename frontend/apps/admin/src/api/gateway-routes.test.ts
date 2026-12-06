@@ -29,8 +29,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
   findReviews: () => review.findReviews(),
   actOnReview: async () => {
-    await review.actOnReview({ requestId: 'r-1', reason: 'Checked', action: 'ask-again' }).catch(() => undefined)
-    await review.actOnReview({ requestId: 'r-1', reason: 'Checked', action: 'REFUNDED' })
+    const evidence = { requestId: 'r-1', reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
+    await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
+    await review.actOnReview({ ...evidence, action: 'REFUNDED' })
   },
   findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
   actOnRemittanceReview: async () => {
