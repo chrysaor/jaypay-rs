@@ -12,9 +12,9 @@ use crate::{
     adapter::recharge::{Recharge, RechargeOrder, tell_recharged},
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, ChangeStatus, ChangeType, Entry, Line, OpenItems, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, TopUp, Wallet, WalletChange, WalletEvent,
-        WalletMismatch,
+        Account, AccountType, ChangeStatus, ChangeType, Entry, Line, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, OpenItems, Reconciliation, RegisteredAccount, Review,
+        ReviewAction, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
     },
 };
 
@@ -22,9 +22,25 @@ pub fn migrations() -> Migrator {
     sqlx::migrate!()
 }
 
+macro_rules! counted {
+    () => {
+        "($1::bigint IS NULL OR coalesce(substring(entry_key FROM \
+         '^(?:payment-|payout:|confirmed:payout:|opening:payment:)([0-9]{1,18})(?:-decrease)?$')::bigint \
+         <= $1, true))"
+    };
+}
+
 pub struct PgMoney {
     database: Database,
     recharge: Recharge,
+}
+
+#[derive(FromRow)]
+struct MerchantLedgerRow {
+    merchant_id: String,
+    payables: i64,
+    open_payouts: i64,
+    confirmed_payouts: i64,
 }
 
 impl PgMoney {
@@ -461,6 +477,81 @@ impl Store for PgMoney {
                 })
                 .collect(),
         ))
+    }
+
+    async fn merchant_ledgers(
+        &self,
+        page: &MerchantLedgerPage,
+    ) -> Result<MerchantLedgers, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let fee_revenue: i64 = sqlx::query_scalar(concat!(
+            "SELECT coalesce(-sum(amount), 0)::bigint FROM ledger_line \
+             WHERE account_type = 'FEE_REVENUE' AND ",
+            counted!()
+        ))
+        .bind(page.up_to)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let mut merchants = sqlx::query_as::<_, MerchantLedgerRow>(concat!(
+            "WITH counted AS ( \
+                 SELECT account_type, account_owner, entry_key, amount FROM ledger_line WHERE ",
+            counted!(),
+            " ), merchants AS ( \
+                 SELECT account_owner AS merchant_id, -sum(amount) AS payables FROM counted \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND ($2::text IS NULL OR account_owner > $2) \
+                 GROUP BY account_owner ORDER BY account_owner LIMIT $3 \
+             ), payouts AS ( \
+                 SELECT entry_key AS payout_key, account_owner AS merchant_id, sum(amount) AS recorded \
+                 FROM counted WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'payout:%' \
+                   AND account_owner IN (SELECT merchant_id FROM merchants) \
+                 GROUP BY entry_key, account_owner \
+             ), clearing AS ( \
+                 SELECT account_owner AS payout_key, -sum(amount) AS open FROM counted \
+                 WHERE account_type = 'BANK_TRANSFER_CLEARING' \
+                   AND account_owner IN (SELECT payout_key FROM payouts) \
+                 GROUP BY account_owner \
+             ), paid_out AS ( \
+                 SELECT payouts.merchant_id, sum(coalesce(clearing.open, 0)) AS open, \
+                        sum(payouts.recorded - coalesce(clearing.open, 0)) AS confirmed \
+                 FROM payouts LEFT JOIN clearing ON clearing.payout_key = payouts.payout_key \
+                 GROUP BY payouts.merchant_id \
+             ) \
+             SELECT merchants.merchant_id, merchants.payables::bigint AS payables, \
+                    coalesce(paid_out.open, 0)::bigint AS open_payouts, \
+                    coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts \
+             FROM merchants LEFT JOIN paid_out ON paid_out.merchant_id = merchants.merchant_id \
+             ORDER BY merchants.merchant_id"
+        ))
+        .bind(page.up_to)
+        .bind(&page.after)
+        .bind(page.size + 1)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        let more = merchants.len() > usize::try_from(page.size).unwrap_or(usize::MAX);
+        merchants.truncate(usize::try_from(page.size).unwrap_or(usize::MAX));
+        let next_after = more
+            .then(|| merchants.last().map(|row| row.merchant_id.clone()))
+            .flatten();
+        Ok(MerchantLedgers {
+            fee_revenue,
+            merchants: merchants
+                .into_iter()
+                .map(|row| MerchantLedger {
+                    merchant_id: row.merchant_id,
+                    payables: row.payables,
+                    open_payouts: row.open_payouts,
+                    confirmed_payouts: row.confirmed_payouts,
+                })
+                .collect(),
+            next_after,
+        })
     }
 
     async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {

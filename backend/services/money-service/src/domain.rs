@@ -513,6 +513,28 @@ pub struct Reconciliation {
     pub mismatched_wallets: Vec<WalletMismatch>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedger {
+    pub merchant_id: String,
+    pub payables: i64,
+    pub open_payouts: i64,
+    pub confirmed_payouts: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedgers {
+    pub fee_revenue: i64,
+    pub merchants: Vec<MerchantLedger>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedgerPage {
+    pub up_to: Option<i64>,
+    pub after: Option<String>,
+    pub size: i64,
+}
+
 impl Reconciliation {
     pub fn of(
         debits: &HashMap<AccountType, i64>,
