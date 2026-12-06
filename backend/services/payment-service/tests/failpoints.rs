@@ -110,11 +110,9 @@ impl Stack {
     async fn the_sweep_dies_at(&self, point: &str) {
         let payments = self.payment.payments.clone();
         let died = self
-            .dying_at(
-                point,
-                DIES,
-                tokio::spawn(async move { payments.sweep().await }),
-            )
+            .dying_at(point, DIES, async move {
+                tokio::spawn(async move { payments.sweep().await }).await
+            })
             .await;
         assert!(
             died.is_err_and(|death| death.is_panic()),
@@ -125,11 +123,9 @@ impl Stack {
     async fn the_settlement_dies_at(&self, point: &str, how: &str) {
         let payments = self.payment.payments.clone();
         let died = self
-            .dying_at(
-                point,
-                how,
-                tokio::spawn(async move { payments.settle_paid_payments().await }),
-            )
+            .dying_at(point, how, async move {
+                tokio::spawn(async move { payments.settle_paid_payments().await }).await
+            })
             .await;
         assert!(
             died.is_err_and(|death| death.is_panic()),
