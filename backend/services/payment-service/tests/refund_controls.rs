@@ -29,15 +29,25 @@ fn idempotency() -> String {
 }
 
 async fn issued(service: &Payment, merchant: &str, body: Option<Value>) -> (StatusCode, Value) {
-    let mut request = service
-        .client()
-        .post(format!("{}/merchants/{merchant}/api-keys", service.service));
-    if let Some(body) = body {
-        request = request
-            .header("content-type", "application/json")
-            .body(body.to_string());
-    }
-    service.send(request).await
+    let mut fields = body
+        .and_then(|body| body.as_object().cloned())
+        .unwrap_or_default();
+    fields
+        .entry("reasonCode")
+        .or_insert_with(|| "CUSTOMER_REQUEST".into());
+    fields
+        .entry("reason")
+        .or_insert_with(|| "The merchant asked for it".into());
+    service
+        .send(
+            service
+                .client()
+                .post(format!("{}/merchants/{merchant}/api-keys", service.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-staff", support::MERCHANT_STAFF)
+                .body(Value::Object(fields).to_string()),
+        )
+        .await
 }
 
 async fn paid(service: &Payment) -> Paid {

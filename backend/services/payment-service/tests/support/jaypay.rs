@@ -72,6 +72,7 @@ pub struct Ledger {
     pub merchant_ledgers_unanswered: bool,
     pub merchant_ledger_frozen: Option<Value>,
     pub merchant_ledger_shifts: HashMap<String, [i64; 3]>,
+    pub merchant_refund_shifts: HashMap<String, [i64; 2]>,
     pub fee_revenue_shift: i64,
     pub merchant_ledger_reads: Vec<String>,
     pub refund_calls: Vec<String>,
@@ -150,6 +151,14 @@ impl JayPay {
         self.with(|ledger| {
             ledger
                 .merchant_ledger_shifts
+                .insert(merchant.to_owned(), shift)
+        });
+    }
+
+    pub fn shifts_the_refunds_of(&self, merchant: &str, shift: [i64; 2]) {
+        self.with(|ledger| {
+            ledger
+                .merchant_refund_shifts
                 .insert(merchant.to_owned(), shift)
         });
     }
@@ -707,6 +716,15 @@ async fn merchant_ledgers(
                 .into_iter()
                 .zip(shift)
             {
+                held[field] = json!(held[field].as_i64().unwrap() + by);
+            }
+        }
+        for (merchant, shift) in &ledger.merchant_refund_shifts {
+            let held = merchants
+                .iter_mut()
+                .find(|held| held["merchantId"] == *merchant)
+                .unwrap();
+            for (field, by) in ["refunds", "receivable"].into_iter().zip(shift) {
                 held[field] = json!(held[field].as_i64().unwrap() + by);
             }
         }

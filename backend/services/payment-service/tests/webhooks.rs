@@ -145,7 +145,15 @@ async fn issued(service: &Payment, merchant: &str, scopes: Value) -> String {
                 .client()
                 .post(format!("{}/merchants/{merchant}/api-keys", service.service))
                 .header("content-type", "application/json")
-                .body(json!({ "scopes": scopes }).to_string()),
+                .header("x-jaypay-staff", support::MERCHANT_STAFF)
+                .body(
+                    json!({
+                        "scopes": scopes,
+                        "reasonCode": "CUSTOMER_REQUEST",
+                        "reason": "The merchant asked for it",
+                    })
+                    .to_string(),
+                ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{key}");
