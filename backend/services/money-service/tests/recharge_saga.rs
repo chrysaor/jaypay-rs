@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use durably_deadline::Outcome;
 use durably_outbox::Outcome as Sent;
+use jaypay_common::metrics::Metrics;
+use money_service::adapter::metrics::GaveUpGauges;
 use money_service::adapter::recharge::{RechargeOrder, RechargeState};
 use money_service::{KEEP_ENDED_RECHARGES, forget_ended_recharges};
 use reqwest::StatusCode;
@@ -171,6 +173,27 @@ impl Stack {
                 )
             })
             .collect()
+    }
+
+    async fn suspense(&self) -> (i64, i64) {
+        let (status, body) = self.money.get("/ledger/reconciliation").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["difference"], 0, "{body}");
+        let held = &body["rechargeSuspense"];
+        (
+            held["balance"].as_i64().unwrap(),
+            held["items"].as_i64().unwrap(),
+        )
+    }
+
+    async fn review_needed(&self) -> bool {
+        sqlx::query_scalar(
+            "SELECT review_needed_at IS NOT NULL FROM wallet_change WHERE request_id = $1",
+        )
+        .bind(&self.id)
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap()
     }
 
     fn membership_checks(&self) -> usize {
@@ -763,7 +786,8 @@ async fn a_rollback_that_is_never_taken_stops_after_its_attempts_and_leaves_the_
     assert_eq!(repeat, 3);
     assert_eq!(stack.banking.charges(), 1);
     assert_eq!(stack.balance().await, 0);
-    assert!(stack.saga_ended().await);
+    assert!(!stack.saga_ended().await);
+    assert_eq!(stack.suspense().await, (700, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -811,7 +835,8 @@ async fn a_rollback_whose_refund_is_never_confirmed_stops_after_its_attempts_and
         Some("ROLLBACK_UNCONFIRMED")
     );
     assert_eq!(stack.banking.rollbacks(), 2);
-    assert!(stack.saga_ended().await);
+    assert!(!stack.saga_ended().await);
+    assert_eq!(stack.suspense().await, (700, 1));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -832,10 +857,130 @@ async fn a_rollback_whose_refund_the_bank_refuses_leaves_the_recharge_rollback_u
     );
     assert!(stack.saga_ended().await);
     assert_eq!(stack.banking.rollbacks(), 1);
+    let metrics = Metrics::default();
+    let gauges = GaveUpGauges::new(&metrics);
+    let before = metrics.encode();
+    gauges.read(stack.money.database.pool()).await.unwrap();
+    let text = metrics.encode();
+    assert!(
+        !before.contains("jaypay_recharge_rollbacks_unconfirmed"),
+        "{before}"
+    );
+    for series in [
+        "jaypay_recharge_rollbacks_unconfirmed 1.0",
+        "jaypay_recharges_needing_review 1.0",
+        "jaypay_outbox_messages 0.0",
+        "jaypay_outbox_oldest_message_age_seconds 0.0",
+        "jaypay_deadlines_failed 0.0",
+        "jaypay_deadline_oldest_overdue_seconds 0.0",
+    ] {
+        assert!(
+            text.lines().any(|line| line == series),
+            "{series} in {text}"
+        );
+    }
     assert_eq!(
         stack.flow().last().map(String::as_str),
         Some("CHARGE_ROLLED_BACK FAILED The bank refused the refund")
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_refund_the_bank_confirms_late_ends_rolled_back_without_a_person_after_its_processes_restart()
+ {
+    let mut stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(
+        &[Refund::Unconfirmed, Refund::Unconfirmed],
+        Refund::Finished,
+    );
+    stack.recharge().await;
+    stack.settle().await;
+    stack.pass_time().await;
+    stack.pass_time().await;
+
+    stack.pass_time().await;
+    let held = stack.suspense().await;
+    let status_while_held = stack.status().await;
+    let wait_for_the_first_ask = stack.seconds_until_the_deadline().await;
+    let asked_while_held = stack.banking.rollbacks();
+    stack.restart().await;
+    stack.pass_time().await;
+
+    assert_eq!(held, (700, 1));
+    assert_eq!(status_while_held.as_deref(), Some("ROLLBACK_UNCONFIRMED"));
+    assert!(
+        (280.0..=300.0).contains(&wait_for_the_first_ask),
+        "{wait_for_the_first_ask}"
+    );
+    assert_eq!(asked_while_held, 2);
+    assert_eq!(stack.banking.rollbacks(), 3);
+    assert_eq!(stack.suspense().await, (0, 0));
+    assert_eq!(stack.status().await.as_deref(), Some("FAILED"));
+    assert!(!stack.review_needed().await);
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_refund_the_bank_never_confirms_is_asked_at_growing_intervals_and_then_needs_review_with_its_amount_in_suspense()
+ {
+    let mut stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack.banking.refunds(&[], Refund::Unconfirmed);
+    stack.recharge().await;
+    stack.settle().await;
+    stack.pass_time().await;
+    stack.pass_time().await;
+    stack.pass_time().await;
+
+    let mut waits = Vec::new();
+    for _ in 0..3 {
+        stack.restart().await;
+        stack.pass_time().await;
+        waits.push(stack.seconds_until_the_deadline().await);
+    }
+    let needed_review_before_the_last_wait = stack.review_needed().await;
+    let ended_before_the_last_wait = stack.saga_ended().await;
+    stack.restart().await;
+    stack.pass_time().await;
+
+    for (wait, expected) in waits.iter().zip([300.0, 600.0, 300.0]) {
+        assert!((expected - 20.0..=expected).contains(wait), "{waits:?}");
+    }
+    assert!(!needed_review_before_the_last_wait);
+    assert!(!ended_before_the_last_wait);
+    assert_eq!(stack.banking.rollbacks(), 5);
+    assert!(stack.review_needed().await);
+    assert_eq!(
+        stack.status().await.as_deref(),
+        Some("ROLLBACK_UNCONFIRMED")
+    );
+    assert_eq!(stack.suspense().await, (700, 1));
+    assert!(stack.saga_ended().await);
+    assert_eq!(stack.balance().await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_refund_the_bank_refuses_when_asked_again_needs_review_at_once() {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unconfirmed);
+    stack
+        .banking
+        .refunds(&[Refund::Unconfirmed, Refund::Unconfirmed], Refund::Refused);
+    stack.recharge().await;
+    stack.settle().await;
+    stack.pass_time().await;
+    stack.pass_time().await;
+    stack.pass_time().await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.banking.rollbacks(), 3);
+    assert!(stack.review_needed().await);
+    assert_eq!(stack.suspense().await, (700, 1));
+    assert!(stack.saga_ended().await);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -906,7 +1051,8 @@ async fn a_rollback_whose_processes_restart_between_its_retries_is_still_sent_up
         Some("ROLLBACK_UNCONFIRMED")
     );
     assert_eq!(stack.banking.rollbacks(), 2);
-    assert!(stack.saga_ended().await);
+    assert!(!stack.saga_ended().await);
+    assert_eq!(stack.suspense().await, (700, 1));
     assert_eq!(stack.balance().await, 0);
 }
 
@@ -1076,7 +1222,11 @@ async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
         include_str!("../migrations/0003_durably_inbox_and_saga_indexes.sql"),
         indexes
     );
-    assert_eq!(durably_outbox::MIGRATIONS.len(), 1);
+    assert_eq!(
+        include_str!("../migrations/0006_durably_outbox_published_at.sql"),
+        durably_outbox::MIGRATIONS[1]
+    );
+    assert_eq!(durably_outbox::MIGRATIONS.len(), 2);
     assert_eq!(durably_deadline::MIGRATIONS.len(), 1);
     assert_eq!(durably_inbox::MIGRATIONS.len(), 2);
     assert_eq!(durably_saga::MIGRATIONS.len(), 2);

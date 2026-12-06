@@ -1,5 +1,0 @@
-gatewayProxy:
-  namespace: envoy-gateway-system
-  podLabels:
-    gateway.envoyproxy.io/owning-gateway-namespace: staging
-    gateway.envoyproxy.io/owning-gateway-name: gateway

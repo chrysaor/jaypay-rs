@@ -72,7 +72,7 @@ services:
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
       KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
-      KAFKA_LOG_DIRS: /var/lib/kafka/data
+      KAFKA_LOG_DIRS: /var/lib/kafka/data/logs
       KAFKA_HEAP_OPTS: -Xms256m -Xmx256m
     volumes:
       - kafka-data:/var/lib/kafka/data
@@ -248,7 +248,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.2.4-alpine@sha256:dd5871f7a5b6edfc0489cdfd772a6ce867bd5929b832745bb090f4e81e618f15
+    image: clickhouse/clickhouse-server:26.11.5.8-alpine@sha256:34a6a965dee7da10002a122de2f6488032f4da55d68f5b0dbfdadbccf1e925e2
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]

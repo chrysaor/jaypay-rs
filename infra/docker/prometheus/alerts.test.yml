@@ -247,31 +247,189 @@ tests:
   - name: an environment that stops reconciling raises the alert while another still reconciles
     interval: 1m
     input_series:
-      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.development.svc.cluster.local:9080", job="jaypay", namespace="development", service="money-service"}'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.local.svc.cluster.local:9080", job="jaypay", namespace="local", service="money-service"}'
         values: '0+60x5 stale'
-      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.staging.svc.cluster.local:9080", job="jaypay", namespace="staging", service="money-service"}'
+      - series: 'jaypay_ledger_reconciled_timestamp_seconds{instance="money-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="money-service"}'
         values: '0+60x30'
     alert_rule_test:
       - eval_time: 14m
         alertname: LedgerNotReconciled
         exp_alerts:
           - exp_labels:
-              namespace: development
+              namespace: local
             exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
 
   - name: an old bank transfer in one environment names that environment
     interval: 1m
     input_series:
-      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.staging.svc.cluster.local:9080", job="jaypay", namespace="staging", service="money-service"}'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="money-service"}'
         values: '3000+60x20'
-      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.production.svc.cluster.local:9080", job="jaypay", namespace="production", service="money-service"}'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="money-service"}'
         values: '0x20'
     alert_rule_test:
       - eval_time: 11m
         alertname: BankTransferNotConfirmed
         exp_alerts:
           - exp_labels:
-              namespace: staging
+              namespace: dev
             exp_annotations:
               summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left
+
+  - name: a top-up whose rollback is unconfirmed raises the alert until it is settled
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_rollbacks_unconfirmed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RechargeRollbackUnconfirmed
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeRollbackUnconfirmed
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 top-ups have a rollback the bank has not confirmed, so nobody knows whether their charge was refunded
+      - eval_time: 18m
+        alertname: RechargeRollbackUnconfirmed
+        exp_alerts: []
+
+  - name: a top-up that needs review raises the alert until a person settles it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharges_needing_review{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RechargeNeedsReview
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeNeedsReview
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 top-ups are still unknown after the bank was asked for the last time, so a person has to settle them
+      - eval_time: 18m
+        alertname: RechargeNeedsReview
+        exp_alerts: []
+
+  - name: an amount held in the recharge suspense account for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="RECHARGE_SUSPENSE", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '3000+60x20'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RechargeHeldInSuspense
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RechargeHeldInSuspense
+        exp_alerts:
+          - exp_annotations:
+              summary: The amount of a failed top-up has waited 1h 1m 0s in RECHARGE_SUSPENSE, because the bank has not said whether the charge was refunded
+      - eval_time: 11m
+        alertname: BankTransferNotConfirmed
+        exp_alerts: []
+
+  - name: a message that waits more than five minutes in the outbox raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_outbox_oldest_message_age_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: OutboxMessageWaits
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: OutboxMessageWaits
+        exp_alerts:
+          - exp_labels:
+              service: money-service
+            exp_annotations:
+              summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
+
+  - name: a deadline that is due for more than five minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_deadline_oldest_overdue_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: DeadlineOverdue
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: DeadlineOverdue
+        exp_alerts:
+          - exp_labels:
+              service: money-service
+            exp_annotations:
+              summary: A deadline of money-service has been due for 6m 0s and did not run
+
+  - name: a deadline that used all its attempts raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_deadlines_failed{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: DeadlineFailed
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: DeadlineFailed
+        exp_alerts:
+          - exp_labels:
+              service: money-service
+            exp_annotations:
+              summary: 1 deadlines of money-service used all their attempts and never run again
+
+  - name: a remittance the sweep gave up raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_sweeps_given_up{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceSweepGaveUp
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceSweepGaveUp
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances are unfinished and the sweep no longer tries them
+
+  - name: a payment the sweep gave up raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_payment_sweeps_given_up{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: PaymentSweepGaveUp
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: PaymentSweepGaveUp
+        exp_alerts:
+          - exp_annotations:
+              summary: 3 payments are unfinished and the sweep no longer tries them
+
+  - name: dropped flow steps raise the alert for ten minutes after the last drop
+    interval: 1m
+    input_series:
+      - series: 'flow_steps_dropped_total{instance="money-service:9080", job="jaypay", service="money-service", reason="kafka"}'
+        values: '0x5 0+4x5 20x30'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: FlowStepsDropped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: FlowStepsDropped
+        exp_alerts:
+          - exp_labels:
+              service: money-service
+              reason: kafka
+            exp_annotations:
+              summary: money-service dropped flow steps in the last 10 minutes, reason kafka, so the Event flow page misses them
+      - eval_time: 30m
+        alertname: FlowStepsDropped
+        exp_alerts: []

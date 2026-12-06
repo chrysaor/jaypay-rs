@@ -51,6 +51,8 @@ spec:
         runAsNonRoot: true
         runAsUser: {{ .Values.user }}
         runAsGroup: {{ .Values.group }}
+        fsGroup: {{ .Values.group }}
+        fsGroupChangePolicy: OnRootMismatch
         seccompProfile:
           type: RuntimeDefault
 {{- end }}

@@ -11,7 +11,7 @@ use crate::{
     domain::{
         BankAccount, Charge, CheckoutSession, FeeRate, IssuedKey, KeyDigest, Lift, MembershipId,
         Merchant, MerchantStatus, NewPayment, NewSession, OrderId, Payment, PaymentStatus,
-        PayoutAttempt, PayoutStatus, PayoutStop, Price, RequestId, ReturnUrl, SessionId,
+        PayoutAttempt, PayoutStatus, PayoutStop, Price, Reason, RequestId, ReturnUrl, SessionId,
     },
 };
 
@@ -388,6 +388,76 @@ impl Payments for PgStore {
             .bind(limit),
         )
         .await
+    }
+
+    async fn given_up(&self, attempts: i32) -> Result<i64, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT count(*) FROM payment \
+             WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1",
+        )
+        .bind(attempts)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
+    async fn reviews(&self, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
+        let rows = self
+            .rows(
+                sqlx::query(concat!(
+                    select_where!("payment_status = 'REQUESTED' AND sweep_attempts >= $1"),
+                    " ORDER BY requested_at, payment_id"
+                ))
+                .bind(attempts),
+            )
+            .await?;
+        rows.iter()
+            .map(|row| {
+                Ok(Swept {
+                    payment: payment(row)?,
+                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn note_retry(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(row) = sqlx::query(concat!(
+            select_where!(
+                "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
+            ),
+            " FOR UPDATE"
+        ))
+        .bind(id)
+        .bind(attempts)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, action, status_before, reason_code, reason, reference, staff) \
+             VALUES ($1, 'RETRY', 'REQUESTED', $2, $3, $4, $5)",
+        )
+        .bind(id)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        payment(&row).map(Some)
     }
 
     async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {

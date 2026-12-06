@@ -1,0 +1,16 @@
+env:
+  TRAFFIC_CUSTOMER_SITE_ADDRESS: http://gateway-local.envoy-gateway-system:8090
+  TRAFFIC_ADMIN_CONSOLE_ADDRESS: http://gateway-local.envoy-gateway-system:8091
+  CUSTOMER_SITE_URL: http://localhost:8090
+  ADMIN_CONSOLE_URL: http://localhost:8091
+  TRAFFIC_INTERVAL_SECONDS: "10"
+secretEnv:
+  TRAFFIC_CUSTOMER_PASSWORD: SEED_CUSTOMER_PASSWORD
+  STAFF_OPERATOR_USERNAME: STAFF_OPERATOR_USERNAME
+  STAFF_OPERATOR_PASSWORD: STAFF_OPERATOR_PASSWORD
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 64Mi

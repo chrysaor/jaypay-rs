@@ -10,6 +10,8 @@ use std::{
     },
 };
 
+use jaypay_common::metrics::Metrics;
+use remittance_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{CONCURRENT_REQUESTS, Remittance, error, id, request_id, status, to_bank, to_member};
@@ -1242,6 +1244,29 @@ async fn a_debit_without_an_answer_reports_each_step_once_after_the_retry_finish
 }
 
 #[tokio::test]
+async fn a_debit_requested_before_the_clock_of_the_database_stepped_back_is_completed_by_the_sweep()
+{
+    let remittance = Remittance::start().await;
+    let sender = remittance.jaypay.member_with_balance(10000);
+    let receiver = remittance.jaypay.member_with_balance(0);
+    let request_id = request_id();
+    remittance.jaypay.unanswered("-decrease", 1);
+    assert_eq!(
+        remittance
+            .post(&to_member(&request_id, &sender, &receiver, "2500"))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    remittance.clock_steps_back().await;
+
+    remittance.sweep().await;
+
+    assert_eq!(remittance.stored_status(&request_id).await, "COMPLETED");
+    assert_eq!(remittance.jaypay.balance(&receiver), 2500);
+}
+
+#[tokio::test]
 async fn a_debit_whose_answer_was_lost_is_completed_by_the_sweep_without_a_repeat() {
     let remittance = Remittance::start().await;
     let sender = remittance.jaypay.member_with_balance(10000);
@@ -1474,12 +1499,33 @@ async fn the_sweep_gives_up_after_its_attempts_with_one_error_and_a_repeat_still
         "{logged}"
     );
 
+    let metrics = Metrics::default();
+    let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
+    sweep_once(&remittance.remittances, &given_up).await;
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_remittance_sweeps_given_up 1"),
+        "{}",
+        metrics.encode()
+    );
+
     remittance
         .jaypay
         .with(|ledger| ledger.money_silent.remove(&sender));
     assert_eq!(status(&remittance.remit(&body).await), "COMPLETED");
     assert_eq!(remittance.jaypay.balance(&sender), 7500);
     assert_eq!(remittance.jaypay.balance(&receiver), 2500);
+    sweep_once(&remittance.remittances, &given_up).await;
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_remittance_sweeps_given_up 0"),
+        "{}",
+        metrics.encode()
+    );
 }
 
 #[tokio::test]

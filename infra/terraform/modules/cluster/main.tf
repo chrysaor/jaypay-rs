@@ -2,10 +2,17 @@ locals {
   cluster_policies = ["AmazonEKSClusterPolicy"]
   node_policies    = ["AmazonEKSWorkerNodePolicy", "AmazonEKS_CNI_Policy", "AmazonEC2ContainerRegistryPullOnly"]
   addons           = ["vpc-cni", "kube-proxy", "coredns", "eks-pod-identity-agent"]
-  logs             = ["api", "audit", "authenticator"]
+  logs             = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
+  addon_settings   = { vpc-cni = jsonencode({ enableNetworkPolicy = "true" }) }
+  log_group        = "/aws/eks/${var.name}/cluster"
+  log_group_arn    = "arn:${data.aws_partition.current.partition}:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:${local.log_group}"
 }
 
 data "aws_partition" "current" {}
+
+data "aws_caller_identity" "current" {}
+
+data "aws_region" "current" {}
 
 data "aws_iam_policy_document" "assumed_by_the_cluster" {
   statement {
@@ -80,9 +87,37 @@ resource "aws_kms_key" "secrets" {
   deletion_window_in_days = 7
 }
 
+resource "aws_kms_key" "logs" {
+  description             = "Encrypts the logs of the control plane of ${var.name}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Sid       = "TheAccountAdministersTheKey"
+        Effect    = "Allow"
+        Principal = { AWS = "arn:${data.aws_partition.current.partition}:iam::${data.aws_caller_identity.current.account_id}:root" }
+        Action    = "kms:*"
+        Resource  = "*"
+      },
+      {
+        Sid       = "CloudWatchLogsEncryptsThisLogGroup"
+        Effect    = "Allow"
+        Principal = { Service = "logs.${data.aws_region.current.region}.amazonaws.com" }
+        Action    = ["kms:Encrypt", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:DescribeKey"]
+        Resource  = "*"
+        Condition = { ArnEquals = { "kms:EncryptionContext:aws:logs:arn" = local.log_group_arn } }
+      },
+    ]
+  })
+}
+
 resource "aws_cloudwatch_log_group" "cluster" {
-  name              = "/aws/eks/${var.name}/cluster"
+  name              = local.log_group
   retention_in_days = var.log_retention_days
+  kms_key_id        = aws_kms_key.logs.arn
 }
 
 resource "aws_eks_cluster" "this" {
@@ -138,6 +173,8 @@ resource "aws_eks_addon" "this" {
 
   cluster_name = aws_eks_cluster.this.name
   addon_name   = each.key
+
+  configuration_values = lookup(local.addon_settings, each.key, null)
 
   depends_on = [aws_eks_node_group.this]
 }

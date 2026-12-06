@@ -9,11 +9,12 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    adapter::recharge::{Recharge, RechargeOrder},
+    adapter::recharge::{Recharge, RechargeOrder, tell_recharged},
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, ChangeStatus, ChangeType, Entry, Line, OpenItems, Reconciliation,
-        RegisteredAccount, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
+        RegisteredAccount, Review, ReviewAction, TopUp, Wallet, WalletChange, WalletEvent,
+        WalletMismatch,
     },
 };
 
@@ -92,6 +93,17 @@ struct WalletRow {
     member_money_id: i64,
     membership_id: i64,
     balance: i64,
+}
+
+#[derive(FromRow)]
+struct ReviewRow {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    status: String,
+    review_needed_at: OffsetDateTime,
+    review_attempts: Option<i32>,
+    review_error: Option<String>,
 }
 
 #[derive(FromRow)]
@@ -307,6 +319,31 @@ impl Store for PgMoney {
             .collect())
     }
 
+    async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
+        let rows = sqlx::query_as::<_, ReviewRow>(
+            "SELECT request_id, membership_id::text AS membership_id, amount, status, \
+             review_needed_at, review_attempts, review_error FROM wallet_change \
+             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL \
+             ORDER BY review_needed_at, request_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(Review {
+                    status: ChangeStatus::named(&row.status).ok_or(StoreFailed)?,
+                    request_id: row.request_id,
+                    membership_id: row.membership_id,
+                    amount: row.amount,
+                    review_needed_at: SystemTime::from(row.review_needed_at),
+                    attempts: row.review_attempts.unwrap_or_default(),
+                    last_error: row.review_error,
+                })
+            })
+            .collect()
+    }
+
     async fn top_ups(&self, membership_id: &str, shown: i64) -> Result<Vec<TopUp>, StoreFailed> {
         let rows = sqlx::query_as::<_, TopUpRow>(
             "SELECT request_id, amount, status, requested_at FROM wallet_change \
@@ -358,7 +395,7 @@ impl Store for PgMoney {
             "SELECT account_type, count(*), floor(extract(epoch FROM now() - min(opened_at)))::bigint FROM ( \
                  SELECT line.account_type, line.account_owner, min(entry.recorded_at) AS opened_at \
                  FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-                 WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING') \
+                 WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING', 'RECHARGE_SUSPENSE') \
                  GROUP BY line.account_type, line.account_owner HAVING sum(line.amount) <> 0 \
              ) open_items GROUP BY account_type",
         )
@@ -455,8 +492,17 @@ impl Work for PgWork {
             })
     }
 
+    async fn tell_recharged(&mut self, change: &WalletChange) -> Result<(), StoreFailed> {
+        tell_recharged(&mut self.transaction, change)
+            .await
+            .map_err(failed)
+    }
+
     async fn commit(self) -> Result<(), StoreFailed> {
-        self.transaction.commit().await.map_err(failed)
+        failpoint!(self.recharge, MONEY_BEFORE_COMMIT);
+        self.transaction.commit().await.map_err(failed)?;
+        failpoint!(self.recharge, MONEY_AFTER_COMMIT);
+        Ok(())
     }
 }
 
@@ -526,6 +572,68 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?
         .try_into()
+    }
+
+    async fn need_review(
+        &mut self,
+        request_id: &str,
+        attempts: u32,
+        error: &str,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE wallet_change SET review_needed_at = now(), review_attempts = $2, review_error = $3 \
+             WHERE request_id = $1 AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NULL",
+        )
+        .bind(request_id)
+        .bind(i32::try_from(attempts).unwrap_or(i32::MAX))
+        .bind(error)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn in_review(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $1 \
+             AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL)",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)
+    }
+
+    async fn note_review(&mut self, request_id: &str, error: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE wallet_change SET review_attempts = coalesce(review_attempts, 0) + 1, \
+             review_error = $2 WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .bind(error)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn audit(&mut self, action: &ReviewAction) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO review_action \
+             (request_id, action, outcome, reason, staff, reason_code, reference) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(&action.request_id)
+        .bind(action.action.name())
+        .bind(action.outcome)
+        .bind(&action.reason.note)
+        .bind(&action.reason.staff)
+        .bind(action.reason.code.name())
+        .bind(&action.reason.reference)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     async fn settle_refund(

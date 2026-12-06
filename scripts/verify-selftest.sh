@@ -94,7 +94,7 @@ perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
 expect docs fail "$dir" "README.md: the text of docs/diagrams/overview.svg differs from its description"
 
 dir=$(copy_repo docs-call)
-perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect docs fail "$dir" "money-query-service calls banking-service"
 
 dir=$(copy_repo docs-port)
@@ -282,7 +282,7 @@ perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/temp
 expect charts fail "$dir" containerPorts
 
 dir=$(copy_repo charts-tag)
-perl -pi -e 's/^(\s*tag:).*/$1 latest/; s/^(\s*pullPolicy:).*/$1 IfNotPresent/' "$dir/deploy/envs/development/frontend.yaml"
+perl -pi -e 's/^(\s*tag:).*/$1 latest/; s/^(\s*pullPolicy:).*/$1 IfNotPresent/' "$dir/deploy/envs/local/frontend.yaml"
 expect charts fail "$dir" "'latest' does not match pattern"
 
 dir=$(copy_repo charts-digest)
@@ -298,13 +298,16 @@ perl -ni -e 'print unless /^authority:/' "$dir/deploy/charts/service/ci/authorit
 expect charts fail "$dir" "service names /etc/jaypay/authority in DATABASE_URL but mounts no certificate authority"
 
 dir=$(copy_repo charts-unpulled)
-cp -R "$dir/deploy/envs/development" "$dir/deploy/envs/cloud"
+cp -R "$dir/deploy/envs/local" "$dir/deploy/envs/cloud"
 perl -pi -e 's#^repoURL: .*#repoURL: https://example.invalid/jaypay.git#; s/^environment: .*/environment: cloud/; s/^namespace: .*/namespace: cloud/' "$dir/deploy/envs/cloud/gitops.yaml"
 expect charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
 
 dir=$(copy_repo charts-dependency)
-perl -pi -e 's/^image: postgres:18\.4/image: postgres:17.0/' "$dir/deploy/envs/development/dependency/postgres.yaml"
+perl -pi -e 's/^image: postgres:18\.4/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
 expect charts fail "$dir" "postgres: image postgres:17.0"
+expect charts fail "$dir" "run make dependency-images"
+expect_run "dependency-images writes the image of compose.yaml" pass "" python3 "$dir/scripts/check-deploy.py" "$dir" "$dir/build/charts" --write-dependency-images
+expect_run "dependency-images leaves the checked-in values" pass "" diff -r deploy/envs "$dir/deploy/envs"
 
 dir=$(copy_repo charts-built-dependency)
 perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.165\.0/FROM otel\/opentelemetry-collector-contrib:0.164.0/' "$dir/infra/docker/otel-collector/Dockerfile"
@@ -319,37 +322,37 @@ rm "$dir/infra/docker/vault/encryption-key.sh"
 expect charts fail "$dir" "files/vault/encryption-key.sh is empty or missing"
 
 dir=$(copy_repo charts-workload)
-rm "$dir/deploy/envs/development/service/event-flow-service.yaml"
+rm "$dir/deploy/envs/local/service/event-flow-service.yaml"
 expect charts fail "$dir" "no workload event-flow-service"
 
 dir=$(copy_repo charts-env)
-perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/development/service/payment-service.yaml"
-expect charts fail "$dir" "passes SERVICE_BANKING_URL but deploy/envs/development does not"
+perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/local/service/payment-service.yaml"
+expect charts fail "$dir" "passes SERVICE_BANKING_URL but deploy/envs/local does not"
 
 dir=$(copy_repo charts-job-env)
-perl -ni -e 'print unless /KEYCLOAK_PASSWORD: KEYCLOAK_ADMIN_PASSWORD/' "$dir/deploy/envs/development/dependency/keycloak.yaml"
-expect charts fail "$dir" "keycloak-config: compose.yaml passes KEYCLOAK_PASSWORD but deploy/envs/development does not"
+perl -ni -e 'print unless /KEYCLOAK_PASSWORD: KEYCLOAK_ADMIN_PASSWORD/' "$dir/deploy/envs/local/dependency/keycloak.yaml"
+expect charts fail "$dir" "keycloak-config: compose.yaml passes KEYCLOAK_PASSWORD but deploy/envs/local does not"
 
 dir=$(copy_repo charts-job-policy)
-perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "keycloak-config calls keycloak on port http, but no NetworkPolicy allows it"
 
 expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unittest discover -s "$root/scripts" -p test_realm_check.py
 
 dir=$(copy_repo charts-policy-extra)
-perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1event-flow-service, /' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1event-flow-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "lets event-flow-service reach banking-service on port http, but nothing"
 
 dir=$(copy_repo charts-policy-missing)
-perl -0pi -e 's/(\n  membership-service:\n    http: \[[^\]]*)money-service, /$1/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -0pi -e 's/(\n  membership-service:\n    http: \[[^\]]*)money-service, /$1/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "money-service calls membership-service on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-policy-gateway-missing)
-perl -ni -e 'print unless /^  payment-service: \[http\]$/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -ni -e 'print unless /^  payment-service: \[http\]$/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "the gateway calls payment-service on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-policy-gateway-extra)
-perl -pi -e 's/^(  remittance-service: \[http\])$/$1\n  vault: [http]/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -pi -e 's/^(  remittance-service: \[http\])$/$1\n  vault: [http]/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "lets the gateway reach vault on port http, but nothing"
 
 dir=$(copy_repo charts-gateway-config)
@@ -373,15 +376,19 @@ perl -pi -e 's/"127\.0\.0\.1:8094:8094"/"127.0.0.1:8096:8094"/' "$dir/infra/dock
 expect charts fail "$dir" "the listener partner of deploy/charts/gateway is on port 8094, but compose.yaml does not publish 8094:8094"
 
 dir=$(copy_repo charts-site-realm)
-perl -pi -e 's{PARTNER_SITE_URL: http://localhost:8094}{PARTNER_SITE_URL: http://localhost:8095}' "$dir/deploy/envs/development/dependency/keycloak.yaml"
-expect charts fail "$dir" "deploy/envs/development: keycloak PARTNER_SITE_URL is http://localhost:8095"
+perl -pi -e 's{PARTNER_SITE_URL: http://localhost:8094}{PARTNER_SITE_URL: http://localhost:8095}' "$dir/deploy/envs/local/dependency/keycloak.yaml"
+expect charts fail "$dir" "deploy/envs/local: keycloak PARTNER_SITE_URL is http://localhost:8095"
 
 dir=$(copy_repo charts-files-checksum)
 perl -0pi -e 's/      \{\{- with include "dependency.filesChecksum" \. \}\}\n      annotations:\n        checksum\/files: \{\{ \. \}\}\n      \{\{- end \}\}\n//' "$dir/deploy/charts/dependency/templates/_helpers.tpl"
 expect charts fail "$dir" "prometheus: mounts the ConfigMap prometheus-files without a checksum/files annotation"
 
+dir=$(copy_repo charts-volume-group)
+perl -ni -e 'print unless /^        fsGroup: /' "$dir/deploy/charts/dependency/templates/_helpers.tpl"
+expect charts fail "$dir" "prometheus: claims a volume and its pods set fsGroup None, not their group 65534"
+
 dir=$(copy_repo charts-policy-management)
-perl -0pi -e 's/(\n  banking-service:\n(?:    .*\n)*?    management: \[)platform\/prometheus/$1frontend-web, platform\/prometheus/' "$dir/deploy/envs/development/network-policy/calls.yaml"
+perl -0pi -e 's/(\n  banking-service:\n(?:    .*\n)*?    management: \[)platform\/prometheus/$1frontend-web, platform\/prometheus/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "lets frontend-web reach the management port of banking-service, which only prometheus may reach"
 
 dir=$(copy_repo charts-policy-default)
@@ -389,7 +396,7 @@ perl -pi -e 's/^  podSelector: \{\}$/  podSelector: {matchLabels: {app.kubernete
 expect charts fail "$dir" "no NetworkPolicy denies ingress to every pod by default"
 
 dir=$(copy_repo charts-policy-port)
-perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/development/service/banking-service.yaml"
+perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/local/service/banking-service.yaml"
 expect charts fail "$dir" "points at membership-service:9999, a port that the Service membership-service does not expose"
 
 dir=$(copy_repo charts-port-address)
@@ -422,11 +429,11 @@ expect charts fail "$dir" "compose: no log record"
 
 dir=$(copy_repo charts-dependency-user)
 perl -pi -e 's/^user: 65534$/user: 1/' "$dir/deploy/envs/platform/dependency/prometheus.yaml"
-expect charts fail "$dir" "prometheus: deploy/envs/development runs it as 1:65534, compose.yaml as 65534:65534"
+expect charts fail "$dir" "prometheus: deploy/envs/local runs it as 1:65534, compose.yaml as 65534:65534"
 
 dir=$(copy_repo charts-scratch)
-perl -ni -e 'print unless m{^  - /home/vault$}' "$dir/deploy/envs/development/dependency/vault.yaml"
-expect charts fail "$dir" "vault: deploy/envs/development mounts emptyDir volumes at"
+perl -ni -e 'print unless m{^  - /home/vault$}' "$dir/deploy/envs/local/dependency/vault.yaml"
+expect charts fail "$dir" "vault: deploy/envs/local mounts emptyDir volumes at"
 
 dir=$(copy_repo charts-secret)
 printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: {{ .Release.Name }}\nstringData:\n  planted: "1"\n' >"$dir/deploy/charts/frontend/templates/secret.yaml"

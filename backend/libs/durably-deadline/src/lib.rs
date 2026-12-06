@@ -82,6 +82,34 @@ pub struct FailedDeadline {
     pub last_error: Option<String>,
 }
 
+/// The deadlines that did not run when they were due.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Overdue {
+    /// The number of deadlines that used all their attempts.
+    pub failed: u64,
+    /// The time since the oldest deadline that can still run was due, by the
+    /// clock of the database. `None` when none is due.
+    pub oldest: Option<Duration>,
+}
+
+/// Counts the failed deadlines and measures how long the oldest deadline
+/// that can still run has been due. A retry moves a deadline into the
+/// future, so a deadline that waits for its next attempt is not due.
+pub async fn overdue<'c>(executor: impl PgExecutor<'c>) -> Result<Overdue, sqlx::Error> {
+    let (failed, oldest): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE failed_at IS NOT NULL), \
+                extract(epoch FROM now() - min(due_at) \
+                    FILTER (WHERE failed_at IS NULL AND due_at <= now()))::float8 \
+         FROM durably_deadline",
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(Overdue {
+        failed: failed.unsigned_abs(),
+        oldest: oldest.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))),
+    })
+}
+
 /// Lists the deadlines that used all their attempts, oldest due first.
 pub async fn failed<'c>(executor: impl PgExecutor<'c>) -> Result<Vec<FailedDeadline>, sqlx::Error> {
     let rows: Vec<(Uuid, String, Value, i32, Option<String>)> = sqlx::query_as(

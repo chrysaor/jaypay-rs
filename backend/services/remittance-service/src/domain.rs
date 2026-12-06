@@ -108,6 +108,74 @@ impl Status {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewActionKind {
+    Retry,
+    Refund,
+}
+
+impl ReviewActionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Retry => "RETRY",
+            Self::Refund => "REFUND",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasonCode {
+    SystemFault,
+    ConfirmedWithTheOtherSide,
+    CustomerRequest,
+    Other,
+}
+
+impl ReasonCode {
+    pub const ALL: [ReasonCode; 4] = [
+        ReasonCode::SystemFault,
+        ReasonCode::ConfirmedWithTheOtherSide,
+        ReasonCode::CustomerRequest,
+        ReasonCode::Other,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SystemFault => "SYSTEM_FAULT",
+            Self::ConfirmedWithTheOtherSide => "CONFIRMED_WITH_THE_OTHER_SIDE",
+            Self::CustomerRequest => "CUSTOMER_REQUEST",
+            Self::Other => "OTHER",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub code: ReasonCode,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewAction {
+    pub remittance_id: Uuid,
+    pub kind: ReviewActionKind,
+    pub status_before: Status,
+    pub reason: Reason,
+}
+
+impl ReviewAction {
+    pub fn moves_to(&self) -> Option<Status> {
+        (self.kind == ReviewActionKind::Refund && self.status_before != Status::Refunding)
+            .then_some(Status::Refunding)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome {
     Succeeded,
     Failed,
@@ -156,6 +224,20 @@ impl Remittance {
             (Status::Transferring, Receiver::Member(_)) => None,
             (Status::Refunding, _) => Some(Step::Refund),
             (Status::Completed | Status::Failed | Status::Refunded, _) => None,
+        }
+    }
+
+    pub fn waits_for(&self) -> &'static str {
+        match (self.status, &self.request.receiver) {
+            (Status::Requested, _) => "The debit of the sender is not confirmed",
+            (Status::Debited, Receiver::Member(_)) => {
+                "The sender is debited and the credit of the receiver is not confirmed"
+            }
+            (Status::Debited | Status::Transferring, _) => {
+                "The sender is debited and the bank transfer is not confirmed"
+            }
+            (Status::Refunding, _) => "The refund of the sender is not confirmed",
+            (Status::Completed | Status::Failed | Status::Refunded, _) => "Nothing",
         }
     }
 

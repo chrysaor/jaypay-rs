@@ -171,6 +171,7 @@ pub enum AccountType {
     Bank,
     DirectTopUpClearing,
     BankTransferClearing,
+    RechargeSuspense,
 }
 
 impl AccountType {
@@ -182,6 +183,7 @@ impl AccountType {
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
             Self::BankTransferClearing => "BANK_TRANSFER_CLEARING",
+            Self::RechargeSuspense => "RECHARGE_SUSPENSE",
         }
     }
 
@@ -193,6 +195,7 @@ impl AccountType {
             Self::Bank,
             Self::DirectTopUpClearing,
             Self::BankTransferClearing,
+            Self::RechargeSuspense,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
@@ -246,6 +249,10 @@ impl Account {
 
     pub fn bank_transfer_clearing(entry_key: &str) -> Self {
         Self::of(AccountType::BankTransferClearing, entry_key)
+    }
+
+    pub fn recharge_suspense(request_id: &str) -> Self {
+        Self::of(AccountType::RechargeSuspense, request_id)
     }
 }
 
@@ -306,6 +313,26 @@ impl Entry {
             [
                 debit(Account::bank(), amount),
                 credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn recharge_held(request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{request_id}-held"),
+            [
+                debit(Account::bank(), amount),
+                credit(Account::recharge_suspense(request_id), amount),
+            ],
+        )
+    }
+
+    pub fn recharge_released(request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{request_id}-released"),
+            [
+                debit(Account::recharge_suspense(request_id), amount),
+                credit(Account::bank(), amount),
             ],
         )
     }
@@ -450,6 +477,7 @@ pub struct Reconciliation {
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
+    pub recharge_suspense: Clearing,
     pub wallet_balances: i64,
     pub difference: i64,
     pub unbalanced_entries: i64,
@@ -487,6 +515,10 @@ impl Reconciliation {
             AccountType::BankTransferClearing,
             -debit_of(AccountType::BankTransferClearing),
         );
+        let held_recharges = clearing(
+            AccountType::RechargeSuspense,
+            -debit_of(AccountType::RechargeSuspense),
+        );
         Self {
             bank,
             wallets,
@@ -494,9 +526,11 @@ impl Reconciliation {
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
+            recharge_suspense: held_recharges,
             wallet_balances,
             difference: bank + direct_top_ups.balance
                 - bank_transfers.balance
+                - held_recharges.balance
                 - wallet_balances
                 - merchant_payables
                 - fee_revenue,
@@ -605,6 +639,127 @@ pub struct Wallet {
     pub member_money_id: i64,
     pub membership_id: i64,
     pub balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub status: ChangeStatus,
+    pub review_needed_at: SystemTime,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Refunded,
+    Charged,
+}
+
+impl Resolution {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Refunded => "REFUNDED",
+            Self::Charged => "CHARGED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Refunded, Self::Charged]
+            .into_iter()
+            .find(|resolution| resolution.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundAsked {
+    Finished,
+    Unconfirmed,
+    Refused,
+    NotAnswered,
+}
+
+impl RefundAsked {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Finished => "REFUNDED",
+            Self::Unconfirmed => "UNCONFIRMED",
+            Self::Refused => "REFUSED",
+            Self::NotAnswered => "NOT_ANSWERED",
+        }
+    }
+
+    pub fn error(self) -> &'static str {
+        match self {
+            Self::Finished => "The bank confirmed the refund",
+            Self::Unconfirmed => "The bank has not confirmed the refund",
+            Self::Refused => "The bank refused the refund",
+            Self::NotAnswered => "banking-service did not answer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewActionKind {
+    AskAgain,
+    Resolve,
+}
+
+impl ReviewActionKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AskAgain => "ASK_AGAIN",
+            Self::Resolve => "RESOLVE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasonCode {
+    SystemFault,
+    ConfirmedWithTheOtherSide,
+    CustomerRequest,
+    Other,
+}
+
+impl ReasonCode {
+    pub const ALL: [ReasonCode; 4] = [
+        ReasonCode::SystemFault,
+        ReasonCode::ConfirmedWithTheOtherSide,
+        ReasonCode::CustomerRequest,
+        ReasonCode::Other,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SystemFault => "SYSTEM_FAULT",
+            Self::ConfirmedWithTheOtherSide => "CONFIRMED_WITH_THE_OTHER_SIDE",
+            Self::CustomerRequest => "CUSTOMER_REQUEST",
+            Self::Other => "OTHER",
+        }
+    }
+
+    pub fn named(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.name() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub code: ReasonCode,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewAction {
+    pub request_id: String,
+    pub action: ReviewActionKind,
+    pub outcome: &'static str,
+    pub reason: Reason,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

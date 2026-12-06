@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use durably_outbox::{
     Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
-    publish,
+    Waiting, publish, waiting,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
@@ -473,4 +473,40 @@ async fn a_running_dispatcher_sends_what_is_published_until_it_is_shut_down() {
 
     assert_eq!(wire.payloads(), vec!["charged"]);
     assert_eq!(left_in_outbox(&pool).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_keeps_failing_waits_since_it_was_published_however_often_it_is_retried() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let empty = waiting(&pool).await.unwrap();
+    publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    publish(&pool, "wallet-2", "note", "charged").await.unwrap();
+    sqlx::query("UPDATE durably_outbox SET published_at = now() - interval '90 seconds' WHERE key = 'wallet-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let failing = Wire::new("failing").failing("charged", 1);
+    let dispatcher = Dispatcher::new(db.pool().await, failing, config(Duration::from_secs(30)));
+
+    let retried = dispatcher.run_once().await.unwrap();
+    let held = waiting(&pool).await.unwrap();
+
+    assert_eq!(
+        empty,
+        Waiting {
+            messages: 0,
+            oldest: None
+        }
+    );
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { .. })),
+        "{retried:?}"
+    );
+    assert_eq!(held.messages, 2);
+    let oldest = held.oldest.unwrap();
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
 }

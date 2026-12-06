@@ -1,8 +1,9 @@
 use tracing::info;
 
 use crate::domain::{
-    Account, ChangeStatus, ChangeType, Entry, Payee, RechargeFailure, Reconciliation,
-    RegisteredAccount, TopUp, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    Account, ChangeStatus, ChangeType, Entry, Payee, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
+    Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -78,6 +79,22 @@ pub trait Accounts: Send + Sync {
     ) -> impl Future<Output = Result<Option<RegisteredAccount>, AccountNotConfirmed>> + Send;
 }
 
+pub trait Refunds: Send + Sync {
+    fn ask_refund(&self, request_id: &str) -> impl Future<Output = RefundAsked> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewFailed {
+    NotInReview,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ReviewFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
 pub trait RechargeSteps: Send + Sync {
     fn requested(&self, recharge: &WalletChange);
 
@@ -100,6 +117,8 @@ pub trait Store: Send + Sync {
         shown: i64,
     ) -> impl Future<Output = Result<Vec<TopUp>, StoreFailed>> + Send;
 
+    fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
+
     fn reconcile(
         &self,
         mismatches_shown: i64,
@@ -117,6 +136,11 @@ pub trait Work: Send {
         &mut self,
         recharge: &WalletChange,
         account: &RegisteredAccount,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn tell_recharged(
+        &mut self,
+        change: &WalletChange,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn commit(self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
@@ -162,6 +186,29 @@ pub trait Books: Send {
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn record(&mut self, entry: &Entry) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn need_review(
+        &mut self,
+        request_id: &str,
+        attempts: u32,
+        error: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn in_review(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn note_review(
+        &mut self,
+        request_id: &str,
+        error: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn audit(
+        &mut self,
+        action: &ReviewAction,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn find_entry(
         &mut self,
@@ -491,6 +538,31 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         work.commit().await
     }
 
+    pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
+        self.store.reviews().await
+    }
+
+    pub async fn resolve_review(
+        &self,
+        request_id: &str,
+        resolution: Resolution,
+        reason: &Reason,
+    ) -> Result<(), ReviewFailed> {
+        let mut work = self.store.begin().await?;
+        let change = reviewed(work.books(), request_id).await?;
+        settle_review(&mut work, &change, resolution).await?;
+        work.books()
+            .audit(&ReviewAction {
+                request_id: request_id.to_owned(),
+                action: ReviewActionKind::Resolve,
+                outcome: resolution.name(),
+                reason: reason.clone(),
+            })
+            .await?;
+        work.commit().await?;
+        Ok(())
+    }
+
     pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {
         self.store.reconcile(MISMATCHES_SHOWN).await
     }
@@ -507,6 +579,85 @@ async fn earlier<B: Books>(
     match books.claim(pending).await? {
         Some(earlier) if !earlier.same_change_as(pending) => Err(ChangeFailed::RequestIdReused),
         earlier => Ok(earlier),
+    }
+}
+
+async fn reviewed<B: Books>(books: &mut B, request_id: &str) -> Result<WalletChange, ReviewFailed> {
+    match books.find_for_update(request_id).await? {
+        Some(change) if books.in_review(request_id).await? => Ok(change),
+        _ => Err(ReviewFailed::NotInReview),
+    }
+}
+
+async fn settle_review<W: Work>(
+    work: &mut W,
+    change: &WalletChange,
+    resolution: Resolution,
+) -> Result<(), StoreFailed> {
+    let books = work.books();
+    books
+        .record(&Entry::recharge_released(&change.request_id, change.amount))
+        .await?;
+    match resolution {
+        Resolution::Refunded => {
+            books
+                .settle(&change.request_id, ChangeStatus::Failed)
+                .await?;
+        }
+        Resolution::Charged => {
+            books
+                .apply(
+                    &change.membership_id,
+                    &WalletEvent::ChargedFromBank {
+                        request_id: change.request_id.clone(),
+                        amount: change.amount,
+                    },
+                )
+                .await?;
+            books
+                .record(&Entry::bank_to_wallet(
+                    &change.request_id,
+                    &change.membership_id,
+                    change.amount,
+                ))
+                .await?;
+            let settled = books
+                .settle(&change.request_id, ChangeStatus::Succeeded)
+                .await?;
+            work.tell_recharged(&settled).await?;
+        }
+    }
+    Ok(())
+}
+
+impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps> MoneyService<S, M, A, F> {
+    pub async fn ask_again(
+        &self,
+        request_id: &str,
+        reason: &Reason,
+    ) -> Result<RefundAsked, ReviewFailed> {
+        {
+            let mut work = self.store.begin().await?;
+            reviewed(work.books(), request_id).await?;
+        }
+        let asked = self.accounts.ask_refund(request_id).await;
+        let mut work = self.store.begin().await?;
+        let change = reviewed(work.books(), request_id).await?;
+        if asked == RefundAsked::Finished {
+            settle_review(&mut work, &change, Resolution::Refunded).await?;
+        } else {
+            work.books().note_review(request_id, asked.error()).await?;
+        }
+        work.books()
+            .audit(&ReviewAction {
+                request_id: request_id.to_owned(),
+                action: ReviewActionKind::AskAgain,
+                outcome: asked.name(),
+                reason: reason.clone(),
+            })
+            .await?;
+        work.commit().await?;
+        Ok(asked)
     }
 }
 
@@ -558,7 +709,7 @@ pub async fn fail_recharging<B: Books>(
     }
 }
 
-pub async fn leave_rollback_unconfirmed<B: Books>(
+pub async fn hold_in_suspense<B: Books>(
     books: &mut B,
     request_id: &str,
 ) -> Result<(), StoreFailed> {
@@ -566,8 +717,37 @@ pub async fn leave_rollback_unconfirmed<B: Books>(
         && change.status == ChangeStatus::Failed
     {
         books
+            .record(&Entry::recharge_held(request_id, change.amount))
+            .await?;
+        books
             .settle(request_id, ChangeStatus::RollbackUnconfirmed)
             .await?;
     }
     Ok(())
+}
+
+pub async fn release_from_suspense<B: Books>(
+    books: &mut B,
+    request_id: &str,
+) -> Result<bool, StoreFailed> {
+    match books.find_for_update(request_id).await? {
+        Some(change) if change.status == ChangeStatus::RollbackUnconfirmed => {
+            books
+                .record(&Entry::recharge_released(request_id, change.amount))
+                .await?;
+            books.settle(request_id, ChangeStatus::Failed).await?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub async fn need_review<B: Books>(
+    books: &mut B,
+    request_id: &str,
+    attempts: u32,
+    error: &str,
+) -> Result<(), StoreFailed> {
+    hold_in_suspense(books, request_id).await?;
+    books.need_review(request_id, attempts, error).await
 }

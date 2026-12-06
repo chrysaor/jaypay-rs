@@ -46,11 +46,19 @@ adminConsole:
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, method: GET, path: "/money/top-ups/[0-9]+" }
+    - { role: viewer, service: money, method: GET, path: /money/reviews }
+    - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
+    - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
     - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
+    - { role: viewer, service: remittance, method: GET, path: /remittance/reviews }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/refund" }
     - { role: viewer, service: payment, method: GET, path: "/payment/history/[0-9]+" }
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
+    - { role: viewer, service: payment, method: GET, path: /payment/reviews }
+    - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-keys" }

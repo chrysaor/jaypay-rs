@@ -3,11 +3,18 @@ locals {
   readable     = concat([for secret in aws_secretsmanager_secret.stored : secret.arn], values(var.readable))
 }
 
+resource "aws_kms_key" "stored" {
+  description             = "Encrypts the stored secrets of ${var.name}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+}
+
 resource "aws_secretsmanager_secret" "stored" {
   for_each = var.stored
 
   name                    = "${var.name}/${each.key}"
   description             = "The secret values of ${each.key} in ${var.name}"
+  kms_key_id              = aws_kms_key.stored.arn
   recovery_window_in_days = var.kept_after_destroy ? 30 : 0
 }
 
@@ -26,6 +33,11 @@ data "aws_iam_policy_document" "read" {
   statement {
     actions   = local.read_actions
     resources = local.readable
+  }
+
+  statement {
+    actions   = ["kms:Decrypt"]
+    resources = [aws_kms_key.stored.arn]
   }
 }
 

@@ -16,8 +16,11 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::{
-    application::{RemittanceRefused, RemittanceUseCases},
-    domain::{BankAccount, MembershipId, NewRemittance, Receiver, Refusal, Remittance, RequestId},
+    application::{RemittanceRefused, RemittanceUseCases, ReviewRefused, Swept},
+    domain::{
+        BankAccount, MembershipId, NewRemittance, Reason, ReasonCode, Receiver, Refusal,
+        Remittance, RequestId, ReviewActionKind,
+    },
 };
 
 const BANK_FIELD_MAX: usize = 64;
@@ -35,6 +38,12 @@ struct Web<S> {
 pub fn routes<S: RemittanceUseCases>(remittances: Arc<S>, amount_max: i64) -> Router {
     Router::new()
         .route("/remittance/request", post(request::<S>))
+        .route("/remittance/reviews", get(reviews::<S>))
+        .route("/remittance/reviews/{remittanceId}/retry", post(retry::<S>))
+        .route(
+            "/remittance/reviews/{remittanceId}/refund",
+            post(refund_by_hand::<S>),
+        )
         .route("/remittance/{membershipId}", get(history::<S>))
         .with_state(Arc::new(Web {
             remittances,
@@ -157,6 +166,161 @@ async fn history<S: RemittanceUseCases>(
     }
 }
 
+pub const STAFF_HEADER: &str = "x-jaypay-staff";
+const LONGEST_REVIEW_REASON: usize = 1000;
+const LONGEST_REVIEW_REFERENCE: usize = 200;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDetail<'a> {
+    remittance_id: String,
+    request_id: &'a str,
+    from_membership_id: &'a str,
+    amount: i64,
+    state: &'static str,
+    requested_at: String,
+    age_seconds: i64,
+    attempts: i32,
+    last_error: &'static str,
+}
+
+impl<'a> From<&'a Swept> for ReviewDetail<'a> {
+    fn from(swept: &'a Swept) -> Self {
+        let remittance = &swept.remittance;
+        Self {
+            remittance_id: remittance.id.to_string(),
+            request_id: remittance.request.request_id.as_str(),
+            from_membership_id: remittance.request.from.as_str(),
+            amount: remittance.request.amount,
+            state: remittance.status.as_str(),
+            requested_at: jaypay_common::instant::text(remittance.requested_at),
+            age_seconds: (time::OffsetDateTime::now_utc() - remittance.requested_at)
+                .whole_seconds()
+                .max(0),
+            attempts: swept.attempt,
+            last_error: remittance.waits_for(),
+        }
+    }
+}
+
+async fn reviews<S: RemittanceUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
+    match web.remittances.reviews().await {
+        Ok(waiting) => {
+            Json(waiting.iter().map(ReviewDetail::from).collect::<Vec<_>>()).into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn retry<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(remittance_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act(
+        &web,
+        ReviewActionKind::Retry,
+        &remittance_id,
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
+async fn refund_by_hand<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(remittance_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act(
+        &web,
+        ReviewActionKind::Refund,
+        &remittance_id,
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
+async fn act<S: RemittanceUseCases>(
+    web: &Web<S>,
+    kind: ReviewActionKind,
+    remittance_id: &str,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Response {
+    let sent = Body::read(body).ok();
+    let trimmed = |value: Option<&String>, longest: usize| {
+        value
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty() && value.chars().count() <= longest)
+    };
+    let field = |pick: fn(&Body) -> Option<&String>| sent.as_ref().and_then(pick);
+    let Some(note) = trimmed(field(|body| body.reason.as_ref()), LONGEST_REVIEW_REASON) else {
+        return rejected(
+            "REVIEW_REASON_REQUIRED",
+            "Send the reason for this action, 1 to 1000 characters.",
+        )
+        .into_response();
+    };
+    let Some(code) = trimmed(field(|body| body.reason_code.as_ref()), 64)
+        .and_then(|code| ReasonCode::parse(&code))
+    else {
+        return rejected(
+            "REVIEW_REASON_CODE_UNKNOWN",
+            "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
+        )
+        .into_response();
+    };
+    let Some(staff) = headers
+        .get(STAFF_HEADER)
+        .and_then(|staff| staff.to_str().ok())
+        .map(str::trim)
+        .filter(|staff| !staff.is_empty())
+    else {
+        return Answer {
+            error: "STAFF_NOT_NAMED",
+            message: "Act through the admin console, which names the staff member who acts.",
+        }
+        .answer(StatusCode::FORBIDDEN);
+    };
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No remittance with this id waits for review, so nothing changed.",
+    };
+    let Ok(id) = uuid::Uuid::parse_str(remittance_id) else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    let reason = Reason {
+        code,
+        note,
+        reference: trimmed(
+            field(|body| body.reference.as_ref()),
+            LONGEST_REVIEW_REFERENCE,
+        ),
+        staff: staff.to_owned(),
+    };
+    match web.remittances.act_on_review(id, kind, reason).await {
+        Ok(remittance) => Json(RemittanceDetail::from(&remittance)).into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::DebitNotConfirmed) => Answer {
+            error: "DEBIT_NOT_CONFIRMED",
+            message: "Nobody knows whether the sender was debited, so there is nothing to refund yet. Try the remittance again instead.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
 fn answer(refused: RemittanceRefused, path: &str) -> Response {
     let (status, error, message) = match refused {
         RemittanceRefused::Refused(Refusal::InvalidSender) => (
@@ -217,6 +381,9 @@ struct Body {
     to_bank_name: Option<String>,
     to_bank_account_number: Option<String>,
     amount: Option<Decimal>,
+    reason: Option<String>,
+    reason_code: Option<String>,
+    reference: Option<String>,
 }
 
 struct Unreadable;
@@ -234,6 +401,9 @@ impl Body {
             to_bank_name: text(field("toBankName"))?,
             to_bank_account_number: text(field("toBankAccountNumber"))?,
             amount: decimal(field("amount"))?,
+            reason: text(field("reason")).ok().flatten(),
+            reason_code: text(field("reasonCode")).ok().flatten(),
+            reference: text(field("reference")).ok().flatten(),
         })
     }
 

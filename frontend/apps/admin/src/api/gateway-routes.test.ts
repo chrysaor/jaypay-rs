@@ -8,6 +8,9 @@ import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
+import * as paymentReview from './paymentReview'
+import * as remittanceReview from './remittanceReview'
+import * as review from './review'
 import * as settlement from './settlement'
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
@@ -27,6 +30,21 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
+  findReviews: () => review.findReviews(),
+  actOnReview: async () => {
+    const evidence = { requestId: 'r-1', reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
+    await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
+    await review.actOnReview({ ...evidence, action: 'REFUNDED' })
+  },
+  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
+  actOnRemittanceReview: async () => {
+    const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'refund' })
+  },
+  findPaymentReviews: () => paymentReview.findPaymentReviews(),
+  retryPaymentReview: () =>
+    paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -61,7 +79,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -81,11 +99,16 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member, a merchant or its API keys, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member, a merchant or its API keys or act on a review, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
+      'operator POST /money/reviews/[^/]+/ask-again',
+      'operator POST /money/reviews/[^/]+/resolve',
+      'operator POST /remittance/reviews/[^/]+/retry',
+      'operator POST /remittance/reviews/[^/]+/refund',
+      'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
       'operator POST /merchants/[0-9]+/api-keys',
       'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',

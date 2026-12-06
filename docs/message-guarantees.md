@@ -1,0 +1,46 @@
+# Message guarantees
+
+The services send messages with two different guarantees. This page says which message has which, what a loss costs, what the receiver does about copies, and which table holds the truth. The services and their tables are in [services.md](services.md).
+
+| Message | Sent by | Guarantee | Where it waits | What a loss costs | What the receiver does about copies | The truth |
+| --- | --- | --- | --- | --- | --- | --- |
+| A step of the top-up saga, an HTTP call to membership-service or banking-service | money-service | At least once. A call that fails or gets no answer is sent again after 1 second, doubling up to 60 seconds, until the service answers | `durably_outbox`, written in the transaction that moves the saga | Nothing is lost. A row stays until its call is answered | banking-service charges and refunds once for a request id, and the answer moves the saga once, however many instances got it | `durably_saga`, `wallet_change` and the ledger of money-service |
+| `jaypay.wallet.recharged`, one record for each credited top-up | money-service | At least once | `durably_outbox`, written in the transaction that adds the amount | Nothing is lost. A record can reach the topic twice | money-query-service records the `messageId` in `durably_inbox` in the transaction that counts the top-up, so a copy is counted once | `wallet_change` and the ledger of money-service |
+| A deadline or a wait of the saga | money-service | At least once, by any instance, once it is due | `durably_deadline` | Nothing is lost. It runs after every instance restarted | The writes of its handler and the end of the deadline commit together, so they happen once. A call to another service can happen more than once and must be idempotent | `durably_saga` |
+| `jaypay.flow.events`, one record for each step of a flow | money-service, remittance-service, payment-service | Best effort | A queue of 1024 steps in the memory of the process | A step is missing on the Event flow page. No money moves or stops for it | event-flow-service stores a step once | The state tables of each service and the ledger |
+
+## The Event flow page is no audit record
+
+A service drops a flow step instead of waiting for Kafka, so that a Kafka outage never stops or changes the money. A step is dropped when the queue is full, when Kafka does not take the record within 2 seconds, and when the process stops with steps in the queue. The Event flow page of the admin console therefore shows what arrived, not what happened. What happened is in the tables of the last column.
+
+A record that says who did what and why, such as an action of an operator, must not be a flow step. It is written in the transaction of the action it records.
+
+## Dropped flow steps are counted
+
+Each service that sends flow steps counts the steps it dropped in `flow_steps_dropped_total`, labelled `reason`.
+
+| `reason` | When |
+| --- | --- |
+| `queue_full` | 1024 steps already wait for Kafka |
+| `kafka` | Kafka did not take the record |
+| `sender_stopped` | The task that sends the steps has ended |
+
+The alert `FlowStepsDropped` fires for 10 minutes after a drop. Each drop also logs a `WARN` with the reason, the step and the flow id. A step that was in the queue when the process stopped is not counted, because the counter stops with the process.
+
+## Choosing a guarantee for a new message
+
+A message goes through `durably_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
+
+## When a guaranteed message does not get through
+
+At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped.
+
+| Alert | Fires while |
+| --- | --- |
+| `OutboxMessageWaits` | The oldest message in `durably_outbox` was published more than 5 minutes ago |
+| `DeadlineOverdue` | A deadline that can still run has been due for more than 5 minutes |
+| `DeadlineFailed` | A deadline used all its attempts and never runs again |
+| `RechargeRollbackUnconfirmed` | A top-up has a rollback the bank has not confirmed, while the saga still asks the bank and after it stopped |
+| `RechargeHeldInSuspense` | The amount of such a top-up has been in `RECHARGE_SUSPENSE` for more than an hour |
+| `RechargeNeedsReview` | The bank was asked for the last time, or refused the refund, and a person has to settle the top-up |
+| `RemittanceSweepGaveUp`, `PaymentSweepGaveUp` | An unfinished remittance or payment used the 5 attempts of the sweep |

@@ -13,6 +13,7 @@ A transactional outbox in PostgreSQL. You publish a message in the transaction t
 - A message that fails is retried after a delay that starts at `Backoff::first` and doubles up to `Backoff::max`. It is retried until it is sent.
 - A dispatcher takes only the kinds that its transport names. During a rolling deployment, an old dispatcher leaves a message of a new kind, and the later messages of its key, for a new dispatcher.
 - Every message carries the id that `publish` returned, the same on every attempt. Consumers use it to drop repeats, for example with `durably-inbox`.
+- `waiting` counts the messages that are not sent yet and measures how long the oldest has waited since it was published, by the clock of the database. A retry does not make a message younger, so the age shows a message that never gets through.
 
 ## What it does not guarantee
 
@@ -62,6 +63,19 @@ async fn run_dispatcher(pool: PgPool, shutdown: impl Future<Output = ()>) {
 ```
 
 `run_once` takes and sends at most one message and returns its `Outcome`. Use it in tests to drive a dispatcher one step at a time.
+
+## Fail points
+
+With the feature `failpoints` a dispatcher stops where a test tells it to, so the test names the place where the process dies. The feature brings the `fail-parallel` crate and is off by default: without it the crate holds no fail point and does not depend on `fail-parallel`. Give a registry to `Dispatcher::with_failpoints` and set a name of `durably_outbox::failpoints` to `panic` in it. `tests/failpoints.rs` stops a dispatcher at each of them and checks that the message is still sent by the next dispatcher, at most twice.
+
+| Name | Where `run_once` is |
+| --- | --- |
+| `outbox-before-claim` | Before it takes a message. |
+| `outbox-before-send` | The lease is committed and the transport is not called yet. |
+| `outbox-after-send` | The transport sent the message and the message is still in the outbox. |
+| `outbox-after-delete` | The delete of the sent message is committed. |
+| `outbox-before-retry` | The transport failed and the retry is not stored yet. |
+| `outbox-after-retry` | The retry of the failed message is committed. |
 
 ## The table
 

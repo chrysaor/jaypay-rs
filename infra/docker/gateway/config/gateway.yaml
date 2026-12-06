@@ -184,7 +184,13 @@ spec:
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-banking
@@ -511,6 +517,40 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-operator-money
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+/ask-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+/resolve
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-operator-payment
   labels:
     app.kubernetes.io/name: gateway
@@ -522,6 +562,10 @@ spec:
       sectionName: admin
   rules:
     - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/reviews/[0-9]+/retry
         - method: PUT
           path:
             type: RegularExpression
@@ -544,6 +588,40 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-operator-remittance
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/retry
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/refund
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-remittance
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: remittance-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -666,6 +744,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/top-ups/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -763,6 +845,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/payment/reviews
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/merchants/[0-9]+
         - method: GET
           path:
@@ -802,6 +888,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1489,7 +1579,13 @@ spec:
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-remittance
   jwt:
     providers:
       - name: staff

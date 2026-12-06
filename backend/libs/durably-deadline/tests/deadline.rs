@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use durably_deadline::{
     Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, FailedDeadline,
-    Leave, MIGRATIONS, Outcome, WorkerConfig, cancel, failed, schedule,
+    Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, overdue, schedule,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
@@ -603,4 +603,49 @@ async fn a_deadline_its_handler_leaves_waits_for_another_worker_without_using_an
     assert_eq!(taken, Some(Outcome::Completed(id)));
     assert_eq!(effects(&pool).await, vec![("new".to_owned(), 1)]);
     assert!(failed(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let nothing = overdue(&pool).await.unwrap();
+    let failing = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    make_due(&pool).await;
+    let once = WorkerConfig {
+        max_attempts: 1,
+        ..config(Duration::from_secs(30))
+    };
+    let worker = DeadlineWorker::new(db.pool().await, Probe::new("worker").failing(), once);
+    let failed = worker.run_once().await.unwrap();
+    schedule(&pool, "reminder", "later", Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let late = schedule(&pool, "other", "late", Duration::ZERO)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '90 seconds' WHERE id = $1")
+        .bind(late.0)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let found = overdue(&pool).await.unwrap();
+
+    assert_eq!(
+        nothing,
+        Overdue {
+            failed: 0,
+            oldest: None
+        }
+    );
+    assert_eq!(failed, Some(Outcome::Failed(failing)), "{failed:?}");
+    assert_eq!(found.failed, 1);
+    let oldest = found.oldest.unwrap();
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
 }

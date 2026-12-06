@@ -98,7 +98,7 @@ module "secrets" {
 
   name               = var.name
   cluster            = module.cluster.name
-  stored             = ["platform", "staging"]
+  stored             = ["platform", "dev"]
   readable           = { database = module.database.administrator_secret }
   kept_after_destroy = false
 }

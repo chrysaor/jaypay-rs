@@ -1,6 +1,41 @@
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($recharge:expr, $name:ident) => {
+        fail_parallel::fail_point!(
+            durably_saga::Saga::failpoints(&$recharge),
+            $crate::failpoints::$name
+        )
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($recharge:expr, $name:ident) => {};
+}
+
 pub mod adapter;
 pub mod application;
 pub mod domain;
+
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    pub const RECHARGE_BEFORE_CALL: &str = "recharge-before-call";
+    pub const RECHARGE_AFTER_CALL: &str = "recharge-after-call";
+    pub const RECHARGE_BEFORE_COMMIT: &str = "recharge-before-commit";
+    pub const RECHARGE_AFTER_COMMIT: &str = "recharge-after-commit";
+    pub const MONEY_BEFORE_COMMIT: &str = "money-before-commit";
+    pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
+
+    pub const OF_A_RECHARGE_STEP: &[&str] = &[
+        RECHARGE_BEFORE_CALL,
+        RECHARGE_AFTER_CALL,
+        RECHARGE_BEFORE_COMMIT,
+        RECHARGE_AFTER_COMMIT,
+    ];
+    pub const OF_A_REQUEST: &[&str] = &[MONEY_BEFORE_COMMIT, MONEY_AFTER_COMMIT];
+}
 
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
@@ -24,7 +59,7 @@ use crate::{
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
-        metrics::LedgerGauges,
+        metrics::{GaveUpGauges, LedgerGauges},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
@@ -35,6 +70,7 @@ use crate::{
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
@@ -49,6 +85,8 @@ pub struct Settings {
     pub banking: Url,
     pub request_timeout: Duration,
     pub recharge: RechargeTiming,
+    #[cfg(feature = "failpoints")]
+    pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
 
 impl Settings {
@@ -58,6 +96,8 @@ impl Settings {
             banking: config::url("SERVICE_BANKING_URL")?,
             request_timeout: REQUEST_TIMEOUT,
             recharge: RechargeTiming::default(),
+            #[cfg(feature = "failpoints")]
+            failpoints: Arc::default(),
         })
     }
 }
@@ -94,6 +134,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         LedgerGauges::new(&metrics),
         RECONCILE_EVERY,
     ));
+    tokio::spawn(watch_what_gave_up_every(
+        database.pool().clone(),
+        GaveUpGauges::new(&metrics),
+        WATCH_EVERY,
+    ));
     tokio::spawn(forget_ended_recharges_every(
         database.pool().clone(),
         KEEP_ENDED_RECHARGES,
@@ -111,7 +156,7 @@ pub fn money(
     let client = HttpClient::new(metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database, Recharge::new(settings.recharge, flow.clone())),
+        PgMoney::new(database, recharge(settings, flow.clone())),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
@@ -128,11 +173,21 @@ pub fn recharge_steps(
     let client = HttpClient::new(metrics, settings.request_timeout)?;
     let calls = Calls::new(
         pool.clone(),
-        Recharge::new(settings.recharge, Flow::new(flow)),
+        recharge(settings, Flow::new(flow)),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
     );
-    Ok(Dispatcher::new(pool, calls, retries))
+    let steps = Dispatcher::new(pool, calls, retries);
+    #[cfg(feature = "failpoints")]
+    let steps = steps.with_failpoints(settings.failpoints.clone());
+    Ok(steps)
+}
+
+fn recharge(settings: &Settings, flow: Flow) -> Recharge {
+    let recharge = Recharge::new(settings.recharge, flow);
+    #[cfg(feature = "failpoints")]
+    let recharge = recharge.with_failpoints(settings.failpoints.clone());
+    recharge
 }
 
 pub fn recharge_deadlines(
@@ -142,7 +197,7 @@ pub fn recharge_deadlines(
 ) -> DeadlineWorker<Timeouts<Recharge>> {
     DeadlineWorker::new(
         pool,
-        Timeouts::new(Recharge::new(settings.recharge, Flow::new(flow))),
+        Timeouts::new(recharge(settings, Flow::new(flow))),
         WorkerConfig {
             max_attempts: u32::MAX,
             backoff: Backoff {
@@ -168,6 +223,15 @@ pub fn wallet_recharges(
 
 pub fn router(money: Arc<Money>) -> Router {
     web::routes(money)
+}
+
+pub async fn watch_what_gave_up_every(pool: PgPool, gauges: GaveUpGauges, every: Duration) {
+    loop {
+        if let Err(failure) = gauges.read(&pool).await {
+            tracing::warn!(error = %failure, "Could not read what the automatic recovery gave up");
+        }
+        sleep(every).await;
+    }
 }
 
 pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Duration) {

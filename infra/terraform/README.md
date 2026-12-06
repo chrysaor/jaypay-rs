@@ -45,6 +45,7 @@ For each environment the module also creates an IAM policy that allows listing, 
 - one internet gateway, and one NAT gateway in the first zone through which every private subnet leaves. When that zone fails, the private subnets reach nothing outside. One gateway is the price of a first run, not of production
 - no subnet gives an instance a public address
 - the default security group without a rule
+- a flow log of all traffic in a log group of the module, kept for `log_retention_days`, 7, and encrypted with a KMS key that only CloudWatch Logs uses for that group
 - the tags by which the cluster named in `cluster` finds the subnets for its load balancers
 
 ## The cluster
@@ -54,7 +55,8 @@ For each environment the module also creates an IAM policy that allows listing, 
 - the API answers inside the network and, from outside, only to the address blocks in `api_access`. `0.0.0.0/0` is refused
 - access through access entries, not the `aws-auth` ConfigMap. The principal that applies is an administrator, and so is every ARN in `administrators`
 - the Kubernetes secrets encrypted with a KMS key of the cluster
-- the `api`, `audit` and `authenticator` logs in a log group of the module, kept for `log_retention_days`, 7
+- the `vpc-cni` add-on with `enableNetworkPolicy`, because the add-on enforces no NetworkPolicy by default and a cluster then lets every pod reach every other
+- the five logs of the control plane, `api`, `audit`, `authenticator`, `controllerManager` and `scheduler`, encrypted with a KMS key that only CloudWatch Logs uses for that group, in a log group of the module, kept for `log_retention_days`, 7
 - one managed node group with a fixed number of on-demand nodes, whose role may only join the cluster, run the network plugin and pull images
 - the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The volume driver gets its rights through pod identity. The cluster has no default storage class: the environment creates one for `ebs.csi.aws.com` before the charts ask for a volume
 
@@ -67,7 +69,7 @@ The output `security_group` is the security group of the cluster, for a database
 - the version in `engine_version`, the one the tests and the Compose stack run
 - capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again
 - in the given subnets, without a public address, and reachable on port 5432 only from the security groups in `clients`, which are the nodes of the cluster
-- encrypted storage, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
+- storage encrypted with a KMS key of the module, which rotates every year and goes 7 days after a destroy, the backups of `backup_days`, 7, Performance Insights for 7 days under the same key, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
 - `kept_after_destroy`, true unless the environment says otherwise, protects the cluster against deletion and takes a last snapshot. The environment of a trial sets it to false, so that `terraform destroy` removes the cluster and leaves nothing
 
 The module creates no database inside the cluster. The release `databases` of the environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network, see [A database outside the cluster](../../deploy/README.md#a-database-outside-the-cluster). Aurora refuses a connection without TLS, so every workload connects with the certificate authority in `deploy/authorities`.
@@ -78,7 +80,7 @@ Every service keeps a pool of connections open and polls its outbox, its deadlin
 
 `modules/secrets` creates what External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
 
-- one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/staging`. The module creates the secret without a value. Its value is one JSON object with a key for each secret value of the environment, and it reaches Secrets Manager from the machine of the operator, see [Secrets from AWS Secrets Manager](../../deploy/README.md#secrets-from-aws-secrets-manager), so no value is in the configuration or in the state
+- one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/dev`, encrypted with a KMS key of the module that the role below may only decrypt with. The module creates the secret without a value. Its value is one JSON object with a key for each secret value of the environment, and it reaches Secrets Manager from the machine of the operator, see [Secrets from AWS Secrets Manager](../../deploy/README.md#secrets-from-aws-secrets-manager), so no value is in the configuration or in the state
 - the role `<name>-secrets`, which may read those secrets and the ones in `readable`, such as the password of the database administrator, and nothing else. It cannot write a secret
 - a pod identity association that gives the role to the service account `external-secrets` in the namespace `external-secrets` of the cluster in `cluster`, and to no other pod
 - `kept_after_destroy`, true unless the environment says otherwise, keeps a destroyed secret for 30 days. The environment of a trial sets it to false, because a secret in its recovery window holds its name and the next `terraform apply` fails on it
@@ -120,16 +122,24 @@ Only after the owner confirmed the AWS profile and the budget, in the directory 
 3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
 4. `terraform destroy`.
 
-While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs, and for the storage and the secret of the database. After `destroy` only the key of the secrets is left, for the 7 days in which its deletion can be cancelled, and the state bucket.
+While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs of the control plane and the flow log of the network, and for the storage and the secret of the database. Each of the four KMS keys costs a monthly fee while it exists.
+
+`terraform destroy` removes everything the modules created, and that includes what a console does not show next to the cluster:
+
+- the log group of the control plane, `/aws/eks/<name>/cluster`, and the flow log of the network with its log group, `/aws/vpc/<name>/flow`, and its role, `<name>-flow-log`
+- Performance Insights, which goes with the instance of the database
+- the backups of the database, when the environment sets `kept_after_destroy` to false
+
+After `destroy` the state bucket is left, and four KMS keys for the 7 days in which a deletion can be cancelled, at no fee: the one of the Kubernetes secrets, the one of the storage of the database, and the ones of the two log groups. Check with `aws kms list-keys` and `aws logs describe-log-groups` that nothing else is. The cluster can write a last line after its log group is gone, which creates the group again without a key and without an end: delete it by hand then.
 
 ## First setup
 
 In the Terraform repository, with credentials of the account, and only after the owner confirmed the AWS profile:
 
-1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, bring the modules with `./modules.sh take <full commit>`, and point `source` at the copy:
+1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, and point each `source` at the module of a release, decision [0047](../../docs/decisions/0047-the-terraform-repository-reads-the-modules-by-version.md):
 
    ```hcl
-   source = "../modules/state-bucket"
+   source = "git::https://github.com/chrysaor/jaypay-rs.git//infra/terraform/modules/state-bucket?ref=vX.Y.Z"
    ```
 
 2. Run `terraform init` and `terraform apply` in `bootstrap/`. Its state is a local file at this point, because the bucket does not exist before the apply.
@@ -149,6 +159,6 @@ In the Terraform repository, with credentials of the account, and only after the
 ## Daily use
 
 - Change an environment through a pull request in the Terraform repository, and run `terraform plan` and `terraform apply` in its directory.
-- To take a module change into an environment, run `./modules.sh take <full commit>` in the Terraform repository and open a pull request. It shows first what the copy holds that its commit does not.
+- To take a module change into an environment, change the `ref` of its `source` in the Terraform repository and open a pull request. The plan on it shows what the new version changes.
 - To add an environment, add its name to `environments` in `bootstrap/`, apply, and attach the new policy.
 - To restore an earlier state, restore the earlier version of the object in the bucket.

@@ -16,6 +16,9 @@ use crate::{
 
 pub const TOPIC: &str = "jaypay.flow.events";
 const WAITING_STEPS: usize = 1024;
+const QUEUE_FULL: &str = "queue_full";
+const SENDER_STOPPED: &str = "sender_stopped";
+const KAFKA: &str = "kafka";
 
 pub type Trace = HashMap<String, String>;
 pub type WaitingSteps = mpsc::Receiver<(FlowStepEvent, Trace)>;
@@ -50,31 +53,39 @@ fn instant<S: Serializer>(at: &OffsetDateTime, serializer: S) -> Result<S::Ok, S
 #[derive(Clone)]
 pub struct FlowEvents {
     steps: mpsc::Sender<(FlowStepEvent, Trace)>,
+    metrics: Metrics,
 }
 
 impl FlowEvents {
     pub fn start(bootstrap_servers: &str, metrics: &Metrics) -> Self {
-        let (events, waiting) = Self::waiting();
+        let (events, waiting) = Self::queue(metrics);
         tokio::spawn(send_in_order(
             Producer::new(bootstrap_servers, TOPIC, metrics),
             waiting,
+            metrics.clone(),
         ));
         events
     }
 
     pub fn waiting() -> (Self, WaitingSteps) {
+        Self::queue(&Metrics::default())
+    }
+
+    fn queue(metrics: &Metrics) -> (Self, WaitingSteps) {
         let (steps, waiting) = mpsc::channel(WAITING_STEPS);
-        (Self { steps }, waiting)
+        let metrics = metrics.clone();
+        (Self { steps, metrics }, waiting)
     }
 
     pub fn publish(&self, event: FlowStepEvent) {
         if let Err(failure) = self.steps.try_send((event, trace_context::carried())) {
-            let (event, _) = match failure {
-                mpsc::error::TrySendError::Full(step) | mpsc::error::TrySendError::Closed(step) => {
-                    step
-                }
+            let ((event, _), reason) = match failure {
+                mpsc::error::TrySendError::Full(step) => (step, QUEUE_FULL),
+                mpsc::error::TrySendError::Closed(step) => (step, SENDER_STOPPED),
             };
+            self.metrics.dropped(reason);
             warn!(
+                reason,
                 step = event.step,
                 flow_id = %event.flow_id,
                 "Could not publish a flow step, because {WAITING_STEPS} steps wait for Kafka"
@@ -98,14 +109,19 @@ pub fn consume_steps<H: Handler>(
     )
 }
 
-async fn send_in_order(producer: Producer, mut waiting: mpsc::Receiver<(FlowStepEvent, Trace)>) {
+async fn send_in_order(
+    producer: Producer,
+    mut waiting: mpsc::Receiver<(FlowStepEvent, Trace)>,
+    metrics: Metrics,
+) {
     while let Some((event, trace)) = waiting.recv().await {
         let value = serde_json::to_vec(&event).expect("a flow step is JSON");
         if let Err(failure) = producer
             .send(event.flow_id.as_bytes(), value, event.occurred_at, &trace)
             .await
         {
-            warn!(step = event.step, flow_id = %event.flow_id, error = %failure, "Could not publish a flow step");
+            metrics.dropped(KAFKA);
+            warn!(reason = KAFKA, step = event.step, flow_id = %event.flow_id, error = %failure, "Could not publish a flow step");
         }
     }
 }
@@ -113,6 +129,38 @@ async fn send_in_order(producer: Producer, mut waiting: mpsc::Receiver<(FlowStep
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn step(flow_id: &str) -> FlowStepEvent {
+        FlowStepEvent {
+            flow_type: "REMITTANCE",
+            flow_id: flow_id.into(),
+            step: "REMITTANCE_REQUESTED",
+            service: "remittance-service",
+            outcome: FlowOutcome::Succeeded,
+            reason: None,
+            occurred_at: OffsetDateTime::UNIX_EPOCH,
+            membership_id: None,
+            amount: None,
+        }
+    }
+
+    #[test]
+    fn counts_each_step_that_finds_the_queue_full() {
+        let metrics = Metrics::default();
+        let (events, _waiting) = FlowEvents::queue(&metrics);
+
+        for number in 0..WAITING_STEPS + 2 {
+            events.publish(step(&format!("r-{number}")));
+        }
+
+        assert!(
+            metrics
+                .encode()
+                .contains(r#"flow_steps_dropped_total{reason="queue_full"} 2"#),
+            "{}",
+            metrics.encode()
+        );
+    }
 
     #[test]
     fn writes_the_fields_the_java_record_writes_with_nulls_and_an_iso_instant() {
