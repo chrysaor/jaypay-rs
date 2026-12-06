@@ -256,7 +256,7 @@ async fn act<S: RemittanceUseCases>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Response {
-    let fields: HashMap<String, Box<RawValue>> = serde_json::from_slice(body).unwrap_or_default();
+    let fields = raw_fields(body).unwrap_or_default();
     let trimmed = |field: &str, longest: usize| {
         text(fields.get(field).map(|raw| raw.get()))
             .ok()
@@ -381,10 +381,15 @@ struct Body {
 
 struct Unreadable;
 
+fn raw_fields(bytes: &[u8]) -> Result<HashMap<String, Box<RawValue>>, Unreadable> {
+    let fields: HashMap<String, Box<RawValue>> =
+        serde_json::from_slice(bytes).map_err(|_| Unreadable)?;
+    Ok(fields)
+}
+
 impl Body {
     fn read(bytes: &[u8]) -> Result<Self, Unreadable> {
-        let fields: HashMap<String, Box<RawValue>> =
-            serde_json::from_slice(bytes).map_err(|_| Unreadable)?;
+        let fields = raw_fields(bytes)?;
         let field = |name: &str| fields.get(name).map(|raw| raw.get());
         Ok(Self {
             request_id: text(field("requestId"))?,
