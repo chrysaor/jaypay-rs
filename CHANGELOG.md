@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-05
+
 ### Added
 
 - A release candidate publishes its charts: `make push-charts TAG=<version>`, which `release.yml` runs after the image lists, pushes every chart of `deploy/charts` but `gitops` to `ghcr.io/chrysaor/jaypay-rs-charts/<chart>` under the version of the candidate. `make deploy-dev` writes that version as `chartVersion` next to `chartRevision` in `charts.yaml` of the environment repository and lists each chart with its digest in the pull request body, and `make promote-prod` copies it. The ApplicationSet still reads the charts at `chartRevision`. A candidate from before this release published no chart, and the body then says so under `Not checked` ([#194](https://github.com/chrysaor/jaypay-rs/issues/194))
@@ -37,6 +39,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Security
 
+- `infra/terraform/modules/database` encrypts the storage with a KMS key of its own and keeps the backups of 7 days by default, 1 before, and Performance Insights for 7 days, `modules/cluster` writes the `controllerManager` and `scheduler` logs of the control plane too, `modules/network` writes a flow log of all traffic to a log group kept for 7 days, and both log groups are encrypted with a KMS key of their module. The other Trivy alerts on the modules are named in `.trivyignore.yaml` with their reason, see decision 0046 ([#217](https://github.com/chrysaor/jaypay-rs/issues/217))
 - `make smoke` and `make k8s-smoke` fail when ClickHouse holds a secret of the stack, a value of `infra/docker/.env` whose key is not a user name, in a log line or a span. They name the key, the table and the service, and never print the value ([#154](https://github.com/chrysaor/jaypay-rs/issues/154))
 
 ## [0.12.0] - 2026-12-04
