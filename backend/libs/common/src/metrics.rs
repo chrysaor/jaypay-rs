@@ -43,6 +43,11 @@ struct Topic {
     topic: String,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Dropped {
+    reason: &'static str,
+}
+
 #[derive(Clone)]
 pub struct Metrics {
     registry: Arc<Mutex<Registry>>,
@@ -51,6 +56,7 @@ pub struct Metrics {
     handled: Family<Partition, Counter>,
     behind: Family<Partition, Gauge>,
     produced: Family<Topic, Counter>,
+    dropped: Family<Dropped, Counter>,
     database: Arc<OnceLock<Database>>,
     gauges: Gauges,
 }
@@ -118,6 +124,7 @@ impl Default for Metrics {
         let handled = Family::<Partition, Counter>::default();
         let behind = Family::<Partition, Gauge>::default();
         let produced = Family::<Topic, Counter>::default();
+        let dropped = Family::<Dropped, Counter>::default();
         let database = Arc::new(OnceLock::new());
         let gauges = Gauges::default();
         let mut registry = Registry::default();
@@ -148,6 +155,11 @@ impl Default for Metrics {
             "Records Kafka took from this service",
             produced.clone(),
         );
+        registry.register(
+            "flow_steps_dropped",
+            "Flow steps this service did not send to Kafka",
+            dropped.clone(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
@@ -155,6 +167,7 @@ impl Default for Metrics {
             handled,
             behind,
             produced,
+            dropped,
             database,
             gauges,
         }
@@ -210,6 +223,10 @@ impl Metrics {
                 topic: topic.to_owned(),
             })
             .inc();
+    }
+
+    pub(crate) fn dropped(&self, reason: &'static str) {
+        self.dropped.get_or_create(&Dropped { reason }).inc();
     }
 
     pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {
