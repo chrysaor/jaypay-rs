@@ -390,6 +390,18 @@ impl Payments for PgStore {
         .await
     }
 
+    async fn given_up(&self, attempts: i32) -> Result<i64, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT count(*) FROM payment \
+             WHERE payment_status = 'REQUESTED' AND sweep_attempts >= $1",
+        )
+        .bind(attempts)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
     async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
         let rows = self
             .rows(

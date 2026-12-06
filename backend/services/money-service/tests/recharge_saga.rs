@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use durably_deadline::Outcome;
 use durably_outbox::Outcome as Sent;
+use jaypay_common::metrics::Metrics;
+use money_service::adapter::metrics::GaveUpGauges;
 use money_service::adapter::recharge::{RechargeOrder, RechargeState};
 use money_service::{KEEP_ENDED_RECHARGES, forget_ended_recharges};
 use reqwest::StatusCode;
@@ -832,6 +834,27 @@ async fn a_rollback_whose_refund_the_bank_refuses_leaves_the_recharge_rollback_u
     );
     assert!(stack.saga_ended().await);
     assert_eq!(stack.banking.rollbacks(), 1);
+    let metrics = Metrics::default();
+    let gauges = GaveUpGauges::new(&metrics);
+    let before = metrics.encode();
+    gauges.read(stack.money.database.pool()).await.unwrap();
+    let text = metrics.encode();
+    assert!(
+        !before.contains("jaypay_recharge_rollbacks_unconfirmed"),
+        "{before}"
+    );
+    for series in [
+        "jaypay_recharge_rollbacks_unconfirmed 1.0",
+        "jaypay_outbox_messages 0.0",
+        "jaypay_outbox_oldest_message_age_seconds 0.0",
+        "jaypay_deadlines_failed 0.0",
+        "jaypay_deadline_oldest_overdue_seconds 0.0",
+    ] {
+        assert!(
+            text.lines().any(|line| line == series),
+            "{series} in {text}"
+        );
+    }
     assert_eq!(
         stack.flow().last().map(String::as_str),
         Some("CHARGE_ROLLED_BACK FAILED The bank refused the refund")
@@ -1076,7 +1099,11 @@ async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
         include_str!("../migrations/0003_durably_inbox_and_saga_indexes.sql"),
         indexes
     );
-    assert_eq!(durably_outbox::MIGRATIONS.len(), 1);
+    assert_eq!(
+        include_str!("../migrations/0006_durably_outbox_published_at.sql"),
+        durably_outbox::MIGRATIONS[1]
+    );
+    assert_eq!(durably_outbox::MIGRATIONS.len(), 2);
     assert_eq!(durably_deadline::MIGRATIONS.len(), 1);
     assert_eq!(durably_inbox::MIGRATIONS.len(), 2);
     assert_eq!(durably_saga::MIGRATIONS.len(), 2);

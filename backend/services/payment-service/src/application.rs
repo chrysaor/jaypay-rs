@@ -189,6 +189,8 @@ pub trait Payments {
         attempts: i32,
     ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
 
+    fn given_up(&self, attempts: i32) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
@@ -451,6 +453,10 @@ where
             fee_rate,
             sweep,
         }
+    }
+
+    pub async fn given_up(&self) -> Result<i64, StoreFailed> {
+        self.store.given_up(self.sweep.attempts).await
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {

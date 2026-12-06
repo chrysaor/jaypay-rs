@@ -5,6 +5,8 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use jaypay_common::metrics::Metrics;
+use payment_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{
@@ -676,11 +678,32 @@ async fn the_sweep_gives_up_after_its_attempts_with_an_error_and_a_repeat_still_
         output.lines()
     );
 
+    let metrics = Metrics::default();
+    let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
+    sweep_once(&service.payments, &given_up).await;
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_payment_sweeps_given_up 1"),
+        "{}",
+        metrics.encode()
+    );
+
     service
         .jaypay
         .with(|ledger| ledger.money_silent.remove(&payer));
     assert_eq!(status(&service.pay(&body).await), "PAID");
     assert_eq!(service.jaypay.balance(&payer), 7000);
+    sweep_once(&service.payments, &given_up).await;
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_payment_sweeps_given_up 0"),
+        "{}",
+        metrics.encode()
+    );
 }
 
 #[tokio::test]

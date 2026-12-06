@@ -183,6 +183,23 @@ impl Remittances for PgRemittances {
         rows.iter().map(remittance).collect()
     }
 
+    async fn given_up(&self, attempts: i32) -> Result<i64, StoreFailed> {
+        let unfinished: Vec<&str> = Status::UNFINISHED
+            .iter()
+            .map(|status| status.as_str())
+            .collect();
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT count(*) FROM remittance \
+             WHERE remittance_status = ANY($1) AND sweep_attempts >= $2",
+        )
+        .bind(unfinished)
+        .bind(attempts)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
     async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
         let unfinished: Vec<&str> = Status::UNFINISHED
             .iter()

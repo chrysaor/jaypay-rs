@@ -15,7 +15,35 @@ use uuid::Uuid;
 /// The SQL that creates the tables of this crate, oldest first. Apply each
 /// once, in order, with the migration tool of the application. The tables
 /// are created in the first schema of the connection's `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_create_durably_outbox.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_create_durably_outbox.sql"),
+    include_str!("../migrations/0002_durably_outbox_published_at.sql"),
+];
+
+/// The messages that are not sent yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waiting {
+    /// The number of messages in the outbox.
+    pub messages: u64,
+    /// The time since the oldest of them was published, by the clock of the
+    /// database. `None` when the outbox is empty.
+    pub oldest: Option<Duration>,
+}
+
+/// Counts the messages that are not sent yet and measures how long the
+/// oldest has waited. A retry does not make a message younger.
+pub async fn waiting<'c>(executor: impl PgExecutor<'c>) -> Result<Waiting, sqlx::Error> {
+    let (messages, oldest): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT count(*), extract(epoch FROM now() - min(published_at))::float8 \
+         FROM durably_outbox",
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(Waiting {
+        messages: messages.unsigned_abs(),
+        oldest: oldest.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))),
+    })
+}
 
 /// Stores a message of `kind` for `key` and returns its message id.
 ///
