@@ -1089,6 +1089,22 @@ async fn records_only_a_corporate_member_as_a_merchant() {
 }
 
 #[tokio::test]
+async fn takes_a_fee_rate_of_ten_percent_as_the_highest() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+
+    let (status, answer) = service
+        .put_json(
+            &format!("/merchants/{merchant}"),
+            r#"{"feeRateBasisPoints":1000,"merchantStatus":"ACTIVE"}"#,
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(answer["feeRateBasisPoints"], 1000);
+}
+
+#[tokio::test]
 async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();
@@ -1099,7 +1115,11 @@ async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
             "INVALID_FEE_RATE",
         ),
         (
-            r#"{"feeRateBasisPoints":10001,"merchantStatus":"ACTIVE"}"#,
+            r#"{"feeRateBasisPoints":1001,"merchantStatus":"ACTIVE"}"#,
+            "INVALID_FEE_RATE",
+        ),
+        (
+            r#"{"feeRateBasisPoints":10000,"merchantStatus":"ACTIVE"}"#,
             "INVALID_FEE_RATE",
         ),
         (

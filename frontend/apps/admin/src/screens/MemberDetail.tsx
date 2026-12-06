@@ -145,7 +145,7 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
                 name="feeRateBasisPoints"
                 type="number"
                 min={0}
-                max={10000}
+                max={1000}
                 step={1}
                 defaultValue={merchant.data?.feeRateBasisPoints}
                 required
