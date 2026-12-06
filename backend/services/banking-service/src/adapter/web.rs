@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{future::pending, panic::resume_unwind, sync::Arc};
 
 use axum::{
     Json, Router,
@@ -15,6 +15,7 @@ use jaypay_common::{
     java,
 };
 use serde::{Deserialize, Serialize};
+use tracing::Instrument;
 
 use crate::{
     adapter::{membership::MembershipService, persistence::PgBanking},
@@ -50,6 +51,18 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
             post(roll_back::<B>),
         )
         .with_state(banking)
+}
+
+async fn outliving_its_caller<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> T {
+    match tokio::spawn(work.in_current_span()).await {
+        Ok(done) => done,
+        Err(stopped) => match stopped.try_into_panic() {
+            Ok(panic) => resume_unwind(panic),
+            Err(_) => pending().await,
+        },
+    }
 }
 
 #[derive(Debug, PartialEq, Eq, Serialize)]
@@ -333,7 +346,7 @@ async fn firm_banking<B: Bank + 'static>(
         Ok(transfer) => transfer,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match banking.transfer(&transfer).await {
+    match outliving_its_caller(async move { banking.transfer(&transfer).await }).await {
         Ok(recorded) if recorded.is_final() => {
             Json(TransferDetail::from(&recorded)).into_response()
         }
@@ -455,9 +468,10 @@ async fn charge<B: Bank + 'static>(
         Ok(recharge) => recharge,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match banking.charge(&recharge).await {
+    let recharge_request_id = recharge.recharge_request_id.clone();
+    match outliving_its_caller(async move { banking.charge(&recharge).await }).await {
         Ok(charge) => Json(ChargeResponse {
-            recharge_request_id: &recharge.recharge_request_id,
+            recharge_request_id: &recharge_request_id,
             to_bank_name: charge.transfer.to_bank_name.as_deref(),
             to_bank_account_number: charge.transfer.to_bank_account_number.as_deref(),
             money_amount: charge.transfer.amount,
@@ -477,7 +491,12 @@ async fn roll_back<B: Bank + 'static>(
         Ok(recharge_request_id) => recharge_request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match banking.roll_back(&recharge_request_id).await {
+    let rolled_back = outliving_its_caller({
+        let recharge_request_id = recharge_request_id.clone();
+        async move { banking.roll_back(&recharge_request_id).await }
+    })
+    .await;
+    match rolled_back {
         Ok(outcome) => Json(RollbackResponse {
             recharge_request_id: &recharge_request_id,
             outcome: outcome.name(),

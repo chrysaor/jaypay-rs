@@ -135,8 +135,8 @@ pub struct SendTiming {
 impl Default for SendTiming {
     fn default() -> Self {
         Self {
-            lease: Duration::from_secs(30),
-            bank_answer: Duration::from_secs(10),
+            lease: Duration::from_secs(60),
+            bank_answer: Duration::from_secs(30),
             another_sender: Duration::from_secs(5),
             look_again: Duration::from_millis(50),
         }

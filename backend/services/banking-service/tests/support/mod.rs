@@ -7,14 +7,18 @@ use std::{
     io::Write,
     net::SocketAddr,
     ops::RangeInclusive,
-    sync::{Arc, Mutex, Once},
+    sync::{
+        Arc, Mutex, Once,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
 use axum::{
     Router,
-    extract::{Path, State},
+    extract::{Path, Request, State},
     http::StatusCode,
+    middleware::{self, Next},
     response::{IntoResponse, Response},
     routing::get,
 };
@@ -424,6 +428,33 @@ impl Bank for RecordingBank {
     }
 }
 
+struct Caller {
+    left: Arc<AtomicUsize>,
+    answered: bool,
+}
+
+impl Drop for Caller {
+    fn drop(&mut self) {
+        if !self.answered {
+            self.left.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+}
+
+async fn counting_the_callers_that_left(
+    State(left): State<Arc<AtomicUsize>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let mut caller = Caller {
+        left,
+        answered: false,
+    };
+    let response = next.run(request).await;
+    caller.answered = true;
+    response
+}
+
 pub struct Banking {
     pub service: String,
     pub management: String,
@@ -432,6 +463,7 @@ pub struct Banking {
     pub bank: RecordingBank,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
+    callers_left: Arc<AtomicUsize>,
     client: reqwest::Client,
 }
 
@@ -479,8 +511,12 @@ impl Banking {
         .unwrap()
         .with_timing(timing)
         .with_failpoints(failpoints.clone());
+        let callers_left = Arc::<AtomicUsize>::default();
         let app = App::with_database(
-            banking_service::router(Arc::new(banking)),
+            banking_service::router(Arc::new(banking)).layer(middleware::from_fn_with_state(
+                callers_left.clone(),
+                counting_the_callers_that_left,
+            )),
             metrics,
             database.clone(),
         );
@@ -492,8 +528,25 @@ impl Banking {
             bank,
             postgres,
             failpoints,
+            callers_left,
             client: reqwest::Client::new(),
         }
+    }
+
+    pub fn callers_left(&self) -> usize {
+        self.callers_left.load(Ordering::SeqCst)
+    }
+
+    pub async fn gives_up_on(&self, path: &str, body: String, patience: Duration) {
+        let failure = reqwest::Client::new()
+            .post(format!("{}{path}", self.service))
+            .header("content-type", "application/json")
+            .timeout(patience)
+            .body(body)
+            .send()
+            .await
+            .expect_err("the caller got an answer before it gave up");
+        assert!(failure.is_timeout(), "{failure}");
     }
 
     pub fn client(&self) -> &reqwest::Client {
@@ -620,6 +673,17 @@ impl Banking {
             .fetch_optional(self.database.pool())
             .await
             .unwrap()
+    }
+
+    pub async fn stores(&self, request_id: &str, status: &str) {
+        let gives_up_at = Instant::now() + Duration::from_secs(20);
+        while self.status_of(request_id).await.as_deref() != Some(status) {
+            assert!(
+                Instant::now() < gives_up_at,
+                "{request_id} never became {status}"
+            );
+            sleep(Duration::from_millis(10)).await;
+        }
     }
 
     pub async fn transfer_row(&self, request_id: &str) -> Option<String> {

@@ -29,7 +29,7 @@ pub mod failpoints {
     ];
 }
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{env, error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
 use jaypay_common::{
@@ -47,7 +47,7 @@ use crate::{
         persistence::{PgBanking, migrations},
         web,
     },
-    application::{Bank, BankingService},
+    application::{Bank, BankingService, SendTiming},
     domain::CompanyAccount,
 };
 
@@ -55,6 +55,9 @@ pub const NAME: &str = "banking-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const COMPANY_BANK_NAME: &str = "jaypay-company";
 pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
+pub const BANK_ANSWER_SECONDS: &str = "BANKING_BANK_ANSWER_SECONDS";
+pub const TRANSFER_LEASE_SECONDS: &str = "BANKING_TRANSFER_LEASE_SECONDS";
+const LONGEST_SECONDS: u64 = 3600;
 
 pub type Banking = web::Banking<PretendBank>;
 
@@ -65,8 +68,42 @@ pub fn company_account() -> CompanyAccount {
     }
 }
 
+fn seconds(name: &str, set: Option<&str>, unset: Duration) -> Result<Duration, String> {
+    let Some(set) = set else {
+        return Ok(unset);
+    };
+    match set.parse::<u64>() {
+        Ok(seconds) if (1..=LONGEST_SECONDS).contains(&seconds) => Ok(Duration::from_secs(seconds)),
+        _ => Err(format!(
+            "{name} is {set}, not a whole number of seconds from 1 to {LONGEST_SECONDS}"
+        )),
+    }
+}
+
+pub fn send_timing(bank_answer: Option<&str>, lease: Option<&str>) -> Result<SendTiming, String> {
+    let unset = SendTiming::default();
+    let bank_answer = seconds(BANK_ANSWER_SECONDS, bank_answer, unset.bank_answer)?;
+    let lease = seconds(TRANSFER_LEASE_SECONDS, lease, unset.lease)?;
+    if lease <= bank_answer {
+        return Err(format!(
+            "{TRANSFER_LEASE_SECONDS} is {} and must be more than {BANK_ANSWER_SECONDS}, {}",
+            lease.as_secs(),
+            bank_answer.as_secs()
+        ));
+    }
+    Ok(SendTiming {
+        lease,
+        bank_answer,
+        ..unset
+    })
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
+    let timing = send_timing(
+        env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
+        env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
+    )?;
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
     let banking = banking(
@@ -75,7 +112,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         PretendBank::default(),
         metrics.clone(),
         REQUEST_TIMEOUT,
-    )?;
+    )?
+    .with_timing(timing);
     Ok(App::with_database(
         router(Arc::new(banking)),
         metrics,
@@ -100,4 +138,56 @@ pub fn banking<B: Bank>(
 
 pub fn router<B: Bank + 'static>(banking: Arc<web::Banking<B>>) -> Router {
     web::routes(banking)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_bank_gets_30_seconds_and_the_lease_60_when_nothing_is_set() {
+        let timing = send_timing(None, None).unwrap();
+
+        assert_eq!(timing.bank_answer, Duration::from_secs(30));
+        assert_eq!(timing.lease, Duration::from_secs(60));
+        assert_eq!(timing, SendTiming::default());
+    }
+
+    #[test]
+    fn the_wait_for_the_bank_and_the_lease_are_read_as_whole_seconds() {
+        let timing = send_timing(Some("45"), Some("90")).unwrap();
+
+        assert_eq!(timing.bank_answer, Duration::from_secs(45));
+        assert_eq!(timing.lease, Duration::from_secs(90));
+        assert_eq!(
+            send_timing(Some("5"), None).unwrap().lease,
+            Duration::from_secs(60)
+        );
+    }
+
+    #[test]
+    fn a_time_that_is_not_a_whole_number_of_seconds_from_1_to_an_hour_is_refused() {
+        for refused in ["", "0", "-1", "1.5", "soon", "3601"] {
+            assert_eq!(
+                send_timing(Some(refused), Some("3600")),
+                Err(format!(
+                    "{BANK_ANSWER_SECONDS} is {refused}, not a whole number of seconds from 1 to 3600"
+                )),
+            );
+            assert!(send_timing(None, Some(refused)).is_err(), "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_lease_that_does_not_outlast_the_wait_for_the_bank_is_refused() {
+        assert_eq!(
+            send_timing(Some("30"), Some("30")),
+            Err(
+                "BANKING_TRANSFER_LEASE_SECONDS is 30 and must be more than BANKING_BANK_ANSWER_SECONDS, 30"
+                    .to_owned()
+            )
+        );
+        assert!(send_timing(Some("61"), None).is_err());
+        assert!(send_timing(None, Some("20")).is_err());
+    }
 }

@@ -387,6 +387,8 @@ services:
       DATABASE_URL: postgres://jaypay@postgres:5432/banking
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+      BANKING_BANK_ANSWER_SECONDS: "30"
+      BANKING_TRANSFER_LEASE_SECONDS: "60"
     depends_on: *database-depends-on
 
   money-service:

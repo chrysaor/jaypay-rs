@@ -89,3 +89,4 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0053](0053-a-lease-on-the-row-lets-one-request-send-a-transfer.md) | A lease on the row lets one request send a transfer to the bank | 0.15.0 (unreleased) | accepted | [#244](https://github.com/chrysaor/jaypay-rs/issues/244) |
 | [0054](0054-a-merchant-fee-rate-is-at-most-ten-percent.md) | A merchant's fee rate is at most ten percent | 0.15.0 (unreleased) | accepted | [#254](https://github.com/chrysaor/jaypay-rs/issues/254) |
 | [0055](0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md) | A refund by hand voids the credit or the transfer first | 0.15.0 (unreleased) | accepted | [#256](https://github.com/chrysaor/jaypay-rs/issues/256) |
+| [0060](0060-the-bank-gets-30-seconds-and-a-transfer-outlives-its-caller.md) | The bank gets 30 seconds, and a transfer outlives its caller | 0.15.0 (unreleased) | accepted | [#274](https://github.com/chrysaor/jaypay-rs/issues/274) |
