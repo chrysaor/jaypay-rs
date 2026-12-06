@@ -276,6 +276,7 @@ struct BankScript {
     delivered: Vec<BankTransfer>,
     cancels: HashMap<String, usize>,
     ignores_cancels: bool,
+    after_the_inquiry: HashMap<String, BankTransfer>,
     delay: Duration,
 }
 
@@ -371,6 +372,14 @@ impl RecordingBank {
         script.refused.clear();
         script.lost.clear();
         script.ignores_cancels = false;
+    }
+
+    pub fn lands_after_the_inquiry(&self, transfer: BankTransfer) {
+        self.0
+            .lock()
+            .unwrap()
+            .after_the_inquiry
+            .insert(transfer.request_id.clone(), transfer);
     }
 
     pub fn ignore_cancels(&self) {
@@ -540,17 +549,26 @@ impl RecordingBank {
         held.wait_for(|held| !*held).await.unwrap();
         let delay = self.0.lock().unwrap().delay;
         sleep(delay).await;
-        let script = self.0.lock().unwrap();
+        let mut script = self.0.lock().unwrap();
         if let Some(scripted) = script.inquiries.get(request_id) {
             return scripted.clone();
         }
-        Some(
-            script
-                .kept
-                .get(request_id)
-                .cloned()
-                .unwrap_or(BankLookup::NeverReceived),
-        )
+        let found = script
+            .kept
+            .get(request_id)
+            .cloned()
+            .unwrap_or(BankLookup::NeverReceived);
+        if let Some(late) = script.after_the_inquiry.remove(request_id) {
+            script.delivered.push(late);
+            script.kept.insert(
+                request_id.to_owned(),
+                BankLookup::Received {
+                    decision: BankDecision::Accepted,
+                    money_moved: true,
+                },
+            );
+        }
+        Some(found)
     }
 
     pub fn sent(&self, request_id: &str) -> usize {

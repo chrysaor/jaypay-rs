@@ -38,7 +38,7 @@ Only one was recorded. The owner decided on 2026-12-06 that no state stays that 
 ## What we gave up
 
 - The fake bank keeps what it received in the table `pretend_bank_received_transfer` of the database of banking-service, so a restart does not make it answer a transfer it accepted as never received. A real bank keeps its own records.
-- An inquiry trusts the lease as a send does. A send that stalled past its lease can still reach the bank after an inquiry heard never received and closed the id.
+- An inquiry trusts the lease as a send does. Since [#321](https://github.com/chrysaor/jaypay-rs/issues/321), an inquiry that hears never received asks the bank to cancel the id before it closes it, so a send that stalled past its lease is refused when it reaches the bank, and a bank that does not answer the cancel leaves the transfer `PENDING`.
 - A refusal that a send gets is stored as not moved, because only an inquiry answers whether the money moved.
 - A version of banking-service before this one cannot read a row stored as `REFUSED_BUT_MOVED` and answers 500 for its request id.
 - No list and no action of the admin console shows a `REFUSED_BUT_MOVED` transfer, only the alert. The flows that send transfers do not call the inquiry yet.

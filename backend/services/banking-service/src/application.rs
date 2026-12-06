@@ -469,7 +469,11 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             .ok()
             .flatten();
         failpoint!(self, INQUIRY_AFTER_BANK);
-        let Some(lookup) = answer else {
+        let lookup = match answer {
+            Some(BankLookup::NeverReceived) => self.cancel_what_never_arrived(request_id).await,
+            answered => answered,
+        };
+        let Some(lookup) = lookup else {
             warn!(request_id, "the bank did not answer an inquiry");
             self.store.release(request_id, lease).await?;
             return Ok(Some(Inquired {
@@ -497,6 +501,31 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             inquiry: Inquiry::of(&settlement),
             settlement: Some(settlement),
         }))
+    }
+
+    async fn cancel_what_never_arrived(&self, request_id: &str) -> Option<BankLookup> {
+        let cancelled = timeout(self.timing.bank_answer, self.bank.cancel(request_id))
+            .await
+            .ok()
+            .flatten();
+        match cancelled {
+            Some(BankLookup::Cancelled) => Some(BankLookup::NeverReceived),
+            Some(arrived) => {
+                warn!(
+                    request_id,
+                    outcome = arrived.name(),
+                    "A transfer the bank had not received reached it before the cancel"
+                );
+                Some(arrived)
+            }
+            None => {
+                warn!(
+                    request_id,
+                    "the bank did not answer the cancel of a transfer it had not received"
+                );
+                None
+            }
+        }
     }
 
     pub async fn charge(&self, recharge: &Recharge) -> Result<Charge, TransferFailed> {

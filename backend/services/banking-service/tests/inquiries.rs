@@ -3,8 +3,8 @@ mod support;
 use std::{sync::Arc, time::Duration};
 
 use banking_service::{
-    application::SendTiming,
-    domain::{BankDecision, BankLookup, RefusalCode},
+    application::{Bank, BankAnswer, SendTiming},
+    domain::{BankDecision, BankLookup, BankTransfer, RefusalCode},
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -248,6 +248,95 @@ async fn a_transfer_the_bank_never_received_fails_and_its_request_id_can_never_r
     assert_eq!(repeat.1["moneyMoved"], false);
     assert_eq!(banking.bank.asked(&request_id), 1);
     assert_eq!(banking.bank.sent(&request_id), 0);
+}
+
+fn late(request_id: &str) -> BankTransfer {
+    BankTransfer {
+        request_id: request_id.to_owned(),
+        from_bank_name: Some(COMPANY_BANK_NAME.to_owned()),
+        from_bank_account_number: Some(COMPANY_BANK_ACCOUNT_NUMBER.to_owned()),
+        to_bank_name: Some("KB bank".to_owned()),
+        to_bank_account_number: Some(ACCOUNT.to_owned()),
+        amount: AMOUNT.parse().unwrap(),
+    }
+}
+
+#[tokio::test]
+async fn a_transfer_that_reaches_the_bank_after_an_inquiry_found_nothing_is_never_paid() {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    banking.bank.silence(ACCOUNT);
+    sent_and_answer_lost(&banking, &request_id).await;
+    banking.bank.reset();
+
+    let inquired = banking.inquire(&request_id).await;
+    let arrived = banking.bank.send(&late(&request_id)).await;
+
+    assert_eq!(inquired.0, StatusCode::OK, "{}", inquired.1);
+    assert_eq!(inquired.1["outcome"], "NEVER_RECEIVED", "{}", inquired.1);
+    assert_eq!(
+        banking.status_of(&request_id).await.as_deref(),
+        Some("FAILED")
+    );
+    assert!(matches!(arrived, BankAnswer::Refused(_)), "{arrived:?}");
+    assert_eq!(banking.bank.cancels(&request_id), 1);
+    assert_eq!(banking.bank.sent(&request_id), 0);
+}
+
+#[tokio::test]
+async fn a_transfer_that_reaches_the_bank_between_the_inquiry_and_the_cancel_is_recorded_as_paid() {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    banking.bank.silence(ACCOUNT);
+    sent_and_answer_lost(&banking, &request_id).await;
+    banking.bank.reset();
+    banking.bank.lands_after_the_inquiry(late(&request_id));
+
+    let inquired = banking.inquire(&request_id).await;
+
+    assert_eq!(inquired.0, StatusCode::OK, "{}", inquired.1);
+    assert_eq!(
+        inquired.1,
+        answered(&request_id, "APPLIED", json!("ACCEPTED"), json!(true))
+    );
+    assert_eq!(
+        banking.status_of(&request_id).await.as_deref(),
+        Some("SUCCEEDED")
+    );
+    assert_eq!(banking.bank.cancels(&request_id), 1);
+    assert_eq!(banking.bank.sent(&request_id), 1);
+}
+
+#[tokio::test]
+async fn a_transfer_the_bank_never_received_and_whose_cancel_it_does_not_answer_stays_in_flight() {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    banking.bank.silence(ACCOUNT);
+    sent_and_answer_lost(&banking, &request_id).await;
+    banking.bank.reset();
+    banking.bank.ignore_cancels();
+
+    let inquired = banking.inquire(&request_id).await;
+    let pending = banking.status_of(&request_id).await;
+    let lease = banking.sending(&request_id).await;
+    banking.bank.reset();
+    let arrived = banking.bank.send(&late(&request_id)).await;
+    let again = banking.inquire(&request_id).await;
+
+    assert_eq!(inquired.0, StatusCode::OK, "{}", inquired.1);
+    assert_eq!(
+        inquired.1,
+        answered(&request_id, "BANK_DID_NOT_ANSWER", Value::Null, Value::Null)
+    );
+    assert_eq!(pending.as_deref(), Some("PENDING"));
+    assert_eq!(lease, None);
+    assert_eq!(arrived, BankAnswer::Accepted);
+    assert_eq!(again.1["outcome"], "APPLIED", "{}", again.1);
+    assert_eq!(
+        banking.status_of(&request_id).await.as_deref(),
+        Some("SUCCEEDED")
+    );
+    assert_eq!(banking.bank.sent(&request_id), 1);
 }
 
 #[tokio::test]
