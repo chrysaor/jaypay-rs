@@ -24,6 +24,12 @@ resource "aws_vpc_security_group_ingress_rule" "client" {
   to_port                      = 5432
 }
 
+resource "aws_kms_key" "storage" {
+  description             = "Encrypts the storage of the database ${var.name}"
+  enable_key_rotation     = true
+  deletion_window_in_days = 7
+}
+
 resource "aws_rds_cluster" "this" {
   cluster_identifier          = var.name
   engine                      = "aurora-postgresql"
@@ -32,6 +38,7 @@ resource "aws_rds_cluster" "this" {
   master_username             = var.administrator
   manage_master_user_password = true
   storage_encrypted           = true
+  kms_key_id                  = aws_kms_key.storage.arn
   db_subnet_group_name        = aws_db_subnet_group.this.name
   vpc_security_group_ids      = [aws_security_group.this.id]
   backup_retention_period     = var.backup_days
@@ -55,4 +62,8 @@ resource "aws_rds_cluster_instance" "writer" {
   instance_class       = "db.serverless"
   db_subnet_group_name = aws_db_subnet_group.this.name
   publicly_accessible  = false
+
+  performance_insights_enabled          = true
+  performance_insights_retention_period = 7
+  performance_insights_kms_key_id       = aws_kms_key.storage.arn
 }
