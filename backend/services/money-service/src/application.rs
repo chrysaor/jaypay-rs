@@ -163,6 +163,11 @@ pub trait Books: Send {
 
     fn record(&mut self, entry: &Entry) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn need_review(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn find_entry(
         &mut self,
         key: &str,
@@ -558,7 +563,7 @@ pub async fn fail_recharging<B: Books>(
     }
 }
 
-pub async fn leave_rollback_unconfirmed<B: Books>(
+pub async fn hold_in_suspense<B: Books>(
     books: &mut B,
     request_id: &str,
 ) -> Result<(), StoreFailed> {
@@ -566,8 +571,32 @@ pub async fn leave_rollback_unconfirmed<B: Books>(
         && change.status == ChangeStatus::Failed
     {
         books
+            .record(&Entry::recharge_held(request_id, change.amount))
+            .await?;
+        books
             .settle(request_id, ChangeStatus::RollbackUnconfirmed)
             .await?;
     }
     Ok(())
+}
+
+pub async fn release_from_suspense<B: Books>(
+    books: &mut B,
+    request_id: &str,
+) -> Result<bool, StoreFailed> {
+    match books.find_for_update(request_id).await? {
+        Some(change) if change.status == ChangeStatus::RollbackUnconfirmed => {
+            books
+                .record(&Entry::recharge_released(request_id, change.amount))
+                .await?;
+            books.settle(request_id, ChangeStatus::Failed).await?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+pub async fn need_review<B: Books>(books: &mut B, request_id: &str) -> Result<(), StoreFailed> {
+    hold_in_suspense(books, request_id).await?;
+    books.need_review(request_id).await
 }

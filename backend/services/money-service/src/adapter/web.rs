@@ -611,6 +611,7 @@ struct ReconciliationDetail {
     unbalanced_entries: i64,
     mismatched_wallet_count: i64,
     mismatched_wallets: Vec<MismatchDetail>,
+    recharge_suspense: ClearingDetail,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -622,6 +623,7 @@ impl From<Reconciliation> for ReconciliationDetail {
             fee_revenue: reconciliation.fee_revenue,
             direct_top_up_clearing: reconciliation.direct_top_up_clearing.into(),
             bank_transfer_clearing: reconciliation.bank_transfer_clearing.into(),
+            recharge_suspense: reconciliation.recharge_suspense.into(),
             wallet_balances: reconciliation.wallet_balances,
             difference: reconciliation.difference,
             unbalanced_entries: reconciliation.unbalanced_entries,

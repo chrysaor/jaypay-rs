@@ -289,9 +289,47 @@ tests:
         alertname: RechargeRollbackUnconfirmed
         exp_alerts:
           - exp_annotations:
-              summary: 2 top-ups ended with a rollback the bank never confirmed, so nobody knows whether their charge was refunded
+              summary: 2 top-ups have a rollback the bank has not confirmed, so nobody knows whether their charge was refunded
       - eval_time: 18m
         alertname: RechargeRollbackUnconfirmed
+        exp_alerts: []
+
+  - name: a top-up that needs review raises the alert until a person settles it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharges_needing_review{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 1x10 0x5'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RechargeNeedsReview
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeNeedsReview
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 top-ups are still unknown after the bank was asked for the last time, so a person has to settle them
+      - eval_time: 18m
+        alertname: RechargeNeedsReview
+        exp_alerts: []
+
+  - name: an amount held in the recharge suspense account for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="RECHARGE_SUSPENSE", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '3000+60x20'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: RechargeHeldInSuspense
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: RechargeHeldInSuspense
+        exp_alerts:
+          - exp_annotations:
+              summary: The amount of a failed top-up has waited 1h 1m 0s in RECHARGE_SUSPENSE, because the bank has not said whether the charge was refunded
+      - eval_time: 11m
+        alertname: BankTransferNotConfirmed
         exp_alerts: []
 
   - name: a message that waits more than five minutes in the outbox raises the alert

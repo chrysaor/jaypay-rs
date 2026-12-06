@@ -66,6 +66,8 @@ pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
     deadline: Duration::from_secs(60),
     rollback_retry_after: Duration::from_secs(30),
     rollback_attempts: 2,
+    ask_after: Duration::from_secs(300),
+    asks: 3,
 };
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 4;

@@ -32,12 +32,20 @@ groups:
         expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING"}) > 3600
         annotations:
           summary: A payout or a bank transfer has waited {{ $value | humanizeDuration }} for the bank to confirm it, so nobody knows whether the money left
+      - alert: RechargeHeldInSuspense
+        expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="RECHARGE_SUSPENSE"}) > 3600
+        annotations:
+          summary: The amount of a failed top-up has waited {{ $value | humanizeDuration }} in RECHARGE_SUSPENSE, because the bank has not said whether the charge was refunded
   - name: recovery
     rules:
       - alert: RechargeRollbackUnconfirmed
         expr: max by (namespace) (jaypay_recharge_rollbacks_unconfirmed) > 0
         annotations:
-          summary: '{{ $value }} top-ups ended with a rollback the bank never confirmed, so nobody knows whether their charge was refunded'
+          summary: '{{ $value }} top-ups have a rollback the bank has not confirmed, so nobody knows whether their charge was refunded'
+      - alert: RechargeNeedsReview
+        expr: max by (namespace) (jaypay_recharges_needing_review) > 0
+        annotations:
+          summary: '{{ $value }} top-ups are still unknown after the bank was asked for the last time, so a person has to settle them'
       - alert: OutboxMessageWaits
         expr: max by (namespace, service) (jaypay_outbox_oldest_message_age_seconds) > 300
         annotations:
