@@ -6,6 +6,14 @@ mock_provider "aws" {
   }
 }
 
+override_resource {
+  target          = aws_kms_key.stored
+  override_during = plan
+  values = {
+    arn = "arn:aws:kms:ap-northeast-1:111122223333:key/stored"
+  }
+}
+
 variables {
   name    = "jaypay-dev"
   cluster = "jaypay-dev"
@@ -45,6 +53,25 @@ run "a_secret_that_is_not_kept_frees_its_name_at_once" {
   assert {
     condition     = aws_secretsmanager_secret.stored["dev"].recovery_window_in_days == 0
     error_message = "a secret that is not kept holds its name after the destroy, so the next apply fails"
+  }
+}
+
+run "the_secrets_are_encrypted_with_a_key_of_the_module_that_the_operator_may_only_decrypt_with" {
+  command = plan
+
+  assert {
+    condition     = alltrue([for secret in aws_secretsmanager_secret.stored : secret.kms_key_id == aws_kms_key.stored.arn])
+    error_message = "a secret is not encrypted with the key of the module"
+  }
+
+  assert {
+    condition     = aws_kms_key.stored.enable_key_rotation
+    error_message = "the key of the secrets does not rotate"
+  }
+
+  assert {
+    condition     = data.aws_iam_policy_document.read.statement[1].actions == toset(["kms:Decrypt"]) && data.aws_iam_policy_document.read.statement[1].resources == toset([aws_kms_key.stored.arn])
+    error_message = "the operator may do more or less with the key than decrypt"
   }
 }
 
