@@ -227,7 +227,7 @@ const SITE: &[(&str, &str)] = &[("x-jaypay-customer-site", "true")];
 async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoint_as_java_does() {
     let (stack, postgres) = Stack::start().await;
     let java = stack.java().await;
-    let client = reqwest::Client::new();
+    let client = support::named_client();
     let first = answered(
         &client,
         &java.url,
@@ -504,7 +504,7 @@ fn registration_bodies() -> Vec<String> {
 async fn the_java_service_starts_on_the_schema_rust_0_10_0_left_and_reads_what_rust_wrote() {
     let (stack, postgres) = Stack::start().await;
     let rust = stack.rust(postgres).await;
-    let client = reqwest::Client::new();
+    let client = support::named_client();
     let by_rust = answered(
         &client,
         &rust.service,

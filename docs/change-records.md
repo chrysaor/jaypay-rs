@@ -6,13 +6,15 @@ Every HTTP route that changes data, by service, and where the change is kept. A 
 
 ## Who made a change
 
-| `changed_by` | When | `staff` | `reason_code` and `reason` |
-| --- | --- | --- | --- |
-| `STAFF` | The request carries `X-JayPay-Staff`, which the admin console gateway sets from the signed-in staff member | The staff member's name | Required. The request is refused with 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` without them, and with 403 `STAFF_NOT_NAMED` when the name is blank |
-| `MEMBER` | The request comes through the customer site, which sets `X-JayPay-Customer-Site` and the member's own `X-JayPay-Member-Id` | Empty | Empty |
-| `SYSTEM` | A request from inside the network that names no person, or a change JayPay makes on its own | Empty | Required, a fixed code such as `INSIDE_THE_NETWORK` or `SIGN_UP_UNDONE` |
+| `changed_by` | When | `staff` | `reason_code` and `reason` | `service` |
+| --- | --- | --- | --- | --- |
+| `STAFF` | The request carries `X-JayPay-Staff`, which the admin console gateway sets from the signed-in staff member | The staff member's name | Required. The request is refused with 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` without them, and with 403 `STAFF_NOT_NAMED` when the name is blank | Empty |
+| `MEMBER` | The request comes through the customer site, which sets `X-JayPay-Customer-Site` and the member's own `X-JayPay-Member-Id` | Empty | Empty | Empty |
+| `SYSTEM` | A request from inside the network that names no person, or a change JayPay makes on its own | Empty | Required, a fixed code such as `INSIDE_THE_NETWORK` or `SIGN_UP_UNDONE` | Required. The calling service from `X-JayPay-Service`, or the service itself for a change it makes on its own. A request from inside the network that names no service is refused with 403 `SERVICE_NOT_NAMED` and stores nothing |
 
-A member who reads its own history through the customer site gets every row without the staff member's name.
+The HTTP client of `jaypay_common` sends the name of its service, the one the service gives to observability, in `X-JayPay-Service` on every call. `scripts/smoke.sh`, `scripts/seed.py` and traffic-generator, which do not use that client, send `smoke`, `seed` and `traffic-generator`. Both gateways remove `X-JayPay-Service` from what they receive. A database CHECK keeps `service` filled on every `SYSTEM` row and empty on every other row. The admin console shows a `SYSTEM` row as `System (payment-service)`.
+
+A member who reads its own history through the customer site gets every row without the staff member's name, and with the service's name.
 
 ## Routes
 

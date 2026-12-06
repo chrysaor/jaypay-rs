@@ -728,6 +728,7 @@ pub struct KeyChange {
     pub reason_code: Option<String>,
     pub reason: Option<String>,
     pub reference: Option<String>,
+    pub service: Option<String>,
     pub changed_at: OffsetDateTime,
 }
 

@@ -225,6 +225,35 @@ async fn a_key_change_whose_row_cannot_be_written_changes_nothing() {
 }
 
 #[tokio::test]
+async fn a_row_names_a_service_only_when_the_system_made_the_change() {
+    let service = Payment::start().await;
+    let pool = service.database.pool();
+    let insert =
+        |changed_by: &'static str, staff: Option<&'static str>, service: Option<&'static str>| {
+            sqlx::query(
+                "INSERT INTO merchant_api_key_change \
+             (merchant_id, key_id, action, changed_by, staff, reason_code, reason, service) \
+             VALUES (9001, 1, 'ISSUED', $1, $2, 'OTHER', 'Checked', $3)",
+            )
+            .bind(changed_by)
+            .bind(staff)
+            .bind(service)
+            .execute(pool)
+        };
+
+    let member_naming_a_service = insert("MEMBER", None, Some("payment-service")).await;
+    let staff_naming_a_service =
+        insert("STAFF", Some(MERCHANT_STAFF), Some("payment-service")).await;
+    let system_naming_none = insert("SYSTEM", None, None).await;
+    let system_naming_one = insert("SYSTEM", None, Some("payment-service")).await;
+
+    assert!(member_naming_a_service.is_err());
+    assert!(staff_naming_a_service.is_err());
+    assert!(system_naming_none.is_err());
+    assert!(system_naming_one.is_ok(), "{system_naming_one:?}");
+}
+
+#[tokio::test]
 async fn a_row_of_the_key_history_is_neither_changed_nor_deleted() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();
@@ -297,6 +326,7 @@ async fn staff_and_the_merchant_read_the_key_history_newest_first_and_only_staff
     assert_eq!(newest["prefix"], issued["prefix"]);
     assert_eq!(newest["changedBy"], "STAFF");
     assert_eq!(newest["staff"], MERCHANT_STAFF);
+    assert_eq!(newest.get("service"), Some(&Value::Null), "{newest}");
     assert_eq!(newest["reasonCode"], "CUSTOMER_REQUEST");
     assert_eq!(newest["reason"], "The merchant asked for it");
     assert!(newest["changedAt"].is_string());

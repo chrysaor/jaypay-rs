@@ -219,7 +219,7 @@ pub fn payments(
 ) -> Result<Payments, reqwest::Error> {
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
     let unpaid = UnpaidGauges::new(&metrics);
-    let client = HttpClient::new(metrics, policy.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
         PgStore::new(database, payouts_stopped, unpaid),
         MembershipService::new(client.clone(), neighbours.membership),

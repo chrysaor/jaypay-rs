@@ -403,6 +403,7 @@ fn key_change(row: &PgRow) -> Result<KeyChange, StoreFailed> {
         reason_code: row.try_get("reason_code").map_err(failed)?,
         reason: row.try_get("reason").map_err(failed)?,
         reference: row.try_get("reference").map_err(failed)?,
+        service: row.try_get("service").map_err(failed)?,
         changed_at: row.try_get("changed_at").map_err(failed)?,
     })
 }
@@ -442,7 +443,7 @@ impl ApiKeys for PgStore {
         self.rows(
             sqlx::query(
                 "SELECT change.change_id, change.key_id, key.key_prefix, change.action, change.changed_by, \
-                 change.staff, change.reason_code, change.reason, change.reference, change.changed_at \
+                 change.staff, change.reason_code, change.reason, change.reference, change.service, change.changed_at \
                  FROM merchant_api_key_change change \
                  JOIN merchant_api_key key ON key.key_id = change.key_id \
                  WHERE change.merchant_id = $1 AND ($2::bigint IS NULL OR change.change_id < $2) \

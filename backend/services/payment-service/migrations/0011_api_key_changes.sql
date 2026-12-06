@@ -8,11 +8,12 @@ CREATE TABLE merchant_api_key_change (
     reason_code text,
     reason text,
     reference text,
+    service text,
     changed_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT merchant_api_key_change_names_who_changed_it CHECK (
-        (changed_by = 'STAFF' AND staff IS NOT NULL AND reason_code IS NOT NULL AND reason IS NOT NULL)
-        OR (changed_by = 'MEMBER' AND staff IS NULL)
-        OR (changed_by = 'SYSTEM' AND staff IS NULL AND reason_code IS NOT NULL AND reason IS NOT NULL)
+        (changed_by = 'STAFF' AND staff IS NOT NULL AND reason_code IS NOT NULL AND reason IS NOT NULL AND service IS NULL)
+        OR (changed_by = 'MEMBER' AND staff IS NULL AND service IS NULL)
+        OR (changed_by = 'SYSTEM' AND staff IS NULL AND reason_code IS NOT NULL AND reason IS NOT NULL AND service IS NOT NULL)
     )
 );
 

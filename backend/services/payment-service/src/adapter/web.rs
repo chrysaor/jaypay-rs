@@ -1385,6 +1385,7 @@ struct KeyChangeDetail<'a> {
     reason_code: Option<&'a str>,
     reason: Option<&'a str>,
     reference: Option<&'a str>,
+    service: Option<&'a str>,
     changed_at: String,
 }
 
@@ -1400,6 +1401,7 @@ impl<'a> KeyChangeDetail<'a> {
             reason_code: change.reason_code.as_deref(),
             reason: change.reason.as_deref(),
             reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
             changed_at: instant(&change.changed_at),
         }
     }

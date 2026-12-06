@@ -15,6 +15,7 @@ nodePorts: {}
 backendPort: 8080
 connectTimeout: 5s
 dns: {}
+serviceHeader: X-JayPay-Service
 staff:
   issuer: ""
   jwksUri: ""

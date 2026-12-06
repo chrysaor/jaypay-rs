@@ -34,6 +34,7 @@ const bankAccountChangesSchema = z.object({
       reasonCode: z.string().nullable(),
       reason: z.string().nullable(),
       reference: z.string().nullable(),
+      service: z.string().nullable(),
       changedAt: z.string(),
     }),
   ),

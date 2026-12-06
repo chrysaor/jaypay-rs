@@ -12,6 +12,13 @@ export type ChangeRow = {
   reference: string | null
   changedBy: string
   staff: string | null
+  service?: string | null
+}
+
+function changedBy(row: ChangeRow) {
+  if (row.staff) return row.staff
+  if (row.changedBy === 'SYSTEM' && row.service) return `System (${row.service})`
+  return row.changedBy
 }
 
 export function ChangeHistory({ title, what, rows, error }: { title: string; what: string; rows: ChangeRow[] | undefined; error: Error | null }) {
@@ -42,7 +49,7 @@ export function ChangeHistory({ title, what, rows, error }: { title: string; wha
                   {row.reasonCode ? `${row.reasonCode}: ${row.reason ?? ''}` : '-'}
                   {row.reference ? ` (${row.reference})` : ''}
                 </td>
-                <td>{row.staff ?? row.changedBy}</td>
+                <td>{changedBy(row)}</td>
               </tr>
             ))}
           </tbody>

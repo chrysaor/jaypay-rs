@@ -109,7 +109,7 @@ async fn banking() -> (BankingService, Requests) {
 }
 
 fn client() -> HttpClient {
-    HttpClient::new(Metrics::default(), Duration::from_secs(2)).unwrap()
+    HttpClient::new("test-caller", Metrics::default(), Duration::from_secs(2)).unwrap()
 }
 
 fn member(id: &str) -> MembershipId {

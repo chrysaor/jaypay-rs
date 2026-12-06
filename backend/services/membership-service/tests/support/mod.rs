@@ -422,7 +422,7 @@ impl Membership {
             keycloak,
             vault,
             postgres,
-            client: reqwest::Client::new(),
+            client: named_client(),
         }
     }
 
@@ -590,6 +590,19 @@ pub fn edit(membership_id: &str, name: &str, email: &str, address: &str) -> Stri
 }
 
 pub const STAFF: &str = "operator-kim";
+pub const CALLER: &str = "payment-service";
+
+pub fn named_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-jaypay-service",
+        reqwest::header::HeaderValue::from_static(CALLER),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
 
 pub fn id(answer: &Value) -> i64 {
     answer["membershipId"].as_str().unwrap().parse().unwrap()

@@ -2,7 +2,7 @@ mod support;
 
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
-use support::{Banking, Reply, registration};
+use support::{Banking, CALLER, Reply, registration};
 
 const STAFF: &str = "operator-kim";
 const SITE: &str = "x-jaypay-customer-site";
@@ -16,11 +16,12 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 async fn rows(banking: &Banking) -> Vec<Row> {
     sqlx::query_as(
-        "SELECT membership_id, account_before, account_after, changed_by, staff, reason_code, reason \
+        "SELECT membership_id, account_before, account_after, changed_by, staff, reason_code, reason, service \
          FROM bank_account_change ORDER BY change_id",
     )
     .fetch_all(banking.database.pool())
@@ -45,6 +46,7 @@ fn row(
         staff.map(str::to_owned),
         code.map(str::to_owned),
         reason.map(str::to_owned),
+        (by == "SYSTEM").then(|| CALLER.to_owned()),
     )
 }
 
@@ -188,6 +190,36 @@ async fn a_registration_by_staff_without_a_reason_or_a_name_is_refused_and_regis
 }
 
 #[tokio::test]
+async fn a_registration_from_inside_the_network_that_names_no_service_is_refused_and_registers_nothing()
+ {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+    let unnamed = reqwest::Client::new();
+
+    let mut answers = Vec::new();
+    for path in ["/banking/account/register", "/banking/account/register-eda"] {
+        for caller in [None, Some("  ")] {
+            let mut request = unnamed
+                .post(format!("{}{path}", banking.service))
+                .json(&account("1", "100-1"));
+            if let Some(caller) = caller {
+                request = request.header("x-jaypay-service", caller);
+            }
+            let (status, body) = banking.send(request).await;
+            answers.push((status.as_u16(), body["error"].clone()));
+        }
+    }
+
+    assert_eq!(answers, vec![(403, json!("SERVICE_NOT_NAMED")); 4]);
+    assert_eq!(rows(&banking).await, []);
+    let accounts: i64 = sqlx::query_scalar("SELECT count(*) FROM registered_bank_account")
+        .fetch_one(banking.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(accounts, 0);
+}
+
+#[tokio::test]
 async fn a_registration_whose_row_cannot_be_written_registers_nothing() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
@@ -298,6 +330,8 @@ async fn staff_and_the_member_read_the_account_history_newest_first_and_only_sta
     assert_eq!(newest["accountAfter"]["bankAccountNumber"], "****00-2");
     assert_eq!(changes[1]["accountBefore"], Value::Null);
     assert_eq!(changes[1]["changedBy"], "SYSTEM");
+    assert_eq!(changes[1]["service"], CALLER);
+    assert_eq!(newest["service"], Value::Null);
     let mut without_staff = by_staff.clone();
     without_staff["changes"][0]["staff"] = Value::Null;
     assert_eq!(by_member, without_staff);

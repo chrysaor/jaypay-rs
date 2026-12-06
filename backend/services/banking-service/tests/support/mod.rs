@@ -50,6 +50,19 @@ pub const COMPANY_BANK_NAME: &str = "jaypay-company";
 pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
+pub const CALLER: &str = "money-service";
+
+pub fn named_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-jaypay-service",
+        reqwest::header::HeaderValue::from_static(CALLER),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -492,7 +505,7 @@ impl Banking {
             bank,
             postgres,
             failpoints,
-            client: reqwest::Client::new(),
+            client: named_client(),
         }
     }
 

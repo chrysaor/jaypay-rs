@@ -116,15 +116,19 @@ pub trait CustomerAccounts {
     ) -> impl Future<Output = Result<(), AccountsFailed>> + Send;
 }
 
-const UNDONE: ChangedBy = ChangedBy::System {
-    code: SIGN_UP_UNDONE,
-    reason: SIGN_UP_UNDONE_REASON,
-};
+fn undone_by_this_service() -> ChangedBy {
+    ChangedBy::System {
+        code: SIGN_UP_UNDONE,
+        reason: SIGN_UP_UNDONE_REASON,
+        service: crate::NAME.to_owned(),
+    }
+}
 
-pub fn signed_up_inside(reason: &'static str) -> ChangedBy {
+pub fn signed_up_inside(reason: &'static str, service: &str) -> ChangedBy {
     ChangedBy::System {
         code: INSIDE_THE_NETWORK,
         reason,
+        service: service.to_owned(),
     }
 }
 
@@ -192,12 +196,16 @@ where
                     .await
                     .map_err(|_| AccountsFailed::OutcomeUnknown)?;
                 if !created {
-                    self.members.remove(id, &undone, &UNDONE).await?;
+                    self.members
+                        .remove(id, &undone, &undone_by_this_service())
+                        .await?;
                     return Err(AccountsFailed::NotAvailable.into());
                 }
             }
             Err(failed) => {
-                self.members.remove(id, &undone, &UNDONE).await?;
+                self.members
+                    .remove(id, &undone, &undone_by_this_service())
+                    .await?;
                 return Err(failed.into());
             }
         }

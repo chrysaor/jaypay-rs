@@ -6,6 +6,8 @@ use axum::{
 use crate::{customer::SITE_HEADER, error::Refusal, jackson::Fields};
 
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
+pub const SERVICE_HEADER: &str = "x-jaypay-service";
+const LONGEST_SERVICE: usize = 64;
 pub const REASON_CODES: [&str; 4] = [
     "SYSTEM_FAULT",
     "CONFIRMED_WITH_THE_OTHER_SIDE",
@@ -32,6 +34,19 @@ pub fn requester(headers: &HeaderMap) -> Requester {
         Requester::Network
     }
 }
+
+pub fn service_named(headers: &HeaderMap) -> Option<&str> {
+    headers
+        .get(SERVICE_HEADER)
+        .and_then(|service| service.to_str().ok())
+        .map(str::trim)
+        .filter(|service| !service.is_empty() && service.chars().count() <= LONGEST_SERVICE)
+}
+
+pub const SERVICE_NOT_NAMED: Refusal = Refusal {
+    error: "SERVICE_NOT_NAMED",
+    message: "Name the calling service in X-JayPay-Service, or act through the admin console or the customer site.",
+};
 
 pub fn names_staff(headers: &HeaderMap) -> bool {
     requester(headers) == Requester::AdminConsole

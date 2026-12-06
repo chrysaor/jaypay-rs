@@ -374,6 +374,7 @@ spec:
     earlyRequestHeaders:
       remove:
         - X-JayPay-Staff
+        - X-JayPay-Service
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -393,6 +394,7 @@ spec:
     earlyRequestHeaders:
       remove:
         - X-JayPay-Member-Id
+        - X-JayPay-Service
       set:
         - name: X-JayPay-Customer-Site
           value: "true"

@@ -48,6 +48,7 @@ struct ChangeRow {
     reason_code: Option<String>,
     reason: Option<String>,
     reference: Option<String>,
+    service: Option<String>,
     changed_at: OffsetDateTime,
     before_id: Option<i64>,
     before_bank_name: Option<String>,
@@ -88,6 +89,7 @@ impl From<ChangeRow> for AccountChange {
             reason_code: row.reason_code,
             reason: row.reason,
             reference: row.reference,
+            service: row.service,
             changed_at: row.changed_at,
         }
     }
@@ -175,10 +177,10 @@ impl Accounts for PgBanking {
         .map_err(failed)?;
         sqlx::query(
             "INSERT INTO bank_account_change \
-             (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference) \
+             (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference, service) \
              SELECT $1, (SELECT max(registered_bank_account_id) FROM registered_bank_account \
              WHERE membership_id IS NOT DISTINCT FROM $1 AND registered_bank_account_id <> $2), \
-             $2, $3, $4, $5, $6, $7",
+             $2, $3, $4, $5, $6, $7, $8",
         )
         .bind(registration.membership_id.as_deref())
         .bind(account.registered_bank_account_id)
@@ -187,6 +189,7 @@ impl Accounts for PgBanking {
         .bind(by.reason_code())
         .bind(by.reason())
         .bind(by.reference())
+        .bind(by.service())
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -203,7 +206,7 @@ impl Accounts for PgBanking {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         sqlx::query_as::<_, ChangeRow>(
             "SELECT change.change_id, change.changed_by, change.staff, change.reason_code, change.reason, \
-             change.reference, change.changed_at, \
+             change.reference, change.service, change.changed_at, \
              earlier.registered_bank_account_id AS before_id, earlier.bank_name AS before_bank_name, \
              earlier.bank_account_number AS before_bank_account_number, \
              earlier.linked_status_is_valid AS before_valid, earlier.aggregate_identifier AS before_aggregate, \

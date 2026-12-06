@@ -154,7 +154,10 @@ async fn register(
             Ok(by) => by,
             Err(refused) => return *refused,
         },
-        Requester::Network => signed_up_inside(SIGNED_UP_INSIDE),
+        Requester::Network => match staff::service_named(&headers) {
+            Some(service) => signed_up_inside(SIGNED_UP_INSIDE, service),
+            None => return staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        },
     };
     match memberships.register(sign_up, by).await {
         Ok(member) => Json(MembershipResponse::from(&member)).into_response(),
@@ -227,6 +230,7 @@ struct ChangeView {
     reason_code: Option<String>,
     reason: Option<String>,
     reference: Option<String>,
+    service: Option<String>,
     changed_at: String,
 }
 
@@ -242,6 +246,7 @@ impl ChangeView {
             reason_code: recorded.reason_code,
             reason: recorded.reason,
             reference: recorded.reference,
+            service: recorded.service,
             changed_at: instant::text(recorded.changed_at),
         }
     }

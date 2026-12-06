@@ -184,7 +184,9 @@ fn registration(headers: &HeaderMap, body: &[u8]) -> Result<(Registration, Field
 fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
     match staff::requester(headers) {
         Requester::CustomerSite => Ok(ChangedBy::Member),
-        Requester::Network => Ok(ChangedBy::INSIDE),
+        Requester::Network => staff::service_named(headers)
+            .map(ChangedBy::inside)
+            .ok_or_else(|| Box::new(staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN))),
         Requester::AdminConsole => {
             let reason = staff::staff_reason(fields, headers)?;
             Ok(ChangedBy::Staff(StaffReason {
@@ -228,6 +230,7 @@ struct ChangeView<'a> {
     reason_code: Option<&'a str>,
     reason: Option<&'a str>,
     reference: Option<&'a str>,
+    service: Option<&'a str>,
     changed_at: String,
 }
 
@@ -242,6 +245,7 @@ impl<'a> ChangeView<'a> {
             reason_code: change.reason_code.as_deref(),
             reason: change.reason.as_deref(),
             reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
             changed_at: instant::text(change.changed_at),
         }
     }

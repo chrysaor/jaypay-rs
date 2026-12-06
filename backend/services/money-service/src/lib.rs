@@ -153,7 +153,7 @@ pub fn money(
     flow: FlowEvents,
     metrics: Metrics,
 ) -> Result<Money, reqwest::Error> {
-    let client = HttpClient::new(metrics, settings.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
         PgMoney::new(database, recharge(settings, flow.clone())),
@@ -170,7 +170,7 @@ pub fn recharge_steps(
     metrics: Metrics,
     retries: DispatcherConfig,
 ) -> Result<Dispatcher<Calls>, reqwest::Error> {
-    let client = HttpClient::new(metrics, settings.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let calls = Calls::new(
         pool.clone(),
         recharge(settings, Flow::new(flow)),

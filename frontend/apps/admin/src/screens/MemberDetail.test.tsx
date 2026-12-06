@@ -147,7 +147,7 @@ describe('member detail', () => {
   })
 
   test('the change history shows who changed the profile, the bank account and the API keys and why', async () => {
-    const recorded = { reference: null, staff: null, reasonCode: null, reason: null, changedAt: '2026-11-24T09:00:00.000Z' }
+    const recorded = { reference: null, staff: null, reasonCode: null, reason: null, service: null, changedAt: '2026-11-24T09:00:00.000Z' }
     fakeRoutes({
       ...signedInAs('VIEWER'),
       [findRoute]: { body: { ...member, corp: true } },
@@ -167,6 +167,17 @@ describe('member detail', () => {
               reference: 'CALL-7',
             },
             { ...recorded, changeId: 1, field: 'ADDRESS', valueBefore: 'Busan', valueAfter: 'Seoul', changedBy: 'MEMBER' },
+            {
+              ...recorded,
+              changeId: 0,
+              field: 'NAME',
+              valueBefore: null,
+              valueAfter: 'Kim',
+              changedBy: 'SYSTEM',
+              reasonCode: 'INSIDE_THE_NETWORK',
+              reason: 'Signed up by a request from inside the network, which names no person',
+              service: 'payment-service',
+            },
           ],
           nextBefore: null,
         },
@@ -202,6 +213,7 @@ describe('member detail', () => {
     expect(await card.findByText('jp_1a2b3c4d (#8)')).toBeInTheDocument()
     expect(card.getByText('Revoked')).toBeInTheDocument()
     expect(card.getAllByText('MEMBER')).toHaveLength(3)
+    expect(card.getByText('System (payment-service)')).toBeInTheDocument()
   })
 
   test('a rejected save shows the server error', async () => {

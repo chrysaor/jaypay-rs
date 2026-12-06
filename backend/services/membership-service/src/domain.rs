@@ -251,6 +251,7 @@ pub enum ChangedBy {
     System {
         code: &'static str,
         reason: &'static str,
+        service: String,
     },
 }
 
@@ -292,6 +293,13 @@ impl ChangedBy {
             _ => None,
         }
     }
+
+    pub fn service(&self) -> Option<&str> {
+        match self {
+            Self::System { service, .. } => Some(service),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -303,6 +311,7 @@ pub struct RecordedChange {
     pub reason_code: Option<String>,
     pub reason: Option<String>,
     pub reference: Option<String>,
+    pub service: Option<String>,
     pub changed_at: OffsetDateTime,
 }
 

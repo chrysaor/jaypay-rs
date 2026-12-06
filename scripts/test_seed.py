@@ -64,6 +64,7 @@ class FakeStack:
         self.logins = {}
         self.codes = {}
         self.requests = []
+        self.callers = set()
         self.lock = threading.Lock()
         self.staff = {OPERATOR: {"password": OPERATOR_PASSWORD, "role": "operator"}}
         self.payments_refused = False
@@ -108,6 +109,8 @@ class Handler(BaseHTTPRequestHandler):
         raw = self.rfile.read(length).decode() if length else ""
         with stack.lock:
             stack.requests.append((method, url.path))
+            if url.path.startswith("/api/"):
+                stack.callers.add(self.headers.get("X-JayPay-Service"))
             reply = self.route(stack, method, url, raw)
         status, body = reply[0], reply[1]
         headers = reply[2] if len(reply) > 2 else {}
@@ -294,6 +297,11 @@ class SeedTest(StackTest):
         self.assertEqual(self.stack.balance_of("ben@example.com"), 3000 + 2000 - 1000)
         self.assertEqual([p["status"] for p in self.stack.payments.values()], ["PAID"])
         self.assertTrue(self.stack.members[self.stack.users["shop@example.com"]["membershipId"]]["corp"])
+
+    def test_every_call_to_the_api_names_the_seed_as_its_caller(self):
+        self.seed()
+
+        self.assertEqual(self.stack.callers, {"seed"})
 
     def test_a_second_run_leaves_the_same_state(self):
         self.seed()

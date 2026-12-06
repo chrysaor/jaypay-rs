@@ -3,7 +3,7 @@ mod support;
 use membership_service::{adapter::vault::Aes, application::Encryption};
 use reqwest::{RequestBuilder, StatusCode};
 use serde_json::{Value, json};
-use support::{Membership, Reply, id, password};
+use support::{CALLER, Membership, Reply, id, password};
 
 const STAFF: &str = "operator-kim";
 const SITE: &str = "x-jaypay-customer-site";
@@ -20,11 +20,12 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 async fn rows(service: &Membership, member: i64) -> Vec<Row> {
     sqlx::query_as(
-        "SELECT field, value_before, value_after, changed_by, staff, reason_code, reason \
+        "SELECT field, value_before, value_after, changed_by, staff, reason_code, reason, service \
          FROM membership_change WHERE membership_id = $1 ORDER BY change_id",
     )
     .bind(member)
@@ -65,6 +66,7 @@ fn row(
         staff.map(str::to_owned),
         code.map(str::to_owned),
         reason.map(str::to_owned),
+        (changed_by == "SYSTEM").then(|| CALLER.to_owned()),
     )
 }
 
@@ -211,6 +213,33 @@ async fn a_sign_up_writes_its_first_values_as_the_member_or_the_system_and_never
 }
 
 #[tokio::test]
+async fn a_sign_up_from_inside_the_network_that_names_no_service_is_refused_and_stores_nothing() {
+    let service = Membership::start().await;
+    let unnamed = reqwest::Client::new();
+
+    let mut answers = Vec::new();
+    for caller in [None, Some("  ")] {
+        let mut request = unnamed
+            .post(format!("{}/memberships", service.service))
+            .header("content-type", "application/json")
+            .body(support::sign_up("Kim", "kim@example.com", "Seoul", false));
+        if let Some(caller) = caller {
+            request = request.header("x-jaypay-service", caller);
+        }
+        let (status, body) = service.send(request).await;
+        answers.push((status.as_u16(), body["error"].clone()));
+    }
+
+    assert_eq!(answers, vec![(403, json!("SERVICE_NOT_NAMED")); 2]);
+    assert_eq!(service.count().await, 0);
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM membership_change")
+        .fetch_one(service.database.pool())
+        .await
+        .unwrap();
+    assert_eq!(rows, 0);
+}
+
+#[tokio::test]
 async fn a_sign_up_the_sign_in_service_refuses_leaves_rows_that_say_it_was_undone() {
     let service = Membership::start().await;
     service
@@ -243,6 +272,7 @@ async fn a_sign_up_the_sign_in_service_refuses_leaves_rows_that_say_it_was_undon
                     None,
                     Some("SIGN_UP_UNDONE".to_owned()),
                     Some(SIGN_UP_UNDONE.to_owned()),
+                    Some("membership-service".to_owned()),
                 )
             }),
     );
@@ -481,25 +511,26 @@ async fn staff_and_the_member_read_its_history_newest_first_and_only_staff_reads
         .iter()
         .map(|change| {
             format!(
-                "{} {} {} {} {} {}",
+                "{} {} {} {} {} {} {}",
                 change["field"].as_str().unwrap(),
                 change["valueBefore"].as_str().unwrap_or("-"),
                 change["valueAfter"].as_str().unwrap_or("-"),
                 change["changedBy"].as_str().unwrap(),
                 change["staff"].as_str().unwrap_or("-"),
                 change["reasonCode"].as_str().unwrap_or("-"),
+                change["service"].as_str().unwrap_or("-"),
             )
         })
         .collect();
     assert_eq!(
         summary,
         [
-            format!("NAME Kim Kim Jay STAFF {STAFF} CUSTOMER_REQUEST"),
-            "CORP - false SYSTEM - INSIDE_THE_NETWORK".to_owned(),
-            "VALID - true SYSTEM - INSIDE_THE_NETWORK".to_owned(),
-            "ADDRESS - Seoul SYSTEM - INSIDE_THE_NETWORK".to_owned(),
-            "EMAIL - kim@example.com SYSTEM - INSIDE_THE_NETWORK".to_owned(),
-            "NAME - Kim SYSTEM - INSIDE_THE_NETWORK".to_owned(),
+            format!("NAME Kim Kim Jay STAFF {STAFF} CUSTOMER_REQUEST -"),
+            format!("CORP - false SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
+            format!("VALID - true SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
+            format!("ADDRESS - Seoul SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
+            format!("EMAIL - kim@example.com SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
+            format!("NAME - Kim SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
         ]
     );
     assert_eq!(changes[0]["reason"], "The member called");

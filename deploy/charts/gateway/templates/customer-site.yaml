@@ -171,6 +171,7 @@ spec:
     earlyRequestHeaders:
       remove:
         - {{ $site.memberHeader }}
+        - {{ $.Values.serviceHeader }}
       set:
         - name: {{ $site.siteHeader }}
           value: "true"

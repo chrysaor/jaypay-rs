@@ -60,7 +60,7 @@ generated() { printf 'aA1!%s' "$(hex 8)"; }
 
 call() {
   local method=$1 url=$2 trace=$3 body=${4:-} type=${5:-application/json}
-  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01")
+  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01" -H "X-JayPay-Service: smoke")
   if [ -n "$body" ]; then
     printf '%s' "$body" >"$work/request-body"
     args+=(-H "Content-Type: $type" --data-binary @"$work/request-body")

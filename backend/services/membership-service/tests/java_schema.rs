@@ -270,7 +270,7 @@ const SITE: &[(&str, &str)] = &[
 async fn takes_over_a_database_the_java_service_filled_and_both_read_what_the_other_sealed() {
     let (stack, postgres) = Stack::start().await;
     let java = stack.java().await;
-    let client = reqwest::Client::new();
+    let client = support::named_client();
     let kim = signed_up(
         &client,
         &java.url,
@@ -497,7 +497,7 @@ fn taken(rest: &str) -> String {
 async fn the_java_service_starts_on_the_schema_rust_0_10_0_left_and_reads_its_members() {
     let (stack, postgres) = Stack::start().await;
     let rust = stack.rust(postgres).await;
-    let client = reqwest::Client::new();
+    let client = support::named_client();
     let by_rust = signed_up(
         &client,
         &rust.service,

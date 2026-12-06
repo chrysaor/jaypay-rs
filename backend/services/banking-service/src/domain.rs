@@ -241,14 +241,18 @@ pub enum ChangedBy {
     System {
         code: &'static str,
         reason: &'static str,
+        service: String,
     },
 }
 
 impl ChangedBy {
-    pub const INSIDE: ChangedBy = ChangedBy::System {
-        code: INSIDE_THE_NETWORK,
-        reason: REGISTERED_INSIDE,
-    };
+    pub fn inside(service: &str) -> Self {
+        Self::System {
+            code: INSIDE_THE_NETWORK,
+            reason: REGISTERED_INSIDE,
+            service: service.to_owned(),
+        }
+    }
 
     pub fn kind(&self) -> &'static str {
         match self {
@@ -287,6 +291,13 @@ impl ChangedBy {
             _ => None,
         }
     }
+
+    pub fn service(&self) -> Option<&str> {
+        match self {
+            Self::System { service, .. } => Some(service),
+            _ => None,
+        }
+    }
 }
 
 const SHOWN_DIGITS: usize = 4;
@@ -311,6 +322,7 @@ pub struct AccountChange {
     pub reason_code: Option<String>,
     pub reason: Option<String>,
     pub reference: Option<String>,
+    pub service: Option<String>,
     pub changed_at: OffsetDateTime,
 }
 
