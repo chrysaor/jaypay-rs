@@ -1,9 +1,10 @@
 mod support;
 
 use remittance_service::failpoints::{
-    CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, OF_A_REVIEW,
+    CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, OF_A_REVIEW, OF_A_VOID,
     OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_RECEIVER_CHECK,
-    OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER, REVIEW_BEFORE_COMMIT, all,
+    OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER, REVIEW_AFTER_COMMIT,
+    VOID_AFTER_CALL, all,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -349,68 +350,115 @@ async fn actions_on(remittance: &Remittance, id: &str) -> i64 {
         .unwrap()
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_refund_by_hand_whose_process_dies_around_its_commit_refunds_once_when_it_is_sent_again()
-{
-    let remittance = Remittance::start().await;
-    for (turn, point) in OF_A_REVIEW.iter().enumerate() {
-        let waiting = waits_for_its_credit(&remittance, turn).await;
-        for _ in 0..support::TEST_SWEEP.attempts {
-            remittance.sweep().await;
-        }
+async fn waits_in_review(remittance: &Remittance, turn: usize) -> Waiting {
+    let waiting = waits_for_its_credit(remittance, turn).await;
+    for _ in 0..support::TEST_SWEEP.attempts {
+        remittance.sweep().await;
+    }
+    waiting
+}
 
-        fail_parallel::cfg(remittance.failpoints.clone(), *point, "panic").unwrap();
-        let died = acts(&remittance, &waiting.id, "refund").await;
-        fail_parallel::remove(remittance.failpoints.clone(), *point);
+async fn dies_refunding_by_hand(remittance: &Remittance, waiting: &Waiting, point: &str) {
+    fail_parallel::cfg(remittance.failpoints.clone(), point, "panic").unwrap();
+    let died = acts(remittance, &waiting.id, "refund").await;
+    fail_parallel::remove(remittance.failpoints.clone(), point);
+    assert_eq!(died, None, "the process did not die at {point}");
+}
+
+async fn is_refunded_once(remittance: &Remittance, waiting: &Waiting, point: &str) {
+    assert_eq!(
+        stored(remittance, &waiting.asked.request_id)
+            .await
+            .as_deref(),
+        Some("REFUNDED"),
+        "{point}"
+    );
+    assert_eq!(
+        moves_of(remittance, &waiting.id),
+        ["decrease", "increase", "refund"],
+        "{point}"
+    );
+    assert_eq!(
+        remittance.jaypay.balance(&waiting.asked.sender),
+        OPENING,
+        "{point}"
+    );
+    assert_eq!(
+        remittance.jaypay.balance(&waiting.asked.receiver),
+        0,
+        "{point}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_by_hand_whose_process_dies_around_its_void_or_its_commit_refunds_once_when_it_is_sent_again()
+ {
+    let remittance = Remittance::start().await;
+    let points = [OF_A_VOID, OF_A_REVIEW].concat();
+    for (turn, point) in points.iter().enumerate() {
+        let waiting = waits_in_review(&remittance, turn).await;
+
+        dies_refunding_by_hand(&remittance, &waiting, point).await;
         let left_by_the_dead = stored(&remittance, &waiting.asked.request_id).await;
         let recorded_by_the_dead = actions_on(&remittance, &waiting.id).await;
         let again = acts(&remittance, &waiting.id, "refund").await;
 
-        let before_the_commit = *point == REVIEW_BEFORE_COMMIT;
-        assert_eq!(died, None, "the process did not die at {point}");
+        let after_the_commit = *point == REVIEW_AFTER_COMMIT;
         assert_eq!(
             left_by_the_dead.as_deref(),
-            Some(if before_the_commit {
-                "DEBITED"
-            } else {
+            Some(if after_the_commit {
                 "REFUNDING"
+            } else {
+                "DEBITED"
             }),
             "{point}"
         );
         assert_eq!(
             recorded_by_the_dead,
-            if before_the_commit { 0 } else { 1 },
+            if after_the_commit { 2 } else { 1 },
             "{point}"
         );
         assert_eq!(again, Some(StatusCode::OK), "{point}");
         assert_eq!(
-            stored(&remittance, &waiting.asked.request_id)
-                .await
-                .as_deref(),
-            Some("REFUNDED"),
-            "{point}"
-        );
-        assert_eq!(
             actions_on(&remittance, &waiting.id).await,
-            recorded_by_the_dead + 1,
+            recorded_by_the_dead + if after_the_commit { 1 } else { 2 },
             "{point}"
         );
-        assert_eq!(
-            moves_of(&remittance, &waiting.id),
-            ["decrease", "increase", "refund"],
-            "{point}"
-        );
-        assert_eq!(
-            remittance.jaypay.balance(&waiting.asked.sender),
-            OPENING,
-            "{point}"
-        );
-        assert_eq!(
-            remittance.jaypay.balance(&waiting.asked.receiver),
-            0,
-            "{point}"
-        );
+        is_refunded_once(&remittance, &waiting, point).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credit_tried_again_after_a_refund_by_hand_died_past_its_void_is_refused_and_the_sender_is_refunded()
+ {
+    let remittance = Remittance::start().await;
+    let waiting = waits_in_review(&remittance, 0).await;
+
+    dies_refunding_by_hand(&remittance, &waiting, VOID_AFTER_CALL).await;
+    the_credit_answers_again(&remittance, &waiting);
+    let retried = acts(&remittance, &waiting.id, "retry").await;
+
+    assert_eq!(retried, Some(StatusCode::OK));
+    is_refunded_once(&remittance, &waiting, VOID_AFTER_CALL).await;
+    let recorded: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT action, outcome, voided_request_id FROM review_action \
+         WHERE remittance_id = $1::uuid ORDER BY action_id",
+    )
+    .bind(&waiting.id)
+    .fetch_all(remittance.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        recorded,
+        [
+            (
+                "REFUND".to_owned(),
+                "STARTED".to_owned(),
+                Some(format!("remittance-{}-increase", waiting.id))
+            ),
+            ("RETRY".to_owned(), "ACCEPTED".to_owned(), None),
+        ]
+    );
 }
 
 #[test]
@@ -422,6 +470,7 @@ fn every_fail_point_is_stopped_at_by_a_test() {
         Flow::BankRefusesTheTransfer.points(),
         OF_THE_SWEEP.to_vec(),
         OF_A_REVIEW.to_vec(),
+        OF_A_VOID.to_vec(),
     ]
     .concat();
     for point in all() {

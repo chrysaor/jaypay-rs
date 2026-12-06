@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankAccountNotConfirmed},
-    domain::{BankAccount, Outcome},
+    domain::{BankAccount, Outcome, Voiding},
 };
 
 pub struct BankingService {
@@ -42,6 +42,21 @@ struct TransferResult {
     request_id: Option<String>,
     #[serde(default)]
     transfer_status: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidRequest<'a> {
+    request_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidResult {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
 }
 
 impl BankingService {
@@ -114,5 +129,40 @@ impl Bank for BankingService {
             "banking-service did not confirm the transfer"
         );
         Outcome::Unconfirmed
+    }
+
+    async fn void_transfer(&self, request_id: &str) -> Voiding {
+        match self
+            .client
+            .post::<_, VoidResult>(
+                &self.base,
+                "/banking/firmbanking/void",
+                &[],
+                &VoidRequest { request_id },
+            )
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.request_id.as_deref() == Some(request_id)
+                {
+                    match result.outcome.as_deref() {
+                        Some("VOIDED" | "FAILED") => return Voiding::Voided,
+                        Some("APPLIED") => return Voiding::Applied,
+                        Some("BANK_ANSWER_UNKNOWN") => return Voiding::BankAnswerUnknown,
+                        _ => {}
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    "banking-service did not confirm that the transfer is void"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "banking-service did not answer the void of a transfer");
+            }
+        }
+        Voiding::Unconfirmed
     }
 }

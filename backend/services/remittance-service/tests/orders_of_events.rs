@@ -1,7 +1,7 @@
 mod support;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
     sync::{
         Arc, Mutex,
@@ -27,7 +27,8 @@ use proptest_state_machine::ReferenceStateMachine;
 use remittance_service::{
     SWEEP,
     failpoints::{
-        OF_A_REVIEW, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_REFUND, OF_THE_SWEEP, OF_THE_TRANSFER, all,
+        OF_A_REVIEW, OF_A_VOID, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_REFUND, OF_THE_SWEEP,
+        OF_THE_TRANSFER, all,
     },
 };
 use serde_json::{Value, json};
@@ -135,6 +136,9 @@ struct Move {
 #[derive(Default)]
 struct Books {
     answering: BTreeMap<Call, Answering>,
+    voids: Answering,
+    voided: BTreeSet<String>,
+    asked_without_an_answer: BTreeSet<String>,
     checks_do_not_answer: bool,
     denies_once: Option<Call>,
     wallets: BTreeMap<String, i64>,
@@ -162,10 +166,26 @@ impl Books {
         Some(*applied)
     }
 
+    fn void(&mut self, id: &str) -> &'static str {
+        match self.asked.get(id) {
+            Some((_, true)) => "APPLIED",
+            Some((_, false)) => "FAILED",
+            None if self.asked_without_an_answer.contains(id) => "BANK_ANSWER_UNKNOWN",
+            None => {
+                self.voided.insert(id.to_owned());
+                "VOIDED"
+            }
+        }
+    }
+
     fn change(&mut self, call: Call, asked: Move) -> bool {
+        if self.voided.contains(&asked.id) {
+            return false;
+        }
         if let Some(applied) = self.first_answer(&asked) {
             return applied;
         }
+        self.asked_without_an_answer.remove(&asked.id);
         let applied = self.answering(call) != Answering::Refuses
             && match (call, self.wallets.get_mut(&asked.to)) {
                 (Call::Debit, Some(wallet)) if *wallet >= asked.amount => {
@@ -240,6 +260,8 @@ impl Others {
                 .route("/banking/info", post(account))
                 .route("/money/decrease", post(decrease))
                 .route("/money/increase", post(increase))
+                .route("/money/increase/void", post(void))
+                .route("/banking/firmbanking/void", post(void))
                 .route("/money/refund", post(refund))
                 .route("/ledger/transfers/confirm", post(confirm))
                 .route("/banking/firmbanking/request", post(transfer))
@@ -265,6 +287,7 @@ impl Others {
     fn answer_again(&self) {
         self.with(|books| {
             books.answering.clear();
+            books.voids = Answering::Acts;
             books.checks_do_not_answer = false;
         });
     }
@@ -375,12 +398,18 @@ async fn changes(others: &Others, call: Call, asked: &Value) -> Response {
         "moneyChangingType": if call == Call::Credit { 1 } else { 2 },
         "amount": moved.amount,
     });
+    let id = moved.id.clone();
     match others.acts(call, |books| books.change(call, moved)).await {
         None => unavailable(),
         Some(applied) => {
             let mut answer = answer;
             let applied = applied && !others.denies_what_it_did(call);
-            answer["moneyChangingResultStatus"] = json!(if applied { 1 } else { 2 });
+            let voided = others.with(|books| books.voided.contains(&id));
+            answer["moneyChangingResultStatus"] = json!(match (applied, voided) {
+                (true, _) => 1,
+                (false, true) => 4,
+                (false, false) => 2,
+            });
             Json(answer).into_response()
         }
     }
@@ -417,6 +446,22 @@ async fn refund(State(others): State<Others>, Json(asked): Json<Value>) -> Respo
     }
 }
 
+async fn void(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
+    let id = text(&asked["requestId"]);
+    let answered = others.with(|books| match books.voids {
+        Answering::DoesNotAnswer | Answering::Refuses => None,
+        Answering::Acts => Some(books.void(&id)),
+        Answering::LosesTheAnswer => {
+            books.void(&id);
+            None
+        }
+    });
+    match answered {
+        None => unavailable(),
+        Some(outcome) => Json(json!({ "requestId": id, "outcome": outcome })).into_response(),
+    }
+}
+
 async fn confirm(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
     let debit = text(&asked["requestId"]);
     let confirmed = others
@@ -443,7 +488,14 @@ async fn transfer(State(others): State<Others>, Json(asked): Json<Value>) -> Res
         .acts(Call::Transfer, |books| books.change(Call::Transfer, moved))
         .await
     {
-        None => unavailable(),
+        None => {
+            others.with(|books| {
+                if !books.asked.contains_key(&id) && !books.voided.contains(&id) {
+                    books.asked_without_an_answer.insert(id);
+                }
+            });
+            unavailable()
+        }
         Some(landed) => {
             let landed = landed && !others.denies_what_it_did(Call::Transfer);
             Json(json!({
@@ -491,6 +543,7 @@ enum Event {
         answering: Answering,
     },
     BankAnswers(Answering),
+    VoidsAnswer(Answering),
     ChecksAnswer(bool),
     SweepIsDue,
     Sweep {
@@ -503,6 +556,7 @@ enum Event {
     },
     RefundByHand {
         remittance: usize,
+        dies_at: Option<&'static str>,
     },
 }
 
@@ -510,7 +564,10 @@ impl Event {
     fn runs_the_service(&self) -> bool {
         !matches!(
             self,
-            Event::MoneyServiceAnswers { .. } | Event::BankAnswers(_) | Event::ChecksAnswer(_)
+            Event::MoneyServiceAnswers { .. }
+                | Event::BankAnswers(_)
+                | Event::VoidsAnswer(_)
+                | Event::ChecksAnswer(_)
         )
     }
 }
@@ -530,7 +587,11 @@ fn points_of_the_steps() -> Vec<&'static str> {
 fn points_of_a_request() -> Vec<&'static str> {
     all()
         .into_iter()
-        .filter(|point| !OF_THE_SWEEP.contains(point) && !OF_A_REVIEW.contains(point))
+        .filter(|point| {
+            !OF_THE_SWEEP.contains(point)
+                && !OF_A_REVIEW.contains(point)
+                && !OF_A_VOID.contains(point)
+        })
         .collect()
 }
 
@@ -676,6 +737,7 @@ impl ReferenceStateMachine for Orders {
                     .boxed(),
             ),
             (2, answering().prop_map(Event::BankAnswers).boxed()),
+            (2, answering().prop_map(Event::VoidsAnswer).boxed()),
             (1, any::<bool>().prop_map(Event::ChecksAnswer).boxed()),
             (3, Just(Event::SweepIsDue).boxed()),
             (
@@ -715,10 +777,29 @@ impl ReferenceStateMachine for Orders {
             events.push((
                 3,
                 (
-                    remittances,
+                    remittances.clone(),
                     death_at([OF_A_REVIEW.to_vec(), points_of_the_steps()].concat()),
                 )
                     .prop_map(|(remittance, dies_at)| Event::RetryInReview {
+                        remittance,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
+            events.push((
+                4,
+                (
+                    remittances,
+                    death_at(
+                        [
+                            OF_A_VOID.to_vec(),
+                            OF_A_REVIEW.to_vec(),
+                            points_of_the_steps(),
+                        ]
+                        .concat(),
+                    ),
+                )
+                    .prop_map(|(remittance, dies_at)| Event::RefundByHand {
                         remittance,
                         dies_at,
                     })
@@ -748,7 +829,7 @@ impl ReferenceStateMachine for Orders {
                 ..
             }
             | Event::RetryInReview { remittance, .. }
-            | Event::RefundByHand { remittance } => *remittance < drawn.remittances,
+            | Event::RefundByHand { remittance, .. } => *remittance < drawn.remittances,
             _ => true,
         }
     }
@@ -1255,6 +1336,9 @@ impl Run<'_> {
                     .others
                     .with(|books| books.answering.insert(Call::Transfer, answering));
             }
+            Event::VoidsAnswer(answering) => {
+                stack.others.with(|books| books.voids = answering);
+            }
             Event::ChecksAnswer(answer) => {
                 stack
                     .others
@@ -1276,9 +1360,12 @@ impl Run<'_> {
                     .acts_on_review(&self.asked[remittance], "retry", dies_at)
                     .await;
             }
-            Event::RefundByHand { remittance } => {
+            Event::RefundByHand {
+                remittance,
+                dies_at,
+            } => {
                 stack
-                    .acts_on_review(&self.asked[remittance], "refund", None)
+                    .acts_on_review(&self.asked[remittance], "refund", dies_at)
                     .await;
             }
         }
@@ -1578,7 +1665,8 @@ fn any_order_of_requests_repeats_crashes_sweeps_and_lost_or_refused_answers_keep
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice() {
+async fn a_refund_by_hand_of_a_remittance_whose_money_arrived_is_refused_and_the_remittance_completes()
+ {
     let stack = Stack::start().await;
     let drawn = Drawn {
         opening: vec![1000, 0, 0],
@@ -1595,13 +1683,17 @@ async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice(
                 dies_at: None,
             },
             Event::SweepsRunOut,
-            Event::RefundByHand { remittance: 0 },
+            Event::RefundByHand {
+                remittance: 0,
+                dies_at: None,
+            },
         ]
     };
-    for (to, lost) in [
+    for (to, lost, answers_again) in [
         (
             To::BankAccount,
             Event::BankAnswers(Answering::LosesTheAnswer),
+            Event::BankAnswers(Answering::Acts),
         ),
         (
             To::Member {
@@ -1611,16 +1703,33 @@ async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice(
                 call: Call::Credit,
                 answering: Answering::LosesTheAnswer,
             },
+            Event::MoneyServiceAnswers {
+                call: Call::Credit,
+                answering: Answering::Acts,
+            },
         ),
     ] {
-        let paid_twice = stack
-            .runs(&drawn, &gives_up_and_is_refunded_by_hand(to, lost), None)
-            .await
-            .unwrap_err();
+        let mut events = gives_up_and_is_refunded_by_hand(to, lost).to_vec();
+        if let Err(paid_twice) = stack.runs(&drawn, &events, None).await {
+            panic!("{paid_twice}");
+        }
+        let (sender, refunds) = stack
+            .others
+            .with(|books| (books.wallets[&member(0)], books.refunds.len()));
+        assert_eq!((sender, refunds), (600, 0));
 
-        assert_eq!(paid_twice.invariant, NEVER_PAID_TWICE, "{paid_twice}");
-        let sender = stack.others.with(|books| books.wallets[&member(0)]);
-        assert_eq!(sender, 1000, "{paid_twice}");
+        events.insert(3, answers_again);
+        if let Err(paid_twice) = stack.runs(&drawn, &events, None).await {
+            panic!("{paid_twice}");
+        }
+        let completed_by_the_refusal: Vec<String> = stack
+            .stored()
+            .await
+            .into_iter()
+            .map(|stored| stored.status)
+            .collect();
+        assert_eq!(completed_by_the_refusal, ["COMPLETED"]);
+        assert_eq!(stack.others.with(|books| books.refunds.len()), 0);
     }
 }
 

@@ -24,6 +24,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 
 - The fake bank in banking-service accepts every account and every transfer to an account number that does not end in `-refused`, and forgets its answers when it restarts. A real bank has to deduplicate a transfer by its request id for a repeated request to stay safe.
 - A bank transfer, a bank remittance or a payout that the bank does not answer waits until the same request is sent again or the next settlement run. Nothing retries a remittance in the background.
+- A remittance to a bank account whose transfer the bank did not answer cannot be refunded by hand until the bank answers a repeat: banking-service cannot say that the transfer never reaches the bank, and no person can end it ([#256](https://github.com/chrysaor/jaypay-rs/issues/256)).
 - A payout the bank refuses keeps its payment unsettled until the merchant registers another account, and the next settlement run then pays it to that account.
 
 **Local dependencies**

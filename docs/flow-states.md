@@ -23,7 +23,7 @@ money-service, `POST /money/increase-eda`. The truth is `wallet_change`, `durabl
 
 ## Direct change of a wallet
 
-money-service, `POST /money/increase`, `/money/decrease` and `/money/refund`. Each is one transaction that writes the wallet change, the balance and the ledger entry, so there is no state between. A caller that gets no answer repeats the call with the same request id, which is applied once. The caller holds the state, see the flows below.
+money-service, `POST /money/increase`, `/money/decrease` and `/money/refund`. Each is one transaction that writes the wallet change, the balance and the ledger entry, so there is no state between. A caller that gets no answer repeats the call with the same request id, which is applied once. The caller holds the state, see the flows below. `POST /money/increase/void` stores a `wallet_change` row with the status `VOIDED` under a request id that no increase took yet. The row is final: an increase that arrives under the id is answered with the status `4` and moves no money, and the row has no ledger entry.
 
 ## Remittance
 
@@ -31,7 +31,7 @@ remittance-service. The truth is the `remittance` row and the ledger of money-se
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
-| `REQUESTED`, `DEBITED`, `TRANSFERRING`, `REFUNDING` | `remittance.remittance_status`, with `sweep_attempts` | A repeat of the request, and the sweep, 60 seconds after the request and up to five times | `RemittanceSweepGaveUp`. Listed on the Reviews page | Try again, or refund the sender, which is refused while the debit is not confirmed. Each writes a row of `review_action` | One person acts alone until #34. A refund moves a `DEBITED` or `TRANSFERRING` remittance to `REFUNDING` without asking whether the credit or the bank transfer landed, so a refund of one that landed pays twice. Gap 3 |
+| `REQUESTED`, `DEBITED`, `TRANSFERRING`, `REFUNDING` | `remittance.remittance_status`, with `sweep_attempts` | A repeat of the request, and the sweep, 60 seconds after the request and up to five times | `RemittanceSweepGaveUp`. Listed on the Reviews page | Try again, or refund the sender. A refund first voids the request id of the credit at money-service, or of the bank transfer at banking-service, and refunds only when the id is void. It is refused while the debit is not confirmed, when the credit or the transfer was applied, which completes the remittance instead, while the bank may have been asked about the transfer and its answer is not known, and when the void gets no answer. Each action, a refused refund too, writes rows of `review_action` with its outcome and the request id it voided, and `lastError` of the list says why the last refund was refused | One person acts alone until #34. A transfer whose answer of the bank stays unknown can only be asked again |
 | `REFUNDING` and money-service refuses the refund with `NOT_REFUNDABLE` | The same | The sweep, which gets the same refusal | The same alert and list | Try again, which gets the same refusal | The remittance cannot leave the list. Gap 4 |
 
 ## Payment
@@ -62,7 +62,7 @@ banking-service. The truth is `bank_transfer`.
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
-| `PENDING` | `bank_transfer.status`, committed before the bank is asked. `asks` counts how often the bank was asked and `asked_at` holds the last time: `asks = 0` means the bank was never asked, more means it may have been and the answer is not known. `sending_until` says that a request holds the transfer now | The same request sent again, once the lease of 30 seconds of a request that stopped ran out. banking-service retries nothing itself: the saga, the sweep of a remittance and the settlement run are what send it again | The alert and list of the flow that sent it | Through the flow that sent it | banking-service has no list of its own of transfers that stay `PENDING`. A row written by the Java version keeps `asks = 0` whatever happened |
+| `PENDING` | `bank_transfer.status`, committed before the bank is asked. `asks` counts how often the bank was asked and `asked_at` holds the last time: `asks = 0` means the bank was never asked, more means it may have been and the answer is not known. `sending_until` says that a request holds the transfer now | The same request sent again, once the lease of 30 seconds of a request that stopped ran out. banking-service retries nothing itself: the saga, the sweep of a remittance and the settlement run are what send it again | The alert and list of the flow that sent it | Through the flow that sent it. A refund by hand of a remittance turns a row with `asks = 0` and no lease to `CANCELLED` through `POST /banking/firmbanking/void`, or stores a `CANCELLED` row when there is none, and the same request sent later answers `FAILED` without asking the bank. A row with `asks` above 0 is not voided | banking-service has no list of its own of transfers that stay `PENDING`. A row written by the Java version keeps `asks = 0` whatever happened, so a void takes it although the bank may have been asked |
 
 ## Messages
 
@@ -86,7 +86,7 @@ banking-service. The truth is `bank_transfer`.
 | --- | --- | --- |
 | 1 | A failed deadline and a message that waits in the outbox have an alert and no list, and a failed deadline cannot be run again. A top-up whose deadline failed stays running | No issue yet |
 | 2 | A top-up the Java version left running has no alert and no list | No issue yet. A line in [limitations.md](limitations.md) instead, if the owner accepts it |
-| 3 | A refund by hand does not check whether the credit or the bank transfer landed | #34, with the second person |
+| 3 | Closed. A refund by hand voids the credit or the bank transfer first, decision [0054](decisions/0054-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md) | [#256](https://github.com/chrysaor/jaypay-rs/issues/256) |
 | 4 | A refund that money-service refuses with `NOT_REFUNDABLE` cannot leave the review list | No issue yet |
 | 5 | A payment stuck while money-service is down cannot be closed, and nothing asks whether a debit happened | No issue yet, see decision [0051](decisions/0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) |
 | 6 | A paid payment that waits for a bank account or for a merchant that is switched off is in no alert and no list | No issue yet, one with gap 7 |

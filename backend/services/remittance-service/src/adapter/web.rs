@@ -16,10 +16,10 @@ use serde::Serialize;
 use serde_json::value::RawValue;
 
 use crate::{
-    application::{RemittanceRefused, RemittanceUseCases, ReviewRefused, Swept},
+    application::{RemittanceRefused, RemittanceUseCases, Review, ReviewRefused},
     domain::{
         BankAccount, MembershipId, NewRemittance, Reason, ReasonCode, Receiver, Refusal,
-        Remittance, RequestId, ReviewActionKind,
+        Remittance, RequestId, ReviewActionKind, Status,
     },
 };
 
@@ -181,12 +181,15 @@ struct ReviewDetail<'a> {
     requested_at: String,
     age_seconds: i64,
     attempts: i32,
-    last_error: &'static str,
+    last_error: String,
 }
 
-impl<'a> From<&'a Swept> for ReviewDetail<'a> {
-    fn from(swept: &'a Swept) -> Self {
-        let remittance = &swept.remittance;
+impl<'a> From<&'a Review> for ReviewDetail<'a> {
+    fn from(review: &'a Review) -> Self {
+        let remittance = &review.remittance;
+        let refused = review
+            .last_outcome
+            .and_then(|outcome| outcome.why_a_refund_was_refused());
         Self {
             remittance_id: remittance.id.to_string(),
             request_id: remittance.request.request_id.as_str(),
@@ -197,8 +200,11 @@ impl<'a> From<&'a Swept> for ReviewDetail<'a> {
             age_seconds: (time::OffsetDateTime::now_utc() - remittance.requested_at)
                 .whole_seconds()
                 .max(0),
-            attempts: swept.attempt,
-            last_error: remittance.waits_for(),
+            attempts: review.attempt,
+            last_error: match refused {
+                Some(refused) => format!("{}. {refused}", remittance.waits_for()),
+                None => remittance.waits_for().to_owned(),
+            },
         }
     }
 }
@@ -315,6 +321,26 @@ async fn act<S: RemittanceUseCases>(
             message: "Nobody knows whether the sender was debited, so there is nothing to refund yet. Try the remittance again instead.",
         }
         .answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::Arrived(Status::Completed)) => Answer {
+            error: "REMITTANCE_ARRIVED",
+            message: "The money already arrived at the receiver, so the sender is not refunded. The remittance is completed now.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::Arrived(_)) => Answer {
+            error: "REMITTANCE_ARRIVED",
+            message: "The money already arrived at the receiver, so the sender is not refunded. Try the remittance again to complete it.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::BankAnswerUnknown) => Answer {
+            error: "BANK_ANSWER_UNKNOWN",
+            message: "The bank may have been asked to send the transfer and its answer is not known, so the sender is not refunded. Try the remittance again to ask the bank.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::VoidNotConfirmed) => Answer {
+            error: "VOID_NOT_CONFIRMED",
+            message: "The service that would move the money did not confirm that it never will, so the sender is not refunded. Refund the remittance again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(ReviewRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }

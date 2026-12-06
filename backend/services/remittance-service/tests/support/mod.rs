@@ -151,6 +151,7 @@ pub struct Remittance {
     pub remittances: Arc<Remittances>,
     pub database: Database,
     pub jaypay: JayPay,
+    pub others: String,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
     client: reqwest::Client,
@@ -186,6 +187,7 @@ impl Remittance {
         database.migrate(postgres.migrations()).await.unwrap();
         let (flow, steps) = FlowEvents::waiting();
         let failpoints = Arc::<FailPointRegistry>::default();
+        let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),
@@ -213,6 +215,7 @@ impl Remittance {
             remittances,
             database,
             jaypay,
+            others,
             postgres,
             failpoints,
             client: reqwest::Client::new(),

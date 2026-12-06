@@ -50,6 +50,8 @@ pub mod failpoints {
     pub const REFUND_AFTER_COMMIT: &str = "refund-after-commit";
     pub const SWEEP_BEFORE_COMMIT: &str = "sweep-before-commit";
     pub const SWEEP_AFTER_COMMIT: &str = "sweep-after-commit";
+    pub const VOID_BEFORE_CALL: &str = "void-before-call";
+    pub const VOID_AFTER_CALL: &str = "void-after-call";
     pub const REVIEW_BEFORE_COMMIT: &str = "review-before-commit";
     pub const REVIEW_AFTER_COMMIT: &str = "review-after-commit";
 
@@ -89,6 +91,7 @@ pub mod failpoints {
     ];
     pub const OF_THE_SWEEP: &[&str] = &[SWEEP_BEFORE_COMMIT, SWEEP_AFTER_COMMIT];
     pub const OF_A_REVIEW: &[&str] = &[REVIEW_BEFORE_COMMIT, REVIEW_AFTER_COMMIT];
+    pub const OF_A_VOID: &[&str] = &[VOID_BEFORE_CALL, VOID_AFTER_CALL];
 
     pub fn all() -> Vec<&'static str> {
         [
@@ -102,6 +105,7 @@ pub mod failpoints {
             OF_THE_REFUND,
             OF_THE_SWEEP,
             OF_A_REVIEW,
+            OF_A_VOID,
         ]
         .concat()
     }

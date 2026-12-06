@@ -6,10 +6,10 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    application::{Remittances, StoreFailed, Swept},
+    application::{Remittances, Review, StoreFailed, Swept},
     domain::{
         BankAccount, MembershipId, NewRemittance, Receiver, Remittance, RequestId, ReviewAction,
-        Status,
+        ReviewOutcome, Status,
     },
 };
 
@@ -203,15 +203,20 @@ impl Remittances for PgRemittances {
         .map_err(failed)
     }
 
-    async fn reviews(&self, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
+    async fn reviews(&self, attempts: i32) -> Result<Vec<Review>, StoreFailed> {
         let unfinished: Vec<&str> = Status::UNFINISHED
             .iter()
             .map(|status| status.as_str())
             .collect();
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows = sqlx::query(concat!(
-            select_where!("remittance_status = ANY($1) AND sweep_attempts >= $2"),
-            " ORDER BY requested_at, remittance_id"
+            "SELECT ",
+            columns!(),
+            ", (SELECT outcome FROM review_action \
+                WHERE review_action.remittance_id = remittance.remittance_id \
+                ORDER BY action_id DESC LIMIT 1) AS last_outcome \
+             FROM remittance WHERE remittance_status = ANY($1) AND sweep_attempts >= $2 \
+             ORDER BY requested_at, remittance_id"
         ))
         .bind(unfinished)
         .bind(attempts)
@@ -220,9 +225,15 @@ impl Remittances for PgRemittances {
         .map_err(failed)?;
         rows.iter()
             .map(|row| {
-                Ok(Swept {
+                let last_outcome: Option<String> = row.try_get("last_outcome").map_err(failed)?;
+                Ok(Review {
                     remittance: remittance(row)?,
                     attempt: row.try_get("sweep_attempts").map_err(failed)?,
+                    last_outcome: last_outcome
+                        .map(|outcome| {
+                            ReviewOutcome::parse(&outcome).ok_or_else(|| unreadable("outcome"))
+                        })
+                        .transpose()?,
                 })
             })
             .collect()
@@ -245,8 +256,9 @@ impl Remittances for PgRemittances {
         }
         sqlx::query(
             "INSERT INTO review_action \
-             (remittance_id, action, status_before, reason_code, reason, reference, staff) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+             (remittance_id, action, status_before, reason_code, reason, reference, staff, \
+              outcome, voided_request_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(action.remittance_id)
         .bind(action.kind.as_str())
@@ -255,6 +267,8 @@ impl Remittances for PgRemittances {
         .bind(&action.reason.note)
         .bind(&action.reason.reference)
         .bind(&action.reason.staff)
+        .bind(action.outcome.as_str())
+        .bind(&action.voided_request_id)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;

@@ -4,8 +4,8 @@ use tracing::{error, info};
 use uuid::Uuid;
 
 use crate::domain::{
-    BankAccount, MembershipId, NewRemittance, Outcome, Reason, Receiver, Refusal, Remittance,
-    RequestId, ReviewAction, ReviewActionKind, Status, Step,
+    Arrival, BankAccount, MembershipId, NewRemittance, Outcome, Reason, Receiver, Refusal,
+    Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, Status, Step, Voiding,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -52,6 +52,12 @@ pub struct Swept {
     pub attempt: i32,
 }
 
+pub struct Review {
+    pub remittance: Remittance,
+    pub attempt: i32,
+    pub last_outcome: Option<ReviewOutcome>,
+}
+
 pub trait Remittances {
     fn find_by_request_id(
         &self,
@@ -89,7 +95,7 @@ pub trait Remittances {
     fn reviews(
         &self,
         attempts: i32,
-    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
 
     fn act(&self, action: &ReviewAction) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 }
@@ -98,6 +104,9 @@ pub trait Remittances {
 pub enum ReviewRefused {
     NotInReview,
     DebitNotConfirmed,
+    Arrived(Status),
+    BankAnswerUnknown,
+    VoidNotConfirmed,
     StoreFailed,
 }
 
@@ -126,6 +135,8 @@ pub trait Bank {
         account: &BankAccount,
         amount: i64,
     ) -> impl Future<Output = Outcome> + Send;
+
+    fn void_transfer(&self, request_id: &str) -> impl Future<Output = Voiding> + Send;
 }
 
 pub trait Wallet {
@@ -143,6 +154,13 @@ pub trait Wallet {
         membership_id: &MembershipId,
         amount: i64,
     ) -> impl Future<Output = Outcome> + Send;
+
+    fn void_increase(
+        &self,
+        request_id: &str,
+        membership_id: &MembershipId,
+        amount: i64,
+    ) -> impl Future<Output = Voiding> + Send;
 
     fn refund(
         &self,
@@ -172,7 +190,7 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
         membership_id: &MembershipId,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 
-    fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+    fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
 
     fn act_on_review(
         &self,
@@ -409,6 +427,35 @@ where
         step.after(outcome)
     }
 
+    async fn void(&self, waiting: &Remittance, arrival: Arrival<'_>, request_id: &str) -> Voiding {
+        failpoint!(self, VOID_BEFORE_CALL);
+        let voiding = match arrival {
+            Arrival::Credit(member) => {
+                self.wallet
+                    .void_increase(request_id, member, waiting.request.amount)
+                    .await
+            }
+            Arrival::Transfer => self.bank.void_transfer(request_id).await,
+        };
+        failpoint!(self, VOID_AFTER_CALL);
+        voiding
+    }
+
+    async fn record(&self, action: &mut ReviewAction) -> Result<bool, StoreFailed> {
+        loop {
+            if self.remittances.act(action).await? {
+                return Ok(true);
+            }
+            let now = self.remittances.find(action.remittance_id).await?.status;
+            let moves_nothing = action.outcome != ReviewOutcome::Accepted
+                || matches!(now, Status::Refunding | Status::Refunded);
+            if now == action.status_before || !moves_nothing {
+                return Ok(false);
+            }
+            action.status_before = now;
+        }
+    }
+
     async fn confirmed(&self, remittance: &Remittance) -> Outcome {
         failpoint!(self, CONFIRMATION_BEFORE_CALL);
         let confirmed = self
@@ -442,7 +489,7 @@ where
             .await
     }
 
-    async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
+    async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         self.remittances.reviews(self.sweep.attempts).await
     }
 
@@ -457,20 +504,37 @@ where
             .reviews(self.sweep.attempts)
             .await?
             .into_iter()
-            .map(|swept| swept.remittance)
+            .map(|review| review.remittance)
             .find(|remittance| remittance.id == id)
             .ok_or(ReviewRefused::NotInReview)?;
         if kind == ReviewActionKind::Refund && waiting.status == Status::Requested {
             return Err(ReviewRefused::DebitNotConfirmed);
         }
-        let action = ReviewAction {
+        let arrival = match kind {
+            ReviewActionKind::Refund => waiting.may_have_arrived_by(),
+            ReviewActionKind::Retry => None,
+        };
+        let mut action = ReviewAction {
             remittance_id: id,
             kind,
             status_before: waiting.status,
             reason,
+            outcome: ReviewOutcome::Accepted,
+            voided_request_id: arrival.map(|arrival| match arrival {
+                Arrival::Credit(_) => waiting.credit_request_id(),
+                Arrival::Transfer => waiting.transfer_request_id(),
+            }),
         };
+        if let (Some(arrival), Some(request_id)) = (arrival, action.voided_request_id.clone()) {
+            action.outcome = ReviewOutcome::Started;
+            if !self.remittances.act(&action).await? {
+                return Err(ReviewRefused::NotInReview);
+            }
+            action.outcome =
+                ReviewOutcome::of_a_refund(self.void(&waiting, arrival, &request_id).await);
+        }
         failpoint!(self, REVIEW_BEFORE_COMMIT);
-        let acted = self.remittances.act(&action).await?;
+        let acted = self.record(&mut action).await?;
         failpoint!(self, REVIEW_AFTER_COMMIT);
         if !acted {
             return Err(ReviewRefused::NotInReview);
@@ -478,10 +542,22 @@ where
         info!(
             remittance_id = %id,
             action = kind.as_str(),
+            outcome = action.outcome.as_str(),
+            voided_request_id = action.voided_request_id.as_deref(),
             staff = action.reason.staff,
             reason_code = action.reason.code.as_str(),
             "A staff member acted on remittance {id} that waited for review"
         );
+        match action.outcome {
+            ReviewOutcome::Accepted | ReviewOutcome::Started => {}
+            ReviewOutcome::Arrived => {
+                let current = self.remittances.find(id).await?;
+                let reached = self.drive(current).await?;
+                return Err(ReviewRefused::Arrived(reached.status));
+            }
+            ReviewOutcome::BankAnswerUnknown => return Err(ReviewRefused::BankAnswerUnknown),
+            ReviewOutcome::VoidNotConfirmed => return Err(ReviewRefused::VoidNotConfirmed),
+        }
         if let Some(moved) = action.moves_to() {
             self.flow.advanced(&waiting, moved);
         }
