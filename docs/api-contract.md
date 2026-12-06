@@ -16,16 +16,18 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, and the gateway does not route them. `POST /banking/firmbanking/inquire` exists only in the Rust version too, no service calls it yet, and the gateway does not route it. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`.
 
 | Service | Method | Path |
 | --- | --- | --- |
 | banking-service | GET | `/banking/account/{membershipId}` |
 | banking-service | POST | `/banking/account/register` |
 | banking-service | POST | `/banking/account/register-eda` |
+| banking-service | POST | `/banking/firmbanking/inquire` |
 | banking-service | POST | `/banking/firmbanking/recharge` |
 | banking-service | POST | `/banking/firmbanking/recharge/rollback` |
 | banking-service | POST | `/banking/firmbanking/request` |
+| banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/info` |
 | event-flow-service | GET | `/flows` |
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
@@ -47,6 +49,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/money/decrease` |
 | money-service | POST | `/money/increase` |
 | money-service | POST | `/money/increase-eda` |
+| money-service | POST | `/money/increase/void` |
 | money-service | POST | `/money/member-money` |
 | money-service | POST | `/money/refund` |
 | payment-service | DELETE | `/merchants/{merchantId}/api-keys/{keyId}` |
@@ -75,7 +78,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-51 endpoints.
+53 endpoints.
 
 ## banking-service
 
@@ -128,6 +131,25 @@ Request body: `object`
 | `valid` | `boolean` |
 
 Response body: none
+
+### POST `/banking/firmbanking/inquire`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankDecision` | `one of ACCEPTED, REFUSED` |
+| `moneyMoved` | `boolean` |
+| `outcome` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, STILL_PROCESSING, VOIDED, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER` |
+| `refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, LIMIT_EXCEEDED, HOLDER_MISMATCH, BANK_ERROR, OTHER` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
 
 ### POST `/banking/firmbanking/recharge`
 
@@ -187,6 +209,25 @@ Response body: `object`
 | `toBankAccountNumber` | `string` |
 | `toBankName` | `string` |
 | `transferStatus` | `one of PENDING, SUCCEEDED, FAILED, CANCELLED` |
+| `bankDecision` | `one of ACCEPTED, REFUSED` |
+| `moneyMoved` | `boolean` |
+| `refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, LIMIT_EXCEEDED, HOLDER_MISMATCH, BANK_ERROR, OTHER` |
+| `refusalMessage` | `string` |
+
+### POST `/banking/firmbanking/void`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, BANK_ANSWER_UNKNOWN` |
+| `requestId` | `string` |
 
 ### POST `/banking/info`
 
@@ -594,6 +635,23 @@ Response body: `object`
 | `moneyChangingRequestId` | `string` |
 | `moneyChangingResultStatus` | `int32` |
 | `moneyChangingType` | `int32` |
+
+### POST `/money/increase/void`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, NOT_SETTLED` |
+| `requestId` | `string` |
 
 ### POST `/money/member-money`
 

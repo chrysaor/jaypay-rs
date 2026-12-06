@@ -1,0 +1,479 @@
+mod support;
+
+use remittance_service::failpoints::{
+    CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, OF_A_REVIEW, OF_A_VOID,
+    OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_RECEIVER_CHECK,
+    OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER, REVIEW_AFTER_COMMIT,
+    VOID_AFTER_CALL, all,
+};
+use reqwest::StatusCode;
+use serde_json::json;
+use support::{Remittance, request_id, status, to_bank, to_member};
+
+const OPENING: i64 = 10_000;
+const AMOUNT: i64 = 2_500;
+const BANK: &str = "jay-bank";
+const STAFF: &str = "operator-kim";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Flow {
+    MemberTakesIt,
+    BankTakesIt,
+    MemberRefusesTheCredit,
+    BankRefusesTheTransfer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CarriedOnBy {
+    ARepeat,
+    TheSweep,
+}
+
+struct Asked {
+    request_id: String,
+    sender: String,
+    receiver: String,
+    account: String,
+    body: String,
+}
+
+impl Flow {
+    fn points(self) -> Vec<&'static str> {
+        let to_a_member = [
+            OF_THE_SENDER_CHECK,
+            OF_THE_RECEIVER_CHECK,
+            OF_THE_CLAIM,
+            OF_THE_DEBIT,
+            OF_THE_CREDIT,
+        ];
+        let to_an_account = [
+            OF_THE_SENDER_CHECK,
+            OF_THE_ACCOUNT_CHECK,
+            OF_THE_CLAIM,
+            OF_THE_DEBIT,
+            OF_THE_TRANSFER,
+        ];
+        match self {
+            Flow::MemberTakesIt => to_a_member.concat(),
+            Flow::BankTakesIt => to_an_account.concat(),
+            Flow::MemberRefusesTheCredit => [to_a_member.concat(), OF_THE_REFUND.to_vec()].concat(),
+            Flow::BankRefusesTheTransfer => [to_an_account.concat(), OF_THE_REFUND.to_vec()]
+                .concat()
+                .into_iter()
+                .filter(|point| {
+                    ![CONFIRMATION_BEFORE_CALL, CONFIRMATION_AFTER_CALL].contains(point)
+                })
+                .collect(),
+        }
+    }
+
+    fn to_a_member(self) -> bool {
+        matches!(self, Flow::MemberTakesIt | Flow::MemberRefusesTheCredit)
+    }
+
+    fn ends(self) -> &'static str {
+        match self {
+            Flow::MemberTakesIt | Flow::BankTakesIt => "COMPLETED",
+            Flow::MemberRefusesTheCredit | Flow::BankRefusesTheTransfer => "REFUNDED",
+        }
+    }
+
+    fn ask(self, remittance: &Remittance, turn: usize) -> Asked {
+        let request_id = request_id();
+        let sender = remittance.jaypay.member_with_balance(OPENING);
+        let receiver = remittance.jaypay.member_with_balance(0);
+        let account = format!("1002-{self:?}-{turn}");
+        remittance.jaypay.with(|ledger| match self {
+            Flow::MemberRefusesTheCredit => {
+                ledger.credit_refused.insert(receiver.clone());
+            }
+            Flow::BankRefusesTheTransfer => {
+                ledger.refused_accounts.insert(account.clone());
+            }
+            Flow::MemberTakesIt | Flow::BankTakesIt => {}
+        });
+        let amount = AMOUNT.to_string();
+        let body = if self.to_a_member() {
+            to_member(&request_id, &sender, &receiver, &amount)
+        } else {
+            to_bank(&request_id, &sender, BANK, &account, &amount)
+        };
+        Asked {
+            request_id,
+            sender,
+            receiver,
+            account,
+            body,
+        }
+    }
+}
+
+async fn the_process_dies_answering(remittance: &Remittance, body: &str, point: &str) {
+    fail_parallel::cfg(remittance.failpoints.clone(), point, "panic").unwrap();
+    let answer = remittance
+        .client()
+        .post(format!("{}/remittance/request", remittance.service))
+        .header("content-type", "application/json")
+        .body(body.to_owned())
+        .send()
+        .await;
+    fail_parallel::remove(remittance.failpoints.clone(), point);
+    assert!(answer.is_err(), "the process did not die at {point}");
+}
+
+async fn stored(remittance: &Remittance, request_id: &str) -> Option<String> {
+    sqlx::query_scalar("SELECT remittance_status FROM remittance WHERE request_id = $1")
+        .bind(request_id)
+        .fetch_optional(remittance.database.pool())
+        .await
+        .unwrap()
+}
+
+fn moves_of(remittance: &Remittance, id: &str) -> Vec<String> {
+    let prefix = format!("remittance-{id}-");
+    let mut moves: Vec<String> = remittance
+        .jaypay
+        .money_calls()
+        .iter()
+        .filter_map(|call| call.strip_prefix(&prefix).map(str::to_owned))
+        .collect();
+    moves.sort();
+    moves.dedup();
+    moves
+}
+
+fn points_before_the_remittance_is_stored() -> Vec<&'static str> {
+    [
+        OF_THE_SENDER_CHECK,
+        OF_THE_RECEIVER_CHECK,
+        OF_THE_ACCOUNT_CHECK,
+        &[CLAIM_BEFORE_COMMIT],
+    ]
+    .concat()
+}
+
+async fn dies_at_every_point_and_is_carried_on(flow: Flow) {
+    let remittance = Remittance::start().await;
+    let not_stored = points_before_the_remittance_is_stored();
+    let mut turn = 0;
+    for point in flow.points() {
+        for carried_on_by in [CarriedOnBy::ARepeat, CarriedOnBy::TheSweep] {
+            turn += 1;
+            let said = format!("{flow:?} dies at {point} and is carried on by {carried_on_by:?}");
+            let asked = flow.ask(&remittance, turn);
+
+            the_process_dies_answering(&remittance, &asked.body, point).await;
+            let left_by_the_dead = stored(&remittance, &asked.request_id).await;
+            match carried_on_by {
+                CarriedOnBy::ARepeat => {
+                    let answer = remittance.remit(&asked.body).await;
+                    assert_eq!(status(&answer), flow.ends(), "{said}");
+                }
+                CarriedOnBy::TheSweep => remittance.sweep().await,
+            }
+
+            assert_eq!(
+                left_by_the_dead.is_none(),
+                not_stored.contains(&point),
+                "{said}"
+            );
+            let reached = stored(&remittance, &asked.request_id).await;
+            if carried_on_by == CarriedOnBy::TheSweep && left_by_the_dead.is_none() {
+                assert_eq!(reached, None, "{said}");
+                assert_eq!(remittance.jaypay.balance(&asked.sender), OPENING, "{said}");
+                assert_eq!(remittance.jaypay.balance(&asked.receiver), 0, "{said}");
+                assert!(
+                    remittance.jaypay.asked_ids(&asked.account).is_empty(),
+                    "{said}"
+                );
+                continue;
+            }
+            assert_eq!(reached.as_deref(), Some(flow.ends()), "{said}");
+            let id = remittance.stored_remittance_id(&asked.request_id).await;
+            let moves = moves_of(&remittance, &id);
+            let landed = remittance.jaypay.transfers_to(&asked.account);
+            let asked_of_the_bank = remittance.jaypay.asked_ids(&asked.account);
+            let confirmed = remittance
+                .jaypay
+                .confirmed_transfers()
+                .iter()
+                .filter(|debit| **debit == format!("remittance-{id}-decrease"))
+                .count();
+            let (sender, receiver) = (
+                remittance.jaypay.balance(&asked.sender),
+                remittance.jaypay.balance(&asked.receiver),
+            );
+            assert!(
+                asked_of_the_bank
+                    .iter()
+                    .all(|transfer| *transfer == format!("remittance-{id}-transfer")),
+                "{said}: {asked_of_the_bank:?}"
+            );
+            match flow {
+                Flow::MemberTakesIt => {
+                    assert_eq!(moves, ["decrease", "increase"], "{said}");
+                    assert_eq!((sender, receiver), (OPENING - AMOUNT, AMOUNT), "{said}");
+                    assert!(asked_of_the_bank.is_empty(), "{said}");
+                }
+                Flow::BankTakesIt => {
+                    assert_eq!(moves, ["decrease"], "{said}");
+                    assert_eq!(sender, OPENING - AMOUNT, "{said}");
+                    assert_eq!(landed.len(), 1, "{said}");
+                    assert_eq!(landed[0]["moneyAmount"], AMOUNT, "{said}");
+                    assert_eq!(confirmed, 1, "{said}");
+                }
+                Flow::MemberRefusesTheCredit => {
+                    assert_eq!(moves, ["decrease", "increase", "refund"], "{said}");
+                    assert_eq!((sender, receiver), (OPENING, 0), "{said}");
+                }
+                Flow::BankRefusesTheTransfer => {
+                    assert_eq!(moves, ["decrease", "refund"], "{said}");
+                    assert_eq!(sender, OPENING, "{said}");
+                    assert!(landed.is_empty(), "{said}");
+                    assert_eq!(confirmed, 0, "{said}");
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_remittance_whose_process_dies_at_any_point_moves_the_money_once() {
+    dies_at_every_point_and_is_carried_on(Flow::MemberTakesIt).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bank_remittance_whose_process_dies_at_any_point_lands_once_and_is_confirmed_once() {
+    dies_at_every_point_and_is_carried_on(Flow::BankTakesIt).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_credit_whose_process_dies_at_any_point_is_refunded_once() {
+    dies_at_every_point_and_is_carried_on(Flow::MemberRefusesTheCredit).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_transfer_whose_process_dies_at_any_point_is_refunded_once_and_never_lands() {
+    dies_at_every_point_and_is_carried_on(Flow::BankRefusesTheTransfer).await;
+}
+
+struct Waiting {
+    asked: Asked,
+    id: String,
+}
+
+async fn waits_for_its_credit(remittance: &Remittance, turn: usize) -> Waiting {
+    let asked = Flow::MemberTakesIt.ask(remittance, turn);
+    remittance
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(asked.receiver.clone()));
+    let (code, _) = remittance.post(&asked.body).await;
+    assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
+    let id = remittance.stored_remittance_id(&asked.request_id).await;
+    Waiting { asked, id }
+}
+
+fn the_credit_answers_again(remittance: &Remittance, waiting: &Waiting) {
+    remittance
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&waiting.asked.receiver));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_whose_process_dies_around_its_count_is_carried_on_by_the_next_sweep() {
+    let remittance = std::sync::Arc::new(Remittance::start().await);
+    for (turn, point) in OF_THE_SWEEP.iter().enumerate() {
+        let waiting = waits_for_its_credit(&remittance, turn).await;
+        the_credit_answers_again(&remittance, &waiting);
+
+        fail_parallel::cfg(remittance.failpoints.clone(), *point, "panic").unwrap();
+        let sweeping = remittance.clone();
+        let died = tokio::spawn(async move { sweeping.sweep().await }).await;
+        fail_parallel::remove(remittance.failpoints.clone(), *point);
+        let left_by_the_dead = stored(&remittance, &waiting.asked.request_id).await;
+        remittance.sweep().await;
+
+        assert!(
+            died.is_err_and(|death| death.is_panic()),
+            "the process did not die at {point}"
+        );
+        assert_eq!(left_by_the_dead.as_deref(), Some("DEBITED"), "{point}");
+        assert_eq!(
+            stored(&remittance, &waiting.asked.request_id)
+                .await
+                .as_deref(),
+            Some("COMPLETED"),
+            "{point}"
+        );
+        assert_eq!(
+            moves_of(&remittance, &waiting.id),
+            ["decrease", "increase"],
+            "{point}"
+        );
+        assert_eq!(
+            remittance.jaypay.balance(&waiting.asked.sender),
+            OPENING - AMOUNT,
+            "{point}"
+        );
+        assert_eq!(
+            remittance.jaypay.balance(&waiting.asked.receiver),
+            AMOUNT,
+            "{point}"
+        );
+    }
+}
+
+async fn acts(remittance: &Remittance, id: &str, action: &str) -> Option<StatusCode> {
+    remittance
+        .client()
+        .post(format!(
+            "{}/remittance/reviews/{id}/{action}",
+            remittance.service
+        ))
+        .header("content-type", "application/json")
+        .header("x-jaypay-staff", STAFF)
+        .body(
+            json!({"reasonCode": "SYSTEM_FAULT", "reason": "the wallet did not answer"})
+                .to_string(),
+        )
+        .send()
+        .await
+        .ok()
+        .map(|answer| answer.status())
+}
+
+async fn actions_on(remittance: &Remittance, id: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM review_action WHERE remittance_id = $1::uuid")
+        .bind(id)
+        .fetch_one(remittance.database.pool())
+        .await
+        .unwrap()
+}
+
+async fn waits_in_review(remittance: &Remittance, turn: usize) -> Waiting {
+    let waiting = waits_for_its_credit(remittance, turn).await;
+    for _ in 0..support::TEST_SWEEP.attempts {
+        remittance.sweep().await;
+    }
+    waiting
+}
+
+async fn dies_refunding_by_hand(remittance: &Remittance, waiting: &Waiting, point: &str) {
+    fail_parallel::cfg(remittance.failpoints.clone(), point, "panic").unwrap();
+    let died = acts(remittance, &waiting.id, "refund").await;
+    fail_parallel::remove(remittance.failpoints.clone(), point);
+    assert_eq!(died, None, "the process did not die at {point}");
+}
+
+async fn is_refunded_once(remittance: &Remittance, waiting: &Waiting, point: &str) {
+    assert_eq!(
+        stored(remittance, &waiting.asked.request_id)
+            .await
+            .as_deref(),
+        Some("REFUNDED"),
+        "{point}"
+    );
+    assert_eq!(
+        moves_of(remittance, &waiting.id),
+        ["decrease", "increase", "refund"],
+        "{point}"
+    );
+    assert_eq!(
+        remittance.jaypay.balance(&waiting.asked.sender),
+        OPENING,
+        "{point}"
+    );
+    assert_eq!(
+        remittance.jaypay.balance(&waiting.asked.receiver),
+        0,
+        "{point}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refund_by_hand_whose_process_dies_around_its_void_or_its_commit_refunds_once_when_it_is_sent_again()
+ {
+    let remittance = Remittance::start().await;
+    let points = [OF_A_VOID, OF_A_REVIEW].concat();
+    for (turn, point) in points.iter().enumerate() {
+        let waiting = waits_in_review(&remittance, turn).await;
+
+        dies_refunding_by_hand(&remittance, &waiting, point).await;
+        let left_by_the_dead = stored(&remittance, &waiting.asked.request_id).await;
+        let recorded_by_the_dead = actions_on(&remittance, &waiting.id).await;
+        let again = acts(&remittance, &waiting.id, "refund").await;
+
+        let after_the_commit = *point == REVIEW_AFTER_COMMIT;
+        assert_eq!(
+            left_by_the_dead.as_deref(),
+            Some(if after_the_commit {
+                "REFUNDING"
+            } else {
+                "DEBITED"
+            }),
+            "{point}"
+        );
+        assert_eq!(
+            recorded_by_the_dead,
+            if after_the_commit { 2 } else { 1 },
+            "{point}"
+        );
+        assert_eq!(again, Some(StatusCode::OK), "{point}");
+        assert_eq!(
+            actions_on(&remittance, &waiting.id).await,
+            recorded_by_the_dead + if after_the_commit { 1 } else { 2 },
+            "{point}"
+        );
+        is_refunded_once(&remittance, &waiting, point).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credit_tried_again_after_a_refund_by_hand_died_past_its_void_is_refused_and_the_sender_is_refunded()
+ {
+    let remittance = Remittance::start().await;
+    let waiting = waits_in_review(&remittance, 0).await;
+
+    dies_refunding_by_hand(&remittance, &waiting, VOID_AFTER_CALL).await;
+    the_credit_answers_again(&remittance, &waiting);
+    let retried = acts(&remittance, &waiting.id, "retry").await;
+
+    assert_eq!(retried, Some(StatusCode::OK));
+    is_refunded_once(&remittance, &waiting, VOID_AFTER_CALL).await;
+    let recorded: Vec<(String, String, Option<String>)> = sqlx::query_as(
+        "SELECT action, outcome, voided_request_id FROM review_action \
+         WHERE remittance_id = $1::uuid ORDER BY action_id",
+    )
+    .bind(&waiting.id)
+    .fetch_all(remittance.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        recorded,
+        [
+            (
+                "REFUND".to_owned(),
+                "STARTED".to_owned(),
+                Some(format!("remittance-{}-increase", waiting.id))
+            ),
+            ("RETRY".to_owned(), "ACCEPTED".to_owned(), None),
+        ]
+    );
+}
+
+#[test]
+fn every_fail_point_is_stopped_at_by_a_test() {
+    let stopped_at: Vec<&str> = [
+        Flow::MemberTakesIt.points(),
+        Flow::BankTakesIt.points(),
+        Flow::MemberRefusesTheCredit.points(),
+        Flow::BankRefusesTheTransfer.points(),
+        OF_THE_SWEEP.to_vec(),
+        OF_A_REVIEW.to_vec(),
+        OF_A_VOID.to_vec(),
+    ]
+    .concat();
+    for point in all() {
+        assert!(stopped_at.contains(&point), "{point}");
+    }
+}

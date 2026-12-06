@@ -1,6 +1,135 @@
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($service:expr, $($name:tt)+) => {
+        fail_parallel::fail_point!($service.failpoints.clone(), $crate::failpoints::$($name)+)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($service:expr, $($name:tt)+) => {};
+}
+
 pub mod adapter;
 pub mod application;
 pub mod domain;
+
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    use crate::domain::Step;
+
+    pub const SENDER_CHECK_BEFORE_CALL: &str = "sender-check-before-call";
+    pub const SENDER_CHECK_AFTER_CALL: &str = "sender-check-after-call";
+    pub const RECEIVER_CHECK_BEFORE_CALL: &str = "receiver-check-before-call";
+    pub const RECEIVER_CHECK_AFTER_CALL: &str = "receiver-check-after-call";
+    pub const ACCOUNT_CHECK_BEFORE_CALL: &str = "account-check-before-call";
+    pub const ACCOUNT_CHECK_AFTER_CALL: &str = "account-check-after-call";
+    pub const CLAIM_BEFORE_COMMIT: &str = "claim-before-commit";
+    pub const CLAIM_AFTER_COMMIT: &str = "claim-after-commit";
+    pub const DEBIT_BEFORE_CALL: &str = "debit-before-call";
+    pub const DEBIT_AFTER_CALL: &str = "debit-after-call";
+    pub const DEBIT_BEFORE_COMMIT: &str = "debit-before-commit";
+    pub const DEBIT_AFTER_COMMIT: &str = "debit-after-commit";
+    pub const CREDIT_BEFORE_CALL: &str = "credit-before-call";
+    pub const CREDIT_AFTER_CALL: &str = "credit-after-call";
+    pub const CREDIT_BEFORE_COMMIT: &str = "credit-before-commit";
+    pub const CREDIT_AFTER_COMMIT: &str = "credit-after-commit";
+    pub const START_TRANSFER_BEFORE_COMMIT: &str = "start-transfer-before-commit";
+    pub const START_TRANSFER_AFTER_COMMIT: &str = "start-transfer-after-commit";
+    pub const TRANSFER_BEFORE_CALL: &str = "transfer-before-call";
+    pub const TRANSFER_AFTER_CALL: &str = "transfer-after-call";
+    pub const CONFIRMATION_BEFORE_CALL: &str = "confirmation-before-call";
+    pub const CONFIRMATION_AFTER_CALL: &str = "confirmation-after-call";
+    pub const TRANSFER_BEFORE_COMMIT: &str = "transfer-before-commit";
+    pub const TRANSFER_AFTER_COMMIT: &str = "transfer-after-commit";
+    pub const REFUND_BEFORE_CALL: &str = "refund-before-call";
+    pub const REFUND_AFTER_CALL: &str = "refund-after-call";
+    pub const REFUND_BEFORE_COMMIT: &str = "refund-before-commit";
+    pub const REFUND_AFTER_COMMIT: &str = "refund-after-commit";
+    pub const SWEEP_BEFORE_COMMIT: &str = "sweep-before-commit";
+    pub const SWEEP_AFTER_COMMIT: &str = "sweep-after-commit";
+    pub const VOID_BEFORE_CALL: &str = "void-before-call";
+    pub const VOID_AFTER_CALL: &str = "void-after-call";
+    pub const REVIEW_BEFORE_COMMIT: &str = "review-before-commit";
+    pub const REVIEW_AFTER_COMMIT: &str = "review-after-commit";
+
+    pub const OF_THE_SENDER_CHECK: &[&str] = &[SENDER_CHECK_BEFORE_CALL, SENDER_CHECK_AFTER_CALL];
+    pub const OF_THE_RECEIVER_CHECK: &[&str] =
+        &[RECEIVER_CHECK_BEFORE_CALL, RECEIVER_CHECK_AFTER_CALL];
+    pub const OF_THE_ACCOUNT_CHECK: &[&str] =
+        &[ACCOUNT_CHECK_BEFORE_CALL, ACCOUNT_CHECK_AFTER_CALL];
+    pub const OF_THE_CLAIM: &[&str] = &[CLAIM_BEFORE_COMMIT, CLAIM_AFTER_COMMIT];
+    pub const OF_THE_DEBIT: &[&str] = &[
+        DEBIT_BEFORE_CALL,
+        DEBIT_AFTER_CALL,
+        DEBIT_BEFORE_COMMIT,
+        DEBIT_AFTER_COMMIT,
+    ];
+    pub const OF_THE_CREDIT: &[&str] = &[
+        CREDIT_BEFORE_CALL,
+        CREDIT_AFTER_CALL,
+        CREDIT_BEFORE_COMMIT,
+        CREDIT_AFTER_COMMIT,
+    ];
+    pub const OF_THE_TRANSFER: &[&str] = &[
+        START_TRANSFER_BEFORE_COMMIT,
+        START_TRANSFER_AFTER_COMMIT,
+        TRANSFER_BEFORE_CALL,
+        TRANSFER_AFTER_CALL,
+        CONFIRMATION_BEFORE_CALL,
+        CONFIRMATION_AFTER_CALL,
+        TRANSFER_BEFORE_COMMIT,
+        TRANSFER_AFTER_COMMIT,
+    ];
+    pub const OF_THE_REFUND: &[&str] = &[
+        REFUND_BEFORE_CALL,
+        REFUND_AFTER_CALL,
+        REFUND_BEFORE_COMMIT,
+        REFUND_AFTER_COMMIT,
+    ];
+    pub const OF_THE_SWEEP: &[&str] = &[SWEEP_BEFORE_COMMIT, SWEEP_AFTER_COMMIT];
+    pub const OF_A_REVIEW: &[&str] = &[REVIEW_BEFORE_COMMIT, REVIEW_AFTER_COMMIT];
+    pub const OF_A_VOID: &[&str] = &[VOID_BEFORE_CALL, VOID_AFTER_CALL];
+
+    pub fn all() -> Vec<&'static str> {
+        [
+            OF_THE_SENDER_CHECK,
+            OF_THE_RECEIVER_CHECK,
+            OF_THE_ACCOUNT_CHECK,
+            OF_THE_CLAIM,
+            OF_THE_DEBIT,
+            OF_THE_CREDIT,
+            OF_THE_TRANSFER,
+            OF_THE_REFUND,
+            OF_THE_SWEEP,
+            OF_A_REVIEW,
+            OF_A_VOID,
+        ]
+        .concat()
+    }
+
+    pub fn before_commit(step: &Step<'_>) -> &'static str {
+        match step {
+            Step::Debit => DEBIT_BEFORE_COMMIT,
+            Step::Credit(_) => CREDIT_BEFORE_COMMIT,
+            Step::StartTransfer => START_TRANSFER_BEFORE_COMMIT,
+            Step::Transfer(_) => TRANSFER_BEFORE_COMMIT,
+            Step::Refund => REFUND_BEFORE_COMMIT,
+        }
+    }
+
+    pub fn after_commit(step: &Step<'_>) -> &'static str {
+        match step {
+            Step::Debit => DEBIT_AFTER_COMMIT,
+            Step::Credit(_) => CREDIT_AFTER_COMMIT,
+            Step::StartTransfer => START_TRANSFER_AFTER_COMMIT,
+            Step::Transfer(_) => TRANSFER_AFTER_COMMIT,
+            Step::Refund => REFUND_AFTER_COMMIT,
+        }
+    }
+}
 
 use std::{error::Error, sync::Arc, time::Duration};
 

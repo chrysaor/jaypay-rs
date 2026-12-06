@@ -135,6 +135,14 @@ fn comparable(answer: &str) -> Value {
         fields.remove("registeredBankAccountId");
         fields.remove("aggregateIdentifier");
         fields.remove("requestId");
+        for only_rust_answers in [
+            "bankDecision",
+            "moneyMoved",
+            "refusalCode",
+            "refusalMessage",
+        ] {
+            fields.remove(only_rust_answers);
+        }
     }
     answer
 }
@@ -266,7 +274,7 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
 
     assert_eq!(
         texts(&rust, "select version::text from _sqlx_migrations").await,
-        ["1", "3"]
+        ["1", "3", "4"]
     );
     assert_eq!(
         texts(
@@ -603,6 +611,10 @@ async fn migrates_the_schema_java_0_7_0_left_keeps_its_rows_and_drops_what_only_
                 "toBankAccountNumber": "100-200-300",
                 "moneyAmount": 1000,
                 "transferStatus": "SUCCEEDED",
+                "bankDecision": null,
+                "moneyMoved": true,
+                "refusalCode": null,
+                "refusalMessage": null,
             })
         )
     );

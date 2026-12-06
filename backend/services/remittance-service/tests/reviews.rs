@@ -2,7 +2,7 @@ mod support;
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Remittance, request_id, to_member};
+use support::{Remittance, request_id, to_bank, to_member};
 
 const STAFF: &str = "operator-kim";
 
@@ -35,6 +35,34 @@ impl Stuck {
         Self::given_up(remittance, sender, receiver, "REQUESTED").await
     }
 
+    async fn after_a_credit_whose_answer_was_lost() -> Self {
+        let remittance = Remittance::start().await;
+        let sender = remittance.jaypay.member_with_balance(10000);
+        let receiver = remittance.jaypay.member_with_balance(0);
+        remittance.jaypay.unanswered("-increase", 4);
+        Self::given_up(remittance, sender, receiver, "DEBITED").await
+    }
+
+    async fn in_a_transfer(silent: impl FnOnce(&mut support::jaypay::Ledger, String)) -> Self {
+        let remittance = Remittance::start().await;
+        let sender = remittance.jaypay.member_with_balance(10000);
+        let account = format!("1002-{}", request_id());
+        remittance
+            .jaypay
+            .with(|ledger| silent(ledger, account.clone()));
+        let request_id = request_id();
+        let body = to_bank(&request_id, &sender, "jay-bank", &account, "2500");
+        Self::given_up_on(
+            remittance,
+            sender,
+            account,
+            request_id,
+            &body,
+            "TRANSFERRING",
+        )
+        .await
+    }
+
     async fn given_up(
         remittance: Remittance,
         sender: String,
@@ -42,9 +70,19 @@ impl Stuck {
         stays: &str,
     ) -> Self {
         let request_id = request_id();
-        let (status, _) = remittance
-            .post(&to_member(&request_id, &sender, &receiver, "2500"))
-            .await;
+        let body = to_member(&request_id, &sender, &receiver, "2500");
+        Self::given_up_on(remittance, sender, receiver, request_id, &body, stays).await
+    }
+
+    async fn given_up_on(
+        remittance: Remittance,
+        sender: String,
+        receiver: String,
+        request_id: String,
+        body: &str,
+        stays: &str,
+    ) -> Self {
+        let (status, _) = remittance.post(body).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         for _ in 0..3 {
             remittance.sweep().await;
@@ -108,6 +146,45 @@ impl Stuck {
         self.remittance.stored_status(&self.request_id).await
     }
 
+    fn arrival(&self, move_name: &str) -> String {
+        format!("remittance-{}-{move_name}", self.id)
+    }
+
+    fn refunds_asked(&self) -> usize {
+        let refund = self.arrival("refund");
+        self.remittance
+            .jaypay
+            .money_calls()
+            .iter()
+            .filter(|call| **call == refund)
+            .count()
+    }
+
+    async fn late(&self, path: &str, body: Value) -> Value {
+        let (status, answer) = self
+            .remittance
+            .send(
+                self.remittance
+                    .client()
+                    .post(format!("{}{path}", self.remittance.others))
+                    .json(&body),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer
+    }
+
+    async fn outcomes(&self) -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            "SELECT status_before, outcome, coalesce(voided_request_id, '-') FROM review_action \
+             WHERE remittance_id = $1::uuid ORDER BY action_id",
+        )
+        .bind(&self.id)
+        .fetch_all(self.remittance.database.pool())
+        .await
+        .unwrap()
+    }
+
     async fn actions(&self) -> Vec<(String, String, String, String)> {
         sqlx::query_as(
             "SELECT action, status_before || ' ' || reason_code || ' ' || coalesce(reference, '-'), \
@@ -119,6 +196,10 @@ impl Stuck {
         .await
         .unwrap()
     }
+}
+
+fn outcome(before: &str, outcome: &str, voided: &str) -> (String, String, String) {
+    (before.to_owned(), outcome.to_owned(), voided.to_owned())
 }
 
 fn action(action: &str, before: &str, reason: &str) -> (String, String, String, String) {
@@ -203,13 +284,211 @@ async fn a_remittance_refunded_by_hand_gives_the_sender_the_money_back_and_keeps
     assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 10000);
     assert_eq!(stuck.remittance.jaypay.balance(&stuck.receiver), 0);
     assert_eq!(stuck.reviews().await.len(), 0);
+    let reason = "The receiver never got it, refunded for the system fault";
     assert_eq!(
         stuck.actions().await,
-        [action(
-            "REFUND",
-            "DEBITED",
-            "The receiver never got it, refunded for the system fault"
-        )]
+        [
+            action("REFUND", "DEBITED", reason),
+            action("REFUND", "DEBITED", reason)
+        ]
+    );
+    let credit = stuck.arrival("increase");
+    assert_eq!(
+        stuck.outcomes().await,
+        [
+            outcome("DEBITED", "STARTED", &credit),
+            outcome("DEBITED", "ACCEPTED", &credit)
+        ]
+    );
+    assert_eq!(
+        stuck.remittance.jaypay.with(|l| l.void_calls.clone()),
+        [credit]
+    );
+}
+
+#[tokio::test]
+async fn a_refund_by_hand_of_a_remittance_whose_credit_was_applied_is_refused_and_the_remittance_is_completed()
+ {
+    let stuck = Stuck::after_a_credit_whose_answer_was_lost().await;
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.receiver), 2500);
+
+    let (status, body) = stuck.act("refund", "The receiver says nothing came").await;
+    let again = stuck.act("refund", "Once more").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "REMITTANCE_ARRIVED");
+    assert!(body["message"].as_str().unwrap().contains("completed"));
+    assert_eq!(again.1["error"], "NOT_IN_REVIEW");
+    assert_eq!(stuck.status().await, "COMPLETED");
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 7500);
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.receiver), 2500);
+    assert_eq!(stuck.refunds_asked(), 0);
+    assert_eq!(stuck.reviews().await.len(), 0);
+    let credit = stuck.arrival("increase");
+    assert_eq!(
+        stuck.outcomes().await,
+        [
+            outcome("DEBITED", "STARTED", &credit),
+            outcome("DEBITED", "ARRIVED", &credit)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_credit_that_arrives_after_the_refund_by_hand_is_refused_and_moves_no_money() {
+    let stuck = Stuck::after_the_debit().await;
+    let (status, body) = stuck.act("refund", "Give it back").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    stuck
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&stuck.receiver));
+
+    let late = stuck
+        .late(
+            "/money/increase",
+            json!({
+                "requestId": stuck.arrival("increase"),
+                "targetMembershipId": stuck.receiver,
+                "amount": 2500,
+            }),
+        )
+        .await;
+    stuck.remittance.sweep().await;
+
+    assert_eq!(late["moneyChangingResultStatus"], 4, "{late}");
+    assert_eq!(stuck.status().await, "REFUNDED");
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 10000);
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.receiver), 0);
+    assert_eq!(stuck.refunds_asked(), 1);
+}
+
+#[tokio::test]
+async fn a_refund_by_hand_of_a_transfer_the_bank_may_have_been_asked_about_is_refused_and_the_list_says_why()
+ {
+    let stuck = Stuck::in_a_transfer(|ledger, account| {
+        ledger.accounts_the_bank_is_silent_about.insert(account);
+    })
+    .await;
+
+    let (status, body) = stuck.act("refund", "The bank never sent it").await;
+    let listed = stuck.reviews().await;
+    stuck
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.accounts_the_bank_is_silent_about.clear());
+    let retried = stuck.act("retry", "Ask the bank").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "BANK_ANSWER_UNKNOWN");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["state"], "TRANSFERRING");
+    assert_eq!(
+        listed[0]["lastError"],
+        "The sender is debited and the bank transfer is not confirmed. A refund was refused because the bank may have been asked to send the transfer and its answer is not known. Try again to ask the bank"
+    );
+    assert_eq!(retried.1["remittanceStatus"], "COMPLETED", "{}", retried.1);
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 7500);
+    assert_eq!(stuck.refunds_asked(), 0);
+    assert_eq!(
+        stuck.remittance.jaypay.transfers_to(&stuck.receiver).len(),
+        1
+    );
+    let transfer = stuck.arrival("transfer");
+    assert_eq!(
+        stuck.outcomes().await,
+        [
+            outcome("TRANSFERRING", "STARTED", &transfer),
+            outcome("TRANSFERRING", "BANK_ANSWER_UNKNOWN", &transfer),
+            outcome("TRANSFERRING", "ACCEPTED", "-"),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_that_arrives_after_the_refund_by_hand_is_refused_and_never_lands() {
+    let stuck = Stuck::in_a_transfer(|ledger, account| {
+        ledger.failing_accounts.insert(account);
+    })
+    .await;
+
+    let (status, body) = stuck.act("refund", "banking-service was down").await;
+    stuck
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.failing_accounts.clear());
+    let late = stuck
+        .late(
+            "/banking/firmbanking/request",
+            json!({
+                "requestId": stuck.arrival("transfer"),
+                "toBankName": "jay-bank",
+                "toBankAccountNumber": stuck.receiver,
+                "moneyAmount": 2500,
+            }),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remittanceStatus"], "REFUNDED");
+    assert_eq!(late["transferStatus"], "FAILED", "{late}");
+    assert_eq!(
+        stuck.remittance.jaypay.transfers_to(&stuck.receiver).len(),
+        0
+    );
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 10000);
+    assert_eq!(stuck.refunds_asked(), 1);
+    let transfer = stuck.arrival("transfer");
+    assert_eq!(
+        stuck.outcomes().await,
+        [
+            outcome("TRANSFERRING", "STARTED", &transfer),
+            outcome("TRANSFERRING", "ACCEPTED", &transfer)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_refund_by_hand_whose_void_is_not_answered_refunds_nothing_and_can_be_sent_again() {
+    let stuck = Stuck::after_the_debit().await;
+    stuck
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.voids_silent = true);
+
+    let (status, body) = stuck.act("refund", "Give it back").await;
+    let left = (stuck.status().await, stuck.refunds_asked());
+    let listed = stuck.reviews().await;
+    stuck
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.voids_silent = false);
+    let again = stuck.act("refund", "Give it back now").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(left, ("DEBITED".to_owned(), 0));
+    assert!(
+        listed[0]["lastError"]
+            .as_str()
+            .unwrap()
+            .ends_with("did not confirm that it never will. Refund again"),
+        "{}",
+        listed[0]
+    );
+    assert_eq!(again.0, StatusCode::OK, "{}", again.1);
+    assert_eq!(again.1["remittanceStatus"], "REFUNDED");
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 10000);
+    assert_eq!(stuck.refunds_asked(), 1);
+    let credit = stuck.arrival("increase");
+    assert_eq!(
+        stuck.outcomes().await,
+        [
+            outcome("DEBITED", "STARTED", &credit),
+            outcome("DEBITED", "VOID_NOT_CONFIRMED", &credit),
+            outcome("DEBITED", "STARTED", &credit),
+            outcome("DEBITED", "ACCEPTED", &credit),
+        ]
     );
 }
 
@@ -331,6 +610,13 @@ async fn a_refund_by_hand_whose_audit_row_cannot_be_written_changes_nothing() {
     assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 7500);
     assert_eq!(stuck.actions().await, []);
     assert_eq!(stuck.reviews().await.len(), 1);
+    assert_eq!(
+        stuck
+            .remittance
+            .jaypay
+            .with(|ledger| ledger.void_calls.len()),
+        0
+    );
 }
 
 #[tokio::test]

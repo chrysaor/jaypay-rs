@@ -24,6 +24,7 @@ use crate::{
     },
     application::{
         ChangeFailed, MoneyService, PayoutFailed, PayoutRequest, ReviewFailed, StoreFailed,
+        VoidFailed,
     },
     domain::{
         Clearing, DebitMismatch, Payee, Reason, ReasonCode, Reconciliation, Resolution, Review,
@@ -42,6 +43,7 @@ const LONGEST_REVIEW_REFERENCE: usize = 200;
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
         .route("/money/increase", post(increase))
+        .route("/money/increase/void", post(void_increase))
         .route("/money/increase-eda", post(recharge))
         .route("/money/decrease", post(decrease))
         .route("/money/refund", post(refund))
@@ -161,6 +163,18 @@ impl From<ChangeFailed> for Refused {
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
             ChangeFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<VoidFailed> for Refused {
+    fn from(failed: VoidFailed) -> Self {
+        match failed {
+            VoidFailed::RequestIdReused => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different change.",
+            )),
+            VoidFailed::StoreFailed => Self::Failed,
         }
     }
 }
@@ -371,6 +385,33 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
             .increase(&command.request_id, &command.membership_id, command.amount)
             .await?;
         Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidDetail {
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn void_increase(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let body = ChangeBody::read(&headers, &body)?;
+        let command = body.command()?;
+        let voiding = money
+            .void_increase(&command.request_id, &command.membership_id, command.amount)
+            .await?;
+        Ok(VoidDetail {
+            request_id: command.request_id,
+            outcome: voiding.name(),
+        })
     };
     answered(uri.path(), answer.await)
 }

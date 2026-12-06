@@ -44,6 +44,10 @@ pub struct Ledger {
     pub ledger_silent: HashSet<String>,
     pub debited_members: HashMap<String, String>,
     pub confirmed_transfers: Vec<String>,
+    pub voids_silent: bool,
+    pub void_calls: Vec<String>,
+    pub accounts_the_bank_is_silent_about: HashSet<String>,
+    pub asked_without_an_answer: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -121,10 +125,12 @@ impl JayPay {
             .route("/memberships/{member}", get(membership))
             .route("/money/decrease", post(decrease))
             .route("/money/increase", post(increase))
+            .route("/money/increase/void", post(void_increase))
             .route("/money/refund", post(refund))
             .route("/ledger/transfers/confirm", post(confirm))
             .route("/banking/info", post(banking_info))
             .route("/banking/firmbanking/request", post(firmbanking))
+            .route("/banking/firmbanking/void", post(void_transfer))
             .with_state(self.clone());
         url(serve(router).await)
     }
@@ -192,6 +198,64 @@ fn change_money(jaypay: &JayPay, change: &Value, sign: i64) -> Response {
         answer(ledger, &request_id, |ledger, id| {
             apply(ledger, id, &member, sign, amount)
         })
+    })
+}
+
+fn voiding(id: &str, outcome: &str) -> Response {
+    respond(
+        200,
+        json!({"requestId": id, "outcome": outcome}).to_string(),
+    )
+}
+
+async fn void_increase(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let asked = read(&body);
+    jaypay.with(|ledger| {
+        let id = text(&asked["requestId"]);
+        ledger.void_calls.push(id.clone());
+        if ledger.voids_silent {
+            return respond(503, "");
+        }
+        let stored = ledger
+            .money_results
+            .get(&id)
+            .map(|result| read(&Bytes::from(result.clone()))["moneyChangingResultStatus"].clone());
+        let outcome = match stored.as_ref().and_then(Value::as_i64) {
+            Some(1) => "APPLIED",
+            Some(2) => "FAILED",
+            Some(_) => "VOIDED",
+            None => {
+                ledger.money_results.insert(
+                    id.clone(),
+                    json!({"moneyChangingRequestId": id, "moneyChangingType": 1, "moneyChangingResultStatus": 4, "amount": asked["amount"]}).to_string(),
+                );
+                "VOIDED"
+            }
+        };
+        voiding(&id, outcome)
+    })
+}
+
+async fn void_transfer(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let id = text(&read(&body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.void_calls.push(id.clone());
+        if ledger.voids_silent {
+            return respond(503, "");
+        }
+        let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
+            Some("SUCCEEDED") => "APPLIED",
+            Some("FAILED") => "FAILED",
+            Some(_) => "VOIDED",
+            None if ledger.asked_without_an_answer.contains(&id) => "BANK_ANSWER_UNKNOWN",
+            None => {
+                ledger
+                    .transfer_results
+                    .insert(id.clone(), "CANCELLED".to_owned());
+                "VOIDED"
+            }
+        };
+        voiding(&id, outcome)
     })
 }
 
@@ -325,8 +389,17 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         }
         let id = text(&transfer["requestId"]);
         let status = match ledger.transfer_results.get(&id) {
+            Some(status) if status == "CANCELLED" => "FAILED".to_owned(),
             Some(status) => status.clone(),
+            None if ledger.accounts_the_bank_is_silent_about.contains(&account) => {
+                ledger.asked_without_an_answer.insert(id);
+                return respond(
+                    503,
+                    r#"{"error":"TRANSFER_NOT_CONFIRMED","message":"no answer"}"#,
+                );
+            }
             None => {
+                ledger.asked_without_an_answer.remove(&id);
                 let status = if ledger.refused_accounts.contains(&account) {
                     "FAILED"
                 } else {

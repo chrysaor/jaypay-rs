@@ -160,19 +160,99 @@ pub struct Reason {
     pub staff: String,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voiding {
+    Voided,
+    Applied,
+    BankAnswerUnknown,
+    Unconfirmed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewOutcome {
+    Accepted,
+    Started,
+    Arrived,
+    BankAnswerUnknown,
+    VoidNotConfirmed,
+}
+
+impl ReviewOutcome {
+    pub const ALL: [ReviewOutcome; 5] = [
+        ReviewOutcome::Accepted,
+        ReviewOutcome::Started,
+        ReviewOutcome::Arrived,
+        ReviewOutcome::BankAnswerUnknown,
+        ReviewOutcome::VoidNotConfirmed,
+    ];
+
+    pub fn of_a_refund(voiding: Voiding) -> Self {
+        match voiding {
+            Voiding::Voided => Self::Accepted,
+            Voiding::Applied => Self::Arrived,
+            Voiding::BankAnswerUnknown => Self::BankAnswerUnknown,
+            Voiding::Unconfirmed => Self::VoidNotConfirmed,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Accepted => "ACCEPTED",
+            Self::Started => "STARTED",
+            Self::Arrived => "ARRIVED",
+            Self::BankAnswerUnknown => "BANK_ANSWER_UNKNOWN",
+            Self::VoidNotConfirmed => "VOID_NOT_CONFIRMED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|outcome| outcome.as_str() == value)
+    }
+
+    pub fn why_a_refund_was_refused(self) -> Option<&'static str> {
+        match self {
+            Self::Accepted => None,
+            Self::Started => {
+                Some("A refund was started and its outcome was not recorded. Refund again")
+            }
+            Self::Arrived => Some(
+                "A refund was refused because the money arrived at the receiver. Try again to complete the remittance",
+            ),
+            Self::BankAnswerUnknown => Some(
+                "A refund was refused because the bank may have been asked to send the transfer and its answer is not known. Try again to ask the bank",
+            ),
+            Self::VoidNotConfirmed => Some(
+                "A refund was refused because the service that would move the money did not confirm that it never will. Refund again",
+            ),
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewAction {
     pub remittance_id: Uuid,
     pub kind: ReviewActionKind,
     pub status_before: Status,
     pub reason: Reason,
+    pub outcome: ReviewOutcome,
+    pub voided_request_id: Option<String>,
 }
 
 impl ReviewAction {
     pub fn moves_to(&self) -> Option<Status> {
-        (self.kind == ReviewActionKind::Refund && self.status_before != Status::Refunding)
-            .then_some(Status::Refunding)
+        (self.kind == ReviewActionKind::Refund
+            && self.outcome == ReviewOutcome::Accepted
+            && matches!(self.status_before, Status::Debited | Status::Transferring))
+        .then_some(Status::Refunding)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrival<'a> {
+    Credit(&'a MembershipId),
+    Transfer,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,6 +304,14 @@ impl Remittance {
             (Status::Transferring, Receiver::Member(_)) => None,
             (Status::Refunding, _) => Some(Step::Refund),
             (Status::Completed | Status::Failed | Status::Refunded, _) => None,
+        }
+    }
+
+    pub fn may_have_arrived_by(&self) -> Option<Arrival<'_>> {
+        match (self.status, &self.request.receiver) {
+            (Status::Debited, Receiver::Member(member)) => Some(Arrival::Credit(member)),
+            (Status::Transferring, Receiver::BankAccount(_)) => Some(Arrival::Transfer),
+            _ => None,
         }
     }
 
@@ -387,6 +475,78 @@ mod tests {
         for finished in [Status::Completed, Status::Failed, Status::Refunded] {
             assert!(finished.finished());
             assert_eq!(remittance(finished, member()).next_step(), None);
+        }
+    }
+
+    #[test]
+    fn only_a_credit_or_a_transfer_that_was_sent_may_have_arrived() {
+        let receiver = MembershipId::parse("2").unwrap();
+        assert_eq!(
+            remittance(Status::Debited, member()).may_have_arrived_by(),
+            Some(Arrival::Credit(&receiver))
+        );
+        assert_eq!(
+            remittance(Status::Transferring, bank()).may_have_arrived_by(),
+            Some(Arrival::Transfer)
+        );
+        assert_eq!(
+            remittance(Status::Debited, bank()).may_have_arrived_by(),
+            None
+        );
+        for status in [
+            Status::Requested,
+            Status::Refunding,
+            Status::Completed,
+            Status::Failed,
+            Status::Refunded,
+        ] {
+            for receiver in [member(), bank()] {
+                assert_eq!(
+                    remittance(status, receiver).may_have_arrived_by(),
+                    None,
+                    "{status:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_refund_by_hand_moves_a_remittance_only_once_its_arrival_is_void() {
+        let action = |status_before, voiding| ReviewAction {
+            remittance_id: Uuid::nil(),
+            kind: ReviewActionKind::Refund,
+            status_before,
+            reason: Reason {
+                code: ReasonCode::SystemFault,
+                note: "why".into(),
+                reference: None,
+                staff: "staff".into(),
+            },
+            outcome: ReviewOutcome::of_a_refund(voiding),
+            voided_request_id: None,
+        };
+        for status in [Status::Debited, Status::Transferring] {
+            assert_eq!(
+                action(status, Voiding::Voided).moves_to(),
+                Some(Status::Refunding)
+            );
+            for refused in [
+                Voiding::Applied,
+                Voiding::BankAnswerUnknown,
+                Voiding::Unconfirmed,
+            ] {
+                assert_eq!(action(status, refused).moves_to(), None, "{refused:?}");
+            }
+        }
+        for status in [Status::Refunding, Status::Refunded] {
+            assert_eq!(action(status, Voiding::Voided).moves_to(), None);
+        }
+        for outcome in ReviewOutcome::ALL {
+            assert_eq!(ReviewOutcome::parse(outcome.as_str()), Some(outcome));
+            assert_eq!(
+                outcome.why_a_refund_was_refused().is_none(),
+                outcome == ReviewOutcome::Accepted
+            );
         }
     }
 

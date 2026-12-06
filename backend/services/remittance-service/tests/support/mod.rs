@@ -19,7 +19,8 @@ use jaypay_common::{
     server::App,
 };
 use remittance_service::{
-    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations, application::SweepPolicy,
+    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations,
+    application::SweepPolicy, failpoints::FailPointRegistry,
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -150,7 +151,9 @@ pub struct Remittance {
     pub remittances: Arc<Remittances>,
     pub database: Database,
     pub jaypay: JayPay,
+    pub others: String,
     pub postgres: Postgres,
+    pub failpoints: Arc<FailPointRegistry>,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -168,12 +171,23 @@ impl Remittance {
     pub async fn start_on(postgres: Postgres, sweep: SweepPolicy) -> Self {
         let jaypay = JayPay::default();
         let url = jaypay.start().await;
+        Self::start_beside(postgres, sweep, jaypay, url).await
+    }
+
+    pub async fn start_beside(
+        postgres: Postgres,
+        sweep: SweepPolicy,
+        jaypay: JayPay,
+        url: Url,
+    ) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         let (flow, steps) = FlowEvents::waiting();
+        let failpoints = Arc::<FailPointRegistry>::default();
+        let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),
@@ -187,7 +201,8 @@ impl Remittance {
                 metrics.clone(),
                 sweep,
             )
-            .unwrap(),
+            .unwrap()
+            .with_failpoints(failpoints.clone()),
         );
         let app = App::with_database(
             remittance_service::router(remittances.clone(), AMOUNT_MAX),
@@ -200,7 +215,9 @@ impl Remittance {
             remittances,
             database,
             jaypay,
+            others,
             postgres,
+            failpoints,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
@@ -296,6 +313,15 @@ impl Remittance {
             .filter(|step| step["flowId"] == request_id)
             .cloned()
             .collect()
+    }
+
+    pub fn takes_flow_steps(&self) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let (waiting, seen) = &mut *steps;
+        while let Ok((step, _)) = waiting.try_recv() {
+            seen.push(serde_json::to_value(step).unwrap());
+        }
+        std::mem::take(seen)
     }
 
     pub fn steps_and_outcomes(&self, request_id: &str) -> Vec<String> {
