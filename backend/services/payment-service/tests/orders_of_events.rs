@@ -1677,6 +1677,19 @@ impl Stack {
         no_panic(tokio::spawn(async move { payments.sweep_refunds().await.is_ok() }).await)
     }
 
+    async fn the_database_clock_passes_the_last_refund_try(&self) {
+        while let Some(ahead) = sqlx::query_scalar::<_, f64>(
+            "SELECT EXTRACT(EPOCH FROM max(last_tried_at) - now())::float8 FROM refund \
+             WHERE refund_status = 'REQUESTED' HAVING max(last_tried_at) > now()",
+        )
+        .fetch_optional(self.pool())
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_secs_f64(ahead)).await;
+        }
+    }
+
     async fn a_refund_sweep_dies(&self, at: &'static str) {
         let payments = self.payments.clone();
         let _ = self
@@ -2091,9 +2104,8 @@ impl Run<'_> {
         for _ in 0..TEST_SWEEP.attempts {
             stack.sweeps(1).await?;
         }
-        for _ in 0..TEST_SWEEP.attempts {
-            stack.refunds_sweep().await?;
-        }
+        stack.the_database_clock_passes_the_last_refund_try().await;
+        stack.refunds_sweep().await?;
         for _ in 0..RUNS_TO_SETTLE {
             stack.settles(1).await?;
         }
