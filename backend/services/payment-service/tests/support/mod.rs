@@ -267,6 +267,13 @@ impl Payment {
         .await
     }
 
+    pub fn by_staff(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("content-type", "application/json")
+            .header("x-jaypay-staff", MERCHANT_STAFF)
+            .body(r#"{"reasonCode":"CUSTOMER_REQUEST","reason":"The merchant asked for it"}"#)
+    }
+
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {
         self.post_json("/payment/request", body).await
     }

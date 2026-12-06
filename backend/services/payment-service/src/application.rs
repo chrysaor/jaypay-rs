@@ -4,12 +4,12 @@ use time::format_description::well_known::Rfc3339;
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, BankAccount, Charge, Checkout, CheckoutSession,
-    Debit, FeeRate, IssuedKey, KeyDigest, LedgerAnswer, Listed, Membership, MembershipId, Merchant,
-    MerchantPayout, MerchantStanding, NewPayment, NewSession, Page, Payment, PaymentStatus, Payout,
-    PayoutAttempt, PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
-    ReceivedPayment, Reconciliation, RecordedChange, Refusal, RequestId, SESSION_RANDOM_BYTES,
-    Sales, SessionId, SettlementHold, UnpaidPayment,
+    API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, BankAccount, ChangedBy, Charge, Checkout,
+    CheckoutSession, Debit, FeeRate, IssuedKey, KeyChange, KeyDigest, LedgerAnswer, Listed,
+    Membership, MembershipId, Merchant, MerchantPayout, MerchantStanding, NewPayment, NewSession,
+    Page, Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, Reconciliation, RecordedChange,
+    Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold, UnpaidPayment,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -351,6 +351,7 @@ pub trait ApiKeys {
         merchant: &MembershipId,
         prefix: &str,
         digest: &KeyDigest,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<IssuedKey, StoreFailed>> + Send;
 
     fn keys_of(
@@ -362,7 +363,15 @@ pub trait ApiKeys {
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<Option<IssuedKey>, StoreFailed>> + Send;
+
+    fn key_changes_of(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<KeyChange>, StoreFailed>> + Send;
 
     fn holder(
         &self,
@@ -511,7 +520,14 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     fn issue_key(
         &self,
         merchant: &MembershipId,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<(ApiKey, IssuedKey), MerchantRefused>> + Send;
+
+    fn key_changes(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<KeyChange>, StoreFailed>> + Send;
 
     fn keys(
         &self,
@@ -522,6 +538,7 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<IssuedKey, KeyRefused>> + Send;
 
     fn key_holder(
@@ -1165,6 +1182,7 @@ where
     async fn issue_key(
         &self,
         merchant: &MembershipId,
+        by: &ChangedBy,
     ) -> Result<(ApiKey, IssuedKey), MerchantRefused> {
         if !self.members.membership(merchant).await?.corp {
             return Err(MerchantRefused::NotFound);
@@ -1172,7 +1190,7 @@ where
         let key = ApiKey::from_random(random::<API_KEY_RANDOM_BYTES>());
         let issued = self
             .store
-            .issue(merchant, key.prefix(), &key.digest())
+            .issue(merchant, key.prefix(), &key.digest(), by)
             .await?;
         info!(
             merchant_id = merchant.as_str(),
@@ -1188,14 +1206,27 @@ where
         self.store.keys_of(merchant).await
     }
 
+    async fn key_changes(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<KeyChange>, StoreFailed> {
+        let found = self
+            .store
+            .key_changes_of(merchant, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |change| change.id))
+    }
+
     async fn revoke_key(
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> Result<IssuedKey, KeyRefused> {
         let revoked = self
             .store
-            .revoke(merchant, key_id)
+            .revoke(merchant, key_id, by)
             .await?
             .ok_or(KeyRefused::NotFound)?;
         info!(

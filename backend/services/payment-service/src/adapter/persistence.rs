@@ -11,12 +11,12 @@ use crate::{
         ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
     },
     domain::{
-        BankAccount, Charge, CheckoutSession, ENROLLED, ENROLLED_REASON, FeeRate, IssuedKey,
-        KeyDigest, Lift, MembershipId, Merchant, MerchantPayout, MerchantStanding, MerchantStatus,
-        NewPayment, NewSession, OrderId, Payment, PaymentStatus, Payout, PayoutAttempt,
-        PayoutStatus, PayoutStop, Period, Price, Reason, ReceivedFilter, ReceivedPayment,
-        RecordedChange, RequestId, ReturnUrl, Sales, SessionId, SettlementHold, Term, TermChange,
-        UnpaidPayment, UnpaidReason, unpaid_by_reason,
+        BankAccount, ChangedBy, Charge, CheckoutSession, ENROLLED, ENROLLED_REASON, FeeRate,
+        IssuedKey, KeyAction, KeyChange, KeyDigest, Lift, MembershipId, Merchant, MerchantPayout,
+        MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId, Payment, PaymentStatus,
+        Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period, Price, Reason, ReceivedFilter,
+        ReceivedPayment, RecordedChange, RequestId, ReturnUrl, Sales, SessionId, SettlementHold,
+        Term, TermChange, UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -365,28 +365,97 @@ fn checkout_session(row: &PgRow) -> Result<CheckoutSession, StoreFailed> {
     })
 }
 
+async fn record_key_change(
+    connection: &mut sqlx::PgConnection,
+    key: &IssuedKey,
+    action: KeyAction,
+    by: &ChangedBy,
+) -> Result<(), StoreFailed> {
+    let reason = by.reason();
+    sqlx::query(
+        "INSERT INTO merchant_api_key_change \
+         (merchant_id, key_id, action, changed_by, staff, reason_code, reason, reference) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(key.merchant.number())
+    .bind(key.id)
+    .bind(action.as_str())
+    .bind(by.kind())
+    .bind(reason.map(|reason| reason.staff.as_str()))
+    .bind(reason.map(|reason| reason.code.as_str()))
+    .bind(reason.map(|reason| reason.note.as_str()))
+    .bind(reason.and_then(|reason| reason.reference.as_deref()))
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+fn key_change(row: &PgRow) -> Result<KeyChange, StoreFailed> {
+    let action: String = row.try_get("action").map_err(failed)?;
+    Ok(KeyChange {
+        id: row.try_get("change_id").map_err(failed)?,
+        key_id: row.try_get("key_id").map_err(failed)?,
+        prefix: row.try_get("key_prefix").map_err(failed)?,
+        action: KeyAction::parse(&action).ok_or_else(|| unreadable("action"))?,
+        changed_by: row.try_get("changed_by").map_err(failed)?,
+        staff: row.try_get("staff").map_err(failed)?,
+        reason_code: row.try_get("reason_code").map_err(failed)?,
+        reason: row.try_get("reason").map_err(failed)?,
+        reference: row.try_get("reference").map_err(failed)?,
+        changed_at: row.try_get("changed_at").map_err(failed)?,
+    })
+}
+
 impl ApiKeys for PgStore {
     async fn issue(
         &self,
         merchant: &MembershipId,
         prefix: &str,
         digest: &KeyDigest,
+        by: &ChangedBy,
     ) -> Result<IssuedKey, StoreFailed> {
-        self.row(
-            sqlx::query(concat!(
-                "INSERT INTO merchant_api_key (merchant_id, key_prefix, key_hash, created_at) \
-                 VALUES ($1, $2, $3, now()) RETURNING ",
-                key_columns!()
-            ))
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let row = sqlx::query(concat!(
+            "INSERT INTO merchant_api_key (merchant_id, key_prefix, key_hash, created_at) \
+             VALUES ($1, $2, $3, now()) RETURNING ",
+            key_columns!()
+        ))
+        .bind(merchant.number())
+        .bind(prefix)
+        .bind(digest.as_bytes())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let issued = issued_key(&row)?;
+        record_key_change(&mut transaction, &issued, KeyAction::Issued, by).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(issued)
+    }
+
+    async fn key_changes_of(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<KeyChange>, StoreFailed> {
+        self.rows(
+            sqlx::query(
+                "SELECT change.change_id, change.key_id, key.key_prefix, change.action, change.changed_by, \
+                 change.staff, change.reason_code, change.reason, change.reference, change.changed_at \
+                 FROM merchant_api_key_change change \
+                 JOIN merchant_api_key key ON key.key_id = change.key_id \
+                 WHERE change.merchant_id = $1 AND ($2::bigint IS NULL OR change.change_id < $2) \
+                 ORDER BY change.change_id DESC LIMIT $3",
+            )
             .bind(merchant.number())
-            .bind(prefix)
-            .bind(digest.as_bytes()),
+            .bind(before)
+            .bind(limit),
         )
         .await?
-        .as_ref()
-        .map(issued_key)
-        .transpose()?
-        .ok_or_else(|| unreadable("key_id"))
+        .iter()
+        .map(key_change)
+        .collect()
     }
 
     async fn keys_of(&self, merchant: &MembershipId) -> Result<Vec<IssuedKey>, StoreFailed> {
@@ -408,20 +477,38 @@ impl ApiKeys for PgStore {
         &self,
         merchant: &MembershipId,
         key_id: i64,
+        by: &ChangedBy,
     ) -> Result<Option<IssuedKey>, StoreFailed> {
-        self.row(
-            sqlx::query(concat!(
-                "UPDATE merchant_api_key SET revoked_at = coalesce(revoked_at, now()) \
-                 WHERE key_id = $1 AND merchant_id = $2 RETURNING ",
-                key_columns!()
-            ))
-            .bind(key_id)
-            .bind(merchant.number()),
-        )
-        .await?
-        .as_ref()
-        .map(issued_key)
-        .transpose()
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(row) = sqlx::query(concat!(
+            "SELECT ",
+            key_columns!(),
+            " FROM merchant_api_key WHERE key_id = $1 AND merchant_id = $2 FOR UPDATE"
+        ))
+        .bind(key_id)
+        .bind(merchant.number())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let found = issued_key(&row)?;
+        if found.revoked_at.is_some() {
+            return Ok(Some(found));
+        }
+        let row = sqlx::query(concat!(
+            "UPDATE merchant_api_key SET revoked_at = now() WHERE key_id = $1 RETURNING ",
+            key_columns!()
+        ))
+        .bind(key_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let revoked = issued_key(&row)?;
+        record_key_change(&mut transaction, &revoked, KeyAction::Revoked, by).await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(revoked))
     }
 
     async fn holder(&self, digest: &KeyDigest) -> Result<Option<MembershipId>, StoreFailed> {

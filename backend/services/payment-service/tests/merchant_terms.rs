@@ -117,9 +117,11 @@ async fn read(service: &Payment, request: RequestBuilder) -> Value {
 async fn credential(service: &Payment, merchant: &str) -> String {
     let (status, issued) = service
         .send(
-            service
-                .client()
-                .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+            service.by_staff(
+                service
+                    .client()
+                    .post(format!("{}/merchants/{merchant}/api-keys", service.service)),
+            ),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{issued}");
