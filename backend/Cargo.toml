@@ -18,6 +18,8 @@ durably-saga = { path = "libs/durably-saga", version = "0.1.0" }
 durably-testkit = { path = "libs/durably-testkit", version = "0.1.0" }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
+payment-service = { path = "services/payment-service" }
+remittance-service = { path = "services/remittance-service" }
 aes-gcm = "0.11.1"
 axum = "0.8.9"
 base64 = "0.23.1"

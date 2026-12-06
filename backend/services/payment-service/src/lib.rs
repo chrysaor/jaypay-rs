@@ -1,6 +1,96 @@
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($payments:expr, $name:ident) => {
+        fail_parallel::fail_point!($payments.failpoints.clone(), $crate::failpoints::$name)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($payments:expr, $name:ident) => {};
+}
+
 pub mod adapter;
 pub mod application;
 pub mod domain;
+
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    pub const PAYMENT_BEFORE_CLAIM: &str = "payment-before-claim";
+    pub const PAYMENT_AFTER_CLAIM: &str = "payment-after-claim";
+    pub const PAYMENT_BEFORE_DEBIT: &str = "payment-before-debit";
+    pub const PAYMENT_AFTER_DEBIT: &str = "payment-after-debit";
+    pub const PAYMENT_BEFORE_CONCLUDE: &str = "payment-before-conclude";
+    pub const PAYMENT_AFTER_CONCLUDE: &str = "payment-after-conclude";
+    pub const SWEEP_BEFORE_PICK: &str = "sweep-before-pick";
+    pub const SWEEP_AFTER_PICK: &str = "sweep-after-pick";
+    pub const REVIEW_BEFORE_NOTE: &str = "review-before-note";
+    pub const REVIEW_AFTER_NOTE: &str = "review-after-note";
+    pub const SETTLEMENT_BEFORE_RECONCILIATION: &str = "settlement-before-reconciliation";
+    pub const SETTLEMENT_AFTER_RECONCILIATION: &str = "settlement-after-reconciliation";
+    pub const SETTLEMENT_BEFORE_STOP: &str = "settlement-before-stop";
+    pub const SETTLEMENT_AFTER_STOP: &str = "settlement-after-stop";
+    pub const SETTLEMENT_BEFORE_ACCOUNT: &str = "settlement-before-account";
+    pub const SETTLEMENT_AFTER_ACCOUNT: &str = "settlement-after-account";
+    pub const SETTLEMENT_BEFORE_RECORD: &str = "settlement-before-record";
+    pub const SETTLEMENT_AFTER_RECORD: &str = "settlement-after-record";
+    pub const SETTLEMENT_BEFORE_ATTEMPT: &str = "settlement-before-attempt";
+    pub const SETTLEMENT_AFTER_ATTEMPT: &str = "settlement-after-attempt";
+    pub const SETTLEMENT_BEFORE_TRANSFER: &str = "settlement-before-transfer";
+    pub const SETTLEMENT_AFTER_TRANSFER: &str = "settlement-after-transfer";
+    pub const SETTLEMENT_BEFORE_ANSWER: &str = "settlement-before-answer";
+    pub const SETTLEMENT_AFTER_ANSWER: &str = "settlement-after-answer";
+    pub const SETTLEMENT_BEFORE_CONFIRM: &str = "settlement-before-confirm";
+    pub const SETTLEMENT_AFTER_CONFIRM: &str = "settlement-after-confirm";
+    pub const SETTLEMENT_BEFORE_SETTLE: &str = "settlement-before-settle";
+    pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
+
+    pub const OF_A_REQUEST: &[&str] = &[
+        PAYMENT_BEFORE_CLAIM,
+        PAYMENT_AFTER_CLAIM,
+        PAYMENT_BEFORE_DEBIT,
+        PAYMENT_AFTER_DEBIT,
+        PAYMENT_BEFORE_CONCLUDE,
+        PAYMENT_AFTER_CONCLUDE,
+    ];
+    pub const OF_A_SWEEP: &[&str] = &[
+        SWEEP_BEFORE_PICK,
+        SWEEP_AFTER_PICK,
+        PAYMENT_BEFORE_DEBIT,
+        PAYMENT_AFTER_DEBIT,
+        PAYMENT_BEFORE_CONCLUDE,
+        PAYMENT_AFTER_CONCLUDE,
+    ];
+    pub const OF_A_REVIEW_RETRY: &[&str] = &[
+        REVIEW_BEFORE_NOTE,
+        REVIEW_AFTER_NOTE,
+        PAYMENT_BEFORE_DEBIT,
+        PAYMENT_AFTER_DEBIT,
+        PAYMENT_BEFORE_CONCLUDE,
+        PAYMENT_AFTER_CONCLUDE,
+    ];
+    pub const OF_A_PAYOUT_STOP: &[&str] = &[SETTLEMENT_BEFORE_STOP, SETTLEMENT_AFTER_STOP];
+    pub const OF_A_SETTLEMENT: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        SETTLEMENT_BEFORE_ACCOUNT,
+        SETTLEMENT_AFTER_ACCOUNT,
+        SETTLEMENT_BEFORE_RECORD,
+        SETTLEMENT_AFTER_RECORD,
+        SETTLEMENT_BEFORE_ATTEMPT,
+        SETTLEMENT_AFTER_ATTEMPT,
+        SETTLEMENT_BEFORE_TRANSFER,
+        SETTLEMENT_AFTER_TRANSFER,
+        SETTLEMENT_BEFORE_ANSWER,
+        SETTLEMENT_AFTER_ANSWER,
+        SETTLEMENT_BEFORE_CONFIRM,
+        SETTLEMENT_AFTER_CONFIRM,
+        SETTLEMENT_BEFORE_SETTLE,
+        SETTLEMENT_AFTER_SETTLE,
+    ];
+}
 
 use std::{error::Error, sync::Arc, time::Duration};
 

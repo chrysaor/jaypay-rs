@@ -306,6 +306,16 @@ impl Store for PgMoney {
         })
     }
 
+    async fn find_change(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        change_by_id(
+            &mut connection,
+            "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
     async fn wallets(&self, membership_ids: &[String]) -> Result<Vec<Wallet>, StoreFailed> {
         let numbers = membership_ids
             .iter()
