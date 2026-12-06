@@ -460,30 +460,36 @@ impl Payments for PgStore {
         payment(&row).map(Some)
     }
 
-    async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
-        let rows = self
-            .rows(
+    async fn sweep_next(
+        &self,
+        retry_after: Duration,
+        attempts: i32,
+        swept: &[i64],
+    ) -> Result<Option<Swept>, StoreFailed> {
+        let row = self
+            .row(
                 sqlx::query(concat!(
                     "UPDATE payment SET sweep_attempts = sweep_attempts + 1 \
-                     WHERE payment_id IN (SELECT payment_id FROM payment \
-                                          WHERE payment_status = 'REQUESTED' AND sweep_attempts < $1 \
-                                            AND requested_at < now() - make_interval(secs => $2 * (sweep_attempts + 1)) \
-                                          FOR UPDATE SKIP LOCKED) \
+                     WHERE payment_id = (SELECT payment_id FROM payment \
+                                         WHERE payment_status = 'REQUESTED' AND sweep_attempts < $1 \
+                                           AND requested_at < now() - make_interval(secs => $2 * (sweep_attempts + 1)) \
+                                           AND payment_id <> ALL($3) \
+                                         LIMIT 1 FOR UPDATE SKIP LOCKED) \
                      RETURNING ",
                     columns!()
                 ))
                 .bind(attempts)
-                .bind(retry_after.as_secs_f64()),
+                .bind(retry_after.as_secs_f64())
+                .bind(swept),
             )
             .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(Swept {
-                    payment: payment(row)?,
-                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
-                })
+        row.map(|row| {
+            Ok(Swept {
+                payment: payment(&row)?,
+                attempt: row.try_get("sweep_attempts").map_err(failed)?,
             })
-            .collect()
+        })
+        .transpose()
     }
 
     async fn payable(&self) -> Result<Vec<Payment>, StoreFailed> {

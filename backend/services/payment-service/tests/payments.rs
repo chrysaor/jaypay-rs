@@ -10,8 +10,8 @@ use payment_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{
-    CONCURRENT_REQUESTS, Payment, assert_default_error, error, id, logged, payment, request_id,
-    status,
+    CONCURRENT_REQUESTS, Payment, TEST_SWEEP, assert_default_error, error, id, logged, payment,
+    request_id, status,
 };
 use tokio::sync::Barrier;
 
@@ -704,6 +704,46 @@ async fn the_sweep_gives_up_after_its_attempts_with_an_error_and_a_repeat_still_
         "{}",
         metrics.encode()
     );
+}
+
+#[tokio::test]
+async fn a_last_sweep_whose_store_fails_logs_an_error_that_the_payment_may_stay_requested() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let request_id = request_id();
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(payer.clone()));
+    assert_eq!(
+        service
+            .post(&payment(&request_id, &payer, &merchant, "3000"))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    for _ in 1..TEST_SWEEP.attempts {
+        service.sweep().await;
+    }
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&payer));
+    service.the_store_fails_the_next_status_change().await;
+    let payment_id = stored_id(&service, &request_id).await;
+
+    let (swept, output) = logged(service.payments.sweep()).await;
+
+    assert!(swept.is_err());
+    assert_eq!(stored_status(&service, &request_id).await, "REQUESTED");
+    assert_eq!(service.jaypay.balance(&payer), 7000);
+    assert!(
+        output.lines().iter().any(|line| line.contains("ERROR")
+            && line.contains(&format!("Payment {payment_id} may stay REQUESTED"))
+            && line.contains(&format!("payment-{payment_id}-decrease"))),
+        "{:?}",
+        output.lines()
+    );
+    assert_eq!(service.payments.given_up().await.ok(), Some(1));
 }
 
 #[tokio::test]

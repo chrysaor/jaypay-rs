@@ -195,11 +195,12 @@ pub trait Payments {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
-    fn sweep(
+    fn sweep_next(
         &self,
         retry_after: Duration,
         attempts: i32,
-    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+        swept: &[i64],
+    ) -> impl Future<Output = Result<Option<Swept>, StoreFailed>> + Send;
 
     fn given_up(&self, attempts: i32) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
@@ -501,34 +502,64 @@ where
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {
-        failpoint!(self, SWEEP_BEFORE_PICK);
-        let picked = self
-            .store
-            .sweep(self.sweep.retry_after, self.sweep.attempts)
-            .await?;
-        failpoint!(self, SWEEP_AFTER_PICK);
-        for swept in picked {
-            let payment = swept.payment;
-            match self.resume(&payment).await? {
-                Some(concluded) => info!(
+        let mut swept = Vec::new();
+        let mut every_payment_resumed = true;
+        loop {
+            failpoint!(self, SWEEP_BEFORE_PICK);
+            let next = self
+                .store
+                .sweep_next(self.sweep.retry_after, self.sweep.attempts, &swept)
+                .await?;
+            failpoint!(self, SWEEP_AFTER_PICK);
+            let Some(Swept { payment, attempt }) = next else {
+                break;
+            };
+            swept.push(payment.id);
+            match self.resume(&payment).await {
+                Ok(Some(concluded)) => info!(
                     payment_id = concluded.id,
                     status = concluded.status.as_str(),
                     "The sweep finished payment {} as {}",
                     concluded.id,
                     concluded.status.as_str()
                 ),
-                None if swept.attempt >= self.sweep.attempts => error!(
+                Ok(None) if attempt >= self.sweep.attempts => error!(
                     payment_id = payment.id,
                     debit_request_id = payment.debit_request_id(),
                     "Payment {} stays REQUESTED: money-service did not confirm the debit {} after {} sweeps",
                     payment.id,
                     payment.debit_request_id(),
-                    swept.attempt
+                    attempt
                 ),
-                None => {}
+                Ok(None) => {}
+                Err(StoreFailed) => {
+                    every_payment_resumed = false;
+                    error!(
+                        payment_id = payment.id,
+                        debit_request_id = payment.debit_request_id(),
+                        "The sweep could not conclude payment {} in sweep {} of {}: the store failed after the debit {} was answered",
+                        payment.id,
+                        attempt,
+                        self.sweep.attempts,
+                        payment.debit_request_id()
+                    );
+                    if attempt >= self.sweep.attempts {
+                        error!(
+                            payment_id = payment.id,
+                            debit_request_id = payment.debit_request_id(),
+                            "Payment {} may stay REQUESTED: the store failed in the last of its {} sweeps",
+                            payment.id,
+                            attempt
+                        );
+                    }
+                }
             }
         }
-        Ok(())
+        if every_payment_resumed {
+            Ok(())
+        } else {
+            Err(StoreFailed)
+        }
     }
 
     pub async fn settle_paid_payments(&self) -> Result<(), RunStopped> {
