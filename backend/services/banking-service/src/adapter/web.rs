@@ -26,8 +26,8 @@ use crate::{
         Bank, BankingService, Inquired, Recharge, RegisterFailed, StoreFailed, TransferFailed,
     },
     domain::{
-        AccountChange, BankDecision, BankTransfer, ChangedBy, CompanyAccount, ExternalBankingInfo,
-        LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
+        AccountChange, BankDecision, BankTransfer, ChangedBy, ClosedBy, CompanyAccount,
+        ExternalBankingInfo, LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
         RegisteredBankAccount, Registration, Settlement, StaffReason, TransferStatus, masked,
         well_formed_request_id,
     },
@@ -553,6 +553,39 @@ enum Voids {
     ByAPerson,
 }
 
+fn closed_by(
+    voids: Voids,
+    fields: &Fields,
+    headers: &HeaderMap,
+) -> Result<ClosedBy, Box<Response>> {
+    let Some(service) = staff::service_named(headers) else {
+        return Err(Box::new(
+            staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        ));
+    };
+    let staff = match (staff::staff_named(headers), voids) {
+        (None, Voids::WithTheBank) => None,
+        (None, Voids::ByAPerson) => {
+            return Err(Box::new(
+                staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+            ));
+        }
+        (Some(_), _) => {
+            let reason = staff::staff_reason(fields, headers)?;
+            Some(StaffReason {
+                code: reason.code.to_owned(),
+                note: reason.note,
+                reference: reason.reference,
+                staff: reason.staff,
+            })
+        }
+    };
+    Ok(ClosedBy {
+        service: service.to_owned(),
+        staff,
+    })
+}
+
 async fn voided<B: Bank + 'static>(
     banking: &Banking<B>,
     voids: Voids,
@@ -573,9 +606,13 @@ async fn voided<B: Bank + 'static>(
         Ok(request_id) => request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
+    let by = match closed_by(voids, &fields, headers) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
     let voiding = match voids {
-        Voids::WithTheBank => banking.void(&request_id).await,
-        Voids::ByAPerson => banking.close_as_not_paid(&request_id).await,
+        Voids::WithTheBank => banking.void(&request_id, &by).await,
+        Voids::ByAPerson => banking.close_as_not_paid(&request_id, &by).await,
     };
     match voiding {
         Ok(voiding) => Json(VoidDetail {

@@ -517,6 +517,7 @@ pub struct RegisteredBankAccount {
 }
 
 pub const INSIDE_THE_NETWORK: &str = "INSIDE_THE_NETWORK";
+pub const VOIDED_INSIDE: &str = "Voided by a service inside the network that named no staff member";
 pub const REGISTERED_INSIDE: &str =
     "Registered by a request from inside the network, which names no person";
 
@@ -591,6 +592,49 @@ impl ChangedBy {
             Self::System { service, .. } => Some(service),
             _ => None,
         }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    Void,
+    CloseAsNotPaid,
+}
+
+impl Closing {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Void => "VOID",
+            Self::CloseAsNotPaid => "CLOSE_AS_NOT_PAID",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedBy {
+    pub service: String,
+    pub staff: Option<StaffReason>,
+}
+
+impl ClosedBy {
+    pub fn kind(&self) -> &'static str {
+        if self.staff.is_some() {
+            "STAFF"
+        } else {
+            "SYSTEM"
+        }
+    }
+
+    pub fn reason_code(&self) -> &str {
+        self.staff
+            .as_ref()
+            .map_or(INSIDE_THE_NETWORK, |staff| staff.code.as_str())
+    }
+
+    pub fn reason(&self) -> &str {
+        self.staff
+            .as_ref()
+            .map_or(VOIDED_INSIDE, |staff| staff.note.as_str())
     }
 }
 

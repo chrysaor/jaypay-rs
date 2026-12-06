@@ -573,11 +573,16 @@ pub trait Bank {
 
     fn inquire(&self, request_id: &str) -> impl Future<Output = BankAnswer> + Send;
 
-    fn void(&self, request_id: &str) -> impl Future<Output = Option<TransferCancel>> + Send;
+    fn void(
+        &self,
+        request_id: &str,
+        reason: &Reason,
+    ) -> impl Future<Output = Option<TransferCancel>> + Send;
 
     fn close_as_not_paid(
         &self,
         request_id: &str,
+        reason: &Reason,
     ) -> impl Future<Output = Option<TransferCancel>> + Send;
 }
 
@@ -1605,12 +1610,12 @@ where
         let mut outcome = None;
         if closed_as == PayoutStatus::ClosedAsNotPaid {
             failpoint!(self, SETTLEMENT_BEFORE_VOID);
-            let voided = self.bank.void(&request_id).await;
+            let voided = self.bank.void(&request_id, &reason).await;
             failpoint!(self, SETTLEMENT_AFTER_VOID);
             let cancel = match voided {
                 Some(TransferCancel::BankAnswerUnknown) => {
                     failpoint!(self, SETTLEMENT_BEFORE_CLOSE_BY_HAND);
-                    let closed = self.bank.close_as_not_paid(&request_id).await;
+                    let closed = self.bank.close_as_not_paid(&request_id, &reason).await;
                     failpoint!(self, SETTLEMENT_AFTER_CLOSE_BY_HAND);
                     closed
                 }

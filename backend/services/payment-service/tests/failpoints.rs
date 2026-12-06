@@ -3,10 +3,10 @@ mod support;
 use std::sync::{Arc, Barrier};
 
 use payment_service::failpoints::{
-    FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REQUEST,
-    OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY, PAYMENT_BEFORE_CLAIM,
-    PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, SETTLEMENT_BEFORE_CONFIRM, SWEEP_AFTER_PICK,
-    SWEEP_BEFORE_PICK,
+    ACTION_BEFORE_NOTE, FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT,
+    OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY,
+    PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, SETTLEMENT_AFTER_CLOSE_BY_HAND,
+    SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM, SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -934,5 +934,57 @@ async fn a_close_as_not_paid_whose_process_dies_at_any_of_its_points_closes_the_
         );
         assert_eq!(paid_out.asked, 1, "{point}");
         assert_eq!(paid_out.confirmed, 1, "{point}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_close_as_not_paid_whose_process_dies_after_the_bank_closed_it_leaves_who_closed_it_and_why_with_banking()
+ {
+    let stack = Stack::start().await;
+    for (point, calls) in [
+        (SETTLEMENT_AFTER_VOID, &["void"][..]),
+        (
+            SETTLEMENT_AFTER_CLOSE_BY_HAND,
+            &["void", "close-as-not-paid"][..],
+        ),
+        (ACTION_BEFORE_NOTE, &["void", "close-as-not-paid"][..]),
+    ] {
+        let number = account("recorded-by-banking", point);
+        let payout_id = stack.needs_review(&number).await;
+        let request_id =
+            sqlx::query_scalar::<_, String>("SELECT request_id FROM payout WHERE payout_id = $1")
+                .bind(payout_id)
+                .fetch_one(stack.payment.database.pool())
+                .await
+                .unwrap();
+
+        let answer = stack
+            .dying_at(point, DIES, stack.close_as_not_paid(payout_id))
+            .await;
+
+        assert_ne!(answer, Some(StatusCode::OK), "{point}");
+        assert_eq!(
+            stack.closes_of(payout_id).await,
+            Vec::<String>::new(),
+            "{point}"
+        );
+        let recorded: Vec<String> = stack.payment.jaypay.with(|ledger| {
+            ledger
+                .closings
+                .iter()
+                .filter(|closing| closing.contains(&request_id))
+                .cloned()
+                .collect()
+        });
+        assert_eq!(
+            recorded,
+            calls
+                .iter()
+                .map(|call| format!(
+                    "{call} {request_id} {STAFF} CONFIRMED_WITH_THE_OTHER_SIDE the bank cannot find the transfer"
+                ))
+                .collect::<Vec<_>>(),
+            "{point}"
+        );
     }
 }

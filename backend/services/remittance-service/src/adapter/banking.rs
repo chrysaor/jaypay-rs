@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankAccountNotConfirmed},
-    domain::{BankAccount, BankAnswer, BankRefusal, Voiding},
+    domain::{BankAccount, BankAnswer, BankRefusal, Reason, Voiding},
 };
 
 pub struct BankingService {
@@ -93,6 +93,9 @@ struct InquiryResult {
 #[serde(rename_all = "camelCase")]
 struct VoidRequest<'a> {
     request_id: &'a str,
+    reason_code: &'static str,
+    reason: &'a str,
+    reference: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -219,21 +222,28 @@ impl Bank for BankingService {
         BankAnswer::BankingDidNotAnswer
     }
 
-    async fn void_transfer(&self, request_id: &str) -> Voiding {
-        self.voided("/banking/firmbanking/void", request_id).await
+    async fn void_transfer(&self, request_id: &str, reason: &Reason) -> Voiding {
+        self.voided("/banking/firmbanking/void", request_id, reason)
+            .await
     }
 
-    async fn close_transfer_as_not_paid(&self, request_id: &str) -> Voiding {
-        self.voided("/banking/firmbanking/close-as-not-paid", request_id)
+    async fn close_transfer_as_not_paid(&self, request_id: &str, reason: &Reason) -> Voiding {
+        self.voided("/banking/firmbanking/close-as-not-paid", request_id, reason)
             .await
     }
 }
 
 impl BankingService {
-    async fn voided(&self, path: &'static str, request_id: &str) -> Voiding {
+    async fn voided(&self, path: &'static str, request_id: &str, reason: &Reason) -> Voiding {
+        let request = VoidRequest {
+            request_id,
+            reason_code: reason.code.as_str(),
+            reason: &reason.note,
+            reference: reason.reference.as_deref(),
+        };
         match self
             .client
-            .post::<_, VoidResult>(&self.base, path, &[], &VoidRequest { request_id })
+            .post_as_staff::<_, VoidResult>(&self.base, path, &[], &reason.staff, &request)
             .await
         {
             Ok(reply) => {

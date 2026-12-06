@@ -4,13 +4,14 @@ use std::{sync::Arc, time::Duration};
 
 use reqwest::StatusCode;
 use serde_json::{Value, json};
-use support::{Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, new_request_id};
+use support::{Banking, CALLER, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, new_request_id};
 
 const PAIRS: usize = 50;
 const VOID: &str = "/banking/firmbanking/void";
 const CLOSE_AS_NOT_PAID: &str = "/banking/firmbanking/close-as-not-paid";
 const ACCOUNT: &str = "771";
 const AMOUNT: &str = "4000";
+const STAFF: &str = "operator-kim";
 
 async fn void(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
     banking
@@ -18,13 +19,57 @@ async fn void(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
         .await
 }
 
-async fn close_as_not_paid(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
+fn by_a_person(request_id: &str) -> Value {
+    json!({
+        "requestId": request_id,
+        "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
+        "reason": "The bank said on the phone it never sent it",
+        "reference": "CALL-7",
+    })
+}
+
+async fn as_staff(banking: &Banking, path: &str, body: &Value) -> (StatusCode, Value) {
     banking
-        .post_json(
-            CLOSE_AS_NOT_PAID,
-            &json!({ "requestId": request_id }).to_string(),
+        .send(
+            banking
+                .client()
+                .post(format!("{}{path}", banking.service))
+                .header("x-jaypay-staff", STAFF)
+                .json(body),
         )
         .await
+}
+
+async fn close_as_not_paid(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
+    as_staff(banking, CLOSE_AS_NOT_PAID, &by_a_person(request_id)).await
+}
+
+async fn closings(banking: &Banking) -> Vec<String> {
+    banking
+        .rows(
+            "SELECT concat_ws(' ', request_id, action, transfer_status, changed_by, \
+             coalesce(staff, '-'), coalesce(reason_code, '-'), coalesce(reason, '-'), \
+             coalesce(reference, '-'), coalesce(service, '-')) \
+             FROM bank_transfer_closing ORDER BY closing_id",
+        )
+        .await
+}
+
+fn closing(request_id: &str, action: &str, status: &str) -> String {
+    format!(
+        "{request_id} {action} {status} STAFF {STAFF} CONFIRMED_WITH_THE_OTHER_SIDE \
+         The bank said on the phone it never sent it CALL-7 {CALLER}"
+    )
+}
+
+async fn pending_after_an_unanswered_cancel(banking: &Banking, request_id: &str) {
+    banking.bank.silence(ACCOUNT);
+    banking.transfer(request_id, ACCOUNT, AMOUNT).await;
+    banking.bank.ignore_cancels();
+    assert_eq!(
+        as_staff(banking, VOID, &by_a_person(request_id)).await.1["outcome"],
+        "BANK_ANSWER_UNKNOWN"
+    );
 }
 
 async fn stored_but_never_asked(banking: &Banking, request_id: &str) {
@@ -393,4 +438,121 @@ async fn a_void_without_a_usable_request_id_is_refused_and_stores_nothing() {
         banking.rows("SELECT request_id FROM bank_transfer").await,
         Vec::<String>::new()
     );
+}
+
+#[tokio::test]
+async fn a_person_who_closes_a_transfer_as_not_paid_is_recorded_once_in_the_transaction_that_closes_it()
+ {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    pending_after_an_unanswered_cancel(&banking, &request_id).await;
+
+    let closed = close_as_not_paid(&banking, &request_id).await;
+    let again = close_as_not_paid(&banking, &request_id).await;
+
+    assert_eq!(closed.1["outcome"], "CLOSED_AS_NOT_PAID", "{}", closed.1);
+    assert_eq!(again, closed);
+    assert_eq!(
+        closings(&banking).await,
+        [
+            closing(&request_id, "VOID", "PENDING"),
+            closing(&request_id, "CLOSE_AS_NOT_PAID", "PENDING"),
+        ]
+    );
+    assert_eq!(
+        banking
+            .rows("SELECT (closed_as_not_paid_at IS NOT NULL)::text FROM bank_transfer")
+            .await,
+        ["true"]
+    );
+}
+
+#[tokio::test]
+async fn a_void_names_the_person_who_asked_for_it_or_else_the_service() {
+    let banking = Banking::start().await;
+    let by_hand = new_request_id();
+    let by_a_service = new_request_id();
+    let unnamed = new_request_id();
+
+    let voided = as_staff(&banking, VOID, &by_a_person(&by_hand)).await;
+    let voided_again = as_staff(&banking, VOID, &by_a_person(&by_hand)).await;
+    let by_the_service = void(&banking, &by_a_service).await;
+    let refused = banking
+        .send(
+            reqwest::Client::new()
+                .post(format!("{}{VOID}", banking.service))
+                .json(&json!({ "requestId": unnamed })),
+        )
+        .await;
+
+    assert_eq!(voided.1["outcome"], "VOIDED", "{}", voided.1);
+    assert_eq!(voided_again, voided);
+    assert_eq!(
+        by_the_service.1["outcome"], "VOIDED",
+        "{}",
+        by_the_service.1
+    );
+    assert_eq!(refused.0, StatusCode::FORBIDDEN, "{}", refused.1);
+    assert_eq!(refused.1["error"], "SERVICE_NOT_NAMED");
+    assert_eq!(
+        closings(&banking).await,
+        [
+            closing(&by_hand, "VOID", "CANCELLED"),
+            format!(
+                "{by_a_service} VOID CANCELLED SYSTEM - INSIDE_THE_NETWORK \
+                 Voided by a service inside the network that named no staff member - {CALLER}"
+            ),
+        ]
+    );
+    assert_eq!(banking.status_of(&unnamed).await, None);
+}
+
+#[tokio::test]
+async fn closing_as_not_paid_without_a_staff_member_and_a_reason_is_refused_and_changes_nothing() {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    pending_after_an_unanswered_cancel(&banking, &request_id).await;
+    let mut without_reason = by_a_person(&request_id);
+    without_reason["reason"] = json!("  ");
+
+    let unnamed = banking
+        .post_json(
+            CLOSE_AS_NOT_PAID,
+            &json!({ "requestId": request_id }).to_string(),
+        )
+        .await;
+    let unexplained = as_staff(&banking, CLOSE_AS_NOT_PAID, &without_reason).await;
+
+    assert_eq!(unnamed.0, StatusCode::FORBIDDEN, "{}", unnamed.1);
+    assert_eq!(unnamed.1["error"], "STAFF_NOT_NAMED");
+    assert_eq!(unexplained.0, StatusCode::BAD_REQUEST, "{}", unexplained.1);
+    assert_eq!(unexplained.1["error"], "REVIEW_REASON_REQUIRED");
+    assert_eq!(
+        closings(&banking).await,
+        [closing(&request_id, "VOID", "PENDING")]
+    );
+    assert_eq!(
+        banking
+            .rows("SELECT (closed_as_not_paid_at IS NOT NULL)::text FROM bank_transfer")
+            .await,
+        ["false"]
+    );
+}
+
+#[tokio::test]
+async fn a_record_of_a_closed_transfer_is_neither_changed_nor_deleted() {
+    let banking = Banking::start().await;
+    as_staff(&banking, VOID, &by_a_person(&new_request_id())).await;
+    let pool = banking.database.pool();
+
+    let changed = sqlx::query("UPDATE bank_transfer_closing SET staff = 'somebody-else'")
+        .execute(pool)
+        .await;
+    let deleted = sqlx::query("DELETE FROM bank_transfer_closing")
+        .execute(pool)
+        .await;
+
+    assert!(changed.is_err());
+    assert!(deleted.is_err());
+    assert_eq!(closings(&banking).await.len(), 1);
 }

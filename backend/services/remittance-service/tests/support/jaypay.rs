@@ -7,7 +7,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -48,6 +48,7 @@ pub struct Ledger {
     pub void_calls: Vec<String>,
     pub cancels_unanswered: bool,
     pub close_calls: Vec<String>,
+    pub closings: Vec<String>,
     pub closed_by_hand: HashSet<String>,
     pub accounts_the_bank_is_silent_about: HashSet<String>,
     pub asked_without_an_answer: HashSet<String>,
@@ -267,13 +268,37 @@ async fn void_increase(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     })
 }
 
-async fn void_transfer(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    let id = text(&read(&body)["requestId"]);
+fn recorded(ledger: &mut Ledger, call: &str, headers: &HeaderMap, request: &Value) {
+    let id = text(&request["requestId"]);
+    let closed = format!("{call} {id} ");
+    if ledger
+        .closings
+        .iter()
+        .any(|closing| closing.starts_with(&closed))
+    {
+        return;
+    }
+    let staff = headers
+        .get("x-jaypay-staff")
+        .and_then(|staff| staff.to_str().ok())
+        .unwrap_or("SYSTEM");
+    ledger.closings.push(format!(
+        "{closed}{staff} {} {} {}",
+        text(&request["reasonCode"]),
+        text(&request["reason"]),
+        text(&request["reference"])
+    ));
+}
+
+async fn void_transfer(State(jaypay): State<JayPay>, headers: HeaderMap, body: Bytes) -> Response {
+    let request = read(&body);
+    let id = text(&request["requestId"]);
     jaypay.with(|ledger| {
         ledger.void_calls.push(id.clone());
         if ledger.voids_silent {
             return respond(503, "");
         }
+        recorded(ledger, "void", &headers, &request);
         let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
             Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
             Some("FAILED") => "FAILED",
@@ -293,10 +318,19 @@ async fn void_transfer(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     })
 }
 
-async fn close_transfer_as_not_paid(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    let id = text(&read(&body)["requestId"]);
+async fn close_transfer_as_not_paid(
+    State(jaypay): State<JayPay>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let request = read(&body);
+    let id = text(&request["requestId"]);
     jaypay.with(|ledger| {
         ledger.close_calls.push(id.clone());
+        if !headers.contains_key("x-jaypay-staff") {
+            return respond(403, r#"{"error":"STAFF_NOT_NAMED"}"#);
+        }
+        recorded(ledger, "close-as-not-paid", &headers, &request);
         let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
             Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
             Some("FAILED") => "FAILED",

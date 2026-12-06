@@ -418,7 +418,20 @@ async fn the_account_history_shows_only_the_last_four_characters_of_an_account_n
 const RECORDED: &[(&str, &str)] = &[
     ("POST", "/banking/account/register"),
     ("POST", "/banking/account/register-eda"),
+    ("POST", "/banking/firmbanking/void"),
+    ("POST", "/banking/firmbanking/close-as-not-paid"),
 ];
+
+async fn recorded(banking: &Banking) -> usize {
+    banking
+        .rows(
+            "SELECT ((SELECT count(*) FROM bank_account_change) \
+             + (SELECT count(*) FROM bank_transfer_closing))::text",
+        )
+        .await[0]
+        .parse()
+        .unwrap()
+}
 
 #[tokio::test]
 async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
@@ -426,19 +439,27 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
     banking.members.answer("1", Reply::member(true));
 
     for (method, path) in RECORDED {
-        let before = rows(&banking).await.len();
+        let before = recorded(&banking).await;
+        let request = banking.client().post(format!("{}{path}", banking.service));
+        let request = if path.starts_with("/banking/firmbanking/") {
+            request.header("x-jaypay-staff", STAFF).json(&json!({
+                "requestId": support::new_request_id(),
+                "reasonCode": "OTHER",
+                "reason": "The bank cannot find the transfer",
+            }))
+        } else {
+            request
+                .header("content-type", "application/json")
+                .body(registration("1", "100-1", true))
+        };
         let (status, body) = match *method {
-            "POST" => {
-                banking
-                    .post_json(path, &registration("1", "100-1", true))
-                    .await
-            }
+            "POST" => banking.send(request).await,
             other => panic!("{other} {path} has no request in this test"),
         };
 
         assert_eq!(status, StatusCode::OK, "{method} {path}: {body}");
         assert!(
-            rows(&banking).await.len() > before,
+            recorded(&banking).await > before,
             "{method} {path} wrote no row"
         );
     }
