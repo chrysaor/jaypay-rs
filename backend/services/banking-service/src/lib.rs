@@ -1,6 +1,33 @@
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($banking:expr, $name:ident) => {
+        fail_parallel::fail_point!($banking.failpoints.clone(), $crate::failpoints::$name)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($banking:expr, $name:ident) => {};
+}
+
 pub mod adapter;
 pub mod application;
 pub mod domain;
+
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    pub const TRANSFER_BEFORE_BANK: &str = "transfer-before-bank";
+    pub const TRANSFER_AFTER_BANK: &str = "transfer-after-bank";
+    pub const TRANSFER_AFTER_SETTLE: &str = "transfer-after-settle";
+
+    pub const OF_A_TRANSFER: &[&str] = &[
+        TRANSFER_BEFORE_BANK,
+        TRANSFER_AFTER_BANK,
+        TRANSFER_AFTER_SETTLE,
+    ];
+}
 
 use std::{error::Error, sync::Arc, time::Duration};
 
