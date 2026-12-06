@@ -543,7 +543,7 @@ sign_up() {
   [ "$corp" = true ] || return 0
   local member_url="$admin/api/membership/memberships/$signed_up" corporate
   as_staff OPERATOR request "the staff lookup of $name" GET "$member_url" "$(hex 16)"
-  corporate=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member["corp"] = True; print(json.dumps(member))' "$work/body")
+  corporate=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member.update(corp=True, reasonCode="CUSTOMER_REQUEST", reason="The smoke test makes a shop corporate"); print(json.dumps(member))' "$work/body")
   as_staff OPERATOR request "making $name corporate" PUT "$member_url" "$(hex 16)" "$corporate"
   [ "$(json_field corp)" = True ] || fail "making $name corporate answered $(response)"
 }
@@ -1052,6 +1052,14 @@ as_staff VIEWER request "the remittances of the member for a viewer" GET "$admin
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" || fail "the remittances of the member for a viewer lack the one sent: $(response)"
 as_staff VIEWER request "the payments of the member for a viewer" GET "$admin/api/payment/payment/history/$membership_id" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" || fail "the payments of the member for a viewer lack the payment: $(response)"
+as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=1" "$(hex 16)"
+[ "$(json_field changes.0.field)" = CORP ] && [ "$(json_field changes.0.changedBy)" = STAFF ] && [ -n "$(json_field changes.0.staff)" ] ||
+  fail "the changes of a member for a viewer lack the staff member who made it corporate: $(response)"
+as_member "$merchant" request "the own changes of a member" GET "$web/api/membership/memberships/$merchant/changes?size=1" "$(hex 16)"
+[ "$(json_field changes.0.changedBy)" = STAFF ] && [ -z "$(json_field changes.0.staff)" ] ||
+  fail "the own changes of a member name the staff member or lack the change: $(response)"
+as_staff VIEWER request "the changes of the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id/changes" "$(hex 16)"
+[ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "1002-$run" ] || fail "the changes of the bank account of the member answered $(response)"
 expect "the member list without a token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the admin console with a customer token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the customer site" 404 GET "$web/api/membership/memberships?search=$membership_id" "$(hex 16)"

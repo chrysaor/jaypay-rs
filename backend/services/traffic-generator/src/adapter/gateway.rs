@@ -279,6 +279,8 @@ impl Gateway {
         }
         let mut changed = found.body;
         changed["corp"] = Value::Bool(true);
+        changed["reasonCode"] = Value::from("CUSTOMER_REQUEST");
+        changed["reason"] = Value::from("The traffic generator makes a shop corporate");
         let saved = self
             .call(
                 &staff.realm.inside,

@@ -620,6 +620,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/account/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/account/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -688,6 +692,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/membership/memberships/[^/]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -847,6 +855,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-key-changes
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/payout-stop
         - method: GET
           path:
@@ -975,6 +987,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/account/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/account/[0-9]+/changes
         - method: POST
           path:
             type: RegularExpression
@@ -1013,6 +1029,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/membership/memberships/[0-9]+/name
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/[0-9]+/changes
         - method: GET
           path:
             type: RegularExpression

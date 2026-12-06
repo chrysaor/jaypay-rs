@@ -29,7 +29,26 @@ const changesSchema = z.object({
   nextBefore: z.number().nullable(),
 })
 
+const keyChangesSchema = z.object({
+  changes: z.array(
+    z.object({
+      changeId: z.number(),
+      keyId: z.number(),
+      prefix: z.string(),
+      action: z.string(),
+      changedBy: z.string(),
+      staff: z.string().nullable(),
+      reasonCode: z.string().nullable(),
+      reason: z.string().nullable(),
+      reference: z.string().nullable(),
+      changedAt: z.string(),
+    }),
+  ),
+  nextBefore: z.number().nullable(),
+})
+
 export type Merchant = z.output<typeof merchantSchema>
+export type ApiKeyChange = z.output<typeof keyChangesSchema>['changes'][number]
 export type MerchantChange = z.output<typeof changesSchema>['changes'][number]
 export type MerchantTermsChange = {
   merchantId: string
@@ -60,6 +79,10 @@ export async function findMerchantChanges(merchantId: string) {
     if (error instanceof ServerError && error.status === 404) return null
     throw error
   }
+}
+
+export function findApiKeyChanges(merchantId: string) {
+  return call('payment', `${merchantPath(merchantId)}/api-key-changes`, keyChangesSchema)
 }
 
 export function changeMerchant({ merchantId, feeRateBasisPoints, merchantStatus, reasonCode, reason, reference }: MerchantTermsChange) {

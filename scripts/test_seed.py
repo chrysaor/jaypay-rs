@@ -169,6 +169,8 @@ class Handler(BaseHTTPRequestHandler):
                 return 403, {"error": "FORBIDDEN", "message": "Your account may not do this."}
             member_id = staff_member.group(1)
             if method == "PUT":
+                if body.get("reasonCode") != "CUSTOMER_REQUEST" or not body.get("reason"):
+                    return 400, {"error": "REVIEW_REASON_REQUIRED", "message": "Send the reason for this action, 1 to 1000 characters."}
                 stack.members[member_id]["corp"] = body["corp"]
             return 200, {"membershipId": member_id, "corp": stack.members[member_id]["corp"], "valid": True}
 

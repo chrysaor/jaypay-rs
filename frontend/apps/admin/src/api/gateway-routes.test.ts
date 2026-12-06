@@ -17,14 +17,28 @@ import * as settlement from './settlement'
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findMembership: () => membershipShared.findMembership('12'),
   findMemberships: () => membership.findMemberships('Kim', 1),
-  modifyMembership: () => membership.modifyMembership({ membershipId: '12', name: 'Kim', email: 'kim@example.com', address: 'Seoul', valid: true, corp: false }),
+  modifyMembership: () =>
+    membership.modifyMembership({
+      membershipId: '12',
+      name: 'Kim',
+      email: 'kim@example.com',
+      address: 'Seoul',
+      valid: true,
+      corp: false,
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: '',
+    }),
+  findMembershipChanges: () => membership.findMembershipChanges('12'),
   findWallet: () => member.findWallet('12'),
   findBankAccount: () => member.findBankAccount('12'),
+  findBankAccountChanges: () => member.findBankAccountChanges('12'),
   findTopUps: () => member.findTopUps('12'),
   findRemittances: () => member.findRemittances('12'),
   findPayments: () => member.findPayments('12'),
   findMerchant: () => merchant.findMerchant('12'),
   findMerchantChanges: () => merchant.findMerchantChanges('12'),
+  findApiKeyChanges: () => merchant.findApiKeyChanges('12'),
   changeMerchant: () =>
     merchant.changeMerchant({
       merchantId: '12',

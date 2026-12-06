@@ -13,6 +13,9 @@ const paymentsRoute = 'GET /api/payment/payment/history/1'
 const merchantRoute = 'GET /api/payment/merchants/1'
 const changeMerchantRoute = 'PUT /api/payment/merchants/1'
 const merchantChangesRoute = 'GET /api/payment/merchants/1/changes'
+const membershipChangesRoute = 'GET /api/membership/memberships/1/changes'
+const accountChangesRoute = 'GET /api/banking/banking/account/1/changes'
+const keyChangesRoute = 'GET /api/payment/merchants/1/api-key-changes'
 
 function merchantChange(overrides: object) {
   return {
@@ -113,6 +116,8 @@ describe('member detail', () => {
     await user.clear(email)
     await user.type(email, 'gildong@example.com')
     await user.click(form.getByLabelText('Active'))
+    await user.selectOptions(form.getByLabelText('Reason code'), 'CUSTOMER_REQUEST')
+    await user.type(form.getByLabelText('Reason'), 'The member asked for a new email')
     await user.click(form.getByRole('button', { name: 'Save changes' }))
 
     expect(await form.findByRole('status')).toHaveTextContent('Saved.')
@@ -125,7 +130,78 @@ describe('member detail', () => {
       address: 'Seoul',
       valid: false,
       corp: false,
+      reasonCode: 'CUSTOMER_REQUEST',
+      reason: 'The member asked for a new email',
     })
+  })
+
+  test('an operator cannot save the profile without a reason', async () => {
+    const requests = fakeRoutes({ ...signedInAs('OPERATOR'), [findRoute]: { body: member } })
+    const user = renderApp('/members/1')
+
+    const form = await region('Profile')
+    expect(form.getByLabelText('Reason')).toBeRequired()
+    await user.click(form.getByRole('button', { name: 'Save changes' }))
+
+    expect(requests.some((r) => r.method === 'PUT')).toBe(false)
+  })
+
+  test('the change history shows who changed the profile, the bank account and the API keys and why', async () => {
+    const recorded = { reference: null, staff: null, reasonCode: null, reason: null, changedAt: '2026-11-24T09:00:00.000Z' }
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [findRoute]: { body: { ...member, corp: true } },
+      [membershipChangesRoute]: {
+        body: {
+          changes: [
+            {
+              ...recorded,
+              changeId: 2,
+              field: 'CORP',
+              valueBefore: 'false',
+              valueAfter: 'true',
+              changedBy: 'STAFF',
+              staff: 'operator-kim',
+              reasonCode: 'CUSTOMER_REQUEST',
+              reason: 'Opened a shop',
+              reference: 'CALL-7',
+            },
+            { ...recorded, changeId: 1, field: 'ADDRESS', valueBefore: 'Busan', valueAfter: 'Seoul', changedBy: 'MEMBER' },
+          ],
+          nextBefore: null,
+        },
+      },
+      [accountChangesRoute]: {
+        body: {
+          changes: [
+            {
+              ...recorded,
+              changeId: 3,
+              accountBefore: null,
+              accountAfter: { registeredBankAccountId: '5', bankName: 'Jay Bank', bankAccountNumber: '9002-1', linkedStatusIsValid: true },
+              changedBy: 'MEMBER',
+            },
+          ],
+          nextBefore: null,
+        },
+      },
+      [keyChangesRoute]: {
+        body: {
+          changes: [{ ...recorded, changeId: 4, keyId: 8, prefix: 'jp_1a2b3c4d', action: 'REVOKED', changedBy: 'MEMBER' }],
+          nextBefore: null,
+        },
+      },
+    })
+    renderApp('/members/1')
+
+    const card = await region('Change history')
+    expect(await card.findByText('operator-kim')).toBeInTheDocument()
+    expect(card.getByText('CUSTOMER_REQUEST: Opened a shop (CALL-7)')).toBeInTheDocument()
+    expect(card.getByText('Corporate account')).toBeInTheDocument()
+    expect(await card.findByText('Jay Bank 9002-1')).toBeInTheDocument()
+    expect(await card.findByText('jp_1a2b3c4d (#8)')).toBeInTheDocument()
+    expect(card.getByText('Revoked')).toBeInTheDocument()
+    expect(card.getAllByText('MEMBER')).toHaveLength(3)
   })
 
   test('a rejected save shows the server error', async () => {
@@ -133,6 +209,7 @@ describe('member detail', () => {
     const user = renderApp('/members/1')
 
     const form = await region('Profile')
+    await user.type(form.getByLabelText('Reason'), 'Checked')
     await user.click(form.getByRole('button', { name: 'Save changes' }))
 
     expect(await form.findByRole('alert')).toHaveTextContent('HTTP 500')
