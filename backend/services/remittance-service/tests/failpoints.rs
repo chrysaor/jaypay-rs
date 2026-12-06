@@ -2,9 +2,9 @@ mod support;
 
 use remittance_service::failpoints::{
     CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, OF_A_REVIEW, OF_A_VOID,
-    OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_RECEIVER_CHECK,
-    OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER, REVIEW_AFTER_COMMIT,
-    VOID_AFTER_CALL, all,
+    OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT,
+    OF_THE_RECEIVER_CHECK, OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER,
+    REVIEW_AFTER_COMMIT, TRANSFER_AFTER_COMMIT, TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -461,6 +461,78 @@ async fn a_credit_tried_again_after_a_refund_by_hand_died_past_its_void_is_refus
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_whose_process_dies_around_an_inquiry_or_between_its_answer_and_the_commit_settles_the_transfer_once()
+ {
+    let remittance = std::sync::Arc::new(Remittance::start().await);
+    let points = [
+        OF_AN_INQUIRY,
+        &[TRANSFER_BEFORE_COMMIT, TRANSFER_AFTER_COMMIT],
+    ]
+    .concat();
+    let mut turn = 0;
+    for (answer, ends) in [("APPLIED", "COMPLETED"), ("REFUSED", "REFUNDED")] {
+        for point in &points {
+            turn += 1;
+            let said = format!("{answer} dies at {point}");
+            let asked = Flow::BankTakesIt.ask(&remittance, 100 + turn);
+            remittance.jaypay.with(|ledger| {
+                ledger
+                    .accounts_the_bank_is_silent_about
+                    .insert(asked.account.clone())
+            });
+            let (code, _) = remittance.post(&asked.body).await;
+            assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE, "{said}");
+            remittance
+                .jaypay
+                .answers_inquiries_about(&asked.account, answer);
+
+            fail_parallel::cfg(remittance.failpoints.clone(), *point, "panic").unwrap();
+            let sweeping = remittance.clone();
+            let died = tokio::spawn(async move { sweeping.sweep().await }).await;
+            fail_parallel::remove(remittance.failpoints.clone(), *point);
+            let left_by_the_dead = stored(&remittance, &asked.request_id).await;
+            remittance.sweep().await;
+
+            assert!(
+                died.is_err_and(|death| death.is_panic()),
+                "the process did not die at {said}"
+            );
+            let after_the_commit = *point == TRANSFER_AFTER_COMMIT;
+            assert_eq!(
+                left_by_the_dead.as_deref(),
+                Some(match (after_the_commit, ends) {
+                    (false, _) => "TRANSFERRING",
+                    (true, "COMPLETED") => "COMPLETED",
+                    (true, _) => "REFUNDING",
+                }),
+                "{said}"
+            );
+            assert_eq!(
+                stored(&remittance, &asked.request_id).await.as_deref(),
+                Some(ends),
+                "{said}"
+            );
+            let id = remittance.stored_remittance_id(&asked.request_id).await;
+            assert_eq!(
+                remittance.jaypay.asked_ids(&asked.account).len(),
+                1,
+                "{said}"
+            );
+            let landed = remittance.jaypay.transfers_to(&asked.account).len();
+            let moves = moves_of(&remittance, &id);
+            let sender = remittance.jaypay.balance(&asked.sender);
+            if ends == "COMPLETED" {
+                assert_eq!((landed, sender), (1, OPENING - AMOUNT), "{said}");
+                assert_eq!(moves, ["decrease"], "{said}");
+            } else {
+                assert_eq!((landed, sender), (0, OPENING), "{said}");
+                assert_eq!(moves, ["decrease", "refund"], "{said}");
+            }
+        }
+    }
+}
+
 #[test]
 fn every_fail_point_is_stopped_at_by_a_test() {
     let stopped_at: Vec<&str> = [
@@ -471,6 +543,7 @@ fn every_fail_point_is_stopped_at_by_a_test() {
         OF_THE_SWEEP.to_vec(),
         OF_A_REVIEW.to_vec(),
         OF_A_VOID.to_vec(),
+        OF_AN_INQUIRY.to_vec(),
     ]
     .concat();
     for point in all() {

@@ -27,8 +27,8 @@ use proptest_state_machine::ReferenceStateMachine;
 use remittance_service::{
     SWEEP,
     failpoints::{
-        OF_A_REVIEW, OF_A_VOID, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_REFUND, OF_THE_SWEEP,
-        OF_THE_TRANSFER, all,
+        OF_A_REVIEW, OF_A_VOID, OF_AN_INQUIRY, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_REFUND,
+        OF_THE_SWEEP, OF_THE_TRANSFER, all,
     },
 };
 use serde_json::{Value, json};
@@ -80,6 +80,17 @@ enum Answering {
     Refuses,
     DoesNotAnswer,
     LosesTheAnswer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Inquiring {
+    #[default]
+    Truthfully,
+    StillProcessing,
+    BeingSent,
+    BankDidNotAnswer,
+    DoesNotAnswer,
+    RefusedButMoved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -137,6 +148,7 @@ struct Move {
 struct Books {
     answering: BTreeMap<Call, Answering>,
     voids: Answering,
+    inquiries: Inquiring,
     voided: BTreeSet<String>,
     asked_without_an_answer: BTreeSet<String>,
     checks_do_not_answer: bool,
@@ -175,6 +187,27 @@ impl Books {
                 self.voided.insert(id.to_owned());
                 "VOIDED"
             }
+        }
+    }
+
+    fn inquire(&mut self, id: &str) -> Option<&'static str> {
+        let truthfully = match self.asked.get(id) {
+            _ if self.voided.contains(id) => "VOIDED",
+            Some((_, true)) => "APPLIED",
+            Some((_, false)) => "REFUSED",
+            None if self.asked_without_an_answer.remove(id) => {
+                self.voided.insert(id.to_owned());
+                "NEVER_RECEIVED"
+            }
+            None => "NO_TRANSFER",
+        };
+        match self.inquiries {
+            Inquiring::DoesNotAnswer => None,
+            Inquiring::StillProcessing => Some("STILL_PROCESSING"),
+            Inquiring::BeingSent => Some("BEING_SENT"),
+            Inquiring::BankDidNotAnswer => Some("BANK_DID_NOT_ANSWER"),
+            Inquiring::RefusedButMoved if truthfully == "APPLIED" => Some("REFUSED_BUT_MOVED"),
+            Inquiring::RefusedButMoved | Inquiring::Truthfully => Some(truthfully),
         }
     }
 
@@ -265,6 +298,7 @@ impl Others {
                 .route("/money/refund", post(refund))
                 .route("/ledger/transfers/confirm", post(confirm))
                 .route("/banking/firmbanking/request", post(transfer))
+                .route("/banking/firmbanking/inquire", post(inquire))
                 .with_state(self.clone()),
         )
         .await)
@@ -288,6 +322,7 @@ impl Others {
         self.with(|books| {
             books.answering.clear();
             books.voids = Answering::Acts;
+            books.inquiries = Inquiring::Truthfully;
             books.checks_do_not_answer = false;
         });
     }
@@ -462,6 +497,21 @@ async fn void(State(others): State<Others>, Json(asked): Json<Value>) -> Respons
     }
 }
 
+async fn inquire(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
+    let id = text(&asked["requestId"]);
+    let mut answered = match others.with(|books| books.inquire(&id)) {
+        None => return unavailable(),
+        Some(outcome) => json!({ "requestId": id, "outcome": outcome }),
+    };
+    if ["REFUSED", "REFUSED_BUT_MOVED"].contains(&answered["outcome"].as_str().unwrap_or_default())
+    {
+        answered["bankDecision"] = json!("REFUSED");
+        answered["refusalCode"] = json!("ACCOUNT_CLOSED");
+        answered["refusalMessage"] = json!("The account is closed");
+    }
+    Json(answered).into_response()
+}
+
 async fn confirm(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
     let debit = text(&asked["requestId"]);
     let confirmed = others
@@ -544,6 +594,7 @@ enum Event {
     },
     BankAnswers(Answering),
     VoidsAnswer(Answering),
+    InquiriesAnswer(Inquiring),
     ChecksAnswer(bool),
     SweepIsDue,
     Sweep {
@@ -567,6 +618,7 @@ impl Event {
             Event::MoneyServiceAnswers { .. }
                 | Event::BankAnswers(_)
                 | Event::VoidsAnswer(_)
+                | Event::InquiriesAnswer(_)
                 | Event::ChecksAnswer(_)
         )
     }
@@ -581,7 +633,14 @@ struct Drawn {
 struct Orders;
 
 fn points_of_the_steps() -> Vec<&'static str> {
-    [OF_THE_DEBIT, OF_THE_CREDIT, OF_THE_TRANSFER, OF_THE_REFUND].concat()
+    [
+        OF_THE_DEBIT,
+        OF_THE_CREDIT,
+        OF_AN_INQUIRY,
+        OF_THE_TRANSFER,
+        OF_THE_REFUND,
+    ]
+    .concat()
 }
 
 fn points_of_a_request() -> Vec<&'static str> {
@@ -738,6 +797,19 @@ impl ReferenceStateMachine for Orders {
             ),
             (2, answering().prop_map(Event::BankAnswers).boxed()),
             (2, answering().prop_map(Event::VoidsAnswer).boxed()),
+            (
+                2,
+                select(vec![
+                    Inquiring::Truthfully,
+                    Inquiring::StillProcessing,
+                    Inquiring::BeingSent,
+                    Inquiring::BankDidNotAnswer,
+                    Inquiring::DoesNotAnswer,
+                    Inquiring::RefusedButMoved,
+                ])
+                .prop_map(Event::InquiriesAnswer)
+                .boxed(),
+            ),
             (1, any::<bool>().prop_map(Event::ChecksAnswer).boxed()),
             (3, Just(Event::SweepIsDue).boxed()),
             (
@@ -890,6 +962,7 @@ struct Stored {
     request_id: String,
     status: String,
     attempts: i32,
+    bank_answer: Option<String>,
 }
 
 impl Stored {
@@ -897,12 +970,16 @@ impl Stored {
         ["COMPLETED", "FAILED", "REFUNDED"].contains(&self.status.as_str())
     }
 
+    fn the_bank_still_processes(&self) -> bool {
+        self.status == "TRANSFERRING" && self.bank_answer.as_deref() == Some("STILL_PROCESSING")
+    }
+
     fn waits_for_no_sweep(&self) -> bool {
-        self.ended() || self.attempts >= SWEEP.attempts
+        self.ended() || (self.attempts >= SWEEP.attempts && !self.the_bank_still_processes())
     }
 
     fn has_no_sweep_left(&self) -> bool {
-        !self.ended() && self.attempts >= SWEEP.attempts
+        !self.ended() && !self.the_bank_still_processes() && self.attempts >= SWEEP.attempts
     }
 }
 
@@ -1044,7 +1121,7 @@ impl Stack {
     async fn stored(&self) -> Vec<Stored> {
         sqlx::query_as(
             "SELECT remittance_id::text AS id, request_id, remittance_status AS status, \
-             sweep_attempts AS attempts FROM remittance ORDER BY requested_at, request_id",
+             sweep_attempts AS attempts, bank_answer FROM remittance ORDER BY requested_at, request_id",
         )
         .fetch_all(&self.rows)
         .await
@@ -1338,6 +1415,9 @@ impl Run<'_> {
             }
             Event::VoidsAnswer(answering) => {
                 stack.others.with(|books| books.voids = answering);
+            }
+            Event::InquiriesAnswer(inquiring) => {
+                stack.others.with(|books| books.inquiries = inquiring);
             }
             Event::ChecksAnswer(answer) => {
                 stack

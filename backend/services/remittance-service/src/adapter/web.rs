@@ -19,7 +19,7 @@ use crate::{
     application::{RemittanceRefused, RemittanceUseCases, Review, ReviewRefused},
     domain::{
         BankAccount, MembershipId, NewRemittance, Reason, ReasonCode, Receiver, Refusal,
-        Remittance, RequestId, ReviewActionKind, Status,
+        Remittance, RequestId, ReviewActionKind, ReviewReason, Status,
     },
 };
 
@@ -43,6 +43,10 @@ pub fn routes<S: RemittanceUseCases>(remittances: Arc<S>, amount_max: i64) -> Ro
         .route(
             "/remittance/reviews/{remittanceId}/refund",
             post(refund_by_hand::<S>),
+        )
+        .route(
+            "/remittance/reviews/{remittanceId}/confirm-bank-mismatch",
+            post(confirm_bank_mismatch::<S>),
         )
         .route("/remittance/{membershipId}", get(history::<S>))
         .with_state(Arc::new(Web {
@@ -182,11 +186,31 @@ struct ReviewDetail<'a> {
     age_seconds: i64,
     attempts: i32,
     last_error: String,
+    review_reason: &'static str,
+    bank_answer: Option<&'a str>,
+    bank_answered_at: Option<String>,
+    bank_processing_since: Option<String>,
+    refusal_code: Option<&'a str>,
+    refusal_message: Option<&'a str>,
+    bank_answer_mismatch: bool,
+}
+
+fn waits_in_review_for(review: &Review) -> &'static str {
+    match review.reason {
+        ReviewReason::SweepGaveUp => review.remittance.waits_for(),
+        ReviewReason::BankStillProcessing => {
+            "The sender is debited and the bank still processes the transfer, which the sweep keeps asking about"
+        }
+        ReviewReason::BankAnswerMismatch => {
+            "The bank refused the transfer although its money moved, so the remittance completed. Confirm it with the evidence from the bank"
+        }
+    }
 }
 
 impl<'a> From<&'a Review> for ReviewDetail<'a> {
     fn from(review: &'a Review) -> Self {
         let remittance = &review.remittance;
+        let bank = &remittance.bank;
         let refused = review
             .last_outcome
             .and_then(|outcome| outcome.why_a_refund_was_refused());
@@ -202,9 +226,19 @@ impl<'a> From<&'a Review> for ReviewDetail<'a> {
                 .max(0),
             attempts: review.attempt,
             last_error: match refused {
-                Some(refused) => format!("{}. {refused}", remittance.waits_for()),
-                None => remittance.waits_for().to_owned(),
+                Some(refused) => format!("{}. {refused}", waits_in_review_for(review)),
+                None => waits_in_review_for(review).to_owned(),
             },
+            review_reason: review.reason.as_str(),
+            bank_answer: bank.answer.as_deref(),
+            bank_answered_at: bank.answered_at.map(jaypay_common::instant::text),
+            bank_processing_since: bank.processing_since.map(jaypay_common::instant::text),
+            refusal_code: bank.refusal.as_ref().map(|refusal| refusal.code.as_str()),
+            refusal_message: bank
+                .refusal
+                .as_ref()
+                .map(|refusal| refusal.message.as_str()),
+            bank_answer_mismatch: bank.answer_mismatch,
         }
     }
 }
@@ -246,6 +280,24 @@ async fn refund_by_hand<S: RemittanceUseCases>(
     act(
         &web,
         ReviewActionKind::Refund,
+        &remittance_id,
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
+async fn confirm_bank_mismatch<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(remittance_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act(
+        &web,
+        ReviewActionKind::ConfirmBankMismatch,
         &remittance_id,
         &uri,
         &headers,
@@ -304,13 +356,21 @@ async fn act<S: RemittanceUseCases>(
     let Ok(id) = uuid::Uuid::parse_str(remittance_id) else {
         return not_in_review.answer(StatusCode::CONFLICT);
     };
+    let reference = trimmed(
+        field(|body| body.reference.as_ref()),
+        LONGEST_REVIEW_REFERENCE,
+    );
+    if kind == ReviewActionKind::ConfirmBankMismatch && reference.is_none() {
+        return rejected(
+            "REVIEW_REFERENCE_REQUIRED",
+            "Send the reference of the evidence from the bank, 1 to 200 characters.",
+        )
+        .into_response();
+    }
     let reason = Reason {
         code,
         note,
-        reference: trimmed(
-            field(|body| body.reference.as_ref()),
-            LONGEST_REVIEW_REFERENCE,
-        ),
+        reference,
         staff: staff.to_owned(),
     };
     match web.remittances.act_on_review(id, kind, reason).await {
@@ -333,7 +393,12 @@ async fn act<S: RemittanceUseCases>(
         .answer(StatusCode::CONFLICT),
         Err(ReviewRefused::BankAnswerUnknown) => Answer {
             error: "BANK_ANSWER_UNKNOWN",
-            message: "The bank may have been asked to send the transfer and its answer is not known, so the sender is not refunded. Try the remittance again to ask the bank.",
+            message: "The bank still processes the transfer, or the inquiry did not reach it, so the sender is not refunded. The sweep asks the bank again, and the review list says what it answered.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::ActionDoesNotFit) => Answer {
+            error: "ACTION_DOES_NOT_FIT",
+            message: "This action does not fit why the remittance waits for review, so nothing changed. A remittance the bank refused although its money moved is only confirmed, and only such a remittance is.",
         }
         .answer(StatusCode::CONFLICT),
         Err(ReviewRefused::VoidNotConfirmed) => Answer {

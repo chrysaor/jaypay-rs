@@ -7,6 +7,7 @@ import {
   actOnRemittanceReview,
   findRemittanceReviews,
   reasonCodes,
+  reviewReasons,
   type ReasonCode,
   type RemittanceReview,
   type RemittanceReviewAction,
@@ -37,6 +38,7 @@ function Actions({ review }: { review: RemittanceReview }) {
     })
   }
   const blocked = act.isPending || reason.trim() === ''
+  const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
   return (
     <div className="stack">
       <label>
@@ -75,24 +77,38 @@ function Actions({ review }: { review: RemittanceReview }) {
         />
       </label>
       <div className="toolbar">
-        <button
-          type="button"
-          disabled={blocked}
-          onClick={() => {
-            send('retry')
-          }}
-        >
-          Try again
-        </button>
-        <button
-          type="button"
-          disabled={blocked || review.state === 'REQUESTED'}
-          onClick={() => {
-            send('refund')
-          }}
-        >
-          Refund the sender
-        </button>
+        {mismatch ? (
+          <button
+            type="button"
+            disabled={blocked || reference.trim() === ''}
+            onClick={() => {
+              send('confirm-bank-mismatch')
+            }}
+          >
+            Confirm the bank mismatch
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={() => {
+                send('retry')
+              }}
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              disabled={blocked || review.state === 'REQUESTED'}
+              onClick={() => {
+                send('refund')
+              }}
+            >
+              Refund the sender
+            </button>
+          </>
+        )}
       </div>
       {act.data ? (
         <p className="notice notice-success" role="status">
@@ -101,6 +117,22 @@ function Actions({ review }: { review: RemittanceReview }) {
       ) : null}
       <ErrorNotice error={act.error} />
     </div>
+  )
+}
+
+function BankAnswer({ review }: { review: RemittanceReview }) {
+  if (review.bankAnswer === null) return null
+  return (
+    <>
+      <br />
+      Bank answer: {review.bankAnswer}
+      {review.refusalCode === null ? null : (
+        <>
+          <br />
+          Refusal: {review.refusalCode} {review.refusalMessage}
+        </>
+      )}
+    </>
   )
 }
 
@@ -115,9 +147,12 @@ export function RemittanceReviews() {
     <>
       <h2>Remittances</h2>
       <p className="summary">
-        Remittances the sweep gave up on. Trying again sends the call that got no answer once more. A refund gives the
-        sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. Every
-        action is recorded with its reason code, reason and reference, and the record is never changed.
+        Remittances the sweep gave up on, transfers the bank has processed for too long, and transfers the bank refused
+        although their money moved. Trying again asks the bank about a transfer before it sends anything, and sends the
+        call that got no answer once more. A refund gives the sender the amount back through the ledger, and is off while
+        nobody knows whether the sender was debited. A mismatch with the bank is only confirmed, with the reference of
+        the evidence from the bank. Every action is recorded with its reason code, reason and reference, and the record
+        is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
       {reviews.data?.length === 0 ? <p className="empty">No remittance needs review.</p> : null}
@@ -130,6 +165,7 @@ export function RemittanceReviews() {
               <th>Amount</th>
               <th>Requested</th>
               <th>State</th>
+              <th>Why it is listed</th>
               <th>Waits for</th>
               {editMembers ? <th>Remittance action</th> : null}
             </tr>
@@ -144,7 +180,11 @@ export function RemittanceReviews() {
                 <td>{formatWon(review.amount)}</td>
                 <td>{formatDateTime(review.requestedAt)}</td>
                 <td>{review.state}</td>
-                <td>{review.lastError}</td>
+                <td>{reviewReasons[review.reviewReason]}</td>
+                <td>
+                  {review.lastError}
+                  <BankAnswer review={review} />
+                </td>
                 {editMembers ? (
                   <td>
                     <Actions review={review} />

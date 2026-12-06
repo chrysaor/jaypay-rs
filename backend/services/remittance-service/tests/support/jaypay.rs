@@ -48,6 +48,11 @@ pub struct Ledger {
     pub void_calls: Vec<String>,
     pub accounts_the_bank_is_silent_about: HashSet<String>,
     pub asked_without_an_answer: HashSet<String>,
+    pub refused_but_moved_accounts: HashSet<String>,
+    pub inquiry_answers: HashMap<String, String>,
+    pub inquiries_silent: bool,
+    pub inquired: Vec<String>,
+    pub never_received: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -120,6 +125,24 @@ impl JayPay {
         })
     }
 
+    pub fn inquired(&self, request_id: &str) -> usize {
+        self.with(|ledger| {
+            ledger
+                .inquired
+                .iter()
+                .filter(|inquired| *inquired == request_id)
+                .count()
+        })
+    }
+
+    pub fn answers_inquiries_about(&self, account: &str, outcome: &str) {
+        self.with(|ledger| {
+            ledger
+                .inquiry_answers
+                .insert(account.to_owned(), outcome.to_owned())
+        });
+    }
+
     pub async fn start(&self) -> Url {
         let router = Router::new()
             .route("/memberships/{member}", get(membership))
@@ -131,6 +154,7 @@ impl JayPay {
             .route("/banking/info", post(banking_info))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/void", post(void_transfer))
+            .route("/banking/firmbanking/inquire", post(inquire))
             .with_state(self.clone());
         url(serve(router).await)
     }
@@ -244,7 +268,7 @@ async fn void_transfer(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             return respond(503, "");
         }
         let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
-            Some("SUCCEEDED") => "APPLIED",
+            Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
             Some("FAILED") => "FAILED",
             Some(_) => "VOIDED",
             None if ledger.asked_without_an_answer.contains(&id) => "BANK_ANSWER_UNKNOWN",
@@ -402,11 +426,16 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
                 ledger.asked_without_an_answer.remove(&id);
                 let status = if ledger.refused_accounts.contains(&account) {
                     "FAILED"
+                } else if ledger.refused_but_moved_accounts.contains(&account) {
+                    ledger.landed.insert(id.clone(), transfer.clone());
+                    REFUSED_BUT_MOVED
                 } else {
                     ledger.landed.insert(id.clone(), transfer.clone());
                     "SUCCEEDED"
                 };
-                ledger.transfer_results.insert(id.clone(), status.to_owned());
+                ledger
+                    .transfer_results
+                    .insert(id.clone(), status.to_owned());
                 status.to_owned()
             }
         };
@@ -416,9 +445,109 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
                 r#"{"error":"TRANSFER_NOT_CONFIRMED","message":"no answer"}"#,
             );
         }
-        respond(
-            200,
-            json!({"requestId": id, "moneyAmount": transfer["moneyAmount"], "transferStatus": status}).to_string(),
-        )
+        let mut answer = bank_said(&status);
+        answer["requestId"] = json!(id);
+        answer["moneyAmount"] = transfer["moneyAmount"].clone();
+        answer["transferStatus"] = json!(if status == REFUSED_BUT_MOVED {
+            "SUCCEEDED"
+        } else {
+            status.as_str()
+        });
+        respond(200, answer.to_string())
+    })
+}
+
+pub const REFUSED_BUT_MOVED: &str = "REFUSED_BUT_MOVED";
+pub const REFUSAL_CODE: &str = "LIMIT_EXCEEDED";
+pub const REFUSAL_MESSAGE: &str = "Daily limit exceeded";
+
+fn bank_said(status: &str) -> Value {
+    let refused = json!({
+        "bankDecision": "REFUSED",
+        "refusalCode": REFUSAL_CODE,
+        "refusalMessage": REFUSAL_MESSAGE,
+    });
+    match status {
+        "SUCCEEDED" => json!({"bankDecision": "ACCEPTED", "moneyMoved": true}),
+        "FAILED" => {
+            let mut said = refused;
+            said["moneyMoved"] = json!(false);
+            said
+        }
+        REFUSED_BUT_MOVED => {
+            let mut said = refused;
+            said["moneyMoved"] = json!(true);
+            said
+        }
+        _ => json!({}),
+    }
+}
+
+async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let id = text(&read(&body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.inquired.push(id.clone());
+        if ledger.inquiries_silent {
+            return respond(503, "");
+        }
+        let asked = ledger
+            .asked
+            .iter()
+            .rev()
+            .find(|transfer| text(&transfer["requestId"]) == id)
+            .cloned();
+        let account = asked
+            .as_ref()
+            .map(|transfer| text(&transfer["toBankAccountNumber"]));
+        let scripted = account
+            .as_ref()
+            .and_then(|account| ledger.inquiry_answers.get(account).cloned());
+        let stored = ledger.transfer_results.get(&id).cloned();
+        let outcome = match (scripted, stored.as_deref()) {
+            (Some(outcome), _) => outcome,
+            (None, Some("SUCCEEDED")) => "APPLIED".to_owned(),
+            (None, Some("FAILED")) if ledger.never_received.contains(&id) => {
+                "NEVER_RECEIVED".to_owned()
+            }
+            (None, Some("FAILED")) => "REFUSED".to_owned(),
+            (None, Some("CANCELLED")) => "VOIDED".to_owned(),
+            (None, Some(other)) => other.to_owned(),
+            (None, None)
+                if account.as_ref().is_some_and(|account| {
+                    ledger.accounts_the_bank_is_silent_about.contains(account)
+                }) =>
+            {
+                "BANK_DID_NOT_ANSWER".to_owned()
+            }
+            (None, None) if ledger.asked_without_an_answer.contains(&id) => {
+                ledger.never_received.insert(id.clone());
+                "NEVER_RECEIVED".to_owned()
+            }
+            (None, None) => "NO_TRANSFER".to_owned(),
+        };
+        let settled = match outcome.as_str() {
+            "APPLIED" => Some("SUCCEEDED"),
+            "REFUSED" | "NEVER_RECEIVED" => Some("FAILED"),
+            REFUSED_BUT_MOVED => Some(REFUSED_BUT_MOVED),
+            _ => None,
+        };
+        if let Some(settled) = settled
+            && stored.is_none()
+        {
+            ledger.asked_without_an_answer.remove(&id);
+            ledger
+                .transfer_results
+                .insert(id.clone(), settled.to_owned());
+            if outcome == "NEVER_RECEIVED" {
+                ledger.never_received.insert(id.clone());
+            }
+            if let (Some(transfer), "SUCCEEDED" | REFUSED_BUT_MOVED) = (asked, settled) {
+                ledger.landed.insert(id.clone(), transfer);
+            }
+        }
+        let mut answer = bank_said(settled.unwrap_or_default());
+        answer["requestId"] = json!(id);
+        answer["outcome"] = json!(outcome);
+        respond(200, answer.to_string())
     })
 }

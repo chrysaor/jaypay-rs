@@ -37,7 +37,8 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   actOnRemittanceReview: async () => {
     const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
-    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'refund' })
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'refund' }).catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'confirm-bank-mismatch' })
   },
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
@@ -105,6 +106,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
+      'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
       'admin POST /settlement/payout-stop/lift',

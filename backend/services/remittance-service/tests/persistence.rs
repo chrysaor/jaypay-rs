@@ -5,7 +5,7 @@ use std::time::Duration;
 use jaypay_common::database::Database;
 use remittance_service::{
     adapter::persistence::{PgRemittances, migrations},
-    application::Remittances,
+    application::{Remittances, SweepPolicy},
     domain::{MembershipId, NewRemittance, Receiver, RequestId, Status},
 };
 use sqlx::Error;
@@ -74,7 +74,11 @@ async fn requested_seconds_ago(database: &Database, remittance_id: Uuid, seconds
 
 async fn swept(remittances: &PgRemittances) -> Vec<String> {
     remittances
-        .sweep(RETRY_AFTER, 2)
+        .sweep(SweepPolicy {
+            retry_after: RETRY_AFTER,
+            attempts: 2,
+            bank_processing_review_after: RETRY_AFTER,
+        })
         .await
         .unwrap()
         .into_iter()

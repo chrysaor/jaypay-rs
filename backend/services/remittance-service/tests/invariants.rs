@@ -11,7 +11,7 @@ use std::{
 };
 
 use jaypay_common::metrics::Metrics;
-use remittance_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
+use remittance_service::{Gauges, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{CONCURRENT_REQUESTS, Remittance, error, id, request_id, status, to_bank, to_member};
@@ -908,7 +908,8 @@ async fn a_transfer_the_bank_refuses_is_refunded_to_the_sender() {
 }
 
 #[tokio::test]
-async fn a_transfer_the_bank_does_not_answer_is_asked_again_under_the_same_id_and_lands_once() {
+async fn a_transfer_whose_answer_was_lost_is_asked_about_on_the_repeat_and_lands_once_without_being_sent_again()
+ {
     let remittance = Remittance::start().await;
     let sender = remittance.jaypay.member_with_balance(20000);
     let account = format!("1002-{sender}");
@@ -920,13 +921,6 @@ async fn a_transfer_the_bank_does_not_answer_is_asked_again_under_the_same_id_an
     let (code, unanswered) = remittance.post(&body).await;
     assert_eq!(code, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(error(&unanswered), "REMITTANCE_NOT_CONFIRMED");
-    assert_eq!(
-        remittance.post(&body).await.0,
-        StatusCode::SERVICE_UNAVAILABLE
-    );
-    remittance
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.remove(&account));
     let retried = remittance.remit(&body).await;
 
     assert_eq!(status(&retried), "COMPLETED");
@@ -938,9 +932,7 @@ async fn a_transfer_the_bank_does_not_answer_is_asked_again_under_the_same_id_an
         transfers[0]["requestId"],
         format!("remittance-{}-transfer", id(&retried))
     );
-    let mut asked = remittance.jaypay.asked_ids(&account);
-    asked.dedup();
-    assert_eq!(asked.len(), 1);
+    assert_eq!(remittance.jaypay.asked_ids(&account).len(), 1);
 }
 
 #[tokio::test]
@@ -1317,7 +1309,7 @@ async fn a_credit_without_an_answer_is_completed_by_the_sweep_without_a_repeat()
 }
 
 #[tokio::test]
-async fn a_transfer_the_bank_did_not_confirm_is_completed_by_the_sweep_under_the_same_transfer_id_and_lands_once()
+async fn a_transfer_the_bank_did_not_confirm_is_completed_by_the_sweep_after_an_inquiry_and_lands_once()
  {
     let remittance = Remittance::start().await;
     let sender = remittance.jaypay.member_with_balance(20000);
@@ -1335,11 +1327,6 @@ async fn a_transfer_the_bank_did_not_confirm_is_completed_by_the_sweep_under_the
     );
 
     remittance.sweep().await;
-    assert_eq!(remittance.stored_status(&request_id).await, "TRANSFERRING");
-    remittance
-        .jaypay
-        .with(|ledger| ledger.silent_accounts.remove(&account));
-    remittance.sweep().await;
 
     assert_eq!(remittance.stored_status(&request_id).await, "COMPLETED");
     assert_eq!(remittance.jaypay.balance(&sender), 13000);
@@ -1352,8 +1339,9 @@ async fn a_transfer_the_bank_did_not_confirm_is_completed_by_the_sweep_under_the
     assert_eq!(transfers[0]["requestId"], transfer_id.as_str());
     assert_eq!(
         remittance.jaypay.asked_ids(&account),
-        [transfer_id.clone(), transfer_id.clone(), transfer_id]
+        std::slice::from_ref(&transfer_id)
     );
+    assert_eq!(remittance.jaypay.inquired(&transfer_id), 1);
 }
 
 #[tokio::test]
@@ -1500,8 +1488,8 @@ async fn the_sweep_gives_up_after_its_attempts_with_one_error_and_a_repeat_still
     );
 
     let metrics = Metrics::default();
-    let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
-    sweep_once(&remittance.remittances, &given_up).await;
+    let gauges = Gauges::of(&metrics);
+    sweep_once(&remittance.remittances, &gauges).await;
     assert!(
         metrics
             .encode()
@@ -1517,7 +1505,7 @@ async fn the_sweep_gives_up_after_its_attempts_with_one_error_and_a_repeat_still
     assert_eq!(status(&remittance.remit(&body).await), "COMPLETED");
     assert_eq!(remittance.jaypay.balance(&sender), 7500);
     assert_eq!(remittance.jaypay.balance(&receiver), 2500);
-    sweep_once(&remittance.remittances, &given_up).await;
+    sweep_once(&remittance.remittances, &gauges).await;
     assert!(
         metrics
             .encode()

@@ -398,6 +398,36 @@ tests:
           - exp_annotations:
               summary: 1 remittances are unfinished and the sweep no longer tries them
 
+  - name: a transfer the bank processes too long raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_bank_still_processing{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceBankStillProcessing
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceBankStillProcessing
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS, and the review list shows them
+
+  - name: a remittance the bank refused although its money moved raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_bank_answer_mismatches{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceBankAnswerMismatch
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceBankAnswerMismatch
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 remittances completed although the bank refused their transfer, because its money moved, and wait for a person to confirm them
+
   - name: a payment the sweep gave up raises the alert
     interval: 1m
     input_series:

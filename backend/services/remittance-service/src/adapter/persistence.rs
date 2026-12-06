@@ -1,15 +1,14 @@
 use jaypay_common::database::Database;
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
-use std::time::Duration;
 use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    application::{Remittances, Review, StoreFailed, Swept},
+    application::{Remittances, Review, StoreFailed, SweepPolicy, Swept, Watched},
     domain::{
-        BankAccount, MembershipId, NewRemittance, Receiver, Remittance, RequestId, ReviewAction,
-        ReviewOutcome, Status,
+        BankAccount, BankAnswer, BankRefusal, BankState, MembershipId, NewRemittance, Receiver,
+        Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, ReviewReason, Status,
     },
 };
 
@@ -18,12 +17,57 @@ pub fn migrations() -> Migrator {
 }
 
 const MEMBER: &str = "MEMBER";
+const LONGEST_REFUSAL_MESSAGE: usize = 255;
 const BANK_ACCOUNT: &str = "BANK_ACCOUNT";
 macro_rules! columns {
     () => {
         "remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
-         to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, sweep_attempts"
+         to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, sweep_attempts, \
+         bank_answer, bank_answered_at, bank_processing_since, bank_refusal_code, bank_refusal_message, \
+         bank_answer_mismatch"
     };
+}
+
+macro_rules! waits_for_the_bank {
+    () => {
+        "(remittance_status = 'TRANSFERRING' AND bank_answer = 'STILL_PROCESSING')"
+    };
+}
+
+macro_rules! given_up {
+    () => {
+        concat!(
+            "(remittance_status = ANY($1) AND sweep_attempts >= $2 AND NOT ",
+            waits_for_the_bank!(),
+            ")"
+        )
+    };
+}
+
+macro_rules! processing_too_long {
+    () => {
+        concat!(
+            "(",
+            waits_for_the_bank!(),
+            " AND bank_processing_since < now() - make_interval(secs => $3))"
+        )
+    };
+}
+
+macro_rules! mismatch_unconfirmed {
+    () => {
+        "(remittance_status = 'COMPLETED' AND bank_answer_mismatch \
+          AND NOT EXISTS (SELECT 1 FROM review_action \
+                          WHERE review_action.remittance_id = remittance.remittance_id \
+                            AND review_action.action = $4))"
+    };
+}
+
+fn unfinished() -> Vec<&'static str> {
+    Status::UNFINISHED
+        .iter()
+        .map(|status| status.as_str())
+        .collect()
 }
 
 macro_rules! select_where {
@@ -89,6 +133,8 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
         receiver,
         amount: row.try_get("amount").map_err(failed)?,
     };
+    let refusal_code: Option<String> = row.try_get("bank_refusal_code").map_err(failed)?;
+    let refusal_message: Option<String> = row.try_get("bank_refusal_message").map_err(failed)?;
     Ok(Remittance {
         id: row.try_get("remittance_id").map_err(failed)?,
         request,
@@ -97,6 +143,16 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
         requested_at: row
             .try_get::<OffsetDateTime, _>("requested_at")
             .map_err(failed)?,
+        bank: BankState {
+            answer: row.try_get("bank_answer").map_err(failed)?,
+            answered_at: row.try_get("bank_answered_at").map_err(failed)?,
+            processing_since: row.try_get("bank_processing_since").map_err(failed)?,
+            refusal: refusal_code.map(|code| BankRefusal {
+                code,
+                message: refusal_message.unwrap_or_default(),
+            }),
+            answer_mismatch: row.try_get("bank_answer_mismatch").map_err(failed)?,
+        },
     })
 }
 
@@ -162,6 +218,37 @@ impl Remittances for PgRemittances {
         Ok(updated.rows_affected() == 1)
     }
 
+    async fn note_bank(
+        &self,
+        id: Uuid,
+        from: Status,
+        answer: &BankAnswer,
+        to: Option<Status>,
+    ) -> Result<bool, StoreFailed> {
+        let refusal = answer.refusal();
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let updated = sqlx::query(
+            "UPDATE remittance SET remittance_status = $3, bank_answer = $4, bank_answered_at = now(), \
+             bank_processing_since = CASE WHEN $4 = 'STILL_PROCESSING' \
+                 THEN coalesce(bank_processing_since, now()) ELSE bank_processing_since END, \
+             bank_refusal_code = coalesce($5, bank_refusal_code), \
+             bank_refusal_message = coalesce($6, bank_refusal_message), \
+             bank_answer_mismatch = bank_answer_mismatch OR $7, updated_at = now() \
+             WHERE remittance_id = $1 AND remittance_status = $2",
+        )
+        .bind(id)
+        .bind(from.as_str())
+        .bind(to.unwrap_or(from).as_str())
+        .bind(answer.as_str())
+        .bind(refusal.map(|refusal| refusal.code.as_str()))
+        .bind(refusal.map(|refusal| shortened(&refusal.message)))
+        .bind(answer.contradicts_the_money())
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
     async fn find(&self, id: Uuid) -> Result<Remittance, StoreFailed> {
         self.one(sqlx::query(select_where!("remittance_id = $1")).bind(id))
             .await?
@@ -186,46 +273,63 @@ impl Remittances for PgRemittances {
         rows.iter().map(remittance).collect()
     }
 
-    async fn given_up(&self, attempts: i32) -> Result<i64, StoreFailed> {
-        let unfinished: Vec<&str> = Status::UNFINISHED
-            .iter()
-            .map(|status| status.as_str())
-            .collect();
+    async fn watched(&self, sweep: SweepPolicy) -> Result<Watched, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_scalar(
-            "SELECT count(*) FROM remittance \
-             WHERE remittance_status = ANY($1) AND sweep_attempts >= $2",
-        )
-        .bind(unfinished)
-        .bind(attempts)
+        let (given_up, bank_still_processing, bank_answer_mismatches) = sqlx::query_as(concat!(
+            "SELECT count(*) FILTER (WHERE ",
+            given_up!(),
+            "), count(*) FILTER (WHERE ",
+            processing_too_long!(),
+            "), count(*) FILTER (WHERE ",
+            mismatch_unconfirmed!(),
+            ") FROM remittance"
+        ))
+        .bind(unfinished())
+        .bind(sweep.attempts)
+        .bind(sweep.bank_processing_review_after.as_secs_f64())
+        .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
         .fetch_one(&mut *connection)
         .await
-        .map_err(failed)
+        .map_err(failed)?;
+        Ok(Watched {
+            given_up,
+            bank_still_processing,
+            bank_answer_mismatches,
+        })
     }
 
-    async fn reviews(&self, attempts: i32) -> Result<Vec<Review>, StoreFailed> {
-        let unfinished: Vec<&str> = Status::UNFINISHED
-            .iter()
-            .map(|status| status.as_str())
-            .collect();
+    async fn reviews(&self, sweep: SweepPolicy) -> Result<Vec<Review>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows = sqlx::query(concat!(
             "SELECT ",
             columns!(),
             ", (SELECT outcome FROM review_action \
                 WHERE review_action.remittance_id = remittance.remittance_id \
-                ORDER BY action_id DESC LIMIT 1) AS last_outcome \
-             FROM remittance WHERE remittance_status = ANY($1) AND sweep_attempts >= $2 \
-             ORDER BY requested_at, remittance_id"
+                ORDER BY action_id DESC LIMIT 1) AS last_outcome, \
+             CASE WHEN ",
+            mismatch_unconfirmed!(),
+            " THEN 'BANK_ANSWER_MISMATCH' WHEN ",
+            processing_too_long!(),
+            " THEN 'BANK_STILL_PROCESSING' ELSE 'SWEEP_GAVE_UP' END AS review_reason \
+             FROM remittance WHERE ",
+            given_up!(),
+            " OR ",
+            processing_too_long!(),
+            " OR ",
+            mismatch_unconfirmed!(),
+            " ORDER BY requested_at, remittance_id"
         ))
-        .bind(unfinished)
-        .bind(attempts)
+        .bind(unfinished())
+        .bind(sweep.attempts)
+        .bind(sweep.bank_processing_review_after.as_secs_f64())
+        .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
         .fetch_all(&mut *connection)
         .await
         .map_err(failed)?;
         rows.iter()
             .map(|row| {
                 let last_outcome: Option<String> = row.try_get("last_outcome").map_err(failed)?;
+                let reason: String = row.try_get("review_reason").map_err(failed)?;
                 Ok(Review {
                     remittance: remittance(row)?,
                     attempt: row.try_get("sweep_attempts").map_err(failed)?,
@@ -234,6 +338,8 @@ impl Remittances for PgRemittances {
                             ReviewOutcome::parse(&outcome).ok_or_else(|| unreadable("outcome"))
                         })
                         .transpose()?,
+                    reason: ReviewReason::parse(&reason)
+                        .ok_or_else(|| unreadable("review_reason"))?,
                 })
             })
             .collect()
@@ -276,27 +382,25 @@ impl Remittances for PgRemittances {
         Ok(true)
     }
 
-    async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
-        let unfinished: Vec<&str> = Status::UNFINISHED
-            .iter()
-            .map(|status| status.as_str())
-            .collect();
+    async fn sweep(&self, sweep: SweepPolicy) -> Result<Vec<Swept>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows = sqlx::query(concat!(
             "UPDATE remittance SET sweep_attempts = sweep_attempts + 1 \
              WHERE remittance_id IN (SELECT remittance_id FROM remittance \
-                                     WHERE remittance_status = ANY($1) AND sweep_attempts < $2 \
-                                       AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
+                                     WHERE remittance_status = ANY($1) \
+                                       AND (sweep_attempts < $2 OR ",
+            waits_for_the_bank!(),
+            ") AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
                                      FOR UPDATE SKIP LOCKED) \
              RETURNING ",
             columns!()
         ))
-            .bind(unfinished)
-            .bind(attempts)
-            .bind(retry_after.as_secs_f64())
-            .fetch_all(&mut *connection)
-            .await
-            .map_err(failed)?;
+        .bind(unfinished())
+        .bind(sweep.attempts)
+        .bind(sweep.retry_after.as_secs_f64())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
         drop(connection);
         rows.iter()
             .map(|row| {
@@ -307,4 +411,8 @@ impl Remittances for PgRemittances {
             })
             .collect()
     }
+}
+
+fn shortened(message: &str) -> String {
+    message.chars().take(LONGEST_REFUSAL_MESSAGE).collect()
 }

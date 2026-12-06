@@ -586,6 +586,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/reviews/[^/]+/refund
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/confirm-bank-mismatch
       filters:
         - type: ExtensionRef
           extensionRef:
