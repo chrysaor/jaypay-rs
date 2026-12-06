@@ -13,7 +13,7 @@ use axum::{
     routing::{delete, get, post},
 };
 use jaypay_common::{
-    customer::{NotYourMembership, SITE_HEADER, may_act_for},
+    customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
     staff::{self, STAFF_HEADER},
@@ -25,7 +25,7 @@ use crate::{
     application::{
         ActionRefused, ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
         PaymentUseCases, ReconcileRefused, RefundRefused, ReviewRefused, ScheduleRefused,
-        SessionRefused, SettlementRefused, StaffRefundAction, Swept,
+        SessionRefused, SettlementRefused, StaffRefundAction, StatisticsRefused, Swept,
     },
     domain::{
         ApiKey, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
@@ -44,6 +44,7 @@ use crate::{
         AskedRefund, LONGEST_IDEMPOTENCY_KEY, LONGEST_REFUND_MEMO, NegativeBalance, Refund,
         RefundAsked, RefundReason, RefundRefusal, RefundStatus, Requester,
     },
+    domain::{Bucket, LONGEST_STATISTICS, Statistics, StatisticsUnit, TimeZoneName},
 };
 
 mod webhooks;
@@ -145,6 +146,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         )
         .route("/merchants/{merchantId}/payments", get(received::<S>))
         .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
+        .route("/merchants/{merchantId}/statistics", get(statistics::<S>))
         .route("/merchants/{merchantId}/payouts", get(payouts_of::<S>))
         .route(
             "/merchants/{merchantId}/reconciliation",
@@ -1840,17 +1842,79 @@ struct ReceivedList<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct SalesDetail<'a> {
-    merchant_id: &'a str,
-    from: Option<String>,
-    to: Option<String>,
+struct Figures {
     count: i64,
     sales: i64,
     refunds: i64,
     fees: i64,
+    gross_fees: i64,
     paid_out: i64,
     not_paid_out: i64,
     receivable: i64,
+    payments: i64,
+    failed: i64,
+    waiting_for_payout: i64,
+    timed_payouts: i64,
+    seconds_to_payout: i64,
+}
+
+impl From<&Sales> for Figures {
+    fn from(sales: &Sales) -> Self {
+        Self {
+            count: sales.count,
+            sales: sales.sales,
+            refunds: sales.refunds,
+            fees: sales.fees,
+            gross_fees: sales.gross_fees,
+            paid_out: sales.paid_out,
+            not_paid_out: sales.not_paid_out,
+            receivable: sales.receivable,
+            payments: sales.payments,
+            failed: sales.failed,
+            waiting_for_payout: sales.waiting_for_payout,
+            timed_payouts: sales.timed_payouts,
+            seconds_to_payout: sales.seconds_to_payout,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SalesDetail<'a> {
+    merchant_id: &'a str,
+    from: Option<String>,
+    to: Option<String>,
+    #[serde(flatten)]
+    figures: Figures,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BucketDetail {
+    start: String,
+    #[serde(flatten)]
+    figures: Figures,
+}
+
+impl From<&Bucket> for BucketDetail {
+    fn from(bucket: &Bucket) -> Self {
+        Self {
+            start: instant(&bucket.start),
+            figures: Figures::from(&bucket.sales),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct StatisticsDetail<'a> {
+    merchant_id: &'a str,
+    from: Option<String>,
+    to: Option<String>,
+    unit: &'static str,
+    time_zone: &'a str,
+    buckets: Vec<BucketDetail>,
+    total: Figures,
 }
 
 #[derive(Serialize)]
@@ -1950,28 +2014,97 @@ async fn sales<S: PaymentUseCases>(
         Err(rejection) => return rejection.into_response(),
     };
     match web.payments.sales(&merchant, period).await {
-        Ok(Sales {
-            count,
-            sales,
-            refunds,
-            fees,
-            paid_out,
-            not_paid_out,
-            receivable,
-        }) => Json(SalesDetail {
+        Ok(sales) => Json(SalesDetail {
             merchant_id: merchant.as_str(),
             from: period.from.as_ref().map(instant),
             to: period.to.as_ref().map(instant),
-            count,
-            sales,
-            refunds,
-            fees,
-            paid_out,
-            not_paid_out,
-            receivable,
+            figures: Figures::from(&sales),
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+impl Asked {
+    fn unit(&self) -> Result<StatisticsUnit, Rejected> {
+        match self.one("unit") {
+            Ok(None) => Ok(StatisticsUnit::Day),
+            Ok(Some(unit)) => StatisticsUnit::parse(unit).ok_or(Repeated),
+            Err(repeated) => Err(repeated),
+        }
+        .map_err(|_| {
+            rejected(
+                "STATISTICS_UNIT_UNKNOWN",
+                "Send unit once, as DAY, WEEK or MONTH.",
+            )
+        })
+    }
+
+    fn time_zone(&self) -> Result<TimeZoneName, Rejected> {
+        match self.one("timeZone") {
+            Ok(None) => Ok(TimeZoneName::utc()),
+            Ok(Some(zone)) => TimeZoneName::parse(zone).ok_or(Repeated),
+            Err(repeated) => Err(repeated),
+        }
+        .map_err(|_| time_zone_unknown())
+    }
+}
+
+fn time_zone_unknown() -> Rejected {
+    rejected(
+        "TIME_ZONE_UNKNOWN",
+        "Send timeZone once, as an IANA time zone name such as Asia/Seoul or UTC.",
+    )
+}
+
+async fn statistics<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let asked = Asked(asked);
+    let (period, unit, zone) = match (asked.period(), asked.unit(), asked.time_zone()) {
+        (Ok(period), Ok(unit), Ok(zone)) => (period, unit, zone),
+        (Err(rejection), _, _) | (_, Err(rejection), _) | (_, _, Err(rejection)) => {
+            return rejection.into_response();
+        }
+    };
+    let days = LONGEST_STATISTICS.as_secs() / 86_400;
+    match web
+        .payments
+        .statistics(&merchant, period, unit, &zone)
+        .await
+    {
+        Ok(Statistics { buckets, total }) => Json(StatisticsDetail {
+            merchant_id: merchant.as_str(),
+            from: period.from.as_ref().map(instant),
+            to: period.to.as_ref().map(instant),
+            unit: unit.as_str(),
+            time_zone: zone.as_str(),
+            buckets: buckets.iter().map(BucketDetail::from).collect(),
+            total: Figures::from(&total),
+        })
+        .into_response(),
+        Err(StatisticsRefused::PeriodRequired) => rejected(
+            "STATISTICS_PERIOD_REQUIRED",
+            format!("Send from and to, at most {days} days apart."),
+        )
+        .into_response(),
+        Err(StatisticsRefused::PeriodTooLong) => rejected(
+            "STATISTICS_PERIOD_TOO_LONG",
+            format!("Send from and to at most {days} days apart."),
+        )
+        .into_response(),
+        Err(StatisticsRefused::TimeZoneUnknown) => time_zone_unknown().into_response(),
+        Err(StatisticsRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
     }
 }
 
@@ -2439,6 +2572,16 @@ async fn refund_requester<S: PaymentUseCases>(
 ) -> Result<(Option<MembershipId>, Requester), Box<Response>> {
     if let Some(staff) = staff_named(headers) {
         return Ok((None, Requester::Staff(staff)));
+    }
+    if headers.contains_key(SITE_HEADER) {
+        let member = headers
+            .get(MEMBER_HEADER)
+            .and_then(|member| member.to_str().ok())
+            .and_then(MembershipId::parse)
+            .filter(|member| may_act_for(headers, Some(member.as_str())).is_ok())
+            .ok_or_else(|| Box::new(NotYourMembership.into_response()))?;
+        let name = format!("member:{}", member.as_str());
+        return Ok((Some(member), Requester::Member(name)));
     }
     let merchant = key_holder(web, headers, scope)
         .await

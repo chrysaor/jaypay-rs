@@ -74,7 +74,7 @@ pub(super) async fn publish_refund_event(
     let text = |column: &str| row.try_get::<String, _>(column).map_err(failed);
     let created_at: OffsetDateTime = row.try_get("created_at").map_err(failed)?;
     let memo = match refund.requester {
-        Requester::MerchantKey(_) => refund.memo.as_deref(),
+        Requester::MerchantKey(_) | Requester::Member(_) => refund.memo.as_deref(),
         Requester::Staff(_) => None,
     };
     let payload = json!({

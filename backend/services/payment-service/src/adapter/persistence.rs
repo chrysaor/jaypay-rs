@@ -21,15 +21,15 @@ use crate::{
         StartedPayout,
     },
     domain::{
-        BankAccount, BankAnswer, BankRefusal, ChangedBy, Charge, CheckoutSession, CloseOutcome,
-        ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction, KeyChange, KeyDigest,
-        Lift, MembershipId, Merchant, MerchantPayments, MerchantPayout, MerchantReconciliation,
-        MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession, OrderId, Payment,
-        PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutSituation, PayoutStatus,
-        PayoutStop, PayoutsToHandle, Period, Price, Reason, ReceivedFilter, ReceivedPayment,
-        ReconcileEvery, ReconcileSchedule, RecordedChange, RequestId, ReturnUrl, Sales,
-        ScheduleChange, SessionId, SettlementHold, StoredMismatch, Term, TermChange, UnpaidPayment,
-        UnpaidReason, unpaid_by_reason,
+        BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
+        CloseOutcome, ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction,
+        KeyChange, KeyDigest, Lift, MembershipId, Merchant, MerchantPayments, MerchantPayout,
+        MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
+        OrderId, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutSituation,
+        PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price, Reason, ReceivedFilter,
+        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RequestId, ReturnUrl,
+        Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
+        TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -44,6 +44,60 @@ pub fn migrations() -> Migrator {
 pub const PAYOUTS_STOPPED: &str = "jaypay_settlement_payouts_stopped";
 pub const PAYOUTS_STOPPED_HELP: &str =
     "1 while settlement pays nothing out until an admin lifts the payout stop, 0 while it pays out";
+
+macro_rules! sales_figures {
+    () => {
+        "count(*) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')) AS count, \
+         coalesce(sum(request_price) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS sales, \
+         coalesce(sum(refunded_amount) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS refunds, \
+         coalesce(sum(fee - refunded_fee) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS fees, \
+         coalesce(sum(fee) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS gross_fees, \
+         coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
+         coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
+         coalesce(sum(after_shares - coalesce(payout_offset, 0)) \
+                  FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS receivable, \
+         count(*) AS payments, \
+         count(*) FILTER (WHERE payment_status = 'FAILED') AS failed, \
+         count(*) FILTER (WHERE payment_status = 'PAID') AS waiting_for_payout, \
+         count(*) FILTER (WHERE timed) AS timed_payouts, \
+         coalesce(sum(floor(extract(epoch FROM settled_at - approved_at))) FILTER (WHERE timed), 0)::bigint \
+             AS seconds_to_payout"
+    };
+}
+
+macro_rules! sales_of_the_merchant {
+    () => {
+        " FROM (SELECT payment.*, \
+                coalesce(payout_owed - payout_offset, payout - refunded_amount + refunded_fee) AS sent, \
+                coalesce((SELECT sum(merchant_share) FROM refund \
+                          WHERE refund.payment_id = payment.payment_id AND refund.after_payout \
+                            AND refund.refund_status <> 'REFUSED'), 0) AS after_shares, \
+                (payment_status = 'SETTLED' AND settled_at IS NOT NULL AND approved_at IS NOT NULL \
+                 AND settled_at >= approved_at) AS timed \
+              FROM payment WHERE franchise_id = $1 \
+                AND ($2::timestamptz IS NULL OR requested_at >= $2) \
+                AND ($3::timestamptz IS NULL OR requested_at < $3)) payment"
+    };
+}
+
+fn sales_of(row: &PgRow) -> Result<Sales, StoreFailed> {
+    let whole = |column: &str| row.try_get::<i64, _>(column).map_err(failed);
+    Ok(Sales {
+        count: whole("count")?,
+        sales: whole("sales")?,
+        refunds: whole("refunds")?,
+        fees: whole("fees")?,
+        gross_fees: whole("gross_fees")?,
+        paid_out: whole("paid_out")?,
+        not_paid_out: whole("not_paid_out")?,
+        receivable: whole("receivable")?,
+        payments: whole("payments")?,
+        failed: whole("failed")?,
+        waiting_for_payout: whole("waiting_for_payout")?,
+        timed_payouts: whole("timed_payouts")?,
+        seconds_to_payout: whole("seconds_to_payout")?,
+    })
+}
 
 macro_rules! columns {
     () => {
@@ -1278,39 +1332,60 @@ impl Payments for PgStore {
     async fn sales(&self, merchant: &MembershipId, period: Period) -> Result<Sales, StoreFailed> {
         let row = self
             .row(
-                sqlx::query(
-                    "SELECT count(*) AS count, \
-                     coalesce(sum(request_price), 0)::bigint AS sales, \
-                     coalesce(sum(refunded_amount), 0)::bigint AS refunds, \
-                     coalesce(sum(fee - refunded_fee), 0)::bigint AS fees, \
-                     coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
-                     coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
-                     coalesce(sum(after_shares - coalesce(payout_offset, 0)), 0)::bigint AS receivable \
-                     FROM (SELECT payment.*, \
-                                  coalesce(payout_owed - payout_offset, payout - refunded_amount + refunded_fee) AS sent, \
-                                  coalesce((SELECT sum(merchant_share) FROM refund \
-                                            WHERE refund.payment_id = payment.payment_id AND refund.after_payout \
-                                              AND refund.refund_status <> 'REFUSED'), 0) AS after_shares \
-                           FROM payment) payment WHERE franchise_id = $1 AND payment_status IN ('PAID', 'SETTLED') \
-                       AND ($2::timestamptz IS NULL OR requested_at >= $2) \
-                       AND ($3::timestamptz IS NULL OR requested_at < $3)",
-                )
+                sqlx::query(concat!(
+                    "SELECT ",
+                    sales_figures!(),
+                    sales_of_the_merchant!()
+                ))
                 .bind(merchant.number())
                 .bind(period.from)
                 .bind(period.to),
             )
             .await?
             .ok_or_else(|| unreadable("count"))?;
-        let whole = |column: &str| row.try_get::<i64, _>(column).map_err(failed);
-        Ok(Sales {
-            count: whole("count")?,
-            sales: whole("sales")?,
-            refunds: whole("refunds")?,
-            fees: whole("fees")?,
-            paid_out: whole("paid_out")?,
-            not_paid_out: whole("not_paid_out")?,
-            receivable: whole("receivable")?,
+        sales_of(&row)
+    }
+
+    async fn sales_by(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        unit: StatisticsUnit,
+        zone: &TimeZoneName,
+    ) -> Result<Option<Vec<Bucket>>, StoreFailed> {
+        let known = self
+            .row(
+                sqlx::query("SELECT 1 AS known FROM pg_timezone_names WHERE name = $1 LIMIT 1")
+                    .bind(zone.as_str()),
+            )
+            .await?
+            .is_some();
+        if !known {
+            return Ok(None);
+        }
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT date_trunc($4, requested_at, $5) AS bucket, ",
+                sales_figures!(),
+                sales_of_the_merchant!(),
+                " GROUP BY 1 ORDER BY 1"
+            ))
+            .bind(merchant.number())
+            .bind(period.from)
+            .bind(period.to)
+            .bind(unit.field())
+            .bind(zone.as_str()),
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(Bucket {
+                start: row.try_get("bucket").map_err(failed)?,
+                sales: sales_of(row)?,
+            })
         })
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
     }
 }
 

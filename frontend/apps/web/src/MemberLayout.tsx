@@ -18,6 +18,7 @@ function MemberName({ membershipId }: { membershipId: string }) {
 }
 
 function Shell({ session }: { session: Session }) {
+  const membership = useQuery({ queryKey: ['membership', session.membershipId], queryFn: () => findMembership(session.membershipId) })
   const signOut = useSignOut(session.tokens)
   useKeepFresh(session.tokens)
   return (
@@ -32,6 +33,7 @@ function Shell({ session }: { session: Session }) {
               {item.label}
             </NavLink>
           ))}
+          {membership.data?.corp ? <NavLink to="/merchant">Merchant</NavLink> : null}
         </nav>
         <div className="member">
           <MemberName membershipId={session.membershipId} />
