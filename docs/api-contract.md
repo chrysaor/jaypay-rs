@@ -90,7 +90,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-68 endpoints.
+69 endpoints.
 
 ## banking-service
 
