@@ -9,7 +9,7 @@ use durably_outbox::{
     Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
     publish,
 };
-use durably_testkit::Postgres;
+use durably_testkit::{Postgres, eventually};
 use sqlx::PgPool;
 
 #[derive(Clone, Default)]
@@ -150,4 +150,50 @@ async fn a_message_whose_dispatcher_dies_around_storing_a_retry_is_never_lost_an
         assert_eq!(wire.sent(), vec!["charged"], "{point}");
         assert!(messages(&pool).await.is_empty(), "{point}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_running_dispatcher_that_panics_outside_its_transport_goes_on_and_the_message_waits_for_its_lease()
+ {
+    let db = Postgres::start(MIGRATIONS).await;
+    let pool = db.pool().await;
+    let wire = Wire::default();
+    let registry = Arc::new(FailPointRegistry::new());
+    fail_parallel::cfg(registry.clone(), BEFORE_SEND, "1*panic").unwrap();
+    let running = dispatcher(db.pool().await, &wire).with_failpoints(registry);
+    let panics = running.panics();
+    publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let ran = tokio::spawn(async move {
+        running
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+
+    eventually("the dispatcher to outlive the panic", || async {
+        (panics.count() == 1).then_some(())
+    })
+    .await;
+    let left = messages(&pool).await;
+    let sent_while_leased = wire.sent();
+    sqlx::query("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    eventually(
+        "the dispatcher to send the message after the lease",
+        || async { messages(&pool).await.is_empty().then_some(()) },
+    )
+    .await;
+    let stopped = stop.send(());
+    let ended = ran.await;
+
+    stopped.unwrap();
+    ended.unwrap();
+    assert_eq!(left, charged(1, true));
+    assert!(sent_while_leased.is_empty(), "{sent_while_leased:?}");
+    assert_eq!(wire.sent(), vec!["charged"]);
+    assert_eq!(panics.count(), 1);
 }

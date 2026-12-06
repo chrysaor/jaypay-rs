@@ -22,6 +22,7 @@ struct Wire {
     kinds: Vec<String>,
     sent: Arc<Mutex<Vec<(String, &'static str)>>>,
     failures: Arc<Mutex<HashMap<String, u32>>>,
+    panics: Arc<Mutex<HashMap<String, u32>>>,
     entered: Arc<Notify>,
     release: Option<Arc<Notify>>,
 }
@@ -33,6 +34,7 @@ impl Wire {
             kinds: vec!["note".to_owned()],
             sent: Arc::default(),
             failures: Arc::default(),
+            panics: Arc::default(),
             entered: Arc::default(),
             release: None,
         }
@@ -54,6 +56,14 @@ impl Wire {
 
     fn failing(self, payload: &str, times: u32) -> Wire {
         self.failures
+            .lock()
+            .unwrap()
+            .insert(payload.to_owned(), times);
+        self
+    }
+
+    fn panicking(self, payload: &str, times: u32) -> Wire {
+        self.panics
             .lock()
             .unwrap()
             .insert(payload.to_owned(), times);
@@ -96,6 +106,15 @@ impl Transport for Wire {
             *left -= 1;
             return Err("the broker refused".into());
         }
+        let panics = self
+            .panics
+            .lock()
+            .unwrap()
+            .get_mut(&payload)
+            .filter(|n| **n > 0)
+            .map(|left| *left -= 1)
+            .is_some();
+        assert!(!panics, "the transport panicked on {payload}");
         self.sent.lock().unwrap().push((payload, self.label));
         Ok(())
     }
@@ -554,4 +573,70 @@ async fn a_message_carries_the_id_it_was_published_with_on_every_attempt() {
     );
     assert_eq!(delivered, Some(Outcome::Delivered(id)));
     assert_eq!(*wire.seen.lock().unwrap(), vec![(id, 1), (id, 2)]);
+}
+
+async fn retry_of(pool: &PgPool, payload: &str) -> Option<(i32, bool, f64, Option<String>)> {
+    sqlx::query_as(
+        "SELECT attempts, lease_token IS NULL AND lease_until IS NULL, \
+                extract(epoch FROM available_at - now())::float8, last_error \
+         FROM durably_outbox WHERE payload #>> '{}' = $1 AND last_error IS NOT NULL",
+    )
+    .bind(payload)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transport_that_panics_is_retried_like_one_that_failed_and_the_dispatcher_goes_on() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let wire = Wire::new("wire").panicking("poison", 1);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(3600)),
+    );
+    let panics = dispatcher.panics();
+    publish(&pool, "wallet-1", "note", "poison").await.unwrap();
+    publish(&pool, "wallet-1", "note", "after").await.unwrap();
+    publish(&pool, "wallet-2", "note", "other").await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move {
+        dispatcher
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+
+    eventually("the dispatcher to send the other key", || async {
+        (wire.payloads() == ["other"]).then_some(())
+    })
+    .await;
+    let (attempts, released, retry_in, error) =
+        eventually("the retry of the message to be stored", || async {
+            retry_of(&pool, "poison").await
+        })
+        .await;
+    make_available(&pool).await;
+    eventually("the dispatcher to send the key of the panic", || async {
+        (wire.payloads().len() == 3).then_some(())
+    })
+    .await;
+    let stopped = stop.send(());
+    let ran = running.await;
+
+    stopped.unwrap();
+    ran.unwrap();
+    assert_eq!(attempts, 1);
+    assert!(released, "the lease was kept");
+    assert!((8.0..=10.0).contains(&retry_in), "retry in {retry_in}");
+    assert_eq!(
+        error.as_deref(),
+        Some("panicked: the transport panicked on poison")
+    );
+    assert_eq!(panics.count(), 1);
+    assert_eq!(wire.payloads(), vec!["other", "poison", "after"]);
+    assert_eq!(left_in_outbox(&pool).await, 0);
 }

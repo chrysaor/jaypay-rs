@@ -29,3 +29,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-06 | [The sweep tests failed when the clock of the Docker VM stepped back](2026-12-06-sweep-tests-failed-when-the-vm-clock-stepped-back.md) | [#213](https://github.com/chrysaor/jaypay-rs/issues/213) |
 | 2026-12-06 | [The Collector check failed on a time layout that two log formats shared](2026-12-06-the-collector-check-failed-on-a-time-layout-two-formats-shared.md) | [#252](https://github.com/chrysaor/jaypay-rs/issues/252) |
 | 2026-12-06 | [banking-service kept no row of a transfer whose request stopped after the bank was asked](2026-12-06-banking-service-kept-no-row-of-a-transfer-it-had-sent.md) | [#244](https://github.com/chrysaor/jaypay-rs/issues/244) |
+| 2026-12-06 | [A worker that panicked was gone until the process restarted](2026-12-06-a-worker-that-panicked-was-gone-until-the-process-restarted.md) | [#271](https://github.com/chrysaor/jaypay-rs/issues/271) |

@@ -71,6 +71,8 @@ async fn run_worker(pool: PgPool, shutdown: impl Future<Output = ()>) {
 
 `run_once` takes and runs at most one deadline and returns its `Outcome`. Use it in tests to drive a worker one step at a time.
 
+`run` outlives a panic. A handler that panics is rolled back and retried like one that returned an error, with `panicked: ` and the message of the panic as its error, and the attempt counts toward `max_attempts`. The worker goes on with the next deadline. `DeadlineWorker::panics` returns the count of the panics it outlived: take it before the worker moves into its task, and serve it as a metric. `run_once` catches nothing, so a panic there unwinds into the caller and the deadline waits for its lease.
+
 ## The table
 
 | Column | Meaning |

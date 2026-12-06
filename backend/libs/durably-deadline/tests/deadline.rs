@@ -27,6 +27,7 @@ struct Probe {
     release: Option<Arc<Notify>>,
     fail: bool,
     leave: bool,
+    panics: Arc<AtomicUsize>,
 }
 
 impl Probe {
@@ -40,7 +41,13 @@ impl Probe {
             release: None,
             fail: false,
             leave: false,
+            panics: Arc::default(),
         }
+    }
+
+    fn panicking(self, times: usize) -> Probe {
+        self.panics.store(times, Ordering::SeqCst);
+        self
     }
 
     fn leaving(mut self) -> Probe {
@@ -82,6 +89,13 @@ impl DeadlineHandler for Probe {
         if let Some(release) = &self.release {
             release.notified().await;
         }
+        let panics = self
+            .panics
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        assert!(!panics, "the handler panicked");
         if self.fail {
             return Err("the handler refused".into());
         }
@@ -648,4 +662,83 @@ async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due
         oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
+}
+
+async fn retry_of(pool: &PgPool, id: DeadlineId) -> Option<(i32, bool, f64, Option<String>)> {
+    sqlx::query_as(
+        "SELECT attempts, lease_token IS NULL AND lease_until IS NULL, \
+                extract(epoch FROM due_at - now())::float8, last_error \
+         FROM durably_deadline WHERE id = $1 AND last_error IS NOT NULL",
+    )
+    .bind(id.0)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+async fn effects_by_deadline(pool: &PgPool) -> Vec<(uuid::Uuid, i32)> {
+    sqlx::query_as("SELECT deadline_id, attempt FROM effect ORDER BY attempt")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handler_that_panics_is_retried_like_one_that_failed_and_the_worker_goes_on() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        Probe::new("worker").panicking(1),
+        config(Duration::from_secs(3600)),
+    );
+    let panics = worker.panics();
+    let first = schedule(&pool, "reminder", "first", Duration::ZERO)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let next = schedule(&pool, "reminder", "next", Duration::ZERO)
+        .await
+        .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move {
+        worker
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+
+    eventually("the worker to run the next deadline", || async {
+        (effects_by_deadline(&pool).await == [(next.0, 1)]).then_some(())
+    })
+    .await;
+    let (attempts, released, retry_in, error) =
+        eventually("the retry of the deadline to be stored", || async {
+            retry_of(&pool, first).await
+        })
+        .await;
+    make_due(&pool).await;
+    eventually("the worker to run the deadline of the panic", || async {
+        (effects_by_deadline(&pool).await.len() == 2).then_some(())
+    })
+    .await;
+    let stopped = stop.send(());
+    let ran = running.await;
+
+    stopped.unwrap();
+    ran.unwrap();
+    assert_eq!(attempts, 1);
+    assert!(released, "the lease was kept");
+    assert!((8.0..=10.0).contains(&retry_in), "retry in {retry_in}");
+    assert_eq!(error.as_deref(), Some("panicked: the handler panicked"));
+    assert_eq!(panics.count(), 1);
+    assert_eq!(
+        effects_by_deadline(&pool).await,
+        vec![(next.0, 1), (first.0, 2)]
+    );
+    assert!(failed(&pool).await.unwrap().is_empty());
 }

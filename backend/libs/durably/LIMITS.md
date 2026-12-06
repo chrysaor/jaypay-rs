@@ -10,6 +10,7 @@ Each limit is read from the source or shown by a test. [What no test covers](#wh
 
 - A dispatcher takes only the oldest message of a key. While that message fails, the later messages of its key wait, and the other keys keep going. `durably-outbox/tests/outbox.rs`: `a_failing_message_is_retried_with_growing_delays_and_holds_back_the_rest_of_its_key`.
 - A message that can never be sent, such as one its receiver always refuses, blocks its key for good. The crate has no call that skips or removes it. An operator who decides to drop it deletes its row.
+- A message whose send panics every time is such a message. Inside `Dispatcher::run` it is retried like one that fails, so it blocks its key and no other.
 - You see it through `durably_outbox::waiting`, whose age does not go back when the message is retried, and through `attempts` and `last_error` in its row.
 
 ## No dead letter
@@ -58,7 +59,12 @@ No crate moves work it gave up on to another table.
 
 - A worker takes one row at a time. `Dispatcher::run` and `DeadlineWorker::run` do the next send or handler only when the one before returned. To do more at once, run more workers.
 - `run` does not stop a step in the middle. A send or a handler that hangs keeps its worker from doing anything else and from seeing the shutdown.
-- `run` does not catch a panic. A transport or a handler that panics ends the `run` future of its worker, and the row waits for its lease to end and for another worker. Nothing starts the worker again: watch the task that runs it.
+- `run` outlives a panic only in a process that unwinds. A process built with `panic = "abort"` ends at the first panic, and its rows wait for their leases and for another process.
+- `run` catches a panic of a transport or a handler and retries the row. It does not repair what the panic left behind: a lock that the transport or the handler holds in its own fields stays poisoned, and a value it changed halfway stays that way, for the next send or run.
+- A panic in a step outside the transport or the handler is counted and the worker goes on, but the row the step had taken keeps its lease, 60 seconds when you change nothing, and no error is written into it.
+- `run_once` catches nothing. A panic of a transport or a handler unwinds into its caller, and the row waits for its lease.
+- The count of panics lives in the process. It starts at 0 with each process and is lost when the process ends, so read it as a rate.
+- `run` returns only when its shutdown future completes. If the task that runs it is cancelled or its runtime stops, nothing in the crates says so: watch the task.
 
 ## One database
 
@@ -98,6 +104,8 @@ These limits and assumptions are read from the source. No test shows them.
 - The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.4 and no other version. No test runs against a replica or through a failover.
 - No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
-- No test lets a transport or a handler panic inside `run`. The fault tests panic inside `run_once`, and the panic reaches the caller.
+- No test builds with `panic = "abort"`.
+- No test panics a transport or a handler that holds a lock of its own, or panics in the middle of a statement on the connection of a handler.
+- No test panics a step of `DeadlineWorker::run` outside its handler. `durably-outbox/tests/failpoints.rs` does it for a dispatcher, and `durably-core/src/lib.rs` for the loop both share.
 - No test checks the order in which deadlines run, or a handler that cancels its own deadline.
 - No test measures a delay under load.

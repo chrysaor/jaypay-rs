@@ -40,6 +40,7 @@ At least once means that a message is tried until it is delivered, not that it i
 | `OutboxMessageWaits` | The oldest message in `durably_outbox` was published more than 5 minutes ago |
 | `DeadlineOverdue` | A deadline that can still run has been due for more than 5 minutes |
 | `DeadlineFailed` | A deadline used all its attempts and never runs again |
+| `WorkerPanicked` | A dispatcher, the deadline worker or a periodic round of money-service panicked in the last 10 minutes. The worker went on, and what it worked on is tried again |
 | `RechargeRollbackUnconfirmed` | A top-up has a rollback the bank has not confirmed, while the saga still asks the bank and after it stopped |
 | `RechargeHeldInSuspense` | The amount of such a top-up has been in `RECHARGE_SUSPENSE` for more than an hour |
 | `RechargeNeedsReview` | The bank was asked for the last time, or refused the refund, and a person has to settle the top-up |

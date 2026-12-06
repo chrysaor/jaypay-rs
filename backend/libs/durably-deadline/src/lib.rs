@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-pub use durably_core::{Backoff, BoxError};
+pub use durably_core::{Backoff, BoxError, Panics};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -250,6 +250,7 @@ pub struct DeadlineWorker<H> {
     handler: H,
     kinds: Vec<String>,
     config: WorkerConfig,
+    panics: Panics,
 }
 
 struct Claim {
@@ -266,11 +267,24 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
             handler,
             kinds,
             config,
+            panics: Panics::default(),
         }
     }
 
-    /// Takes one due deadline, if there is one, and runs it.
+    /// The panics that [`DeadlineWorker::run`] outlived. Take it before the
+    /// worker moves into its task, and serve its count as a metric.
+    pub fn panics(&self) -> Panics {
+        self.panics.clone()
+    }
+
+    /// Takes one due deadline, if there is one, and runs it. A panic of the
+    /// handler unwinds into the caller, and the deadline waits for its lease
+    /// to end.
     pub async fn run_once(&self) -> Result<Option<Outcome>, sqlx::Error> {
+        self.step(false).await
+    }
+
+    async fn step(&self, outliving_panics: bool) -> Result<Option<Outcome>, sqlx::Error> {
         let Some(claim) = self.claim().await? else {
             return Ok(None);
         };
@@ -282,7 +296,10 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
                 .map(Some);
         }
         let mut tx = self.pool.begin().await?;
-        if let Err(error) = self.handler.handle(&mut tx, &claim.deadline).await {
+        if let Err(error) = self
+            .handle(&mut tx, &claim.deadline, outliving_panics)
+            .await
+        {
             tx.rollback().await?;
             if error.is::<Leave>() {
                 return self.leave(&claim).await.map(Some);
@@ -309,8 +326,32 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     }
 
     /// Runs deadlines until `shutdown` completes.
+    ///
+    /// A handler that panics is counted in [`DeadlineWorker::panics`], its
+    /// transaction is rolled back, and its deadline is retried as if the
+    /// handler had returned an error. A panic anywhere else in a step is
+    /// counted too, and the deadline it had taken waits for its lease to
+    /// end. Either way the worker goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
-        durably_core::run_until(self.config.poll_interval, shutdown, || self.run_once()).await;
+        durably_core::run_until(self.config.poll_interval, shutdown, &self.panics, || {
+            self.step(true)
+        })
+        .await;
+    }
+
+    async fn handle(
+        &self,
+        conn: &mut PgConnection,
+        deadline: &Deadline,
+        outliving_panics: bool,
+    ) -> Result<(), BoxError> {
+        if outliving_panics {
+            self.panics
+                .caught(self.handler.handle(conn, deadline))
+                .await?
+        } else {
+            self.handler.handle(conn, deadline).await
+        }
     }
 
     async fn claim(&self) -> Result<Option<Claim>, sqlx::Error> {

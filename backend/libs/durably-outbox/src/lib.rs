@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-pub use durably_core::{Backoff, BoxError};
+pub use durably_core::{Backoff, BoxError, Panics};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -209,6 +209,7 @@ pub struct Dispatcher<T> {
     transport: T,
     kinds: Vec<String>,
     config: DispatcherConfig,
+    panics: Panics,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<failpoints::FailPointRegistry>,
 }
@@ -228,9 +229,16 @@ impl<T: Transport> Dispatcher<T> {
             transport,
             kinds,
             config,
+            panics: Panics::default(),
             #[cfg(feature = "failpoints")]
             failpoints: Default::default(),
         }
+    }
+
+    /// The panics that [`Dispatcher::run`] outlived. Take it before the
+    /// dispatcher moves into its task, and serve its count as a metric.
+    pub fn panics(&self) -> Panics {
+        self.panics.clone()
     }
 
     /// Stops this dispatcher where `registry` says, at the places that
@@ -244,15 +252,21 @@ impl<T: Transport> Dispatcher<T> {
         self
     }
 
-    /// Takes one message that can be sent, if there is one, and sends it.
+    /// Takes one message that can be sent, if there is one, and sends it. A
+    /// panic of the transport unwinds into the caller, and the message waits
+    /// for its lease to end.
     pub async fn run_once(&self) -> Result<Option<Outcome>, sqlx::Error> {
+        self.step(false).await
+    }
+
+    async fn step(&self, outliving_panics: bool) -> Result<Option<Outcome>, sqlx::Error> {
         failpoint!(self, BEFORE_CLAIM);
         let Some(claim) = self.claim().await? else {
             return Ok(None);
         };
         failpoint!(self, BEFORE_SEND);
         let id = claim.message.id;
-        let outcome = match self.transport.send(&claim.message).await {
+        let outcome = match self.send(&claim.message, outliving_panics).await {
             Ok(()) => {
                 failpoint!(self, AFTER_SEND);
                 let deleted =
@@ -296,8 +310,24 @@ impl<T: Transport> Dispatcher<T> {
     }
 
     /// Sends messages until `shutdown` completes.
+    ///
+    /// A transport that panics is counted in [`Dispatcher::panics`], and its
+    /// message is retried as if the send had returned an error. A panic
+    /// anywhere else in a step is counted too, and the message it had taken
+    /// waits for its lease to end. Either way the dispatcher goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
-        durably_core::run_until(self.config.poll_interval, shutdown, || self.run_once()).await;
+        durably_core::run_until(self.config.poll_interval, shutdown, &self.panics, || {
+            self.step(true)
+        })
+        .await;
+    }
+
+    async fn send(&self, message: &Message, outliving_panics: bool) -> Result<(), BoxError> {
+        if outliving_panics {
+            self.panics.caught(self.transport.send(message)).await?
+        } else {
+            self.transport.send(message).await
+        }
     }
 
     async fn claim(&self) -> Result<Option<Claim>, sqlx::Error> {

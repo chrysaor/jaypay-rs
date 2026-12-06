@@ -64,6 +64,8 @@ async fn run_dispatcher(pool: PgPool, shutdown: impl Future<Output = ()>) {
 
 `run_once` takes and sends at most one message and returns its `Outcome`. Use it in tests to drive a dispatcher one step at a time.
 
+`run` outlives a panic. A transport that panics is retried like one that returned an error, with `panicked: ` and the message of the panic as its error, and the dispatcher goes on with the other keys. `Dispatcher::panics` returns the count of the panics it outlived: take it before the dispatcher moves into its task, and serve it as a metric. `run_once` catches nothing, so a panic there unwinds into the caller and the message waits for its lease.
+
 ## Fail points
 
 With the feature `failpoints` a dispatcher stops where a test tells it to, so the test names the place where the process dies. The feature brings the `fail-parallel` crate and is off by default: without it the crate holds no fail point and does not depend on `fail-parallel`. Give a registry to `Dispatcher::with_failpoints` and set a name of `durably_outbox::failpoints` to `panic` in it. `tests/failpoints.rs` stops a dispatcher at each of them and checks that the message is still sent by the next dispatcher, at most twice.

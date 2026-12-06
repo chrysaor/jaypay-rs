@@ -70,3 +70,7 @@ groups:
         expr: sum by (namespace, service, reason) (increase(flow_steps_dropped_total[10m])) > 0
         annotations:
           summary: '{{ $labels.service }} dropped flow steps in the last 10 minutes, reason {{ $labels.reason }}, so the Event flow page misses them'
+      - alert: WorkerPanicked
+        expr: sum by (namespace, service, worker) (increase(jaypay_worker_panics_total[10m])) > 0
+        annotations:
+          summary: 'The worker {{ $labels.worker }} of {{ $labels.service }} panicked in the last 10 minutes and went on, so what it worked on failed and is tried again'

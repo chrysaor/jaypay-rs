@@ -34,8 +34,8 @@ The paths of the tests are relative to `backend/libs`. [Versions](#versions) nam
 
 | Your code | Why it can run more than once | What makes it safe |
 | --- | --- | --- |
-| `Transport::send` | A dispatcher that dies after the send and before the delete leaves the message, and a dispatcher whose lease ended sends next to the one that took the message over | The receiver drops a repeat by `Message::id`, which is the same on every attempt, for example with `durably-inbox` |
-| `DeadlineHandler::handle` | It runs again after an error, after a crash and after a lease that ended | Its writes on the connection it receives roll back with every run that does not complete. Make every call outside the database idempotent |
+| `Transport::send` | A dispatcher that dies after the send and before the delete leaves the message, a dispatcher whose lease ended sends next to the one that took the message over, and a send that panicked is tried again | The receiver drops a repeat by `Message::id`, which is the same on every attempt, for example with `durably-inbox` |
+| `DeadlineHandler::handle` | It runs again after an error, after a panic, after a crash and after a lease that ended | Its writes on the connection it receives roll back with every run that does not complete. Make every call outside the database idempotent |
 | `Saga::perform` | The step runs again when its transaction rolled back, and a deadline that lost against a message runs its step and is rolled back | Write only through the connection it receives. A call outside the database from `perform` is not undone |
 | `Saga::start`, `Saga::handle`, `Saga::timeout` | They run on every attempt of a step | They decide and do nothing else: no read, no write, no call |
 | The message id you give `receive` and `deliver` | A repeat is found only by its id | Use the id the sender stored with the message, such as the one `durably_outbox::publish` returned. A new id for each arrival makes every repeat a first message |
@@ -55,6 +55,8 @@ The paths of the tests are relative to `backend/libs`. [Versions](#versions) nam
 | A dispatcher leaves a message of a kind it does not know, and the later messages of its key, to a dispatcher that knows it | `Transport::kinds` | `durably-outbox/tests/outbox.rs`: `a_dispatcher_leaves_unknown_kinds_and_the_rest_of_their_key_to_a_newer_dispatcher` |
 | `waiting` counts the messages that are not sent and measures the age of the oldest since it was published. A retry does not make it younger | `published_at`, by the database clock | `durably-outbox/tests/outbox.rs`: `a_message_that_keeps_failing_waits_since_it_was_published_however_often_it_is_retried` |
 | `Dispatcher::run` sends what is published until its shutdown future completes | `durably_core::run_until` | `durably-outbox/tests/outbox.rs`: `a_running_dispatcher_sends_what_is_published_until_it_is_shut_down` |
+| A transport that panics inside `Dispatcher::run` does not end the dispatcher. The panic is counted in `Dispatcher::panics`, and the message is retried like one whose send failed: its lease is given back at once, the attempt counts, the delay grows and `last_error` says `panicked: ` with the message of the panic. The later messages of its key wait for it, and the other keys keep going | `Panics::caught` around `Transport::send`, and unwinding | `durably-outbox/tests/outbox.rs`: `a_transport_that_panics_is_retried_like_one_that_failed_and_the_dispatcher_goes_on` |
+| A panic anywhere else in a step of `Dispatcher::run` is counted too and does not end the dispatcher. The message the step had taken keeps its lease and waits for it to end | `durably_core::run_until` | `durably-outbox/tests/failpoints.rs`: `a_running_dispatcher_that_panics_outside_its_transport_goes_on_and_the_message_waits_for_its_lease` |
 
 ## durably-inbox
 
@@ -80,6 +82,7 @@ The paths of the tests are relative to `backend/libs`. [Versions](#versions) nam
 | A worker that dies during an attempt uses that attempt. A deadline whose last attempt died is marked failed without running again | The attempt is counted when the deadline is taken | `durably-deadline/tests/deadline.rs`: `a_deadline_whose_last_attempt_died_is_failed_without_running_again` |
 | A worker leaves a deadline of a kind it does not know to a worker that knows it | `DeadlineHandler::kinds` | `durably-deadline/tests/deadline.rs`: `a_worker_leaves_deadlines_of_unknown_kinds_to_a_newer_worker` |
 | A handler that returns `Leave` is rolled back, gets its attempt back, and the deadline is due again after `Backoff::first` | The `Leave` error | `durably-deadline/tests/deadline.rs`: `a_deadline_its_handler_leaves_waits_for_another_worker_without_using_an_attempt` |
+| A handler that panics inside `DeadlineWorker::run` does not end the worker. The panic is counted in `DeadlineWorker::panics`, the transaction of the handler is rolled back, and the deadline is retried like one whose handler failed: its lease is given back at once, the attempt counts toward `max_attempts`, the delay grows and `last_error` says `panicked: ` with the message of the panic. The worker runs the next deadline meanwhile | `Panics::caught` around `DeadlineHandler::handle`, and unwinding | `durably-deadline/tests/deadline.rs`: `a_handler_that_panics_is_retried_like_one_that_failed_and_the_worker_goes_on` |
 | `overdue` counts the failed deadlines and measures how long the oldest deadline that can still run has been due | `failed_at` and `due_at`, by the database clock | `durably-deadline/tests/deadline.rs`: `overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due` |
 
 ## durably-saga
@@ -119,6 +122,8 @@ The paths of the tests are relative to `backend/libs`. [Versions](#versions) nam
 | The delay of `Backoff` doubles after each attempt up to its ceiling | Nothing | `durably-core/src/lib.rs`: `the_delay_doubles_after_each_attempt_up_to_its_ceiling` |
 | `run_until` calls the step again without a pause while there is work, and returns when the shutdown future completes | `tokio` | `durably-core/src/lib.rs`: `the_loop_works_without_pause_while_there_is_work_and_stops_on_shutdown` |
 | A step that has started finishes when the shutdown comes in its middle | The loop looks at the shutdown only between two steps | `durably-core/src/lib.rs`: `a_step_that_has_started_finishes_when_the_shutdown_comes_in_its_middle` |
+| A step of `run_until` that panics, while it is made or while it runs, is counted, and the loop calls the step again after the poll interval | `Panics::caught`, and unwinding | `durably-core/src/lib.rs`: `a_step_that_panics_is_counted_and_called_again_after_the_poll_interval` |
+| `Panics::caught` returns a panic as the error `Panicked` with the message of the panic, and every clone of a `Panics` reads the same count | `std::panic::catch_unwind` around each poll of the future | `durably-core/src/lib.rs`: `a_caught_panic_is_an_error_with_its_message_and_every_clone_counts_it` |
 
 ## How long rows are kept
 
@@ -134,7 +139,7 @@ The age you give `forget` and `forget_ended` must be longer than the time in whi
 
 ## Where what did not get through is seen
 
-No crate drops work without a trace, and no crate has a metric of its own. Each leaves a row and gives you a call to read it, which you serve as a metric.
+No crate drops work without a trace, and no crate has a metric of its own. Each leaves a row and gives you a call to read it, which you serve as a metric. The panics a worker outlived are the one number that is kept in the process and not in a row.
 
 | What stopped | What is left | How you read it |
 | --- | --- | --- |
@@ -144,8 +149,9 @@ No crate drops work without a trace, and no crate has a metric of its own. Each 
 | An instance that waits and has no deadline, or whose deadline failed | Its row in `durably_saga`, with `ended_at` empty | The query in the [README of durably-saga](../durably-saga/README.md#the-table) |
 | An instance in a state this version cannot read | Its row, untouched | `deliver` returns `Error::UnknownState` to your consumer |
 | A worker step that failed, such as a query against a database that is down | Nothing changed | A `WARN` from `run_until`, and the step runs again after the poll interval |
+| A transport, a handler or a step that panicked inside `run` | The row, with `attempts` and, for a transport or a handler, `last_error` that begins with `panicked: ` | `Dispatcher::panics` and `DeadlineWorker::panics`: the count since the process started. An `ERROR` for each panic |
 
-JayPay serves these as `jaypay_outbox_messages`, `jaypay_outbox_oldest_message_age_seconds`, `jaypay_deadlines_failed` and `jaypay_deadline_oldest_overdue_seconds`, with the alerts in [docs/message-guarantees.md](../../../docs/message-guarantees.md#when-a-guaranteed-message-does-not-get-through).
+JayPay serves these as `jaypay_outbox_messages`, `jaypay_outbox_oldest_message_age_seconds`, `jaypay_deadlines_failed`, `jaypay_deadline_oldest_overdue_seconds` and `jaypay_worker_panics_total`, with the alerts in [docs/message-guarantees.md](../../../docs/message-guarantees.md#when-a-guaranteed-message-does-not-get-through).
 
 ## The fault tests
 
