@@ -879,6 +879,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/settlement/negative-balances
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/payments/[0-9]+/refunds
         - method: GET
           path:

@@ -7,11 +7,11 @@ use crate::domain::{
     API_KEY_RANDOM_BYTES, ApiKey, AskedRefund, BankAccount, Charge, Checkout, CheckoutSession,
     Debit, FeeRate, IssuedKey, KeyDigest, LedgerAnswer, LedgerBooks, Listed, Membership,
     MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, Mismatch,
-    NewPayment, NewSession, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout,
-    PayoutAttempt, PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
-    ReceivedPayment, Reconciliation, Refund, RefundAsked, RefundLedgerAnswer, RefundPolicy,
-    RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold,
-    UnpaidPayment, mismatches,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
+    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, Reconciliation, Refund,
+    RefundAsked, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
+    SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold, UnpaidPayment, mismatches,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -414,6 +414,8 @@ pub trait Refunds {
         &self,
         payment_id: i64,
         merchant: Option<&MembershipId>,
+        before: Option<i64>,
+        limit: i64,
     ) -> impl Future<Output = Result<Option<Vec<Refund>>, StoreFailed>> + Send;
 
     fn refunds_of_merchant(
@@ -442,6 +444,11 @@ pub trait Refunds {
         &self,
         payment_id: i64,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn negative_balances(
+        &self,
+        overdue_after: Duration,
+    ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
 }
 
 pub trait PayoutStops {
@@ -671,13 +678,18 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         &self,
         payment_id: i64,
         merchant: Option<&MembershipId>,
-    ) -> impl Future<Output = Result<Option<Vec<Refund>>, StoreFailed>> + Send;
+        page: Page,
+    ) -> impl Future<Output = Result<Option<Listed<Refund>>, StoreFailed>> + Send;
 
     fn refunds_of_merchant(
         &self,
         merchant: &MembershipId,
         page: Page,
     ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
+
+    fn negative_balances(
+        &self,
+    ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
 
     fn refunds_in(
         &self,
@@ -759,6 +771,7 @@ pub struct PaymentService<S, M, W, B, F> {
     fee_rate: FeeRate,
     sweep: SweepPolicy,
     refund_policy: RefundPolicy,
+    negative_balance_overdue_after: Duration,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -789,6 +802,7 @@ where
             fee_rate,
             sweep,
             refund_policy: RefundPolicy::default(),
+            negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             #[cfg(feature = "failpoints")]
             failpoints: Default::default(),
         }
@@ -797,6 +811,13 @@ where
     pub fn with_refund_policy(self, refund_policy: RefundPolicy) -> Self {
         Self {
             refund_policy,
+            ..self
+        }
+    }
+
+    pub fn with_negative_balance_overdue_after(self, overdue_after: Duration) -> Self {
+        Self {
+            negative_balance_overdue_after: overdue_after,
             ..self
         }
     }
@@ -1082,7 +1103,7 @@ where
         let Some(payment) = &self.store.start_payout(payable.id).await? else {
             info!(
                 payment_id = payable.id,
-                "Payment {} is not paid out in this run, because a refund of it is open or it is refunded in full",
+                "Payment {} is not paid out in this run, because a refund of it or of its merchant is open, its merchant owes more than it is owed, or it is refunded in full",
                 payable.id
             );
             return Ok(());
@@ -1119,6 +1140,19 @@ where
             }
         }
         self.flow.settlement_started(payment);
+        if payment.payout_sent() == 0 {
+            info!(
+                payment_id = payment.id,
+                merchant_id = payment.request.merchant.as_str(),
+                offset = payment.payout_offset(),
+                "The payout of payment {} keeps back all of it for what merchant {} owes, so nothing is sent to the bank",
+                payment.id,
+                payment.request.merchant.as_str()
+            );
+            return self
+                .after_the_bank_answered(payment, PayoutStatus::Paid)
+                .await;
+        }
         let first = PayoutAttempt {
             payment_id: payment.id,
             attempt: 1,
@@ -1182,7 +1216,7 @@ where
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
         let stored = self
             .store
-            .attempt(attempt, &payment.request.merchant, payment.payout_due())
+            .attempt(attempt, &payment.request.merchant, payment.payout_sent())
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
         Ok(stored)
@@ -1199,7 +1233,7 @@ where
             .pay(
                 &attempt.request_id(),
                 &attempt.account,
-                payment.payout_due(),
+                payment.payout_sent(),
             )
             .await;
         failpoint!(self, SETTLEMENT_AFTER_TRANSFER);
@@ -1611,8 +1645,19 @@ where
         &self,
         payment_id: i64,
         merchant: Option<&MembershipId>,
-    ) -> Result<Option<Vec<Refund>>, StoreFailed> {
-        self.store.refunds_of_payment(payment_id, merchant).await
+        page: Page,
+    ) -> Result<Option<Listed<Refund>>, StoreFailed> {
+        Ok(self
+            .store
+            .refunds_of_payment(payment_id, merchant, page.before, page.one_more())
+            .await?
+            .map(|found| page.cut(found, |refund| refund.id)))
+    }
+
+    async fn negative_balances(&self) -> Result<Vec<NegativeBalance>, StoreFailed> {
+        self.store
+            .negative_balances(self.negative_balance_overdue_after)
+            .await
     }
 
     async fn refunds_of_merchant(

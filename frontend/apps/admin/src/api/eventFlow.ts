@@ -30,7 +30,7 @@ const flowDetailSchema = flowSchema.extend({ steps: z.array(stepSchema) })
 
 export type FlowDetail = z.output<typeof flowDetailSchema>
 
-export const flowTypeSchema = z.enum(['RECHARGE', 'REMITTANCE', 'PAYMENT', 'SETTLEMENT'])
+export const flowTypeSchema = z.enum(['RECHARGE', 'REMITTANCE', 'PAYMENT', 'SETTLEMENT', 'REFUND'])
 
 export type FlowType = z.output<typeof flowTypeSchema>
 
@@ -61,6 +61,8 @@ const stepLabels: Partial<Record<string, string>> = {
   SETTLEMENT_STARTED: 'Settlement started',
   MERCHANT_PAID_OUT: 'Merchant paid out',
   PAYMENT_SETTLED: 'Payment settled',
+  REFUND_REQUESTED: 'Refund requested',
+  PAYER_REFUNDED: 'Payer refunded',
 }
 
 export const flowTypeLabels: Record<FlowType, string> = {
@@ -68,6 +70,7 @@ export const flowTypeLabels: Record<FlowType, string> = {
   REMITTANCE: 'Remittance',
   PAYMENT: 'Payment',
   SETTLEMENT: 'Settlement',
+  REFUND: 'Refund',
 }
 
 export function stepLabel(step: string) {

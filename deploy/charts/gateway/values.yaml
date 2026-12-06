@@ -70,6 +70,7 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
     - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
     - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation }
+    - { role: viewer, service: payment, method: GET, path: /settlement/negative-balances }
     - { role: operator, service: payment, method: POST, path: "/settlement/merchant-reconciliation/[0-9]+/reconcile-again" }
     - { role: viewer, service: payment, method: GET, path: "/payments/[0-9]+/refunds" }
     - { role: operator, service: payment, method: POST, path: "/payments/[0-9]+/refunds" }

@@ -211,8 +211,8 @@ async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_
         held.push((service.paid(&merchant, 1000).await, error.to_owned()));
     }
 
-    payment_service::settle_once(&service.payments).await;
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     assert_eq!(reasons(&service).await, held);
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
@@ -239,7 +239,7 @@ async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_
     service
         .jaypay
         .with(|ledger| ledger.ledger_refusing_with.clear());
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     assert_eq!(reasons(&service).await, []);
 }
@@ -322,7 +322,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     .await
     .unwrap();
 
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     let metrics = service.metrics().await;
     assert_eq!(
@@ -377,7 +377,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
             (ACCOUNT.0.to_owned(), ACCOUNT.1.to_owned()),
         )
     });
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
     assert_eq!(
         gauge(
             &service.metrics().await,

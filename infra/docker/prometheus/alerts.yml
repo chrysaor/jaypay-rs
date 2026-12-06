@@ -42,6 +42,10 @@ groups:
         expr: max by (namespace) (jaypay_refunds_no_wallet_to_receive) > 0
         annotations:
           summary: '{{ $value }} refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE'
+      - alert: MerchantBalanceNegativeTooLong
+        expr: max by (namespace) (jaypay_merchant_balances_negative_overdue) > 0
+        annotations:
+          summary: '{{ $value }} merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them'
   - name: ledger
     rules:
       - alert: LedgerDoesNotReconcile

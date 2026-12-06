@@ -46,6 +46,7 @@ struct PayoutRecord<'a> {
     merchant_id: &'a str,
     amount: i64,
     fee: i64,
+    offset: i64,
 }
 
 #[derive(Serialize)]
@@ -64,6 +65,7 @@ struct RefundRecord<'a> {
     merchant_id: &'a str,
     amount: i64,
     fee: i64,
+    after_payout: bool,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +107,8 @@ struct MerchantLedgerAnswer {
     confirmed_payouts: i64,
     #[serde(default)]
     refunds: i64,
+    #[serde(default)]
+    receivable: i64,
 }
 
 #[derive(Deserialize)]
@@ -130,6 +134,7 @@ impl MerchantLedgersAnswer {
                             open_payouts: merchant.open_payouts,
                             confirmed_payouts: merchant.confirmed_payouts,
                             refunds: merchant.refunds,
+                            receivable: merchant.receivable,
                         },
                     ))
                 })
@@ -243,8 +248,9 @@ impl Wallet for MoneyService {
             payment_id: &payment_id,
             debit_request_id: &payment.debit_request_id(),
             merchant_id: payment.request.merchant.as_str(),
-            amount: payment.payout_due(),
+            amount: payment.payout_owed(),
             fee: payment.fee_kept(),
+            offset: payment.payout_offset(),
         };
         self.ledger("/ledger/payouts", &payment_id, &request).await
     }
@@ -260,6 +266,7 @@ impl Wallet for MoneyService {
             merchant_id: refund.merchant.as_str(),
             amount: refund.split.amount,
             fee: refund.split.fee_back,
+            after_payout: refund.after_payout,
         };
         let Some((status, answer)) = self
             .ledger_reply("/ledger/refunds", &payment_id, &request)

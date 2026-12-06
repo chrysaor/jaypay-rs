@@ -159,7 +159,9 @@ use crate::{
         web,
     },
     application::{PaymentService, PaymentUseCases, RunStopped, SweepPolicy},
-    domain::{FeeRate, REFUND_LIMIT, REFUND_WINDOW_DAYS, RefundPolicy},
+    domain::{
+        FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, RefundPolicy,
+    },
 };
 
 pub const NAME: &str = "payment-service";
@@ -174,6 +176,12 @@ pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SEC
 pub const MERCHANT_RECONCILE_EVERY_LIMITS: std::ops::RangeInclusive<u64> = 10..=86_400;
 pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
 pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
+pub const NEGATIVE_BALANCE_OVERDUE: &str = "PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
+pub const NEGATIVE_BALANCE_OVERDUE_LIMITS: std::ops::RangeInclusive<u64> = 60..=31_536_000;
+pub const BALANCES_NEGATIVE: &str = "jaypay_merchant_balances_negative";
+pub const BALANCES_NEGATIVE_HELP: &str = "Merchants that owe more for refunds after their payouts than their unpaid payments owe them, so they are not paid";
+pub const BALANCES_NEGATIVE_OVERDUE: &str = "jaypay_merchant_balances_negative_overdue";
+pub const BALANCES_NEGATIVE_OVERDUE_HELP: &str = "Merchants whose balance has been negative for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS";
 pub const REFUNDS_REQUESTED: &str = "jaypay_refunds_requested";
 pub const REFUNDS_REQUESTED_HELP: &str =
     "Refunds that money-service has not answered yet, so the sweep asks it again";
@@ -215,6 +223,7 @@ pub struct Policy {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
     pub refund: RefundPolicy,
+    pub negative_balance_overdue_after: Duration,
     pub request_timeout: Duration,
 }
 
@@ -224,6 +233,7 @@ impl Default for Policy {
             fee_rate: FeeRate::new(FEE_RATE_BASIS_POINTS).expect("300 basis points is a fee rate"),
             sweep: SWEEP,
             refund: RefundPolicy::default(),
+            negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             request_timeout: REQUEST_TIMEOUT,
         }
     }
@@ -242,6 +252,14 @@ fn refund_policy_from_env() -> Result<RefundPolicy, Box<dyn Error>> {
         )
         .into()
     })
+}
+
+pub fn negative_balance_overdue_after(value: &str) -> Option<Duration> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|seconds| NEGATIVE_BALANCE_OVERDUE_LIMITS.contains(seconds))
+        .map(Duration::from_secs)
 }
 
 pub fn merchant_reconcile_every(value: &str) -> Option<Duration> {
@@ -263,6 +281,16 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             )
         })?;
     let refund = refund_policy_from_env()?;
+    let negative_balance_overdue_after = negative_balance_overdue_after(&config::required(
+        NEGATIVE_BALANCE_OVERDUE,
+    )?)
+    .ok_or_else(|| {
+        format!(
+            "{NEGATIVE_BALANCE_OVERDUE} must be a whole number of seconds from {} to {}",
+            NEGATIVE_BALANCE_OVERDUE_LIMITS.start(),
+            NEGATIVE_BALANCE_OVERDUE_LIMITS.end()
+        )
+    })?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
@@ -273,6 +301,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         metrics.clone(),
         Policy {
             refund,
+            negative_balance_overdue_after,
             ..Policy::default()
         },
     )?);
@@ -281,7 +310,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
         SWEEP_EVERY,
     ));
-    tokio::spawn(settle_every(payments.clone(), SETTLE_EVERY));
+    tokio::spawn(settle_every(
+        payments.clone(),
+        BalanceGauges::new(&metrics),
+        SETTLE_EVERY,
+    ));
     tokio::spawn(sweep_refunds_every(
         payments.clone(),
         RefundGauges::new(&metrics),
@@ -315,7 +348,8 @@ pub fn payments(
         policy.fee_rate,
         policy.sweep,
     )
-    .with_refund_policy(policy.refund))
+    .with_refund_policy(policy.refund)
+    .with_negative_balance_overdue_after(policy.negative_balance_overdue_after))
 }
 
 pub fn router(payments: Arc<Payments>, amount_max: i64) -> Router {
@@ -377,18 +411,49 @@ async fn sweep_refunds_every(payments: Arc<Payments>, gauges: RefundGauges, ever
     }
 }
 
-pub async fn settle_once(payments: &Payments) {
+pub struct BalanceGauges {
+    negative: Gauge,
+    overdue: Gauge,
+}
+
+impl BalanceGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        Self {
+            negative: metrics.gauge(BALANCES_NEGATIVE, BALANCES_NEGATIVE_HELP),
+            overdue: metrics.gauge(BALANCES_NEGATIVE_OVERDUE, BALANCES_NEGATIVE_OVERDUE_HELP),
+        }
+    }
+}
+
+pub async fn settle_once(payments: &Payments, balances: &BalanceGauges) {
     if let Err(RunStopped::BankNotAnswered) = payments.settle_paid_payments().await {
         error!(
             "Settlement stopped this run, because banking-service did not answer about the account of a merchant"
         );
     }
     let _ = payments.unpaid().await;
+    if let Ok(negative) = payments.negative_balances().await {
+        let overdue = negative.iter().filter(|balance| balance.overdue).count();
+        for balance in negative.iter().filter(|balance| balance.overdue) {
+            error!(
+                merchant_id = balance.merchant,
+                balance = balance.balance(),
+                "Merchant {} has owed more than it is owed for longer than {NEGATIVE_BALANCE_OVERDUE} allows, so it is not paid until staff settle it",
+                balance.merchant
+            );
+        }
+        balances
+            .negative
+            .set(i64::try_from(negative.len()).unwrap_or(i64::MAX));
+        balances
+            .overdue
+            .set(i64::try_from(overdue).unwrap_or(i64::MAX));
+    }
 }
 
-async fn settle_every(payments: Arc<Payments>, every: Duration) {
+async fn settle_every(payments: Arc<Payments>, balances: BalanceGauges, every: Duration) {
     loop {
-        settle_once(&payments).await;
+        settle_once(&payments, &balances).await;
         sleep(every).await;
     }
 }

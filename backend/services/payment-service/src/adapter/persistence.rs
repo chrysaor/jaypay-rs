@@ -12,8 +12,9 @@ use crate::{
         Sessions, StaffRefundAction, StoreFailed, Swept,
     },
     domain::{
-        AskedRefund, OpenRefunds, Refund, RefundAsked, RefundLedgerAnswer, RefundPolicy,
-        RefundReason, RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester,
+        AskedRefund, NegativeBalance, OpenRefunds, Refund, RefundAsked, RefundLedgerAnswer,
+        RefundPolicy, RefundReason, RefundRefusal, RefundSplit, RefundStatus, Refunded, Requester,
+        StartedPayout,
     },
     domain::{
         BankAccount, Charge, CheckoutSession, Equation, FeeRate, IssuedKey, KeyDigest, Lift,
@@ -37,7 +38,7 @@ macro_rules! columns {
     () => {
         "payment_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
          fee, payout, payment_status, requested_at, approved_at, sweep_attempts, refunded_amount, \
-         refunded_fee, refund_count"
+         refunded_fee, refund_count, payout_owed, payout_offset"
     };
 }
 
@@ -60,8 +61,55 @@ macro_rules! merchant_held {
 
 macro_rules! refund_open {
     () => {
-        "EXISTS (SELECT 1 FROM refund WHERE refund.payment_id = payment.payment_id \
-         AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE'))"
+        "(payment.payout_owed IS NULL AND (EXISTS (SELECT 1 FROM refund \
+         WHERE refund.payment_id = payment.payment_id \
+           AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) \
+         OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = payment.franchise_id AND refund.after_payout \
+           AND refund.refund_status IN ('REQUESTED', 'AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE'))))"
+    };
+}
+
+macro_rules! owed_to_merchant {
+    ($merchant:literal) => {
+        concat!(
+            "(SELECT coalesce(sum(owing.payout - owing.refunded_amount + owing.refunded_fee), 0) \
+             FROM payment owing WHERE owing.franchise_id = ",
+            $merchant,
+            " AND owing.payment_status = 'PAID' AND owing.payout_owed IS NULL \
+               AND owing.payout - owing.refunded_amount + owing.refunded_fee > 0)"
+        )
+    };
+}
+
+macro_rules! owed_by_merchant {
+    ($merchant:literal, $statuses:literal) => {
+        concat!(
+            "((SELECT coalesce(sum(owed.merchant_share), 0) FROM refund owed \
+              WHERE owed.merchant_id = ",
+            $merchant,
+            " AND owed.after_payout AND owed.refund_status IN ",
+            $statuses,
+            ") - (SELECT coalesce(sum(kept.payout_offset), 0) FROM payment kept \
+              WHERE kept.franchise_id = ",
+            $merchant,
+            " AND kept.payout_offset IS NOT NULL))"
+        )
+    };
+}
+
+macro_rules! balance_negative {
+    () => {
+        concat!(
+            "(payment.payout_owed IS NULL AND CASE WHEN EXISTS (SELECT 1 FROM refund \
+             WHERE refund.merchant_id = payment.franchise_id AND refund.after_payout) THEN ",
+            owed_to_merchant!("payment.franchise_id"),
+            " < ",
+            owed_by_merchant!(
+                "payment.franchise_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            " ELSE false END)"
+        )
     };
 }
 
@@ -70,7 +118,7 @@ macro_rules! refund_columns {
         "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
-         sweep_attempts"
+         sweep_attempts, after_payout"
     };
 }
 
@@ -222,6 +270,19 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
             fee: whole("refunded_fee")?,
             count: row.try_get("refund_count").map_err(failed)?,
         },
+        payout: row
+            .try_get::<Option<i64>, _>("payout_owed")
+            .map_err(failed)?
+            .map(|owed| {
+                Ok::<_, StoreFailed>(StartedPayout {
+                    owed,
+                    offset: row
+                        .try_get::<Option<i64>, _>("payout_offset")
+                        .map_err(failed)?
+                        .unwrap_or(0),
+                })
+            })
+            .transpose()?,
     })
 }
 
@@ -253,6 +314,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         status: RefundStatus::parse(&text("refund_status")?)
             .ok_or_else(|| unreadable("refund_status"))?,
         refusal,
+        after_payout: row.try_get("after_payout").map_err(failed)?,
         ledger_entry_key: row.try_get("ledger_entry_key").map_err(failed)?,
         requested_at: row.try_get("requested_at").map_err(failed)?,
         concluded_at: row.try_get("concluded_at").map_err(failed)?,
@@ -350,6 +412,7 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, LastPayout), StoreFailed> {
     let last_payout_id: Option<i64> = row.try_get("last_payout_id").map_err(failed)?;
     let last_payout = last_payout_id.zip(payout_status(row, "last_payout_status")?);
     let refund_open: bool = row.try_get("refund_open").map_err(failed)?;
+    let balance_negative: bool = row.try_get("balance_negative").map_err(failed)?;
     let reason = match UnpaidReason::of_merchant(
         switched_on,
         !held,
@@ -359,6 +422,7 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, LastPayout), StoreFailed> {
         UnpaidReason::MerchantSwitchedOff => UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantNotReconciled => UnpaidReason::MerchantNotReconciled,
         _ if refund_open => UnpaidReason::RefundInProgress,
+        _ if balance_negative => UnpaidReason::MerchantBalanceNegative,
         reason => reason,
     };
     Ok((reason, last_payout))
@@ -775,13 +839,16 @@ impl Payments for PgStore {
         self.payments(sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM payment WHERE payment_status = 'PAID' AND payout - refunded_amount + refunded_fee > 0 \
+            " FROM payment WHERE payment_status = 'PAID' \
+             AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0) \
              AND NOT EXISTS (SELECT 1 FROM merchant \
              WHERE merchant.merchant_id = payment.franchise_id AND merchant.merchant_status <> 'ACTIVE') \
              AND NOT ",
             merchant_held!("payment.franchise_id"),
             " AND NOT ",
             refund_open!(),
+            " AND NOT ",
+            balance_negative!(),
             " ORDER BY payment_id"
         )))
         .await
@@ -814,7 +881,9 @@ impl Payments for PgStore {
                 merchant_held!("payment.franchise_id"),
                 " AS merchant_held, ",
                 refund_open!(),
-                " AS refund_open, \
+                " AS refund_open, ",
+                balance_negative!(),
+                " AS balance_negative, \
                  (SELECT checkout_session.order_id FROM checkout_session \
                   WHERE checkout_session.session_id = payment.request_id \
                     AND checkout_session.merchant_id = payment.franchise_id \
@@ -858,9 +927,15 @@ impl Payments for PgStore {
                      coalesce(sum(request_price), 0)::bigint AS sales, \
                      coalesce(sum(refunded_amount), 0)::bigint AS refunds, \
                      coalesce(sum(fee - refunded_fee), 0)::bigint AS fees, \
-                     coalesce(sum(payout - refunded_amount + refunded_fee) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
-                     coalesce(sum(payout - refunded_amount + refunded_fee) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out \
-                     FROM payment WHERE franchise_id = $1 AND payment_status IN ('PAID', 'SETTLED') \
+                     coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
+                     coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
+                     coalesce(sum(after_shares - coalesce(payout_offset, 0)), 0)::bigint AS receivable \
+                     FROM (SELECT payment.*, \
+                                  coalesce(payout_owed - payout_offset, payout - refunded_amount + refunded_fee) AS sent, \
+                                  coalesce((SELECT sum(merchant_share) FROM refund \
+                                            WHERE refund.payment_id = payment.payment_id AND refund.after_payout \
+                                              AND refund.refund_status <> 'REFUSED'), 0) AS after_shares \
+                           FROM payment) payment WHERE franchise_id = $1 AND payment_status IN ('PAID', 'SETTLED') \
                        AND ($2::timestamptz IS NULL OR requested_at >= $2) \
                        AND ($3::timestamptz IS NULL OR requested_at < $3)",
                 )
@@ -878,6 +953,7 @@ impl Payments for PgStore {
             fees: whole("fees")?,
             paid_out: whole("paid_out")?,
             not_paid_out: whole("not_paid_out")?,
+            receivable: whole("receivable")?,
         })
     }
 }
@@ -1039,11 +1115,14 @@ impl Payouts for PgStore {
                 merchant_held!("payment.franchise_id"),
                 " AS merchant_held, ",
                 refund_open!(),
-                " AS refund_open, \
+                " AS refund_open, ",
+                balance_negative!(),
+                " AS balance_negative, \
                  (SELECT payout_payment.payout_id FROM payout_payment \
                   WHERE payout_payment.payment_id = payment.payment_id \
                   ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
-                 FROM payment WHERE payment_status = 'PAID' AND payout - refunded_amount + refunded_fee > 0) paid \
+                 FROM payment WHERE payment_status = 'PAID' \
+                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0)) paid \
                  LEFT JOIN payout ON payout.payout_id = paid.last_payout_id \
                  ORDER BY paid.payment_id"
             )))
@@ -1231,26 +1310,35 @@ impl MerchantReconciliations for PgStore {
             .map_err(failed)?;
         let rows = sqlx::query(
             "SELECT franchise_id, \
-                    coalesce(sum(request_price) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS sales, \
-                    coalesce(sum(refunded_amount) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS refunds, \
-                    coalesce(sum(fee - refunded_fee) FILTER (WHERE payment_status IN ('PAID', 'SETTLED')), 0)::bigint AS fees, \
-                    coalesce(sum(payout - refunded_amount + refunded_fee) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
-                    coalesce(sum(payout - refunded_amount + refunded_fee) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
-                    coalesce(sum(payout - refunded_amount + refunded_fee) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
+                    coalesce(sum(request_price) FILTER (WHERE paid), 0)::bigint AS sales, \
+                    coalesce(sum(refunded_amount) FILTER (WHERE paid), 0)::bigint AS refunds, \
+                    coalesce(sum(fee - refunded_fee) FILTER (WHERE paid), 0)::bigint AS fees, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint AS paid_out, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID'), 0)::bigint AS not_paid_out, \
+                    coalesce(sum(sent) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint AS tried_payouts, \
                     coalesce(sum(shares_in_flight), 0)::bigint AS shares_in_flight, \
                     coalesce(sum(shares_unrecorded), 0)::bigint AS shares_unrecorded, \
                     coalesce(sum(fees_back_in_flight), 0)::bigint AS fees_back_in_flight, \
                     coalesce(sum(fees_back_unrecorded), 0)::bigint AS fees_back_unrecorded, \
                     coalesce(sum(refund_entries), 0)::bigint AS refund_entries, \
                     coalesce(sum(refund_entries_in_flight), 0)::bigint AS refund_entries_in_flight, \
+                    coalesce(sum(coalesce(after_shares, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable, \
+                    coalesce(sum(coalesce(after_shares_recorded, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable_recorded, \
+                    coalesce(sum(after_shares_in_flight) FILTER (WHERE paid), 0)::bigint AS after_shares_in_flight, \
+                    coalesce(sum(kept) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint AS offsets_in_flight, \
                     coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED'), 0)::bigint AS requested_payouts, \
                     coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED'), 0)::bigint AS requested_fees, \
-                    count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts <> 1) \
+                    count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts <> CASE WHEN sent > 0 THEN 1 ELSE 0 END) \
                                         OR (payment_status NOT IN ('PAID', 'SETTLED') AND paid_payouts > 0)) AS out_of_step \
              FROM (SELECT payment.franchise_id, payment.payment_status, payment.request_price, payment.fee, payment.payout, \
                           payment.refunded_amount, payment.refunded_fee, \
+                          payment.payment_status IN ('PAID', 'SETTLED') AS paid, \
+                          coalesce(payment.payout_owed - payment.payout_offset, \
+                                   payment.payout - payment.refunded_amount + payment.refunded_fee) AS sent, \
+                          coalesce(payment.payout_offset, 0) AS kept, \
                           refunds.shares_in_flight, refunds.shares_unrecorded, refunds.fees_back_in_flight, \
                           refunds.fees_back_unrecorded, refunds.refund_entries, refunds.refund_entries_in_flight, \
+                          refunds.after_shares, refunds.after_shares_recorded, refunds.after_shares_in_flight, \
                           EXISTS (SELECT 1 FROM payout_payment \
                                   WHERE payout_payment.payment_id = payment.payment_id) AS tried, \
                           (SELECT count(*) FROM payout_payment \
@@ -1258,12 +1346,16 @@ impl MerchantReconciliations for PgStore {
                            WHERE payout_payment.payment_id = payment.payment_id \
                              AND payout.payout_status = 'PAID') AS paid_payouts \
                    FROM payment LEFT JOIN LATERAL ( \
-                       SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED') AS shares_in_flight, \
-                              sum(merchant_share) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) AS shares_unrecorded, \
+                       SELECT sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND NOT after_payout) AS shares_in_flight, \
+                              sum(merchant_share) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE') \
+                                                            AND NOT after_payout) AS shares_unrecorded, \
                               sum(fee_back) FILTER (WHERE refund_status = 'REQUESTED') AS fees_back_in_flight, \
                               sum(fee_back) FILTER (WHERE refund_status IN ('AWAITING_APPROVAL', 'NO_WALLET_TO_RECEIVE')) AS fees_back_unrecorded, \
                               count(*) FILTER (WHERE refund_status = 'SUCCEEDED' AND merchant_share > 0) AS refund_entries, \
-                              count(*) FILTER (WHERE refund_status = 'REQUESTED' AND merchant_share > 0) AS refund_entries_in_flight \
+                              count(*) FILTER (WHERE refund_status = 'REQUESTED' AND merchant_share > 0) AS refund_entries_in_flight, \
+                              sum(merchant_share) FILTER (WHERE refund_status <> 'REFUSED' AND after_payout) AS after_shares, \
+                              sum(merchant_share) FILTER (WHERE refund_status = 'SUCCEEDED' AND after_payout) AS after_shares_recorded, \
+                              sum(merchant_share) FILTER (WHERE refund_status = 'REQUESTED' AND after_payout) AS after_shares_in_flight \
                        FROM refund WHERE refund.payment_id = payment.payment_id) refunds ON true) counted \
              GROUP BY franchise_id",
         )
@@ -1296,6 +1388,10 @@ impl MerchantReconciliations for PgStore {
                     refunded_shares_unrecorded: whole("shares_unrecorded")?,
                     refund_entries: whole("refund_entries")?,
                     refund_entries_in_flight: whole("refund_entries_in_flight")?,
+                    receivable: whole("receivable")?,
+                    receivable_recorded: whole("receivable_recorded")?,
+                    refunded_shares_after_payout_in_flight: whole("after_shares_in_flight")?,
+                    offsets_in_flight: whole("offsets_in_flight")?,
                 },
             );
         }
@@ -1457,16 +1553,23 @@ impl Refunds for PgStore {
                 RefundAsked::KeyReused
             });
         }
-        let payout_started: bool = sqlx::query_scalar(
-            "SELECT payout_started_at IS NOT NULL \
-             OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id) \
-             FROM payment WHERE payment_id = $1",
+        sqlx::query(
+            "UPDATE payment SET payout_owed = payout - refunded_amount + refunded_fee, payout_offset = 0 \
+             WHERE payment_id = $1 AND payout_owed IS NULL \
+               AND (payout_started_at IS NOT NULL OR payment_status = 'SETTLED' \
+                    OR EXISTS (SELECT 1 FROM payout_payment WHERE payout_payment.payment_id = payment.payment_id))",
         )
         .bind(paid.id)
-        .fetch_one(&mut *transaction)
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        let decided = asked.decide(&paid, payout_started, policy, OffsetDateTime::now_utc());
+        let after_payout: bool =
+            sqlx::query_scalar("SELECT payout_owed IS NOT NULL FROM payment WHERE payment_id = $1")
+                .bind(paid.id)
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?;
+        let decided = asked.decide(&paid, policy, OffsetDateTime::now_utc());
         let (split, status, refusal) = match decided {
             Ok(split) => (split, RefundStatus::Requested, None),
             Err(refusal) => {
@@ -1485,9 +1588,9 @@ impl Refunds for PgStore {
         let inserted = sqlx::query(concat!(
             "INSERT INTO refund (payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
              expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
-             requester, refund_status, refusal_reason, requested_at, concluded_at, last_tried_at) \
+             requester, refund_status, refusal_reason, requested_at, concluded_at, last_tried_at, after_payout) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, now(), \
-             CASE WHEN $14 = 'REFUSED' THEN now() END, now()) \
+             CASE WHEN $14 = 'REFUSED' THEN now() END, now(), $16) \
              ON CONFLICT (merchant_id, idempotency_key) DO NOTHING RETURNING ",
             refund_columns!()
         ))
@@ -1506,6 +1609,7 @@ impl Refunds for PgStore {
         .bind(asked.requester.name())
         .bind(status.as_str())
         .bind(refusal.map(RefundRefusal::as_str))
+        .bind(after_payout)
         .fetch_optional(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -1637,6 +1741,8 @@ impl Refunds for PgStore {
         &self,
         payment_id: i64,
         merchant: Option<&MembershipId>,
+        before: Option<i64>,
+        limit: i64,
     ) -> Result<Option<Vec<Refund>>, StoreFailed> {
         let found = self
             .row(
@@ -1653,9 +1759,12 @@ impl Refunds for PgStore {
         }
         self.rows(
             sqlx::query(select_refunds_where!(
-                "payment_id = $1 ORDER BY refund_id DESC"
+                "payment_id = $1 AND ($2::bigint IS NULL OR refund_id < $2) \
+                 ORDER BY refund_id DESC LIMIT $3"
             ))
-            .bind(payment_id),
+            .bind(payment_id)
+            .bind(before)
+            .bind(limit),
         )
         .await?
         .iter()
@@ -1798,29 +1907,124 @@ impl Refunds for PgStore {
         else {
             return Ok(None);
         };
-        let paid = payment(&row)?;
-        let open: bool = sqlx::query_scalar(concat!(
+        let mut paid = payment(&row)?;
+        if paid.payout.is_some() {
+            transaction.commit().await.map_err(failed)?;
+            return Ok(Some(paid));
+        }
+        if !paid.owes_a_payout() {
+            return Ok(None);
+        }
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('merchant-payouts:' || $1, 0))")
+            .bind(paid.request.merchant.number())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let row = sqlx::query(concat!(
             "SELECT ",
             refund_open!(),
-            " FROM payment WHERE payment_id = $1"
+            " AS refund_open, ",
+            owed_to_merchant!("payment.franchise_id"),
+            "::bigint AS owed, ",
+            owed_by_merchant!("payment.franchise_id", "('SUCCEEDED')"),
+            "::bigint AS receivable FROM payment WHERE payment_id = $1"
         ))
         .bind(payment_id)
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
-        if open || !paid.owes_a_payout() {
+        if row.try_get::<bool, _>("refund_open").map_err(failed)? {
             return Ok(None);
         }
+        let owed: i64 = row.try_get("owed").map_err(failed)?;
+        let receivable: i64 = row.try_get("receivable").map_err(failed)?;
+        let negative = owed < receivable;
         sqlx::query(
-            "UPDATE payment SET payout_started_at = coalesce(payout_started_at, now()) \
+            "UPDATE merchant SET negative_balance_since = \
+                 CASE WHEN $2 THEN coalesce(negative_balance_since, now()) END \
+             WHERE merchant_id = $1 AND (negative_balance_since IS NOT NULL) <> $2",
+        )
+        .bind(paid.request.merchant.number())
+        .bind(negative)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if negative {
+            transaction.commit().await.map_err(failed)?;
+            return Ok(None);
+        }
+        let started = StartedPayout::of(paid.payout_due(), receivable);
+        sqlx::query(
+            "UPDATE payment SET payout_started_at = coalesce(payout_started_at, now()), \
+                                payout_owed = $2, payout_offset = $3 \
              WHERE payment_id = $1",
         )
         .bind(payment_id)
+        .bind(started.owed)
+        .bind(started.offset)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
+        paid.payout = Some(started);
         Ok(Some(paid))
+    }
+
+    async fn negative_balances(
+        &self,
+        overdue_after: Duration,
+    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query(concat!(
+            "WITH owing AS (SELECT merchant.merchant_id, ",
+            owed_to_merchant!("merchant.merchant_id"),
+            " < ",
+            owed_by_merchant!(
+                "merchant.merchant_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            " AS negative FROM merchant \
+             WHERE merchant.negative_balance_since IS NOT NULL \
+                OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = merchant.merchant_id \
+                           AND refund.after_payout)) \
+             UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
+             FROM owing WHERE owing.merchant_id = merchant.merchant_id \
+               AND owing.negative <> (merchant.negative_balance_since IS NOT NULL)"
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "SELECT merchant.merchant_id, merchant.negative_balance_since, ",
+            owed_to_merchant!("merchant.merchant_id"),
+            "::bigint AS owed, ",
+            owed_by_merchant!(
+                "merchant.merchant_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            "::bigint AS receivable, \
+             merchant.negative_balance_since < now() - make_interval(secs => $1) AS overdue \
+             FROM merchant WHERE merchant.negative_balance_since IS NOT NULL \
+             ORDER BY merchant.negative_balance_since, merchant.merchant_id"
+        ))
+        .bind(overdue_after.as_secs_f64())
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        let negative = rows
+            .iter()
+            .map(|row| {
+                Ok(NegativeBalance {
+                    merchant: row.try_get("merchant_id").map_err(failed)?,
+                    owed: row.try_get("owed").map_err(failed)?,
+                    receivable: row.try_get("receivable").map_err(failed)?,
+                    since: row.try_get("negative_balance_since").map_err(failed)?,
+                    overdue: row.try_get("overdue").map_err(failed)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
+        Ok(negative)
     }
 }
 

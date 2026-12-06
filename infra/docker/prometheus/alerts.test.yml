@@ -560,6 +560,21 @@ tests:
           - exp_annotations:
               summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
 
+  - name: a merchant whose balance stays negative longer than allowed raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_balances_negative_overdue{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MerchantBalanceNegativeTooLong
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MerchantBalanceNegativeTooLong
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them
+
   - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its last success
     interval: 1m
     input_series:

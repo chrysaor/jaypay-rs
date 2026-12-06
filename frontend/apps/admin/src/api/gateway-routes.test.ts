@@ -59,6 +59,7 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/reconciliation',
   'GET /settlement/payout-stop',
   'GET /settlement/merchant-reconciliation',
+  'GET /settlement/negative-balances',
   'POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
   'GET /payments/[0-9]+/refunds',
   'POST /payments/[0-9]+/refunds',

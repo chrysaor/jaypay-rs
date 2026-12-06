@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -66,6 +66,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/payments/{paymentId}/refunds` |
 | payment-service | GET | `/settlement/merchant-reconciliation` |
+| payment-service | GET | `/settlement/negative-balances` |
 | payment-service | GET | `/settlement/payout-stop` |
 | payment-service | GET | `/settlement/payouts` |
 | payment-service | GET | `/settlement/refunds` |
@@ -444,6 +445,7 @@ Response body: `object`
 | `merchants[].merchantId` | `string` |
 | `merchants[].openPayouts` | `int64` |
 | `merchants[].payables` | `int64` |
+| `merchants[].receivable` | `int64` |
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
@@ -467,6 +469,7 @@ Response body: `object`
 | `directTopUpClearing.oldestItemAgeSeconds` | `int64` |
 | `feeRevenue` | `int64` |
 | `merchantPayables` | `int64` |
+| `merchantReceivables` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |
@@ -520,6 +523,7 @@ Request body: `object`
 | `debitRequestId` | `string` |
 | `fee` | `decimal` |
 | `merchantId` | `string` |
+| `offset` | `decimal` |
 | `paymentId` | `string` |
 
 Response body: `object`
@@ -550,6 +554,7 @@ Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `afterPayout` | `boolean` |
 | `amount` | `decimal` |
 | `debitRequestId` | `string` |
 | `fee` | `decimal` |
@@ -819,7 +824,7 @@ Response body: `object`
 | `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -842,6 +847,7 @@ Response body: `object`
 | `merchantId` | `string` |
 | `notPaidOut` | `int64` |
 | `paidOut` | `int64` |
+| `receivable` | `int64` |
 | `refunds` | `int64` |
 | `sales` | `int64` |
 | `to` | `instant` |
@@ -909,6 +915,7 @@ Response body: `object`
 | --- | --- |
 | `nextBefore` | `int64` |
 | `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
 | `refunds[].amount` | `int64` |
 | `refunds[].concludedAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
@@ -1006,6 +1013,13 @@ Response body: `list of object`
 
 ### GET `/payments/{paymentId}/refunds`
 
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
 Request body: none
 
 Response body: `object`
@@ -1014,6 +1028,7 @@ Response body: `object`
 | --- | --- |
 | `nextBefore` | `int64` |
 | `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
 | `refunds[].amount` | `int64` |
 | `refunds[].concludedAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
@@ -1041,7 +1056,7 @@ Response body: `object`
 | --- | --- |
 | `checkedAt` | `instant` |
 | `mismatches` | `list of object` |
-| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES, RECEIVABLE` |
 | `mismatches[].expected` | `int64` |
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
@@ -1050,6 +1065,22 @@ Response body: `object`
 | `mismatches[].lastCheckedAt` | `instant` |
 | `mismatches[].merchantId` | `string` |
 | `mismatches[].mismatchId` | `int64` |
+
+### GET `/settlement/negative-balances`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `merchants` | `list of object` |
+| `merchants[].balance` | `int64` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].negativeSince` | `instant` |
+| `merchants[].overdue` | `boolean` |
+| `merchants[].owed` | `int64` |
+| `merchants[].receivable` | `int64` |
 
 ### GET `/settlement/payout-stop`
 
@@ -1111,6 +1142,7 @@ Response body: `object`
 | --- | --- |
 | `nextBefore` | `int64` |
 | `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
 | `refunds[].amount` | `int64` |
 | `refunds[].concludedAt` | `instant` |
 | `refunds[].feeBack` | `int64` |
@@ -1142,7 +1174,7 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
@@ -1292,6 +1324,7 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `afterPayout` | `boolean` |
 | `amount` | `int64` |
 | `concludedAt` | `instant` |
 | `feeBack` | `int64` |
@@ -1326,7 +1359,7 @@ Response body: `object`
 | `checkedAt` | `instant` |
 | `merchantId` | `string` |
 | `mismatches` | `list of object` |
-| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES, RECEIVABLE` |
 | `mismatches[].expected` | `int64` |
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
@@ -1400,6 +1433,7 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `afterPayout` | `boolean` |
 | `amount` | `int64` |
 | `concludedAt` | `instant` |
 | `feeBack` | `int64` |
@@ -1431,6 +1465,7 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `afterPayout` | `boolean` |
 | `amount` | `int64` |
 | `concludedAt` | `instant` |
 | `feeBack` | `int64` |

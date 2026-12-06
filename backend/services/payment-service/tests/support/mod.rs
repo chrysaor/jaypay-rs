@@ -55,6 +55,7 @@ pub fn test_policy() -> Policy {
         fee_rate: FeeRate::new(250).unwrap(),
         sweep: TEST_SWEEP,
         refund: RefundPolicy::default(),
+        negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
         request_timeout: Duration::from_secs(2),
     }
 }
@@ -166,6 +167,7 @@ pub struct Payment {
     pub service: String,
     pub management: String,
     pub payments: Arc<Payments>,
+    pub balances: payment_service::BalanceGauges,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -203,6 +205,7 @@ impl Payment {
             )
             .unwrap(),
         );
+        let balances = payment_service::BalanceGauges::new(&metrics);
         let app = App::with_database(
             payment_service::router(payments.clone(), AMOUNT_MAX),
             metrics,
@@ -212,6 +215,7 @@ impl Payment {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             payments,
+            balances,
             database,
             jaypay,
             postgres,

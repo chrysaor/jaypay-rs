@@ -383,7 +383,7 @@ async fn record_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
                 return respond(409, r#"{"error":"REFUND_RECORDED_OTHERWISE"}"#);
             }
         } else {
-            if ledger.recorded_payouts.contains_key(&payment_id) {
+            if record["afterPayout"] != true && ledger.recorded_payouts.contains_key(&payment_id) {
                 return respond(409, r#"{"error":"PAYOUT_RECORDED"}"#);
             }
             let payer = text(&record["payerId"]);
@@ -476,17 +476,22 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
 }
 
 async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
-    let rows: Vec<(i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(i64, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT franchise_id, \
-                coalesce(sum(payout - shares) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
-                coalesce(sum(payout - shares) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
-                coalesce(sum(payout - shares) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
+                coalesce(sum(payout - before_shares) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
+                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
+                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
                 coalesce(sum(fee - fees_back), 0)::bigint, \
-                coalesce(sum(entries), 0)::bigint \
+                coalesce(sum(entries), 0)::bigint, \
+                coalesce(sum(after_shares), 0)::bigint \
+                  - coalesce(sum(offset_kept) FILTER (WHERE payment_status = 'SETTLED' OR tried), 0)::bigint \
          FROM (SELECT payment.*, EXISTS (SELECT 1 FROM payout_payment \
                                          WHERE payout_payment.payment_id = payment.payment_id) AS tried, \
+                      coalesce(payment.payout_offset, 0) AS offset_kept, \
                       coalesce((SELECT sum(merchant_share) FROM refund WHERE refund.payment_id = payment.payment_id \
-                                AND refund.refund_status = 'SUCCEEDED'), 0) AS shares, \
+                                AND refund.refund_status = 'SUCCEEDED' AND NOT refund.after_payout), 0) AS before_shares, \
+                      coalesce((SELECT sum(merchant_share) FROM refund WHERE refund.payment_id = payment.payment_id \
+                                AND refund.refund_status = 'SUCCEEDED' AND refund.after_payout), 0) AS after_shares, \
                       coalesce((SELECT sum(fee_back) FROM refund WHERE refund.payment_id = payment.payment_id \
                                 AND refund.refund_status = 'SUCCEEDED'), 0) AS fees_back, \
                       (SELECT count(*) FROM refund WHERE refund.payment_id = payment.payment_id \
@@ -502,12 +507,13 @@ async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
         "feeRevenue": rows.iter().map(|row| row.4).sum::<i64>(),
         "merchants": rows
             .iter()
-            .map(|(merchant, payables, open, confirmed, _, refunds)| json!({
+            .map(|(merchant, payables, open, confirmed, _, refunds, receivable)| json!({
                 "merchantId": merchant.to_string(),
                 "payables": payables,
                 "openPayouts": open,
                 "confirmedPayouts": confirmed,
                 "refunds": refunds,
+                "receivable": receivable,
             }))
             .collect::<Vec<_>>(),
         "nextAfter": null,

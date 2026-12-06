@@ -34,8 +34,8 @@ use crate::{
         SessionId, StoredMismatch, UnpaidPayment,
     },
     domain::{
-        AskedRefund, LONGEST_IDEMPOTENCY_KEY, LONGEST_REFUND_MEMO, Refund, RefundAsked,
-        RefundReason, RefundRefusal, RefundStatus, Requester,
+        AskedRefund, LONGEST_IDEMPOTENCY_KEY, LONGEST_REFUND_MEMO, NegativeBalance, Refund,
+        RefundAsked, RefundReason, RefundRefusal, RefundStatus, Requester,
     },
 };
 
@@ -132,6 +132,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route("/settlement/payout-stop", get(payout_stop::<S>))
         .route("/settlement/payout-stop/lift", post(lift::<S>))
         .route("/settlement/unpaid-payments", get(unpaid::<S>))
+        .route("/settlement/negative-balances", get(negative_balances::<S>))
         .route("/settlement/payouts", get(payouts::<S>))
         .route(
             "/settlement/payouts/{payoutId}/ask-again",
@@ -1293,6 +1294,7 @@ struct SalesDetail<'a> {
     fees: i64,
     paid_out: i64,
     not_paid_out: i64,
+    receivable: i64,
 }
 
 #[derive(Serialize)]
@@ -1399,6 +1401,7 @@ async fn sales<S: PaymentUseCases>(
             fees,
             paid_out,
             not_paid_out,
+            receivable,
         }) => Json(SalesDetail {
             merchant_id: merchant.as_str(),
             from: period.from.as_ref().map(instant),
@@ -1409,6 +1412,7 @@ async fn sales<S: PaymentUseCases>(
             fees,
             paid_out,
             not_paid_out,
+            receivable,
         })
         .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
@@ -1635,6 +1639,7 @@ struct RefundDetail<'a> {
     requester: &'a str,
     refund_status: &'static str,
     refusal_reason: Option<&'static str>,
+    after_payout: bool,
     ledger_entry_key: Option<&'a str>,
     requested_at: String,
     concluded_at: Option<String>,
@@ -1656,6 +1661,7 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
             requester: refund.requester.name(),
             refund_status: refund.status.as_str(),
             refusal_reason: refund.refusal.map(RefundRefusal::as_str),
+            after_payout: refund.after_payout,
             ledger_entry_key: refund.ledger_entry_key.as_deref(),
             requested_at: instant(&refund.requested_at),
             concluded_at: refund.concluded_at.as_ref().map(instant),
@@ -1896,25 +1902,72 @@ async fn refunds_of_payment<S: PaymentUseCases>(
     Path(payment_id): Path<String>,
     uri: Uri,
     headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
 ) -> Response {
     let (merchant, _) = match refund_requester(&web, &headers, uri.path()).await {
         Ok(requester) => requester,
         Err(refused) => return *refused,
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
     };
     let Some(payment_id) = member_number(&payment_id) else {
         return PAYMENT_NOT_FOUND.answer(StatusCode::NOT_FOUND);
     };
     match web
         .payments
-        .refunds_of_payment(payment_id, merchant.as_ref())
+        .refunds_of_payment(payment_id, merchant.as_ref(), page)
         .await
     {
-        Ok(Some(refunds)) => Json(RefundList {
-            refunds: refunds.iter().map(RefundDetail::from).collect(),
-            next_before: None,
+        Ok(Some(Listed { items, next_before })) => Json(RefundList {
+            refunds: items.iter().map(RefundDetail::from).collect(),
+            next_before,
         })
         .into_response(),
         Ok(None) => PAYMENT_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NegativeBalanceDetail {
+    merchant_id: String,
+    balance: i64,
+    owed: i64,
+    receivable: i64,
+    negative_since: String,
+    overdue: bool,
+}
+
+impl From<&NegativeBalance> for NegativeBalanceDetail {
+    fn from(negative: &NegativeBalance) -> Self {
+        Self {
+            merchant_id: negative.merchant.to_string(),
+            balance: negative.balance(),
+            owed: negative.owed,
+            receivable: negative.receivable,
+            negative_since: instant(&negative.since),
+            overdue: negative.overdue,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct NegativeBalanceList {
+    merchants: Vec<NegativeBalanceDetail>,
+}
+
+async fn negative_balances<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.negative_balances().await {
+        Ok(negative) => Json(NegativeBalanceList {
+            merchants: negative.iter().map(NegativeBalanceDetail::from).collect(),
+        })
+        .into_response(),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }

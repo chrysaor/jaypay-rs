@@ -156,9 +156,38 @@ fn sales_add_up(summary: &Value) {
     let whole = |field: &str| summary[field].as_i64().unwrap();
     assert_eq!(
         whole("sales") - whole("refunds"),
-        whole("paidOut") + whole("fees") + whole("notPaidOut"),
+        whole("paidOut") + whole("fees") + whole("notPaidOut") - whole("receivable"),
         "{summary}"
     );
+}
+
+async fn paid_again(service: &Payment, paid: &Paid, price: i64) -> i64 {
+    let answer = service
+        .pay(&payment(
+            &request_id(),
+            &paid.payer,
+            &paid.merchant,
+            &price.to_string(),
+        ))
+        .await;
+    assert_eq!(answer["paymentStatus"], "PAID", "{answer}");
+    answer["paymentId"].as_i64().unwrap()
+}
+
+fn succeeded_transfers(service: &Payment) -> Vec<String> {
+    service
+        .jaypay
+        .sent()
+        .into_iter()
+        .filter(|sent| sent.ends_with(" SUCCEEDED"))
+        .map(|sent| sent.split(':').nth(1).unwrap().to_owned())
+        .collect()
+}
+
+async fn negative_balances(service: &Payment) -> Value {
+    let (status, listed) = service.get("/settlement/negative-balances").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    listed["merchants"].clone()
 }
 
 #[tokio::test]
@@ -415,7 +444,8 @@ async fn a_refund_is_refused_for_a_named_reason_and_staff_refunds_after_the_wind
 }
 
 #[tokio::test]
-async fn a_partly_refunded_payment_pays_out_what_is_left_and_then_takes_no_refund() {
+async fn a_refund_after_the_payout_leaves_the_merchant_owing_its_share_which_the_next_payout_keeps_back()
+ {
     let service = Payment::start().await;
     let paid = paid(&service).await;
     let (status, _) = refunded(
@@ -425,30 +455,273 @@ async fn a_partly_refunded_payment_pays_out_what_is_left_and_then_takes_no_refun
     )
     .await;
     assert_eq!(status, StatusCode::CREATED);
+    service.settle().await;
+    assert_eq!(succeeded_transfers(&service), ["5850 SUCCEEDED"]);
+    assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
+
+    let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
+
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    assert_eq!(
+        (
+            &after["refundStatus"],
+            &after["amount"],
+            &after["feeBack"],
+            &after["merchantShare"],
+            &after["afterPayout"]
+        ),
+        (
+            &json!("SUCCEEDED"),
+            &json!(6000),
+            &json!(150),
+            &json!(5850),
+            &json!(true)
+        )
+    );
+    assert_eq!(service.jaypay.balance(&paid.payer), 100_000);
+    let owing = summary(&service, &paid).await;
+    assert_eq!(
+        (
+            &owing["refunds"],
+            &owing["paidOut"],
+            &owing["fees"],
+            &owing["receivable"]
+        ),
+        (&json!(PRICE), &json!(5850), &json!(0), &json!(5850))
+    );
+    sales_add_up(&owing);
+    assert_eq!(mismatches(&service).await, json!([]));
+
+    let next = paid_again(&service, &paid, PRICE).await;
+    service.settle().await;
+
+    assert_eq!(
+        succeeded_transfers(&service),
+        ["5850 SUCCEEDED", "3900 SUCCEEDED"]
+    );
+    assert_eq!(service.status_of(next).await, "SETTLED");
+    let settled = summary(&service, &paid).await;
+    assert_eq!(
+        (&settled["paidOut"], &settled["receivable"]),
+        (&json!(5850 + 3900), &json!(0))
+    );
+    sales_add_up(&settled);
+    assert_eq!(mismatches(&service).await, json!([]));
+    assert_eq!(negative_balances(&service).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_merchant_that_owes_more_than_it_is_owed_is_not_paid_until_its_sales_cover_what_it_owes()
+{
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.settle().await;
+    assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
+    let small = paid_again(&service, &paid, 5000).await;
+    let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    assert_eq!(after["merchantShare"], 9750);
 
     service.settle().await;
 
-    let sent: Vec<String> = service
-        .jaypay
-        .sent()
-        .into_iter()
-        .filter(|sent| sent.ends_with(" SUCCEEDED"))
-        .collect();
-    assert_eq!(sent.len(), 1, "{sent:?}");
-    assert!(sent[0].ends_with(":5850 SUCCEEDED"), "{sent:?}");
-    assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
-    let (status, answer) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
+    assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
+    assert_eq!(service.status_of(small).await, "PAID");
+    let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
     assert_eq!(
-        (status, &answer["error"]),
-        (StatusCode::CONFLICT, &json!("PAYOUT_STARTED"))
+        (&unpaid[0]["paymentId"], &unpaid[0]["reason"]),
+        (&json!(small), &json!("MERCHANT_BALANCE_NEGATIVE")),
+        "{unpaid}"
     );
-    let summary = summary(&service, &paid).await;
+    let negative = negative_balances(&service).await;
     assert_eq!(
-        (&summary["paidOut"], &summary["fees"], &summary["refunds"]),
-        (&json!(5850), &json!(150), &json!(4000))
+        (
+            &negative[0]["merchantId"],
+            &negative[0]["balance"],
+            &negative[0]["owed"],
+            &negative[0]["receivable"],
+            &negative[0]["overdue"]
+        ),
+        (
+            &json!(paid.merchant),
+            &json!(4875 - 9750),
+            &json!(4875),
+            &json!(9750),
+            &json!(false)
+        ),
+        "{negative}"
     );
-    sales_add_up(&summary);
+    assert!(negative[0]["negativeSince"].is_string(), "{negative}");
     assert_eq!(mismatches(&service).await, json!([]));
+
+    let large = paid_again(&service, &paid, PRICE).await;
+    service.settle().await;
+
+    assert_eq!(
+        succeeded_transfers(&service),
+        ["9750 SUCCEEDED", "4875 SUCCEEDED"]
+    );
+    assert_eq!(service.status_of(small).await, "SETTLED");
+    assert_eq!(service.status_of(large).await, "SETTLED");
+    assert_eq!(negative_balances(&service).await, json!([]));
+    let settled = summary(&service, &paid).await;
+    assert_eq!(settled["receivable"], 0, "{settled}");
+    sales_add_up(&settled);
+    assert_eq!(mismatches(&service).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_balance_that_stays_negative_longer_than_allowed_is_overdue_and_counted_for_the_alert() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.settle().await;
+    let small = paid_again(&service, &paid, 5000).await;
+    let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    payment_service::settle_once(&service.payments, &service.balances).await;
+    let metrics = service.metrics().await;
+    assert!(
+        metrics.contains("jaypay_merchant_balances_negative 1\n"),
+        "{metrics}"
+    );
+    assert!(
+        metrics.contains("jaypay_merchant_balances_negative_overdue 0\n"),
+        "{metrics}"
+    );
+
+    sqlx::query(
+        "UPDATE merchant SET negative_balance_since = now() - interval '8 days' \
+         WHERE merchant_id = $1",
+    )
+    .bind(paid.merchant.parse::<i64>().unwrap())
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    payment_service::settle_once(&service.payments, &service.balances).await;
+
+    assert_eq!(negative_balances(&service).await[0]["overdue"], true);
+    assert_eq!(service.status_of(small).await, "PAID");
+    let metrics = service.metrics().await;
+    assert!(
+        metrics.contains("jaypay_merchant_balances_negative_overdue 1\n"),
+        "{metrics}"
+    );
+}
+
+#[tokio::test]
+async fn an_open_refund_after_the_payout_holds_every_payout_of_the_merchant() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.settle().await;
+    service.jaypay.with(|ledger| {
+        ledger.payers_without_wallet.insert(paid.payer.clone());
+    });
+    let (status, waiting) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 1000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{waiting}");
+    assert_eq!(waiting["refundStatus"], "NO_WALLET_TO_RECEIVE");
+    let next = paid_again(&service, &paid, PRICE).await;
+
+    service.settle().await;
+
+    assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
+    let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
+    assert_eq!(
+        (&unpaid[0]["paymentId"], &unpaid[0]["reason"]),
+        (&json!(next), &json!("REFUND_IN_PROGRESS")),
+        "{unpaid}"
+    );
+    assert_eq!(mismatches(&service).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_refund_while_the_payout_waits_for_the_bank_leaves_the_amount_sent_as_it_was() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    let account = service
+        .jaypay
+        .with(|ledger| ledger.accounts[&paid.merchant].1.clone());
+    service
+        .jaypay
+        .with(|ledger| ledger.silent_accounts.insert(account.clone()));
+    service.settle().await;
+    let (_, unpaid) = service.get("/settlement/unpaid-payments").await;
+    assert_eq!(unpaid[0]["reason"], "PAYOUT_UNCONFIRMED", "{unpaid}");
+
+    let (status, after) = refunded(&paid, &service, json!({"reason": "DUPLICATE"})).await;
+
+    assert_eq!(status, StatusCode::CREATED, "{after}");
+    assert_eq!(
+        (&after["refundStatus"], &after["afterPayout"]),
+        (&json!("SUCCEEDED"), &json!(true))
+    );
+    assert_eq!(mismatches(&service).await, json!([]));
+    service
+        .jaypay
+        .with(|ledger| ledger.silent_accounts.remove(&account));
+    service.settle().await;
+
+    assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
+    assert_eq!(succeeded_transfers(&service), ["9750 SUCCEEDED"]);
+    let asked: Vec<i64> = service.jaypay.with(|ledger| {
+        ledger
+            .asked
+            .iter()
+            .map(|transfer| transfer["moneyAmount"].as_i64().unwrap())
+            .collect()
+    });
+    assert_eq!(asked, [9750, 9750]);
+    let owing = summary(&service, &paid).await;
+    assert_eq!(owing["receivable"], 9750, "{owing}");
+    sales_add_up(&owing);
+    assert_eq!(mismatches(&service).await, json!([]));
+}
+
+#[tokio::test]
+async fn the_refunds_of_a_payment_come_in_pages() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    for _ in 0..3 {
+        let (status, _) = refunded(
+            &paid,
+            &service,
+            json!({"amount": 1000, "reason": "DUPLICATE"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+    let page = |query: String| {
+        let service = &service;
+        let paid = &paid;
+        async move {
+            service
+                .send(
+                    service
+                        .client()
+                        .get(format!(
+                            "{}/payments/{}/refunds?{query}",
+                            service.service, paid.payment_id
+                        ))
+                        .bearer_auth(&paid.credential),
+                )
+                .await
+        }
+    };
+
+    let (status, first) = page("size=2".to_owned()).await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(first["refunds"].as_array().unwrap().len(), 2);
+    let next = first["nextBefore"].as_i64().unwrap();
+    assert_eq!(first["refunds"][1]["refundId"], next);
+    let (status, second) = page(format!("size=2&before={next}")).await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_eq!(second["refunds"].as_array().unwrap().len(), 1);
+    assert_eq!(second["nextBefore"], Value::Null);
+    let (status, refused) = page("size=0".to_owned()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
 }
 
 #[tokio::test]
@@ -676,7 +949,8 @@ async fn a_refund_to_a_payer_without_a_wallet_waits_for_staff_who_close_it_with_
 }
 
 #[tokio::test]
-async fn a_refund_and_a_settlement_run_at_once_either_refund_or_pay_out_never_both() {
+async fn a_refund_and_a_settlement_run_at_once_either_refund_before_the_payout_or_leave_the_merchant_owing_its_share()
+ {
     let service = Arc::new(Payment::start().await);
     for _ in 0..5 {
         let paid = Arc::new(paid(&service).await);
@@ -699,18 +973,17 @@ async fn a_refund_and_a_settlement_run_at_once_either_refund_or_pay_out_never_bo
         settling.await.unwrap();
         service.settle().await;
 
+        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        assert_eq!(answer["refundStatus"], "SUCCEEDED");
         let paid_out = service.status_of(paid.payment_id).await == "SETTLED";
-        match status {
-            StatusCode::CREATED => {
-                assert_eq!(answer["refundStatus"], "SUCCEEDED");
-                assert!(!paid_out, "refunded and paid out");
-            }
-            StatusCode::CONFLICT => {
-                assert_eq!(answer["error"], "PAYOUT_STARTED");
-                assert!(paid_out, "refused and not paid out");
-            }
-            other => panic!("{other} {answer}"),
-        }
+        assert_eq!(answer["afterPayout"], json!(paid_out), "{answer}");
+        let owing = summary(&service, &paid).await;
+        assert_eq!(
+            owing["receivable"],
+            if paid_out { PRICE - FEE } else { 0 },
+            "{owing}"
+        );
+        sales_add_up(&owing);
         assert_eq!(mismatches(&service).await, json!([]));
     }
 }
@@ -785,4 +1058,22 @@ async fn a_refund_whose_process_dies_at_any_point_is_finished_by_its_repeat_or_t
         );
         assert_eq!(mismatches(&service).await, json!([]), "{point}");
     }
+}
+
+#[test]
+fn the_time_a_negative_balance_may_last_is_a_whole_number_of_seconds_from_a_minute_to_a_year() {
+    use payment_service::negative_balance_overdue_after;
+    use std::time::Duration;
+
+    assert_eq!(negative_balance_overdue_after("59"), None);
+    assert_eq!(
+        negative_balance_overdue_after("60"),
+        Some(Duration::from_secs(60))
+    );
+    assert_eq!(
+        negative_balance_overdue_after("31536000"),
+        Some(Duration::from_secs(31_536_000))
+    );
+    assert_eq!(negative_balance_overdue_after("31536001"), None);
+    assert_eq!(negative_balance_overdue_after("7d"), None);
 }
