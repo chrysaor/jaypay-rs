@@ -305,6 +305,9 @@ expect charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
 dir=$(copy_repo charts-dependency)
 perl -pi -e 's/^image: postgres:18\.4/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
 expect charts fail "$dir" "postgres: image postgres:17.0"
+expect charts fail "$dir" "run make dependency-images"
+expect_run "dependency-images writes the image of compose.yaml" pass "" python3 "$dir/scripts/check-deploy.py" "$dir" "$dir/build/charts" --write-dependency-images
+expect_run "dependency-images leaves the checked-in values" pass "" diff -r deploy/envs "$dir/deploy/envs"
 
 dir=$(copy_repo charts-built-dependency)
 perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.165\.0/FROM otel\/opentelemetry-collector-contrib:0.164.0/' "$dir/infra/docker/otel-collector/Dockerfile"

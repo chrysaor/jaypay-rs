@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import glob
 import json
 import os
 import re
@@ -170,11 +171,24 @@ def compare_dependency(name, service, container):
         return [f"{name}: deploy/envs/local runs the dependency {name} but compose.yaml does not"]
     image = compose_image(service)
     if container.get("image") != image:
-        problems.append(f"{name}: image {container.get('image')} differs from {image} in compose.yaml")
+        problems.append(f"{name}: image {container.get('image')} differs from {image} in compose.yaml, run make dependency-images")
     limit = container.get("resources", {}).get("limits", {}).get("memory")
     if to_bytes(limit) != to_bytes(service.get("mem_limit")):
         problems.append(f"{name}: memory limit {limit} differs from mem_limit {service.get('mem_limit')} in compose.yaml")
     return problems
+
+
+def write_dependency_images(root):
+    services = compose_services(os.path.join(root, "infra", "docker"))
+    for path in sorted(glob.glob(os.path.join(root, "deploy", "envs", "*", "dependency", "*.yaml"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        image = compose_image(services[name]) if name in services else None
+        text = read(path)
+        written = re.sub(r"^image: \S+$", f"image: {image}", text, count=1, flags=re.MULTILINE) if image else text
+        if written != text:
+            with open(path, "w") as file:
+                file.write(written)
+            print(f"wrote {os.path.relpath(path, root)}")
 
 
 def loaded_by_k8s_up(root, env):
@@ -446,6 +460,9 @@ def report(problems, summary):
 def main():
     root = os.path.abspath(sys.argv[1])
     rendered_dir = sys.argv[2]
+    if sys.argv[3:] == ["--write-dependency-images"]:
+        write_dependency_images(root)
+        return
     if sys.argv[3:] == ["--write-network-policy"]:
         report(network_policies(root, rendered_dir, write=True), "check-deploy: run make verify STEPS=charts to check the result")
         return
