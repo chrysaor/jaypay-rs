@@ -1,4 +1,22 @@
-mock_provider "aws" {}
+mock_provider "aws" {
+  mock_data "aws_partition" {
+    defaults = {
+      partition = "aws"
+    }
+  }
+
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "000000000000"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "ap-northeast-1"
+    }
+  }
+}
 
 variables {
   name    = "jaypay-dev"
@@ -63,6 +81,44 @@ run "the_default_security_group_allows_nothing" {
   assert {
     condition     = length(aws_default_security_group.closed.ingress) == 0 && length(aws_default_security_group.closed.egress) == 0
     error_message = "the default security group of the network has a rule"
+  }
+}
+
+run "the_network_writes_a_flow_log_of_all_traffic_to_a_log_group_of_the_module" {
+  command = plan
+
+  assert {
+    condition     = aws_flow_log.this.traffic_type == "ALL" && aws_flow_log.this.log_destination_type == "cloud-watch-logs"
+    error_message = "the network writes no flow log of all traffic to CloudWatch Logs"
+  }
+
+  assert {
+    condition     = aws_cloudwatch_log_group.flow.name == "/aws/vpc/jaypay-dev/flow" && aws_cloudwatch_log_group.flow.retention_in_days == 7
+    error_message = "the flow log goes to a group the module does not own, or is kept without an end"
+  }
+
+  assert {
+    condition     = jsondecode(aws_iam_role.flow.assume_role_policy).Statement[0].Principal.Service == "vpc-flow-logs.amazonaws.com"
+    error_message = "the role of the flow log is not for the flow logs of a VPC"
+  }
+}
+
+run "the_log_group_of_the_flow_log_is_encrypted_with_a_key_that_only_cloudwatch_logs_uses_for_that_group" {
+  command = plan
+
+  assert {
+    condition     = aws_kms_key.logs.enable_key_rotation && aws_kms_key.logs.deletion_window_in_days == 7
+    error_message = "the key of the logs does not rotate, or outlives a destroy by more than 7 days"
+  }
+
+  assert {
+    condition     = [for statement in jsondecode(aws_kms_key.logs.policy).Statement : statement.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"] if try(statement.Principal.Service, "") == "logs.ap-northeast-1.amazonaws.com"] == ["arn:aws:logs:ap-northeast-1:000000000000:log-group:/aws/vpc/jaypay-dev/flow"]
+    error_message = "CloudWatch Logs may not use the key, or may use it for another log group"
+  }
+
+  assert {
+    condition     = [for statement in jsondecode(aws_kms_key.logs.policy).Statement : statement.Action if try(statement.Principal.AWS, "") == "arn:aws:iam::000000000000:root"] == ["kms:*"]
+    error_message = "the account does not administer the key"
   }
 }
 
