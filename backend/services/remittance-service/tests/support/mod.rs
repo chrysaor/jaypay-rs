@@ -44,6 +44,7 @@ pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
     attempts: 3,
+    bank_processing_review_after: Duration::from_secs(3600),
 };
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
@@ -151,6 +152,7 @@ pub struct Remittance {
     pub remittances: Arc<Remittances>,
     pub database: Database,
     pub jaypay: JayPay,
+    pub others: String,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
     client: reqwest::Client,
@@ -186,6 +188,7 @@ impl Remittance {
         database.migrate(postgres.migrations()).await.unwrap();
         let (flow, steps) = FlowEvents::waiting();
         let failpoints = Arc::<FailPointRegistry>::default();
+        let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),
@@ -213,6 +216,7 @@ impl Remittance {
             remittances,
             database,
             jaypay,
+            others,
             postgres,
             failpoints,
             client: reqwest::Client::new(),
@@ -292,6 +296,27 @@ impl Remittance {
         .await
     }
 
+    pub async fn stored_bank(&self, request_id: &str) -> StoredBank {
+        let (answer, refusal_code, refusal_message, mismatch, answered, processing) =
+            sqlx::query_as(
+                "SELECT bank_answer, bank_refusal_code, bank_refusal_message, bank_answer_mismatch, \
+                        bank_answered_at IS NOT NULL, bank_processing_since IS NOT NULL \
+                 FROM remittance WHERE request_id = $1",
+            )
+            .bind(request_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap();
+        StoredBank {
+            answer,
+            refusal_code,
+            refusal_message,
+            mismatch,
+            answered,
+            processing,
+        }
+    }
+
     async fn stored(&self, sql: &'static str, request_id: &str) -> String {
         sqlx::query_scalar(sql)
             .bind(request_id)
@@ -333,6 +358,16 @@ impl Remittance {
             })
             .collect()
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoredBank {
+    pub answer: Option<String>,
+    pub refusal_code: Option<String>,
+    pub refusal_message: Option<String>,
+    pub mismatch: bool,
+    pub answered: bool,
+    pub processing: bool,
 }
 
 pub fn request_id() -> String {

@@ -1,7 +1,7 @@
 mod support;
 
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Write as _},
     sync::{
         Arc, Mutex,
@@ -27,7 +27,8 @@ use proptest_state_machine::ReferenceStateMachine;
 use remittance_service::{
     SWEEP,
     failpoints::{
-        OF_A_REVIEW, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_REFUND, OF_THE_SWEEP, OF_THE_TRANSFER, all,
+        OF_A_CLOSING_BY_HAND, OF_A_REVIEW, OF_A_VOID, OF_AN_INQUIRY, OF_THE_CREDIT, OF_THE_DEBIT,
+        OF_THE_REFUND, OF_THE_SWEEP, OF_THE_TRANSFER, all,
     },
 };
 use serde_json::{Value, json};
@@ -56,7 +57,8 @@ const CREDITED_AT_MOST_ONCE: &str =
     "the receiver of a remittance is credited at most once, by its amount";
 const REFUNDED_AT_MOST_ONCE_AFTER_A_DEBIT: &str =
     "a remittance is refunded at most once, and only after its debit";
-const NEVER_PAID_TWICE: &str = "a remittance never both reaches its receiver and is refunded";
+const NEVER_PAID_TWICE: &str = "a remittance never both reaches its receiver and is refunded, unless a person closed its transfer as not paid without an answer of the bank";
+const PAID_TWICE_IS_NAMED: &str = "every remittance whose money went out twice is one a person closed without the bank, and once settled each is named as refunded but paid";
 const LANDS_AT_MOST_ONCE: &str = "a bank transfer lands at the bank at most once per request id";
 const ONE_MOVE_PER_REQUEST_ID: &str = "a request id always names the same move";
 const MONEY_IS_CONSERVED: &str = "money is conserved: what left the senders is with the receivers, at the bank, refunded or in transit";
@@ -78,6 +80,17 @@ enum Answering {
     Refuses,
     DoesNotAnswer,
     LosesTheAnswer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Inquiring {
+    #[default]
+    Truthfully,
+    StillProcessing,
+    BeingSent,
+    BankDidNotAnswer,
+    DoesNotAnswer,
+    RefusedButMoved,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -134,6 +147,13 @@ struct Move {
 #[derive(Default)]
 struct Books {
     answering: BTreeMap<Call, Answering>,
+    voids: Answering,
+    inquiries: Inquiring,
+    voided: BTreeSet<String>,
+    asked_without_an_answer: BTreeSet<String>,
+    unanswered: BTreeMap<String, Move>,
+    cancels_unanswered: bool,
+    closed_by_hand: BTreeSet<String>,
     checks_do_not_answer: bool,
     denies_once: Option<Call>,
     wallets: BTreeMap<String, i64>,
@@ -161,10 +181,92 @@ impl Books {
         Some(*applied)
     }
 
+    fn void(&mut self, id: &str) -> &'static str {
+        match self.asked.get(id) {
+            Some((_, true)) => "APPLIED",
+            Some((_, false)) => "FAILED",
+            None if self.cancels_unanswered && self.asked_without_an_answer.contains(id) => {
+                "BANK_ANSWER_UNKNOWN"
+            }
+            None => {
+                self.asked_without_an_answer.remove(id);
+                self.voided.insert(id.to_owned());
+                "VOIDED"
+            }
+        }
+    }
+
+    fn close_by_hand(&mut self, id: &str) -> &'static str {
+        match self.asked.get(id) {
+            Some((_, true)) => "APPLIED",
+            Some((_, false)) => "FAILED",
+            None if self.voided.contains(id) => "VOIDED",
+            None if self.asked_without_an_answer.contains(id) => {
+                self.closed_by_hand.insert(id.to_owned());
+                "CLOSED_AS_NOT_PAID"
+            }
+            None => {
+                self.voided.insert(id.to_owned());
+                "VOIDED"
+            }
+        }
+    }
+
+    fn pays_what_a_person_closed(&mut self) {
+        let closed: Vec<String> = self
+            .closed_by_hand
+            .iter()
+            .filter(|id| self.asked_without_an_answer.contains(*id))
+            .cloned()
+            .collect();
+        for id in closed {
+            let Some(moved) = self.unanswered.get(&id).cloned() else {
+                continue;
+            };
+            self.asked_without_an_answer.remove(&id);
+            self.landings.push(moved.clone());
+            self.asked.insert(id, (moved, true));
+        }
+    }
+
+    fn inquire(&mut self, id: &str) -> Option<&'static str> {
+        match self.inquiries {
+            Inquiring::DoesNotAnswer => None,
+            Inquiring::StillProcessing => Some("STILL_PROCESSING"),
+            Inquiring::BeingSent => Some("BEING_SENT"),
+            Inquiring::BankDidNotAnswer => Some("BANK_DID_NOT_ANSWER"),
+            Inquiring::RefusedButMoved => match self.settled_answer(id) {
+                "APPLIED" => Some("REFUSED_BUT_MOVED"),
+                truthfully => Some(truthfully),
+            },
+            Inquiring::Truthfully => Some(self.settled_answer(id)),
+        }
+    }
+
+    fn settled_answer(&mut self, id: &str) -> &'static str {
+        match self.asked.get(id) {
+            _ if self.voided.contains(id) => "VOIDED",
+            Some((_, true)) => "APPLIED",
+            Some((_, false)) => "REFUSED",
+            None if self.asked_without_an_answer.remove(id) => {
+                self.voided.insert(id.to_owned());
+                "NEVER_RECEIVED"
+            }
+            None => "NO_TRANSFER",
+        }
+    }
+
     fn change(&mut self, call: Call, asked: Move) -> bool {
+        if self.voided.contains(&asked.id) {
+            return false;
+        }
+        if self.closed_by_hand.contains(&asked.id) && !self.asked.contains_key(&asked.id) {
+            return false;
+        }
         if let Some(applied) = self.first_answer(&asked) {
             return applied;
         }
+        self.asked_without_an_answer.remove(&asked.id);
         let applied = self.answering(call) != Answering::Refuses
             && match (call, self.wallets.get_mut(&asked.to)) {
                 (Call::Debit, Some(wallet)) if *wallet >= asked.amount => {
@@ -239,9 +341,16 @@ impl Others {
                 .route("/banking/info", post(account))
                 .route("/money/decrease", post(decrease))
                 .route("/money/increase", post(increase))
+                .route("/money/increase/void", post(void))
+                .route("/banking/firmbanking/void", post(void))
+                .route(
+                    "/banking/firmbanking/close-as-not-paid",
+                    post(close_as_not_paid),
+                )
                 .route("/money/refund", post(refund))
                 .route("/ledger/transfers/confirm", post(confirm))
                 .route("/banking/firmbanking/request", post(transfer))
+                .route("/banking/firmbanking/inquire", post(inquire))
                 .with_state(self.clone()),
         )
         .await)
@@ -264,6 +373,9 @@ impl Others {
     fn answer_again(&self) {
         self.with(|books| {
             books.answering.clear();
+            books.voids = Answering::Acts;
+            books.cancels_unanswered = false;
+            books.inquiries = Inquiring::Truthfully;
             books.checks_do_not_answer = false;
         });
     }
@@ -374,12 +486,18 @@ async fn changes(others: &Others, call: Call, asked: &Value) -> Response {
         "moneyChangingType": if call == Call::Credit { 1 } else { 2 },
         "amount": moved.amount,
     });
+    let id = moved.id.clone();
     match others.acts(call, |books| books.change(call, moved)).await {
         None => unavailable(),
         Some(applied) => {
             let mut answer = answer;
             let applied = applied && !others.denies_what_it_did(call);
-            answer["moneyChangingResultStatus"] = json!(if applied { 1 } else { 2 });
+            let voided = others.with(|books| books.voided.contains(&id));
+            answer["moneyChangingResultStatus"] = json!(match (applied, voided) {
+                (true, _) => 1,
+                (false, true) => 4,
+                (false, false) => 2,
+            });
             Json(answer).into_response()
         }
     }
@@ -416,6 +534,53 @@ async fn refund(State(others): State<Others>, Json(asked): Json<Value>) -> Respo
     }
 }
 
+async fn void(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
+    let id = text(&asked["requestId"]);
+    let answered = others.with(|books| match books.voids {
+        Answering::DoesNotAnswer | Answering::Refuses => None,
+        Answering::Acts => Some(books.void(&id)),
+        Answering::LosesTheAnswer => {
+            books.void(&id);
+            None
+        }
+    });
+    match answered {
+        None => unavailable(),
+        Some(outcome) => Json(json!({ "requestId": id, "outcome": outcome })).into_response(),
+    }
+}
+
+async fn close_as_not_paid(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
+    let id = text(&asked["requestId"]);
+    let answered = others.with(|books| match books.voids {
+        Answering::DoesNotAnswer | Answering::Refuses => None,
+        Answering::Acts => Some(books.close_by_hand(&id)),
+        Answering::LosesTheAnswer => {
+            books.close_by_hand(&id);
+            None
+        }
+    });
+    match answered {
+        None => unavailable(),
+        Some(outcome) => Json(json!({ "requestId": id, "outcome": outcome })).into_response(),
+    }
+}
+
+async fn inquire(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
+    let id = text(&asked["requestId"]);
+    let mut answered = match others.with(|books| books.inquire(&id)) {
+        None => return unavailable(),
+        Some(outcome) => json!({ "requestId": id, "outcome": outcome }),
+    };
+    if ["REFUSED", "REFUSED_BUT_MOVED"].contains(&answered["outcome"].as_str().unwrap_or_default())
+    {
+        answered["bankDecision"] = json!("REFUSED");
+        answered["refusalCode"] = json!("ACCOUNT_CLOSED");
+        answered["refusalMessage"] = json!("The account is closed");
+    }
+    Json(answered).into_response()
+}
+
 async fn confirm(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
     let debit = text(&asked["requestId"]);
     let confirmed = others
@@ -438,11 +603,23 @@ async fn transfer(State(others): State<Others>, Json(asked): Json<Value>) -> Res
         amount: asked["moneyAmount"].as_i64().unwrap_or_default(),
     };
     let (id, amount) = (moved.id.clone(), moved.amount);
+    let unanswered = moved.clone();
+    if others.with(|books| books.closed_by_hand.contains(&id) && !books.asked.contains_key(&id)) {
+        return unavailable();
+    }
     match others
         .acts(Call::Transfer, |books| books.change(Call::Transfer, moved))
         .await
     {
-        None => unavailable(),
+        None => {
+            others.with(|books| {
+                if !books.asked.contains_key(&id) && !books.voided.contains(&id) {
+                    books.asked_without_an_answer.insert(id.clone());
+                    books.unanswered.insert(id, unanswered);
+                }
+            });
+            unavailable()
+        }
         Some(landed) => {
             let landed = landed && !others.denies_what_it_did(Call::Transfer);
             Json(json!({
@@ -490,6 +667,10 @@ enum Event {
         answering: Answering,
     },
     BankAnswers(Answering),
+    VoidsAnswer(Answering),
+    CancelsAnswered(bool),
+    BankPaysWhatAPersonClosed,
+    InquiriesAnswer(Inquiring),
     ChecksAnswer(bool),
     SweepIsDue,
     Sweep {
@@ -502,6 +683,11 @@ enum Event {
     },
     RefundByHand {
         remittance: usize,
+        dies_at: Option<&'static str>,
+    },
+    CloseByHand {
+        remittance: usize,
+        dies_at: Option<&'static str>,
     },
 }
 
@@ -509,7 +695,13 @@ impl Event {
     fn runs_the_service(&self) -> bool {
         !matches!(
             self,
-            Event::MoneyServiceAnswers { .. } | Event::BankAnswers(_) | Event::ChecksAnswer(_)
+            Event::MoneyServiceAnswers { .. }
+                | Event::BankAnswers(_)
+                | Event::VoidsAnswer(_)
+                | Event::CancelsAnswered(_)
+                | Event::BankPaysWhatAPersonClosed
+                | Event::InquiriesAnswer(_)
+                | Event::ChecksAnswer(_)
         )
     }
 }
@@ -523,13 +715,25 @@ struct Drawn {
 struct Orders;
 
 fn points_of_the_steps() -> Vec<&'static str> {
-    [OF_THE_DEBIT, OF_THE_CREDIT, OF_THE_TRANSFER, OF_THE_REFUND].concat()
+    [
+        OF_THE_DEBIT,
+        OF_THE_CREDIT,
+        OF_AN_INQUIRY,
+        OF_THE_TRANSFER,
+        OF_THE_REFUND,
+    ]
+    .concat()
 }
 
 fn points_of_a_request() -> Vec<&'static str> {
     all()
         .into_iter()
-        .filter(|point| !OF_THE_SWEEP.contains(point) && !OF_A_REVIEW.contains(point))
+        .filter(|point| {
+            !OF_THE_SWEEP.contains(point)
+                && !OF_A_REVIEW.contains(point)
+                && !OF_A_VOID.contains(point)
+                && !OF_A_CLOSING_BY_HAND.contains(point)
+        })
         .collect()
 }
 
@@ -675,6 +879,22 @@ impl ReferenceStateMachine for Orders {
                     .boxed(),
             ),
             (2, answering().prop_map(Event::BankAnswers).boxed()),
+            (2, answering().prop_map(Event::VoidsAnswer).boxed()),
+            (2, any::<bool>().prop_map(Event::CancelsAnswered).boxed()),
+            (2, Just(Event::BankPaysWhatAPersonClosed).boxed()),
+            (
+                2,
+                select(vec![
+                    Inquiring::Truthfully,
+                    Inquiring::StillProcessing,
+                    Inquiring::BeingSent,
+                    Inquiring::BankDidNotAnswer,
+                    Inquiring::DoesNotAnswer,
+                    Inquiring::RefusedButMoved,
+                ])
+                .prop_map(Event::InquiriesAnswer)
+                .boxed(),
+            ),
             (1, any::<bool>().prop_map(Event::ChecksAnswer).boxed()),
             (3, Just(Event::SweepIsDue).boxed()),
             (
@@ -714,10 +934,49 @@ impl ReferenceStateMachine for Orders {
             events.push((
                 3,
                 (
-                    remittances,
+                    remittances.clone(),
                     death_at([OF_A_REVIEW.to_vec(), points_of_the_steps()].concat()),
                 )
                     .prop_map(|(remittance, dies_at)| Event::RetryInReview {
+                        remittance,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
+            events.push((
+                3,
+                (
+                    remittances.clone(),
+                    death_at(
+                        [
+                            OF_A_VOID.to_vec(),
+                            OF_A_CLOSING_BY_HAND.to_vec(),
+                            OF_A_REVIEW.to_vec(),
+                            points_of_the_steps(),
+                        ]
+                        .concat(),
+                    ),
+                )
+                    .prop_map(|(remittance, dies_at)| Event::CloseByHand {
+                        remittance,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
+            events.push((
+                4,
+                (
+                    remittances,
+                    death_at(
+                        [
+                            OF_A_VOID.to_vec(),
+                            OF_A_REVIEW.to_vec(),
+                            points_of_the_steps(),
+                        ]
+                        .concat(),
+                    ),
+                )
+                    .prop_map(|(remittance, dies_at)| Event::RefundByHand {
                         remittance,
                         dies_at,
                     })
@@ -747,7 +1006,8 @@ impl ReferenceStateMachine for Orders {
                 ..
             }
             | Event::RetryInReview { remittance, .. }
-            | Event::RefundByHand { remittance } => *remittance < drawn.remittances,
+            | Event::RefundByHand { remittance, .. }
+            | Event::CloseByHand { remittance, .. } => *remittance < drawn.remittances,
             _ => true,
         }
     }
@@ -808,6 +1068,9 @@ struct Stored {
     request_id: String,
     status: String,
     attempts: i32,
+    bank_answer: Option<String>,
+    closed_without_the_bank: bool,
+    paid_after_refund: bool,
 }
 
 impl Stored {
@@ -815,12 +1078,25 @@ impl Stored {
         ["COMPLETED", "FAILED", "REFUNDED"].contains(&self.status.as_str())
     }
 
+    fn waits_for_the_bank(&self) -> bool {
+        self.status == "TRANSFERRING"
+            && self.bank_answer.as_deref().is_some_and(|answer| {
+                [
+                    "STILL_PROCESSING",
+                    "BEING_SENT",
+                    "BANK_DID_NOT_ANSWER",
+                    "BANKING_DID_NOT_ANSWER",
+                ]
+                .contains(&answer)
+            })
+    }
+
     fn waits_for_no_sweep(&self) -> bool {
-        self.ended() || self.attempts >= SWEEP.attempts
+        self.ended() || (self.attempts >= SWEEP.attempts && !self.waits_for_the_bank())
     }
 
     fn has_no_sweep_left(&self) -> bool {
-        !self.ended() && self.attempts >= SWEEP.attempts
+        !self.ended() && !self.waits_for_the_bank() && self.attempts >= SWEEP.attempts
     }
 }
 
@@ -962,7 +1238,10 @@ impl Stack {
     async fn stored(&self) -> Vec<Stored> {
         sqlx::query_as(
             "SELECT remittance_id::text AS id, request_id, remittance_status AS status, \
-             sweep_attempts AS attempts FROM remittance ORDER BY requested_at, request_id",
+             sweep_attempts AS attempts, bank_answer, paid_after_refund, \
+             EXISTS (SELECT 1 FROM review_action WHERE review_action.remittance_id = remittance.remittance_id \
+                     AND action = 'CLOSE_AS_NOT_PAID' AND outcome = 'CLOSED_WITHOUT_THE_BANK') \
+             AS closed_without_the_bank FROM remittance ORDER BY requested_at, request_id",
         )
         .fetch_all(&self.rows)
         .await
@@ -977,6 +1256,33 @@ impl Stack {
             .unwrap()
     }
 
+    async fn the_bank_waited_too_long(&self) {
+        self.execute(
+            "UPDATE remittance SET bank_processing_since = bank_processing_since - interval '2 hours', \
+             bank_unreached_since = bank_unreached_since - interval '2 hours'",
+        )
+        .await;
+    }
+
+    async fn closes_by_hand(&self, asked: &Asked, dies_at: Option<&'static str>) {
+        let Some(id) = self.id_of(asked).await else {
+            return;
+        };
+        self.the_bank_waited_too_long().await;
+        let transfer = of(&id, Call::Transfer);
+        let landed = self
+            .others
+            .with(|books| books.landings.iter().any(|landing| landing.id == transfer));
+        let action = if landed {
+            "close-as-paid"
+        } else {
+            "close-as-not-paid"
+        };
+        if let Some(close) = self.review(asked, action).await {
+            let _ = self.dying_at(dies_at, close.send()).await;
+        }
+    }
+
     async fn review(&self, asked: &Asked, action: &str) -> Option<reqwest::RequestBuilder> {
         let id = self.id_of(asked).await?;
         Some(
@@ -988,7 +1294,10 @@ impl Stack {
                 ))
                 .header("content-type", "application/json")
                 .header("x-jaypay-staff", STAFF)
-                .body(json!({ "reasonCode": "SYSTEM_FAULT", "reason": "drawn" }).to_string()),
+                .body(
+                    json!({ "reasonCode": "SYSTEM_FAULT", "reason": "drawn", "reference": "STATEMENT-1" })
+                        .to_string(),
+                ),
         )
     }
 
@@ -1254,6 +1563,20 @@ impl Run<'_> {
                     .others
                     .with(|books| books.answering.insert(Call::Transfer, answering));
             }
+            Event::VoidsAnswer(answering) => {
+                stack.others.with(|books| books.voids = answering);
+            }
+            Event::CancelsAnswered(answered) => {
+                stack
+                    .others
+                    .with(|books| books.cancels_unanswered = !answered);
+            }
+            Event::BankPaysWhatAPersonClosed => {
+                stack.others.with(Books::pays_what_a_person_closed);
+            }
+            Event::InquiriesAnswer(inquiring) => {
+                stack.others.with(|books| books.inquiries = inquiring);
+            }
             Event::ChecksAnswer(answer) => {
                 stack
                     .others
@@ -1275,10 +1598,19 @@ impl Run<'_> {
                     .acts_on_review(&self.asked[remittance], "retry", dies_at)
                     .await;
             }
-            Event::RefundByHand { remittance } => {
+            Event::RefundByHand {
+                remittance,
+                dies_at,
+            } => {
                 stack
-                    .acts_on_review(&self.asked[remittance], "refund", None)
+                    .acts_on_review(&self.asked[remittance], "refund", dies_at)
                     .await;
+            }
+            Event::CloseByHand {
+                remittance,
+                dies_at,
+            } => {
+                stack.closes_by_hand(&self.asked[remittance], dies_at).await;
             }
         }
         Ok(())
@@ -1360,6 +1692,7 @@ impl Run<'_> {
         }
 
         let mut in_transit = 0;
+        let mut paid_twice = 0;
         for stored in &stored {
             let Some(asked) = self
                 .asked
@@ -1422,7 +1755,27 @@ impl Run<'_> {
                     "debited {debited}, credited {credited}, landed {landed}, refunded {refunded}"
                 ))
             };
-            holds(NEVER_PAID_TWICE, arrived == 0 || refunded == 0, moves)?;
+            let twice = arrived > 0 && refunded > 0;
+            holds(
+                NEVER_PAID_TWICE,
+                !twice || stored.closed_without_the_bank,
+                moves,
+            )?;
+            holds(
+                PAID_TWICE_IS_NAMED,
+                !stored.paid_after_refund
+                    || (stored.closed_without_the_bank
+                        && arrived > 0
+                        && ["REFUNDING", "REFUNDED"].contains(&stored.status.as_str())),
+                || {
+                    said(format!(
+                        "named as refunded but paid after credited {credited}, landed {landed}, refunded {refunded}"
+                    ))
+                },
+            )?;
+            if twice {
+                paid_twice += asked.amount;
+            }
             let confirmed = confirmed.contains(&of(&stored.id, Call::Confirmation));
             match stored.status.as_str() {
                 "COMPLETED" => holds(
@@ -1432,7 +1785,9 @@ impl Run<'_> {
                 )?,
                 "REFUNDED" => holds(
                     STATUS_MATCHES_THE_MONEY,
-                    (debited, arrived, refunded) == (1, 0, 1),
+                    (debited, arrived, refunded) == (1, 0, 1)
+                        || ((debited, arrived, refunded) == (1, 1, 1)
+                            && stored.closed_without_the_bank),
                     moves,
                 )?,
                 "FAILED" => holds(
@@ -1470,13 +1825,13 @@ impl Run<'_> {
         );
         holds(
             MONEY_IS_CONSERVED,
-            debited == credited + landed + refunded + in_transit
-                && self.opening - wallets == landed + in_transit,
+            debited + paid_twice == credited + landed + refunded + in_transit
+                && self.opening - wallets + paid_twice == landed + in_transit,
             || {
                 format!(
                     "{debited} left the senders, {credited} reached receivers, {landed} landed at \
-                     the bank, {refunded} was refunded and {in_transit} is in transit, while the \
-                     wallets opened with {} and hold {wallets}",
+                     the bank, {refunded} was refunded, {paid_twice} went out twice and \
+                     {in_transit} is in transit, while the wallets opened with {} and hold {wallets}",
                     self.opening
                 )
             },
@@ -1487,6 +1842,22 @@ impl Run<'_> {
         let stack = self.stack;
         let stored = stack.stored().await;
         let listed = stack.listed_for_review().await;
+        let (landings, refunds) = stack
+            .others
+            .with(|books| (books.landings.clone(), books.refunds.clone()));
+        for stored in &stored {
+            let paid = landings
+                .iter()
+                .any(|moved| moved.id == of(&stored.id, Call::Transfer));
+            let refunded = refunds
+                .iter()
+                .any(|moved| moved.id == of(&stored.id, Call::Refund));
+            holds(
+                PAID_TWICE_IS_NAMED,
+                (paid && refunded) == stored.paid_after_refund,
+                || format!("{stored:?} landed {paid} and refunded {refunded}"),
+            )?;
+        }
         for asked in &self.asked {
             let reached = stored
                 .iter()
@@ -1574,7 +1945,8 @@ fn any_order_of_requests_repeats_crashes_sweeps_and_lost_or_refused_answers_keep
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice() {
+async fn a_refund_by_hand_of_a_remittance_whose_money_arrived_is_refused_and_the_remittance_completes()
+ {
     let stack = Stack::start().await;
     let drawn = Drawn {
         opening: vec![1000, 0, 0],
@@ -1591,13 +1963,17 @@ async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice(
                 dies_at: None,
             },
             Event::SweepsRunOut,
-            Event::RefundByHand { remittance: 0 },
+            Event::RefundByHand {
+                remittance: 0,
+                dies_at: None,
+            },
         ]
     };
-    for (to, lost) in [
+    for (to, lost, answers_again) in [
         (
             To::BankAccount,
             Event::BankAnswers(Answering::LosesTheAnswer),
+            Event::BankAnswers(Answering::Acts),
         ),
         (
             To::Member {
@@ -1607,16 +1983,33 @@ async fn a_refund_by_hand_does_not_ask_whether_the_money_arrived_and_pays_twice(
                 call: Call::Credit,
                 answering: Answering::LosesTheAnswer,
             },
+            Event::MoneyServiceAnswers {
+                call: Call::Credit,
+                answering: Answering::Acts,
+            },
         ),
     ] {
-        let paid_twice = stack
-            .runs(&drawn, &gives_up_and_is_refunded_by_hand(to, lost), None)
-            .await
-            .unwrap_err();
+        let mut events = gives_up_and_is_refunded_by_hand(to, lost).to_vec();
+        if let Err(paid_twice) = stack.runs(&drawn, &events, None).await {
+            panic!("{paid_twice}");
+        }
+        let (sender, refunds) = stack
+            .others
+            .with(|books| (books.wallets[&member(0)], books.refunds.len()));
+        assert_eq!((sender, refunds), (600, 0));
 
-        assert_eq!(paid_twice.invariant, NEVER_PAID_TWICE, "{paid_twice}");
-        let sender = stack.others.with(|books| books.wallets[&member(0)]);
-        assert_eq!(sender, 1000, "{paid_twice}");
+        events.insert(3, answers_again);
+        if let Err(paid_twice) = stack.runs(&drawn, &events, None).await {
+            panic!("{paid_twice}");
+        }
+        let completed_by_the_refusal: Vec<String> = stack
+            .stored()
+            .await
+            .into_iter()
+            .map(|stored| stored.status)
+            .collect();
+        assert_eq!(completed_by_the_refusal, ["COMPLETED"]);
+        assert_eq!(stack.others.with(|books| books.refunds.len()), 0);
     }
 }
 
@@ -1659,5 +2052,78 @@ async fn a_refusal_that_comes_after_the_remittance_completed_does_not_refund_it(
             panic!("{moved}\n{}", stack.conditions().await);
         }
         assert_eq!(stack.others.with(|books| books.refunds.len()), 0);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_transfer_a_person_closed_without_the_bank_that_the_bank_then_pays_is_the_only_money_that_goes_out_twice()
+ {
+    let stack = Stack::start().await;
+    let drawn = Drawn {
+        opening: vec![1000, 0, 0],
+        remittances: 2,
+    };
+    let remit = |amount| Event::Remit {
+        sender: 0,
+        to: To::BankAccount,
+        amount,
+        copies: 1,
+        dies_at: None,
+    };
+    let close = |remittance| Event::CloseByHand {
+        remittance,
+        dies_at: None,
+    };
+    for the_bank_pays in [false, true] {
+        let mut events = vec![
+            Event::BankAnswers(Answering::DoesNotAnswer),
+            Event::InquiriesAnswer(Inquiring::StillProcessing),
+            remit(400),
+            remit(250),
+            Event::Sweep { dies_at: None },
+            Event::CancelsAnswered(false),
+            close(0),
+            Event::CancelsAnswered(true),
+            close(1),
+        ];
+        if the_bank_pays {
+            events.push(Event::BankPaysWhatAPersonClosed);
+        }
+
+        if let Err(broken) = stack.runs(&drawn, &events, None).await {
+            panic!("{broken}");
+        }
+
+        let named: Vec<(String, bool, bool)> = stack
+            .stored()
+            .await
+            .into_iter()
+            .map(|stored| {
+                (
+                    stored.status,
+                    stored.closed_without_the_bank,
+                    stored.paid_after_refund,
+                )
+            })
+            .collect();
+        let (sender, landed) = stack.others.with(|books| {
+            (
+                books.wallets[&member(0)],
+                books.landings.iter().map(|moved| moved.amount).sum::<i64>(),
+            )
+        });
+        assert_eq!(
+            named,
+            [
+                ("REFUNDED".to_owned(), true, the_bank_pays),
+                ("REFUNDED".to_owned(), false, false),
+            ]
+        );
+        assert_eq!(sender, 1000);
+        assert_eq!(landed, if the_bank_pays { 400 } else { 0 });
+        assert_eq!(
+            stack.listed_for_review().await.len(),
+            usize::from(the_bank_pays)
+        );
     }
 }

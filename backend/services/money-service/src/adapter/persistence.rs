@@ -433,7 +433,7 @@ impl Store for PgMoney {
         let rows = sqlx::query_as::<_, TopUpRow>(
             "SELECT request_id, amount, status, requested_at FROM wallet_change \
              WHERE membership_id = $1 AND change_type = 'INCREASE' AND refunded_request_id IS NULL \
-             AND request_id NOT LIKE 'remittance-%' \
+             AND request_id NOT LIKE 'remittance-%' AND status <> 'VOIDED' \
              ORDER BY requested_at DESC, request_id LIMIT $2",
         )
         .bind(member_number(membership_id)?)
@@ -762,15 +762,16 @@ async fn change_by_id(
 }
 
 impl Books for PgConnection {
-    async fn claim(&mut self, pending: &WalletChange) -> Result<Option<WalletChange>, StoreFailed> {
+    async fn claim(&mut self, change: &WalletChange) -> Result<Option<WalletChange>, StoreFailed> {
         let claimed = sqlx::query(
             "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at) \
-             VALUES ($1, $2, $3, $4, 'PENDING', now()) ON CONFLICT (request_id) DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (request_id) DO NOTHING",
         )
-        .bind(&pending.request_id)
-        .bind(member_number(&pending.membership_id)?)
-        .bind(pending.change_type.name())
-        .bind(pending.amount)
+        .bind(&change.request_id)
+        .bind(member_number(&change.membership_id)?)
+        .bind(change.change_type.name())
+        .bind(change.amount)
+        .bind(change.status.name())
         .execute(&mut *self)
         .await
         .map_err(failed)?
@@ -781,7 +782,7 @@ impl Books for PgConnection {
         change_by_id(
             self,
             "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
-            &pending.request_id,
+            &change.request_id,
         )
         .await
     }

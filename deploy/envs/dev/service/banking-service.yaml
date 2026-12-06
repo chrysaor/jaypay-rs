@@ -1,6 +1,8 @@
 env:
   DATABASE_URL: postgres://jaypay@postgres:5432/banking
   SERVICE_MEMBERSHIP_URL: http://membership-service:8080
+  BANKING_BANK_ANSWER_SECONDS: "30"
+  BANKING_TRANSFER_LEASE_SECONDS: "60"
 secretEnv:
   DATABASE_PASSWORD: POSTGRES_PASSWORD
 resources:

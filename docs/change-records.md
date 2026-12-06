@@ -29,6 +29,9 @@ A member who reads its own history through the customer site gets every row with
 | banking-service | `POST /banking/firmbanking/request` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/recharge` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/recharge/rollback` | Exempt | Moves money back. `bank_transfer` keeps each transfer, its request id and its state |
+| banking-service | `POST /banking/firmbanking/void` | Exempt | Cancels a transfer before or at the bank. `bank_transfer` keeps the transfer as `CANCELLED` with its request id |
+| banking-service | `POST /banking/firmbanking/close-as-not-paid` | Exempt | Marks a transfer the bank did not cancel as closed by a person. `bank_transfer` keeps `closed_as_not_paid_at`, and `review_action` of remittance-service keeps the staff member and the reason |
+| banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` |
 | payment-service | `POST /merchants/{merchantId}/api-keys` | Recorded | `merchant_api_key_change`, action `ISSUED`. The key and its hash are never copied into the row |
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
 | payment-service | `PUT /merchants/{merchantId}` | Exempt | Already recorded in `merchant_term_change` by decision 0066 |
@@ -45,6 +48,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
+| money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id |
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
 | money-service | `POST /money/reviews/{requestId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -58,6 +62,10 @@ A member who reads its own history through the customer site gets every row with
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/refund` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| remittance-service | `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+| remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+| remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+| remittance-service | `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 
 ## Reading the history
 
