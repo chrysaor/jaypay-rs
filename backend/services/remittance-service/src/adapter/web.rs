@@ -256,22 +256,23 @@ async fn act<S: RemittanceUseCases>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Response {
-    let fields: HashMap<String, Box<RawValue>> = serde_json::from_slice(body).unwrap_or_default();
-    let trimmed = |field: &str, longest: usize| {
-        text(fields.get(field).map(|raw| raw.get()))
-            .ok()
-            .flatten()
+    let sent = Body::read(body).ok();
+    let trimmed = |value: Option<&String>, longest: usize| {
+        value
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty() && value.chars().count() <= longest)
     };
-    let Some(note) = trimmed("reason", LONGEST_REVIEW_REASON) else {
+    let field = |pick: fn(&Body) -> Option<&String>| sent.as_ref().and_then(pick);
+    let Some(note) = trimmed(field(|body| body.reason.as_ref()), LONGEST_REVIEW_REASON) else {
         return rejected(
             "REVIEW_REASON_REQUIRED",
             "Send the reason for this action, 1 to 1000 characters.",
         )
         .into_response();
     };
-    let Some(code) = trimmed("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
+    let Some(code) = trimmed(field(|body| body.reason_code.as_ref()), 64)
+        .and_then(|code| ReasonCode::parse(&code))
+    else {
         return rejected(
             "REVIEW_REASON_CODE_UNKNOWN",
             "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
@@ -300,7 +301,10 @@ async fn act<S: RemittanceUseCases>(
     let reason = Reason {
         code,
         note,
-        reference: trimmed("reference", LONGEST_REVIEW_REFERENCE),
+        reference: trimmed(
+            field(|body| body.reference.as_ref()),
+            LONGEST_REVIEW_REFERENCE,
+        ),
         staff: staff.to_owned(),
     };
     match web.remittances.act_on_review(id, kind, reason).await {
@@ -377,6 +381,9 @@ struct Body {
     to_bank_name: Option<String>,
     to_bank_account_number: Option<String>,
     amount: Option<Decimal>,
+    reason: Option<String>,
+    reason_code: Option<String>,
+    reference: Option<String>,
 }
 
 struct Unreadable;
@@ -394,6 +401,9 @@ impl Body {
             to_bank_name: text(field("toBankName"))?,
             to_bank_account_number: text(field("toBankAccountNumber"))?,
             amount: decimal(field("amount"))?,
+            reason: text(field("reason")).ok().flatten(),
+            reason_code: text(field("reasonCode")).ok().flatten(),
+            reference: text(field("reference")).ok().flatten(),
         })
     }
 
