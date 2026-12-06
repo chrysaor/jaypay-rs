@@ -80,7 +80,7 @@ Every service keeps a pool of connections open and polls its outbox, its deadlin
 
 `modules/secrets` creates what External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
 
-- one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/dev`. The module creates the secret without a value. Its value is one JSON object with a key for each secret value of the environment, and it reaches Secrets Manager from the machine of the operator, see [Secrets from AWS Secrets Manager](../../deploy/README.md#secrets-from-aws-secrets-manager), so no value is in the configuration or in the state
+- one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/dev`, encrypted with a KMS key of the module that the role below may only decrypt with. The module creates the secret without a value. Its value is one JSON object with a key for each secret value of the environment, and it reaches Secrets Manager from the machine of the operator, see [Secrets from AWS Secrets Manager](../../deploy/README.md#secrets-from-aws-secrets-manager), so no value is in the configuration or in the state
 - the role `<name>-secrets`, which may read those secrets and the ones in `readable`, such as the password of the database administrator, and nothing else. It cannot write a secret
 - a pod identity association that gives the role to the service account `external-secrets` in the namespace `external-secrets` of the cluster in `cluster`, and to no other pod
 - `kept_after_destroy`, true unless the environment says otherwise, keeps a destroyed secret for 30 days. The environment of a trial sets it to false, because a secret in its recovery window holds its name and the next `terraform apply` fails on it
@@ -136,10 +136,10 @@ After `destroy` the state bucket is left, and four KMS keys for the 7 days in wh
 
 In the Terraform repository, with credentials of the account, and only after the owner confirmed the AWS profile:
 
-1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, bring the modules with `./modules.sh take <full commit>`, and point `source` at the copy:
+1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, and point each `source` at the module of a release, decision [0047](../../docs/decisions/0047-the-terraform-repository-reads-the-modules-by-version.md):
 
    ```hcl
-   source = "../modules/state-bucket"
+   source = "git::https://github.com/chrysaor/jaypay-rs.git//infra/terraform/modules/state-bucket?ref=vX.Y.Z"
    ```
 
 2. Run `terraform init` and `terraform apply` in `bootstrap/`. Its state is a local file at this point, because the bucket does not exist before the apply.
@@ -159,6 +159,6 @@ In the Terraform repository, with credentials of the account, and only after the
 ## Daily use
 
 - Change an environment through a pull request in the Terraform repository, and run `terraform plan` and `terraform apply` in its directory.
-- To take a module change into an environment, run `./modules.sh take <full commit>` in the Terraform repository and open a pull request. It shows first what the copy holds that its commit does not.
+- To take a module change into an environment, change the `ref` of its `source` in the Terraform repository and open a pull request. The plan on it shows what the new version changes.
 - To add an environment, add its name to `environments` in `bootstrap/`, apply, and attach the new policy.
 - To restore an earlier state, restore the earlier version of the object in the bucket.
