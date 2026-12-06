@@ -609,6 +609,10 @@ enum Event {
         remittance: usize,
         dies_at: Option<&'static str>,
     },
+    CloseByHand {
+        remittance: usize,
+        dies_at: Option<&'static str>,
+    },
 }
 
 impl Event {
@@ -859,6 +863,25 @@ impl ReferenceStateMachine for Orders {
                     .boxed(),
             ));
             events.push((
+                3,
+                (
+                    remittances.clone(),
+                    death_at(
+                        [
+                            OF_A_VOID.to_vec(),
+                            OF_A_REVIEW.to_vec(),
+                            points_of_the_steps(),
+                        ]
+                        .concat(),
+                    ),
+                )
+                    .prop_map(|(remittance, dies_at)| Event::CloseByHand {
+                        remittance,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
+            events.push((
                 4,
                 (
                     remittances,
@@ -901,7 +924,8 @@ impl ReferenceStateMachine for Orders {
                 ..
             }
             | Event::RetryInReview { remittance, .. }
-            | Event::RefundByHand { remittance, .. } => *remittance < drawn.remittances,
+            | Event::RefundByHand { remittance, .. }
+            | Event::CloseByHand { remittance, .. } => *remittance < drawn.remittances,
             _ => true,
         }
     }
@@ -970,16 +994,25 @@ impl Stored {
         ["COMPLETED", "FAILED", "REFUNDED"].contains(&self.status.as_str())
     }
 
-    fn the_bank_still_processes(&self) -> bool {
-        self.status == "TRANSFERRING" && self.bank_answer.as_deref() == Some("STILL_PROCESSING")
+    fn waits_for_the_bank(&self) -> bool {
+        self.status == "TRANSFERRING"
+            && self.bank_answer.as_deref().is_some_and(|answer| {
+                [
+                    "STILL_PROCESSING",
+                    "BEING_SENT",
+                    "BANK_DID_NOT_ANSWER",
+                    "BANKING_DID_NOT_ANSWER",
+                ]
+                .contains(&answer)
+            })
     }
 
     fn waits_for_no_sweep(&self) -> bool {
-        self.ended() || (self.attempts >= SWEEP.attempts && !self.the_bank_still_processes())
+        self.ended() || (self.attempts >= SWEEP.attempts && !self.waits_for_the_bank())
     }
 
     fn has_no_sweep_left(&self) -> bool {
-        !self.ended() && !self.the_bank_still_processes() && self.attempts >= SWEEP.attempts
+        !self.ended() && !self.waits_for_the_bank() && self.attempts >= SWEEP.attempts
     }
 }
 
@@ -1136,6 +1169,33 @@ impl Stack {
             .unwrap()
     }
 
+    async fn the_bank_waited_too_long(&self) {
+        self.execute(
+            "UPDATE remittance SET bank_processing_since = bank_processing_since - interval '2 hours', \
+             bank_unreached_since = bank_unreached_since - interval '2 hours'",
+        )
+        .await;
+    }
+
+    async fn closes_by_hand(&self, asked: &Asked, dies_at: Option<&'static str>) {
+        let Some(id) = self.id_of(asked).await else {
+            return;
+        };
+        self.the_bank_waited_too_long().await;
+        let transfer = of(&id, Call::Transfer);
+        let landed = self
+            .others
+            .with(|books| books.landings.iter().any(|landing| landing.id == transfer));
+        let action = if landed {
+            "close-as-paid"
+        } else {
+            "close-as-not-paid"
+        };
+        if let Some(close) = self.review(asked, action).await {
+            let _ = self.dying_at(dies_at, close.send()).await;
+        }
+    }
+
     async fn review(&self, asked: &Asked, action: &str) -> Option<reqwest::RequestBuilder> {
         let id = self.id_of(asked).await?;
         Some(
@@ -1147,7 +1207,10 @@ impl Stack {
                 ))
                 .header("content-type", "application/json")
                 .header("x-jaypay-staff", STAFF)
-                .body(json!({ "reasonCode": "SYSTEM_FAULT", "reason": "drawn" }).to_string()),
+                .body(
+                    json!({ "reasonCode": "SYSTEM_FAULT", "reason": "drawn", "reference": "STATEMENT-1" })
+                        .to_string(),
+                ),
         )
     }
 
@@ -1447,6 +1510,12 @@ impl Run<'_> {
                 stack
                     .acts_on_review(&self.asked[remittance], "refund", dies_at)
                     .await;
+            }
+            Event::CloseByHand {
+                remittance,
+                dies_at,
+            } => {
+                stack.closes_by_hand(&self.asked[remittance], dies_at).await;
             }
         }
         Ok(())

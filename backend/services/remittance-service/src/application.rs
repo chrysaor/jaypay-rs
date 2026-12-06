@@ -64,6 +64,7 @@ pub struct Review {
 pub struct Watched {
     pub given_up: i64,
     pub bank_still_processing: i64,
+    pub bank_not_reached: i64,
     pub bank_answer_mismatches: i64,
 }
 
@@ -127,7 +128,15 @@ pub enum ReviewRefused {
     BankAnswerUnknown,
     VoidNotConfirmed,
     ActionDoesNotFit,
+    BankCannotVoid,
+    LedgerNotConfirmed,
+    TransferNeverSent,
     StoreFailed,
+}
+
+pub struct Acted {
+    pub remittance: Remittance,
+    pub outcome: ReviewOutcome,
 }
 
 impl From<StoreFailed> for ReviewRefused {
@@ -219,7 +228,7 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
         id: Uuid,
         kind: ReviewActionKind,
         reason: Reason,
-    ) -> impl Future<Output = Result<Remittance, ReviewRefused>> + Send;
+    ) -> impl Future<Output = Result<Acted, ReviewRefused>> + Send;
 }
 
 struct Taken {
@@ -551,6 +560,36 @@ where
         ))
     }
 
+    async fn closing_outcome(
+        &self,
+        waiting: &Remittance,
+        kind: ReviewActionKind,
+    ) -> Result<ReviewOutcome, StoreFailed> {
+        let answer = self.inquire(waiting).await;
+        self.remittances
+            .note_bank(waiting.id, waiting.status, &answer, None)
+            .await?;
+        let completes = |decided| async move {
+            if self.confirmed(waiting).await == Outcome::Succeeded {
+                decided
+            } else {
+                ReviewOutcome::LedgerNotConfirmed
+            }
+        };
+        Ok(match (answer.settles(), kind) {
+            (Settles::Arrived, _) => completes(ReviewOutcome::BankSaidPaid).await,
+            (Settles::NeverArrives, _) => ReviewOutcome::BankSaidNotPaid,
+            (Settles::MaySend, ReviewActionKind::CloseAsPaid) => ReviewOutcome::NoTransfer,
+            (Settles::Waits, ReviewActionKind::CloseAsPaid) => {
+                completes(ReviewOutcome::Accepted).await
+            }
+            _ => ReviewOutcome::of_closing_as_not_paid(
+                self.void(waiting, Arrival::Transfer, &waiting.transfer_request_id())
+                    .await,
+            ),
+        })
+    }
+
     async fn void(&self, waiting: &Remittance, arrival: Arrival<'_>, request_id: &str) -> Voiding {
         failpoint!(self, VOID_BEFORE_CALL);
         let voiding = match arrival {
@@ -571,9 +610,7 @@ where
                 return Ok(true);
             }
             let now = self.remittances.find(action.remittance_id).await?.status;
-            let moves_nothing = action.outcome != ReviewOutcome::Accepted
-                || matches!(now, Status::Refunding | Status::Refunded);
-            if now == action.status_before || !moves_nothing {
+            if now == action.status_before || !action.already_reached(now) {
                 return Ok(false);
             }
             action.status_before = now;
@@ -622,7 +659,7 @@ where
         id: Uuid,
         kind: ReviewActionKind,
         reason: Reason,
-    ) -> Result<Remittance, ReviewRefused> {
+    ) -> Result<Acted, ReviewRefused> {
         let review = self
             .remittances
             .reviews(self.sweep)
@@ -639,7 +676,10 @@ where
         }
         let arrival = match kind {
             ReviewActionKind::Refund => waiting.may_have_arrived_by(),
-            ReviewActionKind::Retry | ReviewActionKind::ConfirmBankMismatch => None,
+            ReviewActionKind::CloseAsNotPaid => Some(Arrival::Transfer),
+            ReviewActionKind::Retry
+            | ReviewActionKind::ConfirmBankMismatch
+            | ReviewActionKind::CloseAsPaid => None,
         };
         let mut action = ReviewAction {
             remittance_id: id,
@@ -652,12 +692,18 @@ where
                 Arrival::Transfer => waiting.transfer_request_id(),
             }),
         };
-        if let (Some(arrival), Some(request_id)) = (arrival, action.voided_request_id.clone()) {
+        if kind.closes() || arrival.is_some() {
             action.outcome = ReviewOutcome::Started;
             if !self.remittances.act(&action).await? {
                 return Err(ReviewRefused::NotInReview);
             }
-            action.outcome = self.refund_outcome(&waiting, arrival, &request_id).await?;
+            action.outcome = match (kind.closes(), arrival, action.voided_request_id.clone()) {
+                (true, _, _) => self.closing_outcome(&waiting, kind).await?,
+                (false, Some(arrival), Some(request_id)) => {
+                    self.refund_outcome(&waiting, arrival, &request_id).await?
+                }
+                _ => ReviewOutcome::Accepted,
+            };
         }
         failpoint!(self, REVIEW_BEFORE_COMMIT);
         let acted = self.record(&mut action).await?;
@@ -675,13 +721,19 @@ where
             "A staff member acted on remittance {id} that waited for review"
         );
         match action.outcome {
-            ReviewOutcome::Accepted | ReviewOutcome::Started => {}
+            ReviewOutcome::Accepted
+            | ReviewOutcome::Started
+            | ReviewOutcome::BankSaidPaid
+            | ReviewOutcome::BankSaidNotPaid => {}
             ReviewOutcome::Arrived => {
                 let current = self.remittances.find(id).await?;
                 let reached = self.drive(current).await?;
                 return Err(ReviewRefused::Arrived(reached.status));
             }
             ReviewOutcome::VoidNotConfirmed => return Err(ReviewRefused::VoidNotConfirmed),
+            ReviewOutcome::BankCannotVoid => return Err(ReviewRefused::BankCannotVoid),
+            ReviewOutcome::LedgerNotConfirmed => return Err(ReviewRefused::LedgerNotConfirmed),
+            ReviewOutcome::NoTransfer => return Err(ReviewRefused::TransferNeverSent),
             ReviewOutcome::BankAnswerUnknown
             | ReviewOutcome::BankStillProcessing
             | ReviewOutcome::BankNotReached
@@ -691,6 +743,9 @@ where
             self.flow.advanced(&waiting, moved);
         }
         let current = self.remittances.find(id).await?;
-        Ok(self.drive(current).await?)
+        Ok(Acted {
+            remittance: self.drive(current).await?,
+            outcome: action.outcome,
+        })
     }
 }

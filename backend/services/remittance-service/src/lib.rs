@@ -167,6 +167,8 @@ pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished remittances that the sweep tried as often as it may and no longer tries";
 pub const BANK_STILL_PROCESSING: &str = "jaypay_remittance_bank_still_processing";
 pub const BANK_STILL_PROCESSING_HELP: &str = "Remittances whose transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
+pub const BANK_NOT_REACHED: &str = "jaypay_remittance_bank_not_reached";
+pub const BANK_NOT_REACHED_HELP: &str = "Remittances whose inquiry about the transfer has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
 pub const BANK_ANSWER_MISMATCHES: &str = "jaypay_remittance_bank_answer_mismatches";
 pub const BANK_ANSWER_MISMATCHES_HELP: &str = "Completed remittances whose transfer the bank refused although its money moved, which no person has confirmed yet";
 pub const BANK_PROCESSING_REVIEW_SECONDS: &str = "REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
@@ -196,6 +198,7 @@ pub fn sweep_policy(bank_processing_review: Option<&str>) -> Result<SweepPolicy,
 pub struct Gauges {
     pub given_up: Gauge,
     pub bank_still_processing: Gauge,
+    pub bank_not_reached: Gauge,
     pub bank_answer_mismatches: Gauge,
 }
 
@@ -204,6 +207,7 @@ impl Gauges {
         Self {
             given_up: metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
             bank_still_processing: metrics.gauge(BANK_STILL_PROCESSING, BANK_STILL_PROCESSING_HELP),
+            bank_not_reached: metrics.gauge(BANK_NOT_REACHED, BANK_NOT_REACHED_HELP),
             bank_answer_mismatches: metrics
                 .gauge(BANK_ANSWER_MISMATCHES, BANK_ANSWER_MISMATCHES_HELP),
         }
@@ -284,6 +288,7 @@ pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
         gauges
             .bank_still_processing
             .set(watched.bank_still_processing);
+        gauges.bank_not_reached.set(watched.bank_not_reached);
         gauges
             .bank_answer_mismatches
             .set(watched.bank_answer_mismatches);

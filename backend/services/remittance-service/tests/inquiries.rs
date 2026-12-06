@@ -49,6 +49,14 @@ impl Waiting {
         for _ in 0..3 {
             waiting.remittance.sweep().await;
         }
+        sqlx::query(
+            "UPDATE remittance SET bank_unreached_since = bank_unreached_since - interval '2 hours' \
+             WHERE request_id = $1",
+        )
+        .bind(&waiting.request_id)
+        .execute(waiting.remittance.database.pool())
+        .await
+        .unwrap();
         assert_eq!(waiting.reviews().await.len(), 1);
         waiting
     }
@@ -478,7 +486,10 @@ async fn a_retry_or_a_refund_does_not_fit_a_mismatch_and_its_confirmation_fits_n
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"], "ACTION_DOES_NOT_FIT");
     assert_eq!(waiting.outcomes().await, Vec::<(String, String)>::new());
-    assert_eq!(waiting.reviews().await[0]["reviewReason"], "SWEEP_GAVE_UP");
+    assert_eq!(
+        waiting.reviews().await[0]["reviewReason"],
+        "BANK_NOT_REACHED"
+    );
 }
 
 #[tokio::test]

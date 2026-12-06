@@ -88,6 +88,14 @@ impl Stuck {
             remittance.sweep().await;
         }
         assert_eq!(remittance.stored_status(&request_id).await, stays);
+        sqlx::query(
+            "UPDATE remittance SET bank_unreached_since = bank_unreached_since - interval '2 hours' \
+             WHERE request_id = $1",
+        )
+        .bind(&request_id)
+        .execute(remittance.database.pool())
+        .await
+        .unwrap();
         let id = remittance.stored_remittance_id(&request_id).await;
         Self {
             remittance,
@@ -383,11 +391,12 @@ async fn a_refund_by_hand_of_a_transfer_whose_bank_cannot_be_reached_is_refused_
     assert_eq!(body["error"], "BANK_ANSWER_UNKNOWN");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["state"], "TRANSFERRING");
-    assert_eq!(listed[0]["reviewReason"], "SWEEP_GAVE_UP");
+    assert_eq!(listed[0]["reviewReason"], "BANK_NOT_REACHED");
     assert_eq!(listed[0]["bankAnswer"], "BANK_DID_NOT_ANSWER");
+    assert!(listed[0]["bankUnreachedSince"].is_string(), "{}", listed[0]);
     assert_eq!(
         listed[0]["lastError"],
-        "The sender is debited and the bank has not settled the transfer. A refund was refused because the inquiry did not reach the bank. The sweep asks the bank again"
+        "The sender is debited and the inquiry about the transfer has not reached the bank, which the sweep keeps asking. Close it as paid or as not paid with the evidence from the bank. A refund was refused because the inquiry did not reach the bank. The sweep asks the bank again"
     );
     assert_eq!(retried.1["remittanceStatus"], "REFUNDED", "{}", retried.1);
     assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 10000);

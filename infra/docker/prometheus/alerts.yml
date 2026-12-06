@@ -61,11 +61,15 @@ groups:
       - alert: RemittanceSweepGaveUp
         expr: max by (namespace) (jaypay_remittance_sweeps_given_up) > 0
         annotations:
-          summary: '{{ $value }} remittances are unfinished and the sweep no longer tries them'
+          summary: '{{ $value }} remittances are unfinished and the sweep no longer tries them. An operator tries them again or refunds them from the review list'
       - alert: RemittanceBankStillProcessing
         expr: max by (namespace) (jaypay_remittance_bank_still_processing) > 0
         annotations:
-          summary: '{{ $value }} remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS, and the review list shows them'
+          summary: '{{ $value }} remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank'
+      - alert: RemittanceBankNotReached
+        expr: max by (namespace) (jaypay_remittance_bank_not_reached) > 0
+        annotations:
+          summary: '{{ $value }} remittances wait for a transfer whose inquiry has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank'
       - alert: RemittanceBankAnswerMismatch
         expr: max by (namespace) (jaypay_remittance_bank_answer_mismatches) > 0
         annotations:

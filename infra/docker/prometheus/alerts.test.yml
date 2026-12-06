@@ -396,7 +396,7 @@ tests:
         alertname: RemittanceSweepGaveUp
         exp_alerts:
           - exp_annotations:
-              summary: 1 remittances are unfinished and the sweep no longer tries them
+              summary: 1 remittances are unfinished and the sweep no longer tries them. An operator tries them again or refunds them from the review list
 
   - name: a transfer the bank processes too long raises the alert
     interval: 1m
@@ -411,7 +411,22 @@ tests:
         alertname: RemittanceBankStillProcessing
         exp_alerts:
           - exp_annotations:
-              summary: 1 remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS, and the review list shows them
+              summary: 1 remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank
+
+  - name: a transfer whose inquiry does not reach the bank too long raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_bank_not_reached{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceBankNotReached
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceBankNotReached
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances wait for a transfer whose inquiry has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank
 
   - name: a remittance the bank refused although its money moved raises the alert
     interval: 1m

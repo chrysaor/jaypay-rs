@@ -54,6 +54,8 @@ adminConsole:
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/refund" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/confirm-bank-mismatch" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-paid" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-not-paid" }
     - { role: viewer, service: payment, method: GET, path: "/payment/history/[0-9]+" }
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }

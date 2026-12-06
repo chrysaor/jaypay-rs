@@ -9,6 +9,8 @@ const listRoute = 'GET /api/remittance/remittance/reviews'
 const refundRoute = 'POST /api/remittance/remittance/reviews/id-1/refund'
 const retryRoute = 'POST /api/remittance/remittance/reviews/id-1/retry'
 const confirmRoute = 'POST /api/remittance/remittance/reviews/id-1/confirm-bank-mismatch'
+const paidRoute = 'POST /api/remittance/remittance/reviews/id-1/close-as-paid'
+const notPaidRoute = 'POST /api/remittance/remittance/reviews/id-1/close-as-not-paid'
 
 const review = {
   remittanceId: 'id-1',
@@ -24,9 +26,21 @@ const review = {
   bankAnswer: null,
   bankAnsweredAt: null,
   bankProcessingSince: null,
+  bankUnreachedSince: null,
   refusalCode: null,
   refusalMessage: null,
   bankAnswerMismatch: false,
+}
+
+const notReached = {
+  ...review,
+  state: 'TRANSFERRING',
+  lastError:
+    'The sender is debited and the inquiry about the transfer has not reached the bank, which the sweep keeps asking. Close it as paid or as not paid with the evidence from the bank',
+  reviewReason: 'BANK_NOT_REACHED',
+  bankAnswer: 'BANK_DID_NOT_ANSWER',
+  bankAnsweredAt: '2026-12-06T02:00:00.000Z',
+  bankUnreachedSince: '2026-12-06T01:00:00.000Z',
 }
 
 const mismatch = {
@@ -177,5 +191,89 @@ describe('remittance reviews', () => {
       reason: 'The bank statement shows the money left',
       reference: 'STATEMENT-7',
     })
+  })
+
+  test('only a transfer the bank still processes or that the inquiry does not reach is closed, and only with a reference', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: {
+        body: [
+          { ...notReached, remittanceId: 'id-2', requestId: 'rm-2' },
+          { ...notReached, remittanceId: 'id-3', requestId: 'rm-3', reviewReason: 'BANK_STILL_PROCESSING' },
+          review,
+          { ...mismatch, remittanceId: 'id-4', requestId: 'rm-4' },
+        ],
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const unreached = within(await screen.findByRole('row', { name: /rm-2/ }))
+    expect(unreached.getByText('The inquiry does not reach the bank')).toBeInTheDocument()
+    const processing = within(screen.getByRole('row', { name: /rm-3/ }))
+    for (const row of [unreached, processing]) {
+      expect(row.getByRole('button', { name: 'Close as paid' })).toBeDisabled()
+      expect(row.getByRole('button', { name: 'Close as not paid' })).toBeDisabled()
+    }
+    for (const name of [/rm-1/, /rm-4/]) {
+      const other = within(screen.getByRole('row', { name }))
+      expect(other.queryByRole('button', { name: 'Close as paid' })).not.toBeInTheDocument()
+      expect(other.queryByRole('button', { name: 'Close as not paid' })).not.toBeInTheDocument()
+    }
+    await user.type(screen.getByLabelText('Reason for rm-2'), 'The bank statement shows it')
+    expect(unreached.getByRole('button', { name: 'Close as paid' })).toBeDisabled()
+    await user.type(screen.getByLabelText('Reference for rm-2'), 'STATEMENT-7')
+    expect(unreached.getByRole('button', { name: 'Close as paid' })).toBeEnabled()
+    expect(unreached.getByRole('button', { name: 'Close as not paid' })).toBeEnabled()
+  })
+
+  test('closing as paid sends the evidence and says when the person decided', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [notReached] },
+      [paidRoute]: {
+        body: { remittanceId: 'id-1', remittanceStatus: 'COMPLETED', decidedBy: 'STAFF', bankAnswer: 'BANK_DID_NOT_ANSWER' },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.selectOptions(await screen.findByLabelText('Reason code for rm-1'), 'CONFIRMED_WITH_THE_OTHER_SIDE')
+    await user.type(screen.getByLabelText('Reason for rm-1'), 'The bank statement shows the money left')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'STATEMENT-7')
+    await user.click(screen.getByRole('button', { name: 'Close as paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The remittance is now COMPLETED.')
+    expect(screen.getByRole('status')).not.toHaveTextContent('The bank answered')
+    const sent = received.find((request) => `${request.method} ${request.url}` === paidRoute)
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
+      reason: 'The bank statement shows the money left',
+      reference: 'STATEMENT-7',
+    })
+  })
+
+  test('closing as not paid says when the answer of the bank decided instead of the person', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('ADMIN'),
+      ...topUps,
+      [listRoute]: { body: [{ ...notReached, reviewReason: 'BANK_STILL_PROCESSING' }] },
+      [notPaidRoute]: {
+        body: { remittanceId: 'id-1', remittanceStatus: 'COMPLETED', decidedBy: 'BANK', bankAnswer: 'APPLIED' },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for rm-1'), 'The receiver says nothing came')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'CASE-9')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The bank answered APPLIED, so its answer decided instead of yours. The remittance is now COMPLETED.',
+    )
+    expect(received.some((request) => `${request.method} ${request.url}` === notPaidRoute)).toBe(true)
   })
 })

@@ -38,7 +38,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'refund' }).catch(() => undefined)
-    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'confirm-bank-mismatch' })
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'confirm-bank-mismatch' }).catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-paid' }).catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-not-paid' })
   },
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
@@ -107,6 +109,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
       'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',
+      'operator POST /remittance/reviews/[^/]+/close-as-paid',
+      'operator POST /remittance/reviews/[^/]+/close-as-not-paid',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
       'admin POST /settlement/payout-stop/lift',

@@ -24,13 +24,23 @@ macro_rules! columns {
         "remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
          to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, sweep_attempts, \
          bank_answer, bank_answered_at, bank_processing_since, bank_refusal_code, bank_refusal_message, \
-         bank_answer_mismatch"
+         bank_answer_mismatch, bank_unreached_since"
+    };
+}
+
+macro_rules! did_not_reach_the_bank {
+    () => {
+        "('BEING_SENT', 'BANK_DID_NOT_ANSWER', 'BANKING_DID_NOT_ANSWER')"
     };
 }
 
 macro_rules! waits_for_the_bank {
     () => {
-        "(remittance_status = 'TRANSFERRING' AND bank_answer = 'STILL_PROCESSING')"
+        concat!(
+            "(remittance_status = 'TRANSFERRING' AND (bank_answer = 'STILL_PROCESSING' OR bank_answer IN ",
+            did_not_reach_the_bank!(),
+            ") IS TRUE)"
+        )
     };
 }
 
@@ -46,10 +56,17 @@ macro_rules! given_up {
 
 macro_rules! processing_too_long {
     () => {
+        "(remittance_status = 'TRANSFERRING' AND bank_answer = 'STILL_PROCESSING' \
+          AND bank_processing_since < now() - make_interval(secs => $3))"
+    };
+}
+
+macro_rules! unreached_too_long {
+    () => {
         concat!(
-            "(",
-            waits_for_the_bank!(),
-            " AND bank_processing_since < now() - make_interval(secs => $3))"
+            "(remittance_status = 'TRANSFERRING' AND bank_answer IN ",
+            did_not_reach_the_bank!(),
+            " AND bank_unreached_since < now() - make_interval(secs => $3))"
         )
     };
 }
@@ -152,6 +169,7 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
                 message: refusal_message.unwrap_or_default(),
             }),
             answer_mismatch: row.try_get("bank_answer_mismatch").map_err(failed)?,
+            unreached_since: row.try_get("bank_unreached_since").map_err(failed)?,
         },
     })
 }
@@ -233,7 +251,9 @@ impl Remittances for PgRemittances {
                  THEN coalesce(bank_processing_since, now()) ELSE bank_processing_since END, \
              bank_refusal_code = coalesce($5, bank_refusal_code), \
              bank_refusal_message = coalesce($6, bank_refusal_message), \
-             bank_answer_mismatch = bank_answer_mismatch OR $7, updated_at = now() \
+             bank_answer_mismatch = bank_answer_mismatch OR $7, \
+             bank_unreached_since = CASE WHEN $8 THEN coalesce(bank_unreached_since, now()) END, \
+             updated_at = now() \
              WHERE remittance_id = $1 AND remittance_status = $2",
         )
         .bind(id)
@@ -243,6 +263,7 @@ impl Remittances for PgRemittances {
         .bind(refusal.map(|refusal| refusal.code.as_str()))
         .bind(refusal.map(|refusal| shortened(&refusal.message)))
         .bind(answer.contradicts_the_money())
+        .bind(answer.did_not_reach_the_bank())
         .execute(&mut *connection)
         .await
         .map_err(failed)?;
@@ -275,25 +296,29 @@ impl Remittances for PgRemittances {
 
     async fn watched(&self, sweep: SweepPolicy) -> Result<Watched, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        let (given_up, bank_still_processing, bank_answer_mismatches) = sqlx::query_as(concat!(
-            "SELECT count(*) FILTER (WHERE ",
-            given_up!(),
-            "), count(*) FILTER (WHERE ",
-            processing_too_long!(),
-            "), count(*) FILTER (WHERE ",
-            mismatch_unconfirmed!(),
-            ") FROM remittance"
-        ))
-        .bind(unfinished())
-        .bind(sweep.attempts)
-        .bind(sweep.bank_processing_review_after.as_secs_f64())
-        .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
-        .fetch_one(&mut *connection)
-        .await
-        .map_err(failed)?;
+        let (given_up, bank_still_processing, bank_not_reached, bank_answer_mismatches) =
+            sqlx::query_as(concat!(
+                "SELECT count(*) FILTER (WHERE ",
+                given_up!(),
+                "), count(*) FILTER (WHERE ",
+                processing_too_long!(),
+                "), count(*) FILTER (WHERE ",
+                unreached_too_long!(),
+                "), count(*) FILTER (WHERE ",
+                mismatch_unconfirmed!(),
+                ") FROM remittance"
+            ))
+            .bind(unfinished())
+            .bind(sweep.attempts)
+            .bind(sweep.bank_processing_review_after.as_secs_f64())
+            .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
+            .fetch_one(&mut *connection)
+            .await
+            .map_err(failed)?;
         Ok(Watched {
             given_up,
             bank_still_processing,
+            bank_not_reached,
             bank_answer_mismatches,
         })
     }
@@ -310,11 +335,15 @@ impl Remittances for PgRemittances {
             mismatch_unconfirmed!(),
             " THEN 'BANK_ANSWER_MISMATCH' WHEN ",
             processing_too_long!(),
-            " THEN 'BANK_STILL_PROCESSING' ELSE 'SWEEP_GAVE_UP' END AS review_reason \
+            " THEN 'BANK_STILL_PROCESSING' WHEN ",
+            unreached_too_long!(),
+            " THEN 'BANK_NOT_REACHED' ELSE 'SWEEP_GAVE_UP' END AS review_reason \
              FROM remittance WHERE ",
             given_up!(),
             " OR ",
             processing_too_long!(),
+            " OR ",
+            unreached_too_long!(),
             " OR ",
             mismatch_unconfirmed!(),
             " ORDER BY requested_at, remittance_id"

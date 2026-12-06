@@ -39,6 +39,8 @@ function Actions({ review }: { review: RemittanceReview }) {
   }
   const blocked = act.isPending || reason.trim() === ''
   const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
+  const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
+  const unproven = blocked || reference.trim() === ''
   return (
     <div className="stack">
       <label>
@@ -80,7 +82,7 @@ function Actions({ review }: { review: RemittanceReview }) {
         {mismatch ? (
           <button
             type="button"
-            disabled={blocked || reference.trim() === ''}
+            disabled={unproven}
             onClick={() => {
               send('confirm-bank-mismatch')
             }}
@@ -107,11 +109,36 @@ function Actions({ review }: { review: RemittanceReview }) {
             >
               Refund the sender
             </button>
+            {closes ? (
+              <>
+                <button
+                  type="button"
+                  disabled={unproven}
+                  onClick={() => {
+                    send('close-as-paid')
+                  }}
+                >
+                  Close as paid
+                </button>
+                <button
+                  type="button"
+                  disabled={unproven}
+                  onClick={() => {
+                    send('close-as-not-paid')
+                  }}
+                >
+                  Close as not paid
+                </button>
+              </>
+            ) : null}
           </>
         )}
       </div>
       {act.data ? (
         <p className="notice notice-success" role="status">
+          {act.data.decidedBy === 'BANK'
+            ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
+            : null}
           The remittance is now {act.data.remittanceStatus}.
         </p>
       ) : null}
@@ -147,11 +174,14 @@ export function RemittanceReviews() {
     <>
       <h2>Remittances</h2>
       <p className="summary">
-        Remittances the sweep gave up on, transfers the bank has processed for too long, and transfers the bank refused
-        although their money moved. Trying again asks the bank about a transfer before it sends anything, and sends the
-        call that got no answer once more. A refund gives the sender the amount back through the ledger, and is off while
-        nobody knows whether the sender was debited. A mismatch with the bank is only confirmed, with the reference of
-        the evidence from the bank. Every action is recorded with its reason code, reason and reference, and the record
+        Remittances the sweep gave up on, transfers the bank has processed for too long, transfers whose inquiry has not
+        reached the bank for too long, and transfers the bank refused although their money moved. Trying again asks the
+        bank about a transfer before it sends anything, and sends the call that got no answer once more. A refund gives
+        the sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. A
+        transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid with the
+        reference of the evidence from the bank. Both ask the bank once more first, and a settled answer of the bank
+        decides instead of the person. Closing as not paid voids the transfer before it refunds the sender. A mismatch
+        with the bank is only confirmed, with the reference of the evidence from the bank. Every action is recorded with its reason code, reason and reference, and the record
         is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
