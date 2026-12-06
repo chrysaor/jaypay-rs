@@ -265,8 +265,12 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
     let rust = stack.rust(postgres).await;
 
     assert_eq!(
-        texts(&rust, "select version::text from _sqlx_migrations").await,
-        ["1", "3"]
+        texts(
+            &rust,
+            "select version::text from _sqlx_migrations order by version"
+        )
+        .await,
+        ["1", "3", "6"]
     );
     assert_eq!(
         texts(

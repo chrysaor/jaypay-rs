@@ -1,3 +1,5 @@
+use time::OffsetDateTime;
+
 pub const RECHARGE_PREFIX: &str = "recharge-";
 pub const REFUND_SUFFIX: &str = "-refund";
 pub const LONGEST_REQUEST_ID: usize = 64;
@@ -218,6 +220,86 @@ pub struct RegisteredBankAccount {
     pub bank_account_number: Option<String>,
     pub linked_status_is_valid: bool,
     pub aggregate_identifier: Option<String>,
+}
+
+pub const INSIDE_THE_NETWORK: &str = "INSIDE_THE_NETWORK";
+pub const REGISTERED_INSIDE: &str =
+    "Registered by a request from inside the network, which names no person";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffReason {
+    pub code: String,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedBy {
+    Staff(StaffReason),
+    Member,
+    System {
+        code: &'static str,
+        reason: &'static str,
+    },
+}
+
+impl ChangedBy {
+    pub const INSIDE: ChangedBy = ChangedBy::System {
+        code: INSIDE_THE_NETWORK,
+        reason: REGISTERED_INSIDE,
+    };
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Staff(_) => "STAFF",
+            Self::Member => "MEMBER",
+            Self::System { .. } => "SYSTEM",
+        }
+    }
+
+    pub fn staff(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.staff),
+            _ => None,
+        }
+    }
+
+    pub fn reason_code(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.code),
+            Self::Member => None,
+            Self::System { code, .. } => Some(code),
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.note),
+            Self::Member => None,
+            Self::System { reason, .. } => Some(reason),
+        }
+    }
+
+    pub fn reference(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => reason.reference.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountChange {
+    pub id: i64,
+    pub before: Option<RegisteredBankAccount>,
+    pub after: RegisteredBankAccount,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+    pub changed_at: OffsetDateTime,
 }
 
 #[cfg(test)]

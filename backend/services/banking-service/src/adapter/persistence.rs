@@ -2,11 +2,15 @@ use std::time::Duration;
 
 use jaypay_common::database::{Database, HibernateIds};
 use sqlx::{FromRow, migrate::Migrator};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
     application::{Accounts, Lease, StoreFailed, Taken, Transfers},
-    domain::{BankTransfer, RecordedTransfer, RegisteredBankAccount, Registration, TransferStatus},
+    domain::{
+        AccountChange, BankTransfer, ChangedBy, RecordedTransfer, RegisteredBankAccount,
+        Registration, TransferStatus,
+    },
 };
 
 pub fn migrations() -> Migrator {
@@ -32,6 +36,59 @@ impl From<AccountRow> for RegisteredBankAccount {
             bank_account_number: row.bank_account_number,
             linked_status_is_valid: row.linked_status_is_valid,
             aggregate_identifier: row.aggregate_identifier,
+        }
+    }
+}
+
+#[derive(FromRow)]
+struct ChangeRow {
+    change_id: i64,
+    changed_by: String,
+    staff: Option<String>,
+    reason_code: Option<String>,
+    reason: Option<String>,
+    reference: Option<String>,
+    changed_at: OffsetDateTime,
+    before_id: Option<i64>,
+    before_bank_name: Option<String>,
+    before_bank_account_number: Option<String>,
+    before_valid: Option<bool>,
+    before_aggregate: Option<String>,
+    after_id: i64,
+    after_membership_id: Option<String>,
+    after_bank_name: Option<String>,
+    after_bank_account_number: Option<String>,
+    after_valid: bool,
+    after_aggregate: Option<String>,
+}
+
+impl From<ChangeRow> for AccountChange {
+    fn from(row: ChangeRow) -> Self {
+        let before = row.before_id.map(|id| RegisteredBankAccount {
+            registered_bank_account_id: id,
+            membership_id: row.after_membership_id.clone(),
+            bank_name: row.before_bank_name,
+            bank_account_number: row.before_bank_account_number,
+            linked_status_is_valid: row.before_valid.unwrap_or(false),
+            aggregate_identifier: row.before_aggregate,
+        });
+        Self {
+            id: row.change_id,
+            before,
+            after: RegisteredBankAccount {
+                registered_bank_account_id: row.after_id,
+                membership_id: row.after_membership_id,
+                bank_name: row.after_bank_name,
+                bank_account_number: row.after_bank_account_number,
+                linked_status_is_valid: row.after_valid,
+                aggregate_identifier: row.after_aggregate,
+            },
+            changed_by: row.changed_by,
+            staff: row.staff,
+            reason_code: row.reason_code,
+            reason: row.reason,
+            reference: row.reference,
+            changed_at: row.changed_at,
         }
     }
 }
@@ -88,10 +145,19 @@ impl PgBanking {
 }
 
 impl Accounts for PgBanking {
-    async fn add(&self, registration: &Registration) -> Result<RegisteredBankAccount, StoreFailed> {
+    async fn add(
+        &self,
+        registration: &Registration,
+        by: &ChangedBy,
+    ) -> Result<RegisteredBankAccount, StoreFailed> {
         let id = self.ids.next(&self.database).await.map_err(failed)?;
-        let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query_as::<_, AccountRow>(
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1, ''), 292))")
+            .bind(registration.membership_id.as_deref())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let account = sqlx::query_as::<_, AccountRow>(
             "INSERT INTO registered_bank_account (registered_bank_account_id, membership_id, bank_name, \
              bank_account_number, linked_status_is_valid, aggregate_identifier) \
              VALUES ($1, $2, $3, $4, $5, gen_random_uuid()::text) \
@@ -103,9 +169,59 @@ impl Accounts for PgBanking {
         .bind(registration.bank_name.as_deref())
         .bind(registration.bank_account_number.as_deref())
         .bind(registration.valid)
-        .fetch_one(&mut *connection)
+        .fetch_one(&mut *transaction)
         .await
         .map(RegisteredBankAccount::from)
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO bank_account_change \
+             (membership_id, account_before, account_after, changed_by, staff, reason_code, reason, reference) \
+             SELECT $1, (SELECT max(registered_bank_account_id) FROM registered_bank_account \
+             WHERE membership_id IS NOT DISTINCT FROM $1 AND registered_bank_account_id <> $2), \
+             $2, $3, $4, $5, $6, $7",
+        )
+        .bind(registration.membership_id.as_deref())
+        .bind(account.registered_bank_account_id)
+        .bind(by.kind())
+        .bind(by.staff())
+        .bind(by.reason_code())
+        .bind(by.reason())
+        .bind(by.reference())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(account)
+    }
+
+    async fn changes_of(
+        &self,
+        membership_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<AccountChange>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_as::<_, ChangeRow>(
+            "SELECT change.change_id, change.changed_by, change.staff, change.reason_code, change.reason, \
+             change.reference, change.changed_at, \
+             earlier.registered_bank_account_id AS before_id, earlier.bank_name AS before_bank_name, \
+             earlier.bank_account_number AS before_bank_account_number, \
+             earlier.linked_status_is_valid AS before_valid, earlier.aggregate_identifier AS before_aggregate, \
+             later.registered_bank_account_id AS after_id, later.membership_id AS after_membership_id, \
+             later.bank_name AS after_bank_name, later.bank_account_number AS after_bank_account_number, \
+             later.linked_status_is_valid AS after_valid, later.aggregate_identifier AS after_aggregate \
+             FROM bank_account_change change \
+             JOIN registered_bank_account later ON later.registered_bank_account_id = change.account_after \
+             LEFT JOIN registered_bank_account earlier ON earlier.registered_bank_account_id = change.account_before \
+             WHERE change.membership_id = $1 AND ($2::bigint IS NULL OR change.change_id < $2) \
+             ORDER BY change.change_id DESC LIMIT $3",
+        )
+        .bind(membership_id)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await
+        .map(|rows| rows.into_iter().map(AccountChange::from).collect())
         .map_err(failed)
     }
 
