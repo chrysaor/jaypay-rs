@@ -19,7 +19,10 @@ const review = {
   lastError: 'The bank has not confirmed the refund',
 }
 
-const remittances = { 'GET /api/remittance/remittance/reviews': { body: [] } }
+const remittances = {
+  'GET /api/remittance/remittance/reviews': { body: [] },
+  'GET /api/payment/payment/reviews': { body: [] },
+}
 
 describe('reviews', () => {
   test('lists the top-ups that need review with what the bank last said', async () => {

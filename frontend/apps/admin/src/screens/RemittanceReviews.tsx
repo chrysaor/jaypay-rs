@@ -12,6 +12,7 @@ import {
   type RemittanceReviewAction,
 } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { PaymentReviews } from './PaymentReviews'
 
 function Actions({ review }: { review: RemittanceReview }) {
   const queryClient = useQueryClient()
@@ -154,6 +155,7 @@ export function RemittanceReviews() {
           </tbody>
         </table>
       ) : null}
+      <PaymentReviews />
     </>
   )
 }

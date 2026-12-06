@@ -56,12 +56,14 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/settlement/payout-stop` |
 | payment-service | POST | `/checkout/sessions` |
 | payment-service | POST | `/merchants/{merchantId}/api-keys` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
+| payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | PUT | `/merchants/{merchantId}` |
 | remittance-service | GET | `/remittance/reviews` |
@@ -70,7 +72,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-49 endpoints.
+51 endpoints.
 
 ## banking-service
 
@@ -772,6 +774,25 @@ Response body: `list of object`
 | `[].requestPrice` | `int64` |
 | `[].requestedAt` | `instant` |
 
+### GET `/payment/reviews`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].attempts` | `int32` |
+| `[].franchiseId` | `string` |
+| `[].lastError` | `string` |
+| `[].paymentId` | `int64` |
+| `[].requestId` | `string` |
+| `[].requestMembershipId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].state` | `one of REQUESTED` |
+
 ### GET `/settlement/payout-stop`
 
 Request body: none
@@ -875,6 +896,32 @@ Request body: `object`
 | `requestId` | `string` |
 | `requestMembershipId` | `string` |
 | `requestPrice` | `decimal` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+
+### POST `/payment/reviews/{paymentId}/retry`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 
