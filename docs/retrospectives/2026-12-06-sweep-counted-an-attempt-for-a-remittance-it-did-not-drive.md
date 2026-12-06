@@ -24,7 +24,7 @@ Every test of the sweep held one unfinished remittance at a time or let every ca
 
 `tests/failpoints.rs` stops a sweep of two remittances after it counted the first, and again in the first call for it, and checks that one remittance has one sweep counted and the other none. It read `[1, 1]` where `[0, 1]` was expected before the change. A second test lets a trigger of the database refuse the first status change of a sweep and checks that the other remittance is finished by the same sweep. It found both `DEBITED` before the change. `tests/persistence.rs` runs four sweeps at once over eight due remittances and checks that each was picked and counted once.
 
-The sweep of payment-service has the same shape, `sweep` in `backend/services/payment-service/src/application.rs`, and this change leaves it as it is.
+The sweep of payment-service had the same shape, `sweep` in `backend/services/payment-service/src/application.rs`. A change of its own fixes it the same way, under the same issue.
 
 ## What an operator does with a cluster that ran the code
 
