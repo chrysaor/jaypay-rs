@@ -63,6 +63,7 @@ pub enum ChangeStatus {
     Succeeded,
     Failed,
     RollbackUnconfirmed,
+    Voided,
 }
 
 impl ChangeStatus {
@@ -72,6 +73,7 @@ impl ChangeStatus {
             Self::Succeeded => 1,
             Self::Failed => 2,
             Self::RollbackUnconfirmed => 3,
+            Self::Voided => 4,
         }
     }
 
@@ -81,6 +83,7 @@ impl ChangeStatus {
             Self::Succeeded => "SUCCEEDED",
             Self::Failed => "FAILED",
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::Voided => "VOIDED",
         }
     }
 
@@ -90,6 +93,7 @@ impl ChangeStatus {
             Self::Succeeded,
             Self::Failed,
             Self::RollbackUnconfirmed,
+            Self::Voided,
         ]
         .into_iter()
         .find(|status| status.name() == name)
@@ -100,6 +104,34 @@ impl ChangeStatus {
             Self::Succeeded
         } else {
             Self::Failed
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voiding {
+    Voided,
+    Failed,
+    Applied,
+    NotSettled,
+}
+
+impl Voiding {
+    pub fn of(stored: ChangeStatus) -> Self {
+        match stored {
+            ChangeStatus::Voided => Self::Voided,
+            ChangeStatus::Failed => Self::Failed,
+            ChangeStatus::Succeeded => Self::Applied,
+            ChangeStatus::Pending | ChangeStatus::RollbackUnconfirmed => Self::NotSettled,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Failed => "FAILED",
+            Self::Applied => "APPLIED",
+            Self::NotSettled => "NOT_SETTLED",
         }
     }
 }
@@ -126,6 +158,18 @@ impl WalletChange {
             change_type,
             amount,
             status: ChangeStatus::Pending,
+        }
+    }
+
+    pub fn voided(
+        request_id: &str,
+        membership_id: &str,
+        change_type: ChangeType,
+        amount: i64,
+    ) -> Self {
+        Self {
+            status: ChangeStatus::Voided,
+            ..Self::pending(request_id, membership_id, change_type, amount)
         }
     }
 

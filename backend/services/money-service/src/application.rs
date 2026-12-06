@@ -3,7 +3,7 @@ use tracing::info;
 use crate::domain::{
     Account, ChangeStatus, ChangeType, Entry, Payee, Reason, RechargeFailure, Reconciliation,
     RefundAsked, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
-    Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -42,6 +42,18 @@ impl From<MembershipNotConfirmed> for ChangeFailed {
 impl From<AccountNotConfirmed> for ChangeFailed {
     fn from(_: AccountNotConfirmed) -> Self {
         Self::AccountNotConfirmed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum VoidFailed {
+    RequestIdReused,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for VoidFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
     }
 }
 
@@ -149,7 +161,7 @@ pub trait Work: Send {
 pub trait Books: Send {
     fn claim(
         &mut self,
-        pending: &WalletChange,
+        change: &WalletChange,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
     fn find_for_update(
@@ -399,6 +411,31 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         Ok(books
             .settle(&pending.request_id, ChangeStatus::of_applied(applied))
             .await?)
+    }
+
+    pub async fn void_increase(
+        &self,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Result<Voiding, VoidFailed> {
+        let mut work = self.store.begin().await?;
+        let void = WalletChange::voided(request_id, membership_id, ChangeType::Increase, amount);
+        let stored = match work.books().claim(&void).await? {
+            None => void,
+            Some(earlier) if !earlier.same_change_as(&void) => {
+                return Err(VoidFailed::RequestIdReused);
+            }
+            Some(earlier) => earlier,
+        };
+        work.commit().await?;
+        let voiding = Voiding::of(stored.status);
+        info!(
+            request_id,
+            outcome = voiding.name(),
+            "An increase was asked to be void"
+        );
+        Ok(voiding)
     }
 
     pub async fn refund(
