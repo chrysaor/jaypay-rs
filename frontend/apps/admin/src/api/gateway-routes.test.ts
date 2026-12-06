@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as eventFlow from './eventFlow'
+import * as lateWork from './lateWork'
 import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
@@ -52,6 +53,12 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
   findReviews: () => review.findReviews(),
+  findLateWork: () => lateWork.findLateWork(),
+  actOnLateWork: async () => {
+    const evidence = { reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
+    await lateWork.actOnLateWork({ ...evidence, work: { deadlineId: 'd-1' } }).catch(() => undefined)
+    await lateWork.actOnLateWork({ ...evidence, work: { messageId: 'm-1' } })
+  },
   actOnReview: async () => {
     const evidence = { requestId: 'r-1', reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
     await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
@@ -125,7 +132,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, paymentReview, payout, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, payout, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -152,6 +159,8 @@ describe('the admin console routes of the gateway', () => {
       'operator PUT /memberships/[^/]+',
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
+      'operator POST /money/late-work/deadlines/[^/]+/run-again',
+      'operator POST /money/late-work/messages/[^/]+/cancel',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
       'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',

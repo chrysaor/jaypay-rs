@@ -109,8 +109,14 @@ function Actions({ review }: { review: Review }) {
   )
 }
 
+const states: Record<string, string> = {
+  ROLLBACK_UNCONFIRMED: 'Refund not confirmed',
+  DEADLINE_FAILED: 'Deadline failed',
+}
+
 export function Reviews() {
   const { editMembers } = useAccess()
+  const queryClient = useQueryClient()
   const reviews = useQuery({ queryKey: ['reviews'], queryFn: findReviews })
   const rows = reviews.data ?? []
   return (
@@ -121,6 +127,7 @@ export function Reviews() {
           type="button"
           onClick={() => {
             void reviews.refetch()
+            void queryClient.invalidateQueries({ queryKey: ['late-work'] })
           }}
           disabled={reviews.isFetching}
         >
@@ -128,9 +135,11 @@ export function Reviews() {
         </button>
       </div>
       <p className="summary">
-        Top-ups whose charge nobody can place: the bank never said whether it refunded them. Their amount waits in the
-        ledger until someone settles them here, and every action is recorded with its reason code, reason and reference,
-        and the record is never changed.
+        Top-ups that a person has to finish. Refund not confirmed: the bank never said whether it refunded the charge,
+        and the amount waits in the ledger until someone settles it here. Deadline failed: the deadline that ends the
+        top-up stopped after its attempts, and the top-up stays as it is until the deadline is run again under Late
+        deadlines below. Every action is recorded with its reason code, reason and reference, and the record is never
+        changed.
       </p>
       <ErrorNotice error={reviews.error} />
       {reviews.data?.length === 0 ? <p className="empty">Nothing needs review.</p> : null}
@@ -141,8 +150,9 @@ export function Reviews() {
               <th>Top-up</th>
               <th>Member</th>
               <th>Amount</th>
+              <th>State</th>
               <th>Waiting since</th>
-              <th>Asked</th>
+              <th>Tried</th>
               <th>Last answer</th>
               {editMembers ? <th>Action</th> : null}
             </tr>
@@ -155,6 +165,7 @@ export function Reviews() {
                   <Link to={`/members/${encodeURIComponent(review.membershipId)}`}>{review.membershipId}</Link>
                 </td>
                 <td>{formatWon(review.amount)}</td>
+                <td>{states[review.state] ?? review.state}</td>
                 <td>{formatDateTime(review.reviewNeededAt)}</td>
                 <td>
                   {review.attempts} {review.attempts === 1 ? 'time' : 'times'}
@@ -162,7 +173,11 @@ export function Reviews() {
                 <td>{review.lastError ?? 'None'}</td>
                 {editMembers ? (
                   <td>
-                    <Actions review={review} />
+                    {review.state === 'DEADLINE_FAILED' ? (
+                      'Run its deadline again under Late deadlines below.'
+                    ) : (
+                      <Actions review={review} />
+                    )}
                   </td>
                 ) : null}
               </tr>

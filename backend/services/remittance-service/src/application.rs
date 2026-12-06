@@ -69,6 +69,12 @@ pub struct Watched {
     pub refunded_but_paid: i64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Claimed {
+    pub remittance: Remittance,
+    pub stored_by_this_claim: bool,
+}
+
 pub trait Remittances {
     fn find_by_request_id(
         &self,
@@ -78,7 +84,7 @@ pub trait Remittances {
     fn claim(
         &self,
         request: &NewRemittance,
-    ) -> impl Future<Output = Result<Remittance, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Claimed, StoreFailed>> + Send;
 
     fn advance(
         &self,
@@ -405,10 +411,10 @@ where
         failpoint!(self, CLAIM_BEFORE_COMMIT);
         let claimed = self.remittances.claim(requested).await?;
         failpoint!(self, CLAIM_AFTER_COMMIT);
-        if claimed.same_request_as(requested) {
-            self.flow.requested(&claimed);
+        if claimed.stored_by_this_claim {
+            self.flow.requested(&claimed.remittance);
         }
-        Ok(claimed)
+        Ok(claimed.remittance)
     }
 
     async fn refusal(

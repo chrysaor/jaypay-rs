@@ -5,7 +5,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    application::{Remittances, Review, StoreFailed, SweepPolicy, Swept, Watched},
+    application::{Claimed, Remittances, Review, StoreFailed, SweepPolicy, Swept, Watched},
     domain::{
         BankAccount, BankAnswer, BankRefusal, BankState, MembershipId, NewRemittance, Receiver,
         Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, ReviewReason,
@@ -198,7 +198,7 @@ impl Remittances for PgRemittances {
             .await
     }
 
-    async fn claim(&self, request: &NewRemittance) -> Result<Remittance, StoreFailed> {
+    async fn claim(&self, request: &NewRemittance) -> Result<Claimed, StoreFailed> {
         let (kind, to_member, bank_name, account_number) = match &request.receiver {
             Receiver::Member(member) => (MEMBER, Some(member.number()), None, None),
             Receiver::BankAccount(account) => (
@@ -209,7 +209,7 @@ impl Remittances for PgRemittances {
             ),
         };
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query(
+        let stored = sqlx::query(
             "INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
              to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REQUESTED', now(), now()) \
@@ -225,11 +225,17 @@ impl Remittances for PgRemittances {
         .bind(request.amount)
         .execute(&mut *connection)
         .await
-        .map_err(failed)?;
+        .map_err(failed)?
+        .rows_affected();
         drop(connection);
-        self.find_by_request_id(&request.request_id)
+        let remittance = self
+            .find_by_request_id(&request.request_id)
             .await?
-            .ok_or_else(|| unreadable("request_id"))
+            .ok_or_else(|| unreadable("request_id"))?;
+        Ok(Claimed {
+            remittance,
+            stored_by_this_claim: stored == 1,
+        })
     }
 
     async fn advance(&self, id: Uuid, from: Status, to: Status) -> Result<bool, StoreFailed> {

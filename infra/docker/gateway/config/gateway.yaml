@@ -520,6 +520,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/reviews/[^/]+/resolve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/deadlines/[^/]+/run-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/messages/[^/]+/cancel
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -784,6 +792,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work
       filters:
         - type: ExtensionRef
           extensionRef:

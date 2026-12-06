@@ -1226,8 +1226,12 @@ async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
         include_str!("../migrations/0006_durably_outbox_published_at.sql"),
         durably_outbox::MIGRATIONS[1]
     );
+    assert_eq!(
+        include_str!("../migrations/0010_durably_deadline_first_due_at.sql"),
+        durably_deadline::MIGRATIONS[1]
+    );
     assert_eq!(durably_outbox::MIGRATIONS.len(), 2);
-    assert_eq!(durably_deadline::MIGRATIONS.len(), 1);
+    assert_eq!(durably_deadline::MIGRATIONS.len(), 2);
     assert_eq!(durably_inbox::MIGRATIONS.len(), 2);
     assert_eq!(durably_saga::MIGRATIONS.len(), 2);
     let _ = account_of("1");
