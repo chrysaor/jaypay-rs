@@ -1,12 +1,12 @@
 use std::time::Duration;
 
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::domain::{
-    ChangeStatus, ChangeType, DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage,
-    MerchantLedgers, MessageCancelled, Payee, PaymentRefund, Reason, RechargeFailure,
-    Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
-    ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
+    BankClaim, ChangeStatus, ChangeType, ClaimStatus, DeadlineRunAgain, DebitMismatch, Entry,
+    LateWork, MerchantLedgerPage, MerchantLedgers, MessageCancelled, Payee, PaymentRefund, Reason,
+    RechargeFailure, Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution,
+    Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
     debit_of_the_remittance,
 };
 
@@ -142,6 +142,19 @@ pub trait Refunds: Send + Sync {
 pub enum ReviewFailed {
     NotInReview,
     StoreFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimFailed {
+    NotFound,
+    AnsweredOtherwise(ClaimStatus),
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ClaimFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
 }
 
 impl From<StoreFailed> for ReviewFailed {
@@ -313,6 +326,28 @@ pub trait Books: Send {
         key: &str,
     ) -> impl Future<Output = Result<Option<Entry>, StoreFailed>> + Send;
 
+    fn open_bank_claim(
+        &mut self,
+        claim: &BankClaim,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn bank_claim_for_update(
+        &mut self,
+        debit_request_id: &str,
+    ) -> impl Future<Output = Result<Option<BankClaim>, StoreFailed>> + Send;
+
+    fn answer_bank_claim(
+        &mut self,
+        debit_request_id: &str,
+        status: ClaimStatus,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn approval_carried_out(
+        &mut self,
+        approval_id: i64,
+        outcome: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn refunds_of(
         &mut self,
         debit_request_id: &str,
@@ -342,6 +377,10 @@ pub struct MoneyService<S, M, A, F> {
 }
 
 impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, F> {
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
     pub fn new(store: S, members: M, accounts: A, steps: F) -> Self {
         Self {
             store,
@@ -556,6 +595,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         &self,
         request_id: &str,
         refunded_request_id: &str,
+        ahead_of_bank: bool,
     ) -> Result<WalletChange, ChangeFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
@@ -603,7 +643,34 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 },
             )
             .await?;
-        let entry = match books.find_entry(&refunded.request_id).await? {
+        let decrease = books.find_entry(&refunded.request_id).await?;
+        let sent = decrease.as_ref().map_or(0, Entry::sent_to_the_bank);
+        let entry = match decrease {
+            Some(_) if ahead_of_bank && sent == pending.amount => {
+                books
+                    .open_bank_claim(&BankClaim {
+                        debit_request_id: refunded.request_id.clone(),
+                        refund_request_id: request_id.to_owned(),
+                        membership_id: pending.membership_id.clone(),
+                        amount: pending.amount,
+                        status: ClaimStatus::Open,
+                    })
+                    .await?;
+                Entry::paid_ahead_of_bank(
+                    request_id,
+                    &refunded.request_id,
+                    &pending.membership_id,
+                    pending.amount,
+                )
+            }
+            _ if ahead_of_bank => {
+                info!(
+                    request_id,
+                    refunded_request_id,
+                    "A refund ahead of the bank is refused because the decrease waits for no answer of the bank"
+                );
+                return Err(ChangeFailed::NotRefundable);
+            }
             Some(decrease) => decrease.reversed_as(request_id),
             None => Entry::bank_to_wallet(request_id, &pending.membership_id, pending.amount),
         };
@@ -768,6 +835,25 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     pub async fn confirm_transfer(&self, debit_request_id: &str) -> Result<(), StoreFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
+        if books
+            .bank_claim_for_update(debit_request_id)
+            .await?
+            .is_some()
+        {
+            drop(work);
+            return match self.answer_bank_claim(debit_request_id, true).await {
+                Ok(_) | Err(ClaimFailed::NotFound) => Ok(()),
+                Err(ClaimFailed::AnsweredOtherwise(status)) => {
+                    warn!(
+                        debit_request_id,
+                        status = status.name(),
+                        "The bank confirmed a transfer whose claim was settled as not paid, so the ledger is left for review"
+                    );
+                    Ok(())
+                }
+                Err(ClaimFailed::StoreFailed) => Err(StoreFailed),
+            };
+        }
         if let Some(confirmed) = books
             .find_entry(debit_request_id)
             .await?
@@ -776,6 +862,59 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             books.record(&confirmed).await?;
         }
         work.commit().await
+    }
+
+    pub async fn answer_bank_claim(
+        &self,
+        debit_request_id: &str,
+        bank_paid: bool,
+    ) -> Result<ClaimStatus, ClaimFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let claim = books
+            .bank_claim_for_update(debit_request_id)
+            .await?
+            .ok_or(ClaimFailed::NotFound)?;
+        let answer = ClaimStatus::answered(bank_paid);
+        match claim.status {
+            ClaimStatus::Open => {}
+            status if status == answer => {
+                work.commit().await?;
+                return Ok(status);
+            }
+            status => return Err(ClaimFailed::AnsweredOtherwise(status)),
+        }
+        let entry = if bank_paid {
+            books
+                .find_entry(debit_request_id)
+                .await?
+                .and_then(|debit| debit.confirmed_by_the_bank())
+        } else {
+            Some(Entry::not_paid_by_the_bank(debit_request_id, claim.amount))
+        };
+        if let Some(entry) = entry {
+            books.record(&entry).await?;
+        }
+        books.answer_bank_claim(debit_request_id, answer).await?;
+        work.commit().await?;
+        info!(
+            debit_request_id,
+            status = answer.name(),
+            amount = claim.amount,
+            "The bank answered a transfer that was refunded ahead of it"
+        );
+        Ok(answer)
+    }
+
+    pub async fn in_review(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let change = match books.find_for_update(request_id).await? {
+            Some(change) if books.in_review(request_id).await? => Some(change),
+            _ => None,
+        };
+        work.commit().await?;
+        Ok(change)
     }
 
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
@@ -791,10 +930,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         request_id: &str,
         resolution: Resolution,
         reason: &Reason,
+        approval: Option<i64>,
     ) -> Result<(), ReviewFailed> {
         let mut work = self.store.begin().await?;
         let change = reviewed(work.books(), request_id).await?;
         settle_review(&mut work, &change, resolution).await?;
+        if let Some(approval_id) = approval {
+            work.books()
+                .approval_carried_out(approval_id, resolution.name())
+                .await?;
+        }
         work.books()
             .audit(&ReviewAction {
                 request_id: request_id.to_owned(),

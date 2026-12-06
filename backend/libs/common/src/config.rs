@@ -25,6 +25,31 @@ pub fn count_or(name: &str, default: u32) -> Result<u32, ConfigError> {
     parse_count(name, env::var(name).ok(), default)
 }
 
+pub fn amount(name: &str) -> Result<i64, ConfigError> {
+    parse_amount(name, env::var(name).ok())
+}
+
+fn parse_amount(name: &str, value: Option<String>) -> Result<i64, ConfigError> {
+    value
+        .ok_or_else(|| ConfigError(format!("{name} is not set")))?
+        .trim()
+        .parse()
+        .ok()
+        .filter(|amount: &i64| *amount >= 0)
+        .ok_or_else(|| ConfigError(format!("{name} must be a whole number from 0")))
+}
+
+pub fn approval_tiers() -> Result<crate::approval::Tiers, ConfigError> {
+    let second = amount("APPROVAL_SECOND_PERSON_ABOVE")?;
+    let admin = amount("APPROVAL_ADMIN_ABOVE")?;
+    let daily = amount("APPROVAL_ALONE_DAILY_LIMIT")?;
+    crate::approval::Tiers::new(second, admin, daily).ok_or_else(|| {
+        ConfigError(
+            "APPROVAL_SECOND_PERSON_ABOVE must not be above APPROVAL_ADMIN_ABOVE".to_owned(),
+        )
+    })
+}
+
 fn parse_count(name: &str, value: Option<String>, default: u32) -> Result<u32, ConfigError> {
     match value {
         None => Ok(default),
@@ -52,6 +77,15 @@ fn parse_url(name: &str, value: Option<String>) -> Result<Url, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_amount_is_a_whole_number_from_zero_and_has_no_default() {
+        assert_eq!(parse_amount("A", Some(" 100000 ".into())), Ok(100_000));
+        assert_eq!(parse_amount("A", Some("0".into())), Ok(0));
+        assert!(parse_amount("A", Some("-1".into())).is_err());
+        assert!(parse_amount("A", Some("1.5".into())).is_err());
+        assert!(parse_amount("A", None).is_err());
+    }
 
     #[test]
     fn reads_an_http_url() {

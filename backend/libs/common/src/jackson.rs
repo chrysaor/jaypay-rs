@@ -36,7 +36,7 @@ impl Fields {
             .map_err(|_| BodyRefused::Unreadable)
     }
 
-    fn raw(&self, name: &str) -> Option<&str> {
+    pub fn raw(&self, name: &str) -> Option<&str> {
         self.0.get(name).map(|raw| raw.get())
     }
 

@@ -1,7 +1,7 @@
 use durably_deadline::DeadlineId;
 use durably_events::{Appended, Expected, NewEvent, Stream, append};
 use durably_saga::Saga;
-use jaypay_common::{database::Database, trace_context::carried};
+use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
@@ -20,10 +20,11 @@ use crate::{
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, ChangeStatus, ChangeType, DeadlineRunAgain, Entry, LateDeadline,
-        LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers,
-        MessageCancelled, OpenItems, PaymentRefund, Reconciliation, RegisteredAccount, Review,
-        ReviewAction, ReviewState, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
+        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimStatus, DeadlineRunAgain,
+        Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage,
+        MerchantLedgers, MessageCancelled, OpenItems, PaymentRefund, Reconciliation,
+        RegisteredAccount, Review, ReviewAction, ReviewState, TopUp, Wallet, WalletChange,
+        WalletEvent, WalletMismatch,
     },
 };
 
@@ -57,6 +58,10 @@ struct MerchantLedgerRow {
 impl PgMoney {
     pub fn new(database: Database, recharge: Recharge) -> Self {
         Self { database, recharge }
+    }
+
+    pub fn pool(&self) -> &sqlx::PgPool {
+        self.database.pool()
     }
 }
 
@@ -525,6 +530,12 @@ impl Store for PgMoney {
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(failed)?;
+        let bank_claims: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(amount), 0)::bigint FROM bank_claim WHERE status IN ('OPEN', 'RECOVERABLE')",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
         let unbalanced_entries: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM (SELECT entry_key FROM ledger_line GROUP BY entry_key HAVING sum(amount) <> 0) unbalanced",
         )
@@ -537,6 +548,7 @@ impl Store for PgMoney {
             &debits,
             &open_items,
             wallet_balances,
+            bank_claims,
             unbalanced_entries,
             mismatched_wallet_count,
             mismatches
@@ -1046,6 +1058,77 @@ impl Books for PgConnection {
             );
             StoreFailed
         })
+    }
+
+    async fn open_bank_claim(&mut self, claim: &BankClaim) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO bank_claim (debit_request_id, refund_request_id, membership_id, amount, status) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&claim.debit_request_id)
+        .bind(&claim.refund_request_id)
+        .bind(&claim.membership_id)
+        .bind(claim.amount)
+        .bind(claim.status.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn bank_claim_for_update(
+        &mut self,
+        debit_request_id: &str,
+    ) -> Result<Option<BankClaim>, StoreFailed> {
+        let row = sqlx::query_as::<_, (String, String, String, i64, String)>(
+            "SELECT debit_request_id, refund_request_id, membership_id, amount, status \
+             FROM bank_claim WHERE debit_request_id = $1 FOR UPDATE",
+        )
+        .bind(debit_request_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        row.map(
+            |(debit_request_id, refund_request_id, membership_id, amount, status)| {
+                Ok(BankClaim {
+                    debit_request_id,
+                    refund_request_id,
+                    membership_id,
+                    amount,
+                    status: ClaimStatus::named(&status).ok_or_else(|| {
+                        error!(status, "A claim on the bank holds an unknown status");
+                        StoreFailed
+                    })?,
+                })
+            },
+        )
+        .transpose()
+    }
+
+    async fn answer_bank_claim(
+        &mut self,
+        debit_request_id: &str,
+        status: ClaimStatus,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE bank_claim SET status = $2, answered_at = now() WHERE debit_request_id = $1",
+        )
+        .bind(debit_request_id)
+        .bind(status.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn approval_carried_out(
+        &mut self,
+        approval_id: i64,
+        outcome: &str,
+    ) -> Result<bool, StoreFailed> {
+        carried_out_in(self, approval_id, outcome)
+            .await
+            .map_err(failed)
     }
 
     async fn refunds_of(&mut self, debit_request_id: &str) -> Result<Vec<Entry>, StoreFailed> {

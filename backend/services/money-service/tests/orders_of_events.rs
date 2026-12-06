@@ -640,6 +640,8 @@ impl Stack {
             request_timeout: TEST_TIMEOUT,
             recharge: RECHARGE_TIMING,
             deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: support::owner_tiers(),
+            approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             failpoints: Arc::default(),
         };
         let failpoints = settings.failpoints.clone();
