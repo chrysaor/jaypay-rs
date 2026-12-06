@@ -1,9 +1,11 @@
+use std::time::Duration;
+
 use jaypay_common::database::{Database, HibernateIds};
-use sqlx::{FromRow, Postgres, Transaction, migrate::Migrator};
+use sqlx::{FromRow, migrate::Migrator};
 use tracing::error;
 
 use crate::{
-    application::{Accounts, StoreFailed, TransferWork, Transfers},
+    application::{Accounts, Lease, StoreFailed, Taken, Transfers},
     domain::{BankTransfer, RecordedTransfer, RegisteredBankAccount, Registration, TransferStatus},
 };
 
@@ -125,27 +127,13 @@ impl Accounts for PgBanking {
     }
 }
 
-pub struct PgTransferWork(Transaction<'static, Postgres>);
-
 impl Transfers for PgBanking {
-    type Work = PgTransferWork;
-
-    async fn begin(&self) -> Result<PgTransferWork, StoreFailed> {
-        self.database
-            .pool()
-            .begin()
-            .await
-            .map(PgTransferWork)
-            .map_err(failed)
-    }
-}
-
-impl TransferWork for PgTransferWork {
-    async fn claim(
-        &mut self,
+    async fn record(
+        &self,
         transfer: &BankTransfer,
         status: TransferStatus,
     ) -> Result<RecordedTransfer, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
         sqlx::query(
             "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
              to_bank_account_number, amount, status, requested_at) \
@@ -158,38 +146,78 @@ impl TransferWork for PgTransferWork {
         .bind(transfer.to_bank_account_number.as_deref())
         .bind(transfer.amount)
         .bind(status.name())
-        .execute(&mut *self.0)
+        .execute(&mut *connection)
         .await
         .map_err(failed)?;
         sqlx::query_as::<_, TransferRow>(
             "SELECT request_id, from_bank_name, from_bank_account_number, to_bank_name, \
-             to_bank_account_number, amount, status FROM bank_transfer WHERE request_id = $1 FOR UPDATE",
+             to_bank_account_number, amount, status FROM bank_transfer WHERE request_id = $1",
         )
         .bind(&transfer.request_id)
-        .fetch_one(&mut *self.0)
+        .fetch_one(&mut *connection)
         .await
         .map_err(failed)?
         .try_into()
     }
 
-    async fn settle(
-        &mut self,
-        request_id: &str,
-        status: TransferStatus,
-    ) -> Result<(), StoreFailed> {
+    async fn take(&self, request_id: &str, lease: Duration) -> Result<Taken, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let until: Option<String> = sqlx::query_scalar(
+            "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2) \
+             WHERE request_id = $1 AND status = 'PENDING' \
+             AND (sending_until IS NULL OR sending_until <= now()) RETURNING sending_until::text",
+        )
+        .bind(request_id)
+        .bind(lease.as_secs_f64())
+        .fetch_optional(&mut *connection)
+        .await
+        .map_err(failed)?;
+        if let Some(until) = until {
+            return Ok(Taken::Ours(Lease { until }));
+        }
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
+                .bind(request_id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(failed)?;
+        match TransferStatus::named(&status) {
+            Some(TransferStatus::Pending) => Ok(Taken::Theirs),
+            Some(status) => Ok(Taken::Settled(status)),
+            None => {
+                error!(
+                    request_id,
+                    status, "A bank transfer has a status nobody knows"
+                );
+                Err(StoreFailed)
+            }
+        }
+    }
+
+    async fn settle(&self, request_id: &str, status: TransferStatus) -> Result<(), StoreFailed> {
         sqlx::query(
-            "UPDATE bank_transfer SET status = $1 WHERE request_id = $2 AND status = 'PENDING'",
+            "UPDATE bank_transfer SET status = $1, sending_until = NULL \
+             WHERE request_id = $2 AND status = 'PENDING'",
         )
         .bind(status.name())
         .bind(request_id)
-        .execute(&mut *self.0)
+        .execute(self.database.pool())
         .await
         .map(drop)
         .map_err(failed)
     }
 
-    async fn commit(self) -> Result<(), StoreFailed> {
-        self.0.commit().await.map_err(failed)
+    async fn release(&self, request_id: &str, lease: &Lease) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE bank_transfer SET sending_until = NULL \
+             WHERE request_id = $1 AND status = 'PENDING' AND sending_until = $2::timestamptz",
+        )
+        .bind(request_id)
+        .bind(&lease.until)
+        .execute(self.database.pool())
+        .await
+        .map(drop)
+        .map_err(failed)
     }
 }
 
