@@ -220,14 +220,20 @@ impl Bank for BankingService {
     }
 
     async fn void_transfer(&self, request_id: &str) -> Voiding {
+        self.voided("/banking/firmbanking/void", request_id).await
+    }
+
+    async fn close_transfer_as_not_paid(&self, request_id: &str) -> Voiding {
+        self.voided("/banking/firmbanking/close-as-not-paid", request_id)
+            .await
+    }
+}
+
+impl BankingService {
+    async fn voided(&self, path: &'static str, request_id: &str) -> Voiding {
         match self
             .client
-            .post::<_, VoidResult>(
-                &self.base,
-                "/banking/firmbanking/void",
-                &[],
-                &VoidRequest { request_id },
-            )
+            .post::<_, VoidResult>(&self.base, path, &[], &VoidRequest { request_id })
             .await
         {
             Ok(reply) => {
@@ -238,17 +244,19 @@ impl Bank for BankingService {
                         Some("VOIDED" | "FAILED") => return Voiding::Voided,
                         Some("APPLIED") => return Voiding::Applied,
                         Some("BANK_ANSWER_UNKNOWN") => return Voiding::BankAnswerUnknown,
+                        Some("CLOSED_AS_NOT_PAID") => return Voiding::ClosedByHand,
                         _ => {}
                     }
                 }
                 warn!(
                     request_id,
+                    path,
                     status = reply.status.as_u16(),
                     "banking-service did not confirm that the transfer is void"
                 );
             }
             Err(unanswered) => {
-                warn!(request_id, error = %unanswered, "banking-service did not answer the void of a transfer");
+                warn!(request_id, path, error = %unanswered, "banking-service did not answer the void of a transfer");
             }
         }
         Voiding::Unconfirmed

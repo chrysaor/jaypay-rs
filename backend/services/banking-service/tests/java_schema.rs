@@ -274,7 +274,7 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
 
     assert_eq!(
         texts(&rust, "select version::text from _sqlx_migrations").await,
-        ["1", "3", "4", "5"]
+        ["1", "3", "4", "5", "6"]
     );
     assert_eq!(
         texts(

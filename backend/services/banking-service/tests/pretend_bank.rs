@@ -3,6 +3,7 @@ mod support;
 use banking_service::{
     adapter::bank::{
         PROCESSING_ACCOUNT_SUFFIX, PretendBank, REFUSAL_MESSAGE, REFUSED_ACCOUNT_SUFFIX,
+        UNCANCELLABLE_ACCOUNT_SUFFIX,
     },
     application::{Bank, BankAnswer},
     domain::{BankDecision, BankLookup, BankTransfer, Refusal, RefusalCode},
@@ -67,4 +68,48 @@ async fn the_pretend_bank_still_knows_what_it_received_after_it_starts_again() {
         Some(BankLookup::NeverReceived)
     );
     assert_eq!(after.send(&to(&landed, "1")).await, BankAnswer::Accepted);
+}
+
+#[tokio::test]
+async fn the_pretend_bank_cancels_what_it_has_not_moved_and_answers_what_it_settled_or_cannot_cancel()
+ {
+    let postgres = Postgres::start().await;
+    let bank = started(&postgres).await;
+    let processing = new_request_id();
+    let uncancellable = new_request_id();
+    let landed = new_request_id();
+    let refused = new_request_id();
+    let unknown = new_request_id();
+    bank.send(&to(&processing, &format!("1{PROCESSING_ACCOUNT_SUFFIX}")))
+        .await;
+    bank.send(&to(
+        &uncancellable,
+        &format!("2{UNCANCELLABLE_ACCOUNT_SUFFIX}"),
+    ))
+    .await;
+    bank.send(&to(&landed, "3")).await;
+    bank.send(&to(&refused, &format!("4{REFUSED_ACCOUNT_SUFFIX}")))
+        .await;
+
+    let name = |lookup: Option<BankLookup>| lookup.map(|lookup| lookup.name());
+    assert_eq!(name(bank.cancel(&processing).await), Some("CANCELLED"));
+    assert_eq!(name(bank.inquire(&processing).await), Some("CANCELLED"));
+    assert_eq!(name(bank.cancel(&uncancellable).await), None);
+    assert_eq!(
+        name(bank.inquire(&uncancellable).await),
+        Some("STILL_PROCESSING")
+    );
+    assert_eq!(name(bank.cancel(&landed).await), Some("LANDED"));
+    assert_eq!(name(bank.cancel(&refused).await), Some("REFUSED"));
+    assert_eq!(name(bank.cancel(&unknown).await), Some("CANCELLED"));
+    assert!(matches!(
+        bank.send(&to(&unknown, "5")).await,
+        BankAnswer::Refused(_)
+    ));
+    assert_eq!(name(bank.inquire(&unknown).await), Some("CANCELLED"));
+    assert!(matches!(
+        bank.send(&to(&processing, &format!("1{PROCESSING_ACCOUNT_SUFFIX}")))
+            .await,
+        BankAnswer::Refused(_)
+    ));
 }

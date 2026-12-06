@@ -257,7 +257,7 @@ impl Transfers for PgBanking {
         let until: Option<String> = sqlx::query_scalar(
             "UPDATE bank_transfer SET sending_until = now() + make_interval(secs => $2), \
              asked_at = now(), asks = asks + 1 \
-             WHERE request_id = $1 AND status = 'PENDING' \
+             WHERE request_id = $1 AND status = 'PENDING' AND closed_as_not_paid_at IS NULL \
              AND (sending_until IS NULL OR sending_until <= now()) RETURNING sending_until::text",
         )
         .bind(request_id)
@@ -268,13 +268,25 @@ impl Transfers for PgBanking {
         if let Some(until) = until {
             return Ok(Taken::Ours(Lease { until }));
         }
-        self.settlement_of(&mut connection, request_id)
+        let settlement = self
+            .settlement_of(&mut connection, request_id)
             .await?
-            .map(taken)
             .ok_or_else(|| {
                 error!(request_id, "A bank transfer to send has no row");
                 StoreFailed
-            })
+            })?;
+        let closed: bool = sqlx::query_scalar(
+            "SELECT closed_as_not_paid_at IS NOT NULL FROM bank_transfer WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(if closed {
+            Taken::Settled(settlement)
+        } else {
+            taken(settlement)
+        })
     }
 
     async fn hold(&self, request_id: &str, lease: Duration) -> Result<Option<Taken>, StoreFailed> {
@@ -344,6 +356,31 @@ impl Transfers for PgBanking {
             "UPDATE bank_transfer SET status = 'CANCELLED' \
              WHERE request_id = $1 AND status = 'PENDING' AND asks = 0 \
              AND (sending_until IS NULL OR sending_until <= now())",
+        )
+        .bind(request_id)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        let status: String =
+            sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
+                .bind(request_id)
+                .fetch_one(&mut *connection)
+                .await
+                .map_err(failed)?;
+        TransferStatus::named(&status).ok_or_else(|| {
+            error!(
+                request_id,
+                status, "A bank transfer has a status nobody knows"
+            );
+            StoreFailed
+        })
+    }
+
+    async fn close_as_not_paid(&self, request_id: &str) -> Result<TransferStatus, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE bank_transfer SET closed_as_not_paid_at = coalesce(closed_as_not_paid_at, now()) \
+             WHERE request_id = $1 AND status = 'PENDING'",
         )
         .bind(request_id)
         .execute(&mut *connection)

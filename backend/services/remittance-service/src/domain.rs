@@ -114,15 +114,17 @@ pub enum ReviewActionKind {
     ConfirmBankMismatch,
     CloseAsPaid,
     CloseAsNotPaid,
+    AcknowledgeRefundedButPaid,
 }
 
 impl ReviewActionKind {
-    pub const ALL: [ReviewActionKind; 5] = [
+    pub const ALL: [ReviewActionKind; 6] = [
         ReviewActionKind::Retry,
         ReviewActionKind::Refund,
         ReviewActionKind::ConfirmBankMismatch,
         ReviewActionKind::CloseAsPaid,
         ReviewActionKind::CloseAsNotPaid,
+        ReviewActionKind::AcknowledgeRefundedButPaid,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -132,14 +134,19 @@ impl ReviewActionKind {
             Self::ConfirmBankMismatch => "CONFIRM_BANK_MISMATCH",
             Self::CloseAsPaid => "CLOSE_AS_PAID",
             Self::CloseAsNotPaid => "CLOSE_AS_NOT_PAID",
+            Self::AcknowledgeRefundedButPaid => "ACKNOWLEDGE_REFUNDED_BUT_PAID",
         }
     }
 
     pub fn fits(self, reason: ReviewReason) -> bool {
         match self {
-            Self::Retry | Self::Refund => reason != ReviewReason::BankAnswerMismatch,
+            Self::Retry | Self::Refund => !matches!(
+                reason,
+                ReviewReason::BankAnswerMismatch | ReviewReason::RefundedButPaid
+            ),
             Self::ConfirmBankMismatch => reason == ReviewReason::BankAnswerMismatch,
             Self::CloseAsPaid | Self::CloseAsNotPaid => reason.waits_for_the_bank(),
+            Self::AcknowledgeRefundedButPaid => reason == ReviewReason::RefundedButPaid,
         }
     }
 
@@ -148,7 +155,10 @@ impl ReviewActionKind {
     }
 
     pub fn needs_evidence(self) -> bool {
-        self == Self::ConfirmBankMismatch || self.closes()
+        matches!(
+            self,
+            Self::ConfirmBankMismatch | Self::AcknowledgeRefundedButPaid
+        ) || self.closes()
     }
 }
 
@@ -158,14 +168,16 @@ pub enum ReviewReason {
     BankStillProcessing,
     BankNotReached,
     BankAnswerMismatch,
+    RefundedButPaid,
 }
 
 impl ReviewReason {
-    pub const ALL: [ReviewReason; 4] = [
+    pub const ALL: [ReviewReason; 5] = [
         ReviewReason::SweepGaveUp,
         ReviewReason::BankStillProcessing,
         ReviewReason::BankNotReached,
         ReviewReason::BankAnswerMismatch,
+        ReviewReason::RefundedButPaid,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -174,6 +186,7 @@ impl ReviewReason {
             Self::BankStillProcessing => "BANK_STILL_PROCESSING",
             Self::BankNotReached => "BANK_NOT_REACHED",
             Self::BankAnswerMismatch => "BANK_ANSWER_MISMATCH",
+            Self::RefundedButPaid => "REFUNDED_BUT_PAID",
         }
     }
 
@@ -299,6 +312,7 @@ pub struct BankState {
     pub refusal: Option<BankRefusal>,
     pub answer_mismatch: bool,
     pub unreached_since: Option<OffsetDateTime>,
+    pub paid_after_refund: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,6 +358,7 @@ pub enum Voiding {
     Voided,
     Applied,
     BankAnswerUnknown,
+    ClosedByHand,
     Unconfirmed,
 }
 
@@ -359,13 +374,14 @@ pub enum ReviewOutcome {
     TransferBeingSent,
     BankSaidPaid,
     BankSaidNotPaid,
-    BankCannotVoid,
+    BankVoided,
+    ClosedWithoutTheBank,
     LedgerNotConfirmed,
     NoTransfer,
 }
 
 impl ReviewOutcome {
-    pub const ALL: [ReviewOutcome; 13] = [
+    pub const ALL: [ReviewOutcome; 14] = [
         ReviewOutcome::Accepted,
         ReviewOutcome::Started,
         ReviewOutcome::Arrived,
@@ -376,7 +392,8 @@ impl ReviewOutcome {
         ReviewOutcome::TransferBeingSent,
         ReviewOutcome::BankSaidPaid,
         ReviewOutcome::BankSaidNotPaid,
-        ReviewOutcome::BankCannotVoid,
+        ReviewOutcome::BankVoided,
+        ReviewOutcome::ClosedWithoutTheBank,
         ReviewOutcome::LedgerNotConfirmed,
         ReviewOutcome::NoTransfer,
     ];
@@ -386,16 +403,16 @@ impl ReviewOutcome {
             Voiding::Voided => Self::Accepted,
             Voiding::Applied => Self::Arrived,
             Voiding::BankAnswerUnknown => Self::TransferBeingSent,
-            Voiding::Unconfirmed => Self::VoidNotConfirmed,
+            Voiding::ClosedByHand | Voiding::Unconfirmed => Self::VoidNotConfirmed,
         }
     }
 
     pub fn of_closing_as_not_paid(voiding: Voiding) -> Self {
         match voiding {
-            Voiding::Voided => Self::Accepted,
-            Voiding::Applied => Self::Arrived,
-            Voiding::BankAnswerUnknown => Self::BankCannotVoid,
-            Voiding::Unconfirmed => Self::VoidNotConfirmed,
+            Voiding::Voided => Self::BankVoided,
+            Voiding::Applied => Self::BankSaidPaid,
+            Voiding::ClosedByHand => Self::ClosedWithoutTheBank,
+            Voiding::BankAnswerUnknown | Voiding::Unconfirmed => Self::VoidNotConfirmed,
         }
     }
 
@@ -415,7 +432,8 @@ impl ReviewOutcome {
             Self::TransferBeingSent => "TRANSFER_BEING_SENT",
             Self::BankSaidPaid => "BANK_SAID_PAID",
             Self::BankSaidNotPaid => "BANK_SAID_NOT_PAID",
-            Self::BankCannotVoid => "BANK_CANNOT_VOID",
+            Self::BankVoided => "BANK_VOIDED",
+            Self::ClosedWithoutTheBank => "CLOSED_WITHOUT_THE_BANK",
             Self::LedgerNotConfirmed => "LEDGER_NOT_CONFIRMED",
             Self::NoTransfer => "NO_TRANSFER",
         }
@@ -429,7 +447,11 @@ impl ReviewOutcome {
 
     pub fn why_an_action_was_refused(self) -> Option<&'static str> {
         match self {
-            Self::Accepted | Self::BankSaidPaid | Self::BankSaidNotPaid => None,
+            Self::Accepted
+            | Self::BankSaidPaid
+            | Self::BankSaidNotPaid
+            | Self::BankVoided
+            | Self::ClosedWithoutTheBank => None,
             Self::Started => {
                 Some("A refund was started and its outcome was not recorded. Refund again")
             }
@@ -450,9 +472,6 @@ impl ReviewOutcome {
             ),
             Self::TransferBeingSent => Some(
                 "A refund was refused because the transfer was being sent to the bank at that moment. The sweep asks the bank again",
-            ),
-            Self::BankCannotVoid => Some(
-                "Closing as not paid was refused because banking-service cannot void a transfer it sent to the bank, so the sender was not refunded. The sweep asks the bank again",
             ),
             Self::LedgerNotConfirmed => Some(
                 "Closing as paid was refused because the ledger did not confirm the transfer. Close it again",
@@ -477,10 +496,12 @@ pub struct ReviewAction {
 impl ReviewAction {
     pub fn moves_to(&self) -> Option<Status> {
         use ReviewActionKind::{CloseAsNotPaid, CloseAsPaid, Refund};
-        use ReviewOutcome::{Accepted, BankSaidNotPaid, BankSaidPaid};
+        use ReviewOutcome::{
+            Accepted, BankSaidNotPaid, BankSaidPaid, BankVoided, ClosedWithoutTheBank,
+        };
         match (self.kind, self.outcome, self.status_before) {
             (Refund, Accepted, Status::Debited | Status::Transferring)
-            | (CloseAsNotPaid, Accepted, Status::Transferring)
+            | (CloseAsNotPaid, BankVoided | ClosedWithoutTheBank, Status::Transferring)
             | (CloseAsPaid | CloseAsNotPaid, BankSaidNotPaid, Status::Transferring) => {
                 Some(Status::Refunding)
             }
@@ -790,6 +811,7 @@ mod tests {
             for refused in [
                 Voiding::Applied,
                 Voiding::BankAnswerUnknown,
+                Voiding::ClosedByHand,
                 Voiding::Unconfirmed,
             ] {
                 assert_eq!(action(status, refused).moves_to(), None, "{refused:?}");
@@ -802,7 +824,12 @@ mod tests {
             assert_eq!(ReviewOutcome::parse(outcome.as_str()), Some(outcome));
             assert_eq!(
                 outcome.why_an_action_was_refused().is_none(),
-                outcome == ReviewOutcome::Accepted || outcome.decided_by_the_bank()
+                matches!(
+                    outcome,
+                    ReviewOutcome::Accepted
+                        | ReviewOutcome::BankVoided
+                        | ReviewOutcome::ClosedWithoutTheBank
+                ) || outcome.decided_by_the_bank()
             );
         }
     }
@@ -827,7 +854,13 @@ mod tests {
         let not_paid = ReviewActionKind::CloseAsNotPaid;
         let cases = [
             (paid, ReviewOutcome::Accepted, Some(Status::Completed)),
-            (not_paid, ReviewOutcome::Accepted, Some(Status::Refunding)),
+            (not_paid, ReviewOutcome::BankVoided, Some(Status::Refunding)),
+            (
+                not_paid,
+                ReviewOutcome::ClosedWithoutTheBank,
+                Some(Status::Refunding),
+            ),
+            (not_paid, ReviewOutcome::Accepted, None),
             (
                 paid,
                 ReviewOutcome::BankSaidNotPaid,
@@ -858,7 +891,6 @@ mod tests {
         for refused in [
             ReviewOutcome::Started,
             ReviewOutcome::Arrived,
-            ReviewOutcome::BankCannotVoid,
             ReviewOutcome::VoidNotConfirmed,
             ReviewOutcome::LedgerNotConfirmed,
             ReviewOutcome::NoTransfer,
@@ -867,7 +899,11 @@ mod tests {
                 assert_eq!(action(kind, Status::Transferring, refused).moves_to(), None);
             }
         }
-        let refunds = action(not_paid, Status::Transferring, ReviewOutcome::Accepted);
+        let refunds = action(
+            not_paid,
+            Status::Transferring,
+            ReviewOutcome::ClosedWithoutTheBank,
+        );
         assert!(refunds.already_reached(Status::Refunded));
         assert!(!refunds.already_reached(Status::Completed));
         let completes = action(paid, Status::Transferring, ReviewOutcome::Accepted);
@@ -878,13 +914,15 @@ mod tests {
                 Voiding::Voided,
                 Voiding::Applied,
                 Voiding::BankAnswerUnknown,
+                Voiding::ClosedByHand,
                 Voiding::Unconfirmed
             ]
             .map(ReviewOutcome::of_closing_as_not_paid),
             [
-                ReviewOutcome::Accepted,
-                ReviewOutcome::Arrived,
-                ReviewOutcome::BankCannotVoid,
+                ReviewOutcome::BankVoided,
+                ReviewOutcome::BankSaidPaid,
+                ReviewOutcome::VoidNotConfirmed,
+                ReviewOutcome::ClosedWithoutTheBank,
                 ReviewOutcome::VoidNotConfirmed
             ]
         );
@@ -952,17 +990,24 @@ mod tests {
     }
 
     #[test]
-    fn only_the_confirmation_of_a_mismatch_fits_a_mismatch_and_it_fits_nothing_else() {
+    fn a_mismatch_and_a_refund_the_bank_paid_each_fit_only_their_own_confirmation() {
         for reason in ReviewReason::ALL {
             assert_eq!(ReviewReason::parse(reason.as_str()), Some(reason));
             assert_eq!(
                 ReviewActionKind::ConfirmBankMismatch.fits(reason),
                 reason == ReviewReason::BankAnswerMismatch
             );
+            assert_eq!(
+                ReviewActionKind::AcknowledgeRefundedButPaid.fits(reason),
+                reason == ReviewReason::RefundedButPaid
+            );
             for kind in [ReviewActionKind::Retry, ReviewActionKind::Refund] {
                 assert_eq!(
                     kind.fits(reason),
-                    reason != ReviewReason::BankAnswerMismatch
+                    !matches!(
+                        reason,
+                        ReviewReason::BankAnswerMismatch | ReviewReason::RefundedButPaid
+                    )
                 );
             }
         }

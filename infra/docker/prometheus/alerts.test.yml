@@ -443,6 +443,21 @@ tests:
           - exp_annotations:
               summary: 2 remittances completed although the bank refused their transfer, because its money moved, and wait for a person to confirm them
 
+  - name: a refunded remittance the bank paid after a person closed it raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_refunded_but_paid{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceRefundedButPaid
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceRefundedButPaid
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence
+
   - name: a payment the sweep gave up raises the alert
     interval: 1m
     input_series:

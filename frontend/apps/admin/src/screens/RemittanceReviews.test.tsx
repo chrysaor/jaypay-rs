@@ -11,6 +11,7 @@ const retryRoute = 'POST /api/remittance/remittance/reviews/id-1/retry'
 const confirmRoute = 'POST /api/remittance/remittance/reviews/id-1/confirm-bank-mismatch'
 const paidRoute = 'POST /api/remittance/remittance/reviews/id-1/close-as-paid'
 const notPaidRoute = 'POST /api/remittance/remittance/reviews/id-1/close-as-not-paid'
+const acknowledgeRoute = 'POST /api/remittance/remittance/reviews/id-1/acknowledge-refunded-but-paid'
 
 const review = {
   remittanceId: 'id-1',
@@ -54,6 +55,16 @@ const mismatch = {
   refusalCode: 'ACCOUNT_CLOSED',
   refusalMessage: 'The account is closed',
   bankAnswerMismatch: true,
+}
+
+const refundedButPaid = {
+  ...review,
+  state: 'REFUNDED',
+  lastError:
+    'A person closed the transfer as not paid without an answer of the bank and the sender was refunded, and the bank then answered that it paid the receiver, so the money went out twice. Claim it back, then acknowledge it with the evidence',
+  reviewReason: 'REFUNDED_BUT_PAID',
+  bankAnswer: 'APPLIED',
+  bankAnsweredAt: '2026-12-06T03:00:00.000Z',
 }
 
 describe('remittance reviews', () => {
@@ -275,5 +286,62 @@ describe('remittance reviews', () => {
       'The bank answered APPLIED, so its answer decided instead of yours. The remittance is now COMPLETED.',
     )
     expect(received.some((request) => `${request.method} ${request.url}` === notPaidRoute)).toBe(true)
+  })
+
+  test.each([
+    ['BANK_VOIDED', 'The bank cancelled the transfer, so the sender was refunded.'],
+    [
+      'CLOSED_WITHOUT_THE_BANK',
+      'The bank did not answer the cancel, so you closed the transfer as not paid and the sender was refunded. The sweep keeps asking the bank.',
+    ],
+  ])('closing as not paid with the outcome %s says who ended the transfer', async (outcome, said) => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [notReached] },
+      [notPaidRoute]: {
+        body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED', decidedBy: 'STAFF', outcome, bankAnswer: null },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for rm-1'), 'The receiver says nothing came')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'CASE-9')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(`${said} The remittance is now REFUNDED.`)
+  })
+
+  test('a refunded remittance the bank paid is only acknowledged, and only with the reference of the evidence', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [refundedButPaid] },
+      [acknowledgeRoute]: {
+        body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED' },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const row = within(await screen.findByRole('row', { name: /rm-1/ }))
+    expect(row.getByText('The bank paid a transfer a person closed as not paid')).toBeInTheDocument()
+    const acknowledge = row.getByRole('button', { name: 'Acknowledge the money claimed back' })
+    for (const other of ['Try again', 'Refund the sender', 'Close as paid', 'Close as not paid', 'Confirm the bank mismatch']) {
+      expect(row.queryByRole('button', { name: other })).not.toBeInTheDocument()
+    }
+    await user.type(screen.getByLabelText('Reason for rm-1'), 'The receiver returned the money')
+    expect(acknowledge).toBeDisabled()
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'CLAIM-3')
+    await user.click(acknowledge)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The remittance is now REFUNDED.')
+    const sent = received.find((request) => `${request.method} ${request.url}` === acknowledgeRoute)
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'The receiver returned the money',
+      reference: 'CLAIM-3',
+    })
   })
 })

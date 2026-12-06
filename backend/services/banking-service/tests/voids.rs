@@ -8,12 +8,22 @@ use support::{Banking, COMPANY_BANK_ACCOUNT_NUMBER, COMPANY_BANK_NAME, new_reque
 
 const PAIRS: usize = 50;
 const VOID: &str = "/banking/firmbanking/void";
+const CLOSE_AS_NOT_PAID: &str = "/banking/firmbanking/close-as-not-paid";
 const ACCOUNT: &str = "771";
 const AMOUNT: &str = "4000";
 
 async fn void(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
     banking
         .post_json(VOID, &json!({ "requestId": request_id }).to_string())
+        .await
+}
+
+async fn close_as_not_paid(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
+    banking
+        .post_json(
+            CLOSE_AS_NOT_PAID,
+            &json!({ "requestId": request_id }).to_string(),
+        )
         .await
 }
 
@@ -105,8 +115,7 @@ async fn a_transfer_the_bank_refused_answers_a_void_as_failed_and_keeps_its_row(
 }
 
 #[tokio::test]
-async fn a_transfer_the_bank_may_have_been_asked_about_is_not_voided_and_can_still_be_asked_again()
-{
+async fn a_transfer_the_bank_did_not_answer_is_cancelled_with_the_bank_and_never_sent_again() {
     let banking = Banking::start().await;
     let request_id = new_request_id();
     banking.bank.silence(ACCOUNT);
@@ -114,19 +123,142 @@ async fn a_transfer_the_bank_may_have_been_asked_about_is_not_voided_and_can_sti
     assert_eq!(unanswered, StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(banking.asks_of(&request_id).await, Some((1, true)));
 
-    let refused = void(&banking, &request_id).await;
+    let voided = void(&banking, &request_id).await;
     banking.bank.reset();
-    let asked_again = banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
-    let after_the_answer = void(&banking, &request_id).await;
+    let late = banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
+    let inquired = banking.inquire(&request_id).await;
+    let again = void(&banking, &request_id).await;
+
+    assert_eq!(voided.0, StatusCode::OK, "{}", voided.1);
+    assert_eq!(
+        voided.1,
+        json!({ "requestId": request_id, "outcome": "VOIDED" })
+    );
+    assert_eq!(again, voided);
+    assert_eq!(banking.bank.cancels(&request_id), 1);
+    assert_eq!(late.1["transferStatus"], "FAILED", "{}", late.1);
+    assert_eq!(inquired.1["outcome"], "VOIDED", "{}", inquired.1);
+    assert_eq!(banking.bank.sent(&request_id), 0);
+    assert_eq!(
+        banking.status_of(&request_id).await.as_deref(),
+        Some("CANCELLED")
+    );
+    assert_eq!(
+        banking.answer_of_the_bank(&request_id).await.as_deref(),
+        Some("CANCELLED - false - - CANCELLED true")
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_whose_answer_was_lost_and_that_landed_answers_its_void_as_applied() {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    banking.bank.lose_answers(ACCOUNT);
+    let (unanswered, _) = banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
+    assert_eq!(unanswered, StatusCode::SERVICE_UNAVAILABLE);
+
+    let refused = void(&banking, &request_id).await;
 
     assert_eq!(refused.0, StatusCode::OK, "{}", refused.1);
     assert_eq!(
         refused.1,
+        json!({ "requestId": request_id, "outcome": "APPLIED" })
+    );
+    assert_eq!(banking.bank.cancels(&request_id), 1);
+    assert_eq!(banking.bank.sent(&request_id), 1);
+    assert_eq!(
+        banking.status_of(&request_id).await.as_deref(),
+        Some("SUCCEEDED")
+    );
+}
+
+#[tokio::test]
+async fn a_transfer_whose_cancel_the_bank_does_not_answer_stays_pending_without_a_lease_and_can_be_asked_again()
+ {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    banking.bank.silence(ACCOUNT);
+    banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
+    banking.bank.ignore_cancels();
+
+    let unknown = void(&banking, &request_id).await;
+    banking.bank.reset();
+    let asked_again = banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
+
+    assert_eq!(unknown.0, StatusCode::OK, "{}", unknown.1);
+    assert_eq!(
+        unknown.1,
         json!({ "requestId": request_id, "outcome": "BANK_ANSWER_UNKNOWN" })
     );
+    assert_eq!(banking.bank.cancels(&request_id), 1);
     assert_eq!(asked_again.1["transferStatus"], "SUCCEEDED");
-    assert_eq!(after_the_answer.1["outcome"], "APPLIED");
     assert_eq!(banking.bank.sent(&request_id), 1);
+}
+
+#[tokio::test]
+async fn a_transfer_a_person_closed_as_not_paid_is_never_sent_again_and_its_bank_is_still_asked() {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    banking.bank.silence(ACCOUNT);
+    banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
+    banking.bank.ignore_cancels();
+    assert_eq!(
+        void(&banking, &request_id).await.1["outcome"],
+        "BANK_ANSWER_UNKNOWN"
+    );
+
+    let closed = close_as_not_paid(&banking, &request_id).await;
+    let again = close_as_not_paid(&banking, &request_id).await;
+    banking.bank.reset();
+    banking.leases_end().await;
+    let resent = banking.transfer(&request_id, ACCOUNT, AMOUNT).await;
+    banking
+        .bank
+        .answers_inquiry(&request_id, Some(support::landed()));
+    let inquired = banking.inquire(&request_id).await;
+
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(
+        closed.1,
+        json!({ "requestId": request_id, "outcome": "CLOSED_AS_NOT_PAID" })
+    );
+    assert_eq!(again, closed);
+    assert_eq!(resent.0, StatusCode::SERVICE_UNAVAILABLE, "{}", resent.1);
+    assert_eq!(banking.bank.sent(&request_id), 0);
+    assert_eq!(banking.bank.asked(&request_id), 1);
+    assert_eq!(inquired.1["outcome"], "APPLIED", "{}", inquired.1);
+    assert_eq!(
+        banking.rows("SELECT status || ' ' || (closed_as_not_paid_at IS NOT NULL)::text FROM bank_transfer").await,
+        ["SUCCEEDED true"]
+    );
+}
+
+#[tokio::test]
+async fn closing_a_settled_or_unknown_transfer_as_not_paid_answers_what_its_void_answers() {
+    let banking = Banking::start().await;
+    let unknown = new_request_id();
+    let landed = new_request_id();
+    banking.transfer(&landed, ACCOUNT, AMOUNT).await;
+
+    let never_sent = close_as_not_paid(&banking, &unknown).await;
+    let late = banking.transfer(&unknown, ACCOUNT, AMOUNT).await;
+    let applied = close_as_not_paid(&banking, &landed).await;
+    let malformed = close_as_not_paid(&banking, "has spaces").await;
+
+    assert_eq!(never_sent.1["outcome"], "VOIDED", "{}", never_sent.1);
+    assert_eq!(late.1["transferStatus"], "FAILED");
+    assert_eq!(applied.1["outcome"], "APPLIED", "{}", applied.1);
+    assert_eq!(malformed.0, StatusCode::BAD_REQUEST);
+    assert_eq!(malformed.1["error"], "INVALID_REQUEST_ID");
+    assert_eq!(banking.bank.cancels(&unknown), 0);
+    assert_eq!(
+        banking
+            .rows(
+                "SELECT count(*)::text FROM bank_transfer WHERE closed_as_not_paid_at IS NOT NULL"
+            )
+            .await,
+        ["0"]
+    );
 }
 
 #[tokio::test]

@@ -15,6 +15,12 @@ import {
 import { useAccess } from '../permissions'
 import { PaymentReviews } from './PaymentReviews'
 
+const closings: Partial<Record<string, string>> = {
+  BANK_VOIDED: 'The bank cancelled the transfer, so the sender was refunded. ',
+  CLOSED_WITHOUT_THE_BANK:
+    'The bank did not answer the cancel, so you closed the transfer as not paid and the sender was refunded. The sweep keeps asking the bank. ',
+}
+
 function Actions({ review }: { review: RemittanceReview }) {
   const queryClient = useQueryClient()
   const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
@@ -39,6 +45,7 @@ function Actions({ review }: { review: RemittanceReview }) {
   }
   const blocked = act.isPending || reason.trim() === ''
   const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
+  const paidTwice = review.reviewReason === 'REFUNDED_BUT_PAID'
   const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
   const unproven = blocked || reference.trim() === ''
   return (
@@ -79,7 +86,17 @@ function Actions({ review }: { review: RemittanceReview }) {
         />
       </label>
       <div className="toolbar">
-        {mismatch ? (
+        {paidTwice ? (
+          <button
+            type="button"
+            disabled={unproven}
+            onClick={() => {
+              send('acknowledge-refunded-but-paid')
+            }}
+          >
+            Acknowledge the money claimed back
+          </button>
+        ) : mismatch ? (
           <button
             type="button"
             disabled={unproven}
@@ -139,6 +156,7 @@ function Actions({ review }: { review: RemittanceReview }) {
           {act.data.decidedBy === 'BANK'
             ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
             : null}
+          {act.data.outcome === undefined ? null : closings[act.data.outcome]}
           The remittance is now {act.data.remittanceStatus}.
         </p>
       ) : null}
@@ -180,8 +198,11 @@ export function RemittanceReviews() {
         the sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. A
         transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid with the
         reference of the evidence from the bank. Both ask the bank once more first, and a settled answer of the bank
-        decides instead of the person. Closing as not paid voids the transfer before it refunds the sender. A mismatch
-        with the bank is only confirmed, with the reference of the evidence from the bank. Every action is recorded with its reason code, reason and reference, and the record
+        decides instead of the person. Closing as not paid asks the bank to cancel the transfer before it refunds the
+        sender, and when the bank does not answer the cancel the person closes it and the sweep keeps asking the bank.
+        A remittance the bank paid after that went out twice: claim the money back, then acknowledge it with the
+        reference of the evidence. A mismatch with the bank is only confirmed, with the reference of the evidence from
+        the bank. Every action is recorded with its reason code, reason and reference, and the record
         is never changed.
       </p>
       <ErrorNotice error={reviews.error} />

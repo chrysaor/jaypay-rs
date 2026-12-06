@@ -13,7 +13,7 @@ use std::{
 use jaypay_common::metrics::Metrics;
 use remittance_service::{Gauges, sweep_once};
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{CONCURRENT_REQUESTS, Remittance, error, id, request_id, status, to_bank, to_member};
 use tokio::sync::Barrier;
 
@@ -1306,6 +1306,89 @@ async fn a_credit_without_an_answer_is_completed_by_the_sweep_without_a_repeat()
     assert_eq!(remittance.stored_status(&request_id).await, "COMPLETED");
     assert_eq!(remittance.jaypay.balance(&sender), 7500);
     assert_eq!(remittance.jaypay.balance(&receiver), 2500);
+}
+
+#[tokio::test]
+async fn the_money_that_went_out_twice_is_exactly_the_sum_of_the_remittances_named_refunded_but_paid()
+ {
+    let remittance = Remittance::start().await;
+    let mut accounts = Vec::new();
+    let mut senders = Vec::new();
+    for (amount, the_bank_pays) in [(7000, true), (3000, false), (1500, true)] {
+        let sender = remittance.jaypay.member_with_balance(20000);
+        let account = format!("1002-{}", request_id());
+        let asked = request_id();
+        remittance.jaypay.with(|ledger| {
+            ledger
+                .accounts_the_bank_is_silent_about
+                .insert(account.clone());
+            ledger.cancels_unanswered = true;
+        });
+        remittance
+            .jaypay
+            .answers_inquiries_about(&account, "STILL_PROCESSING");
+        remittance
+            .post(&to_bank(
+                &asked,
+                &sender,
+                "Jay Bank",
+                &account,
+                &amount.to_string(),
+            ))
+            .await;
+        let id = remittance.stored_remittance_id(&asked).await;
+        remittance.sweep().await;
+        sqlx::query(
+            "UPDATE remittance SET bank_processing_since = bank_processing_since - interval '2 hours' \
+             WHERE request_id = $1",
+        )
+        .bind(&asked)
+        .execute(remittance.database.pool())
+        .await
+        .unwrap();
+        let (closed, body) = remittance
+            .send(
+                remittance
+                    .client()
+                    .post(format!(
+                        "{}/remittance/reviews/{id}/close-as-not-paid",
+                        remittance.service
+                    ))
+                    .header("x-jaypay-staff", "operator-kim")
+                    .json(&json!({ "reasonCode": "OTHER", "reason": "The bank does not answer", "reference": "CALL-1" })),
+            )
+            .await;
+        assert_eq!(closed, StatusCode::OK, "{body}");
+        if the_bank_pays {
+            remittance
+                .jaypay
+                .answers_inquiries_about(&account, "APPLIED");
+        }
+        accounts.push((account, amount));
+        senders.push(sender);
+    }
+
+    remittance.sweep().await;
+
+    let landed: i64 = accounts
+        .iter()
+        .map(|(account, amount)| {
+            amount * i64::try_from(remittance.jaypay.transfers_to(account).len()).unwrap()
+        })
+        .sum();
+    let refunded_to_the_senders = senders
+        .iter()
+        .all(|sender| remittance.jaypay.balance(sender) == 20000);
+    let named: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(amount), 0)::bigint FROM remittance \
+         WHERE remittance_status = 'REFUNDED' AND paid_after_refund",
+    )
+    .fetch_one(remittance.database.pool())
+    .await
+    .unwrap();
+    assert!(refunded_to_the_senders);
+    assert_eq!(landed, 8500);
+    assert_eq!(named, landed);
 }
 
 #[tokio::test]

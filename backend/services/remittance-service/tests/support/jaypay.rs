@@ -46,6 +46,9 @@ pub struct Ledger {
     pub confirmed_transfers: Vec<String>,
     pub voids_silent: bool,
     pub void_calls: Vec<String>,
+    pub cancels_unanswered: bool,
+    pub close_calls: Vec<String>,
+    pub closed_by_hand: HashSet<String>,
     pub accounts_the_bank_is_silent_about: HashSet<String>,
     pub asked_without_an_answer: HashSet<String>,
     pub refused_but_moved_accounts: HashSet<String>,
@@ -154,6 +157,10 @@ impl JayPay {
             .route("/banking/info", post(banking_info))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/void", post(void_transfer))
+            .route(
+                "/banking/firmbanking/close-as-not-paid",
+                post(close_transfer_as_not_paid),
+            )
             .route("/banking/firmbanking/inquire", post(inquire))
             .with_state(self.clone());
         url(serve(router).await)
@@ -271,7 +278,33 @@ async fn void_transfer(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
             Some("FAILED") => "FAILED",
             Some(_) => "VOIDED",
-            None if ledger.asked_without_an_answer.contains(&id) => "BANK_ANSWER_UNKNOWN",
+            None if ledger.cancels_unanswered && ledger.asked_without_an_answer.contains(&id) => {
+                "BANK_ANSWER_UNKNOWN"
+            }
+            None => {
+                ledger.asked_without_an_answer.remove(&id);
+                ledger
+                    .transfer_results
+                    .insert(id.clone(), "CANCELLED".to_owned());
+                "VOIDED"
+            }
+        };
+        voiding(&id, outcome)
+    })
+}
+
+async fn close_transfer_as_not_paid(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let id = text(&read(&body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.close_calls.push(id.clone());
+        let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
+            Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
+            Some("FAILED") => "FAILED",
+            Some(_) => "VOIDED",
+            None if ledger.asked_without_an_answer.contains(&id) => {
+                ledger.closed_by_hand.insert(id.clone());
+                "CLOSED_AS_NOT_PAID"
+            }
             None => {
                 ledger
                     .transfer_results
@@ -415,6 +448,12 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         let status = match ledger.transfer_results.get(&id) {
             Some(status) if status == "CANCELLED" => "FAILED".to_owned(),
             Some(status) => status.clone(),
+            None if ledger.closed_by_hand.contains(&id) => {
+                return respond(
+                    503,
+                    r#"{"error":"TRANSFER_NOT_CONFIRMED","message":"closed as not paid"}"#,
+                );
+            }
             None if ledger.accounts_the_bank_is_silent_about.contains(&account) => {
                 ledger.asked_without_an_answer.insert(id);
                 return respond(
@@ -504,13 +543,13 @@ async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             .and_then(|account| ledger.inquiry_answers.get(account).cloned());
         let stored = ledger.transfer_results.get(&id).cloned();
         let outcome = match (scripted, stored.as_deref()) {
+            (_, Some("CANCELLED")) => "VOIDED".to_owned(),
             (Some(outcome), _) => outcome,
             (None, Some("SUCCEEDED")) => "APPLIED".to_owned(),
             (None, Some("FAILED")) if ledger.never_received.contains(&id) => {
                 "NEVER_RECEIVED".to_owned()
             }
             (None, Some("FAILED")) => "REFUSED".to_owned(),
-            (None, Some("CANCELLED")) => "VOIDED".to_owned(),
             (None, Some(other)) => other.to_owned(),
             (None, None)
                 if account.as_ref().is_some_and(|account| {

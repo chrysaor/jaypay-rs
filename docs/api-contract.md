@@ -16,13 +16,14 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, and the gateway does not route them. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid`, the field `bankUnreachedSince` and the reason `BANK_NOT_REACHED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service calls it when a person closes a remittance as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`.
 
 | Service | Method | Path |
 | --- | --- | --- |
 | banking-service | GET | `/banking/account/{membershipId}` |
 | banking-service | POST | `/banking/account/register` |
 | banking-service | POST | `/banking/account/register-eda` |
+| banking-service | POST | `/banking/firmbanking/close-as-not-paid` |
 | banking-service | POST | `/banking/firmbanking/inquire` |
 | banking-service | POST | `/banking/firmbanking/recharge` |
 | banking-service | POST | `/banking/firmbanking/recharge/rollback` |
@@ -72,6 +73,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-not-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/confirm-bank-mismatch` |
@@ -131,6 +133,21 @@ Request body: `object`
 | `valid` | `boolean` |
 
 Response body: none
+
+### POST `/banking/firmbanking/close-as-not-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, BANK_ANSWER_UNKNOWN, CLOSED_AS_NOT_PAID` |
+| `requestId` | `string` |
 
 ### POST `/banking/firmbanking/inquire`
 
@@ -1065,8 +1082,8 @@ Response body: `list of object`
 | `[].remittanceId` | `string` |
 | `[].requestId` | `string` |
 | `[].requestedAt` | `instant` |
-| `[].reviewReason` | `one of SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
-| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING` |
+| `[].reviewReason` | `one of REFUNDED_BUT_PAID, SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
+| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING, REFUNDED` |
 
 ### GET `/remittance/{membershipId}`
 
@@ -1116,6 +1133,31 @@ Response body: `object`
 | `toBankName` | `string` |
 | `toMembershipId` | `string` |
 
+### POST `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
 ### POST `/remittance/reviews/{remittanceId}/close-as-not-paid`
 
 Request body: `object`
@@ -1134,6 +1176,7 @@ Response body: `object`
 | `bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
 | `decidedBy` | `one of STAFF, BANK` |
 | `fromMembershipId` | `string` |
+| `outcome` | `one of ACCEPTED, BANK_SAID_PAID, BANK_SAID_NOT_PAID, BANK_VOIDED, CLOSED_WITHOUT_THE_BANK, NO_TRANSFER` |
 | `remittanceId` | `string` |
 | `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
 | `remittanceType` | `int32` |
@@ -1161,6 +1204,7 @@ Response body: `object`
 | `bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
 | `decidedBy` | `one of STAFF, BANK` |
 | `fromMembershipId` | `string` |
+| `outcome` | `one of ACCEPTED, BANK_SAID_PAID, BANK_SAID_NOT_PAID, BANK_VOIDED, CLOSED_WITHOUT_THE_BANK, NO_TRANSFER` |
 | `remittanceId` | `string` |
 | `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
 | `remittanceType` | `int32` |

@@ -9,7 +9,9 @@ use crate::{
 
 pub const REFUSED_ACCOUNT_SUFFIX: &str = "-refused";
 pub const PROCESSING_ACCOUNT_SUFFIX: &str = "-processing";
+pub const UNCANCELLABLE_ACCOUNT_SUFFIX: &str = "-uncancellable";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
+pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
 
 const ACCEPTED: &str = "ACCEPTED";
 const REFUSED: &str = "REFUSED";
@@ -24,10 +26,18 @@ struct Received {
     money_moved: bool,
     refusal_code: Option<String>,
     refusal_message: Option<String>,
+    cancelled: bool,
+    answers_cancel: bool,
+}
+
+macro_rules! received {
+    () => {
+        "bank_decision, money_moved, refusal_code, refusal_message, cancelled, answers_cancel"
+    };
 }
 
 impl Received {
-    fn of(answer: &BankAnswer) -> Self {
+    fn of(answer: &BankAnswer, answers_cancel: bool) -> Self {
         let (bank_decision, money_moved, refusal) = match answer {
             BankAnswer::Accepted => (ACCEPTED, true, None),
             BankAnswer::NoAnswer => (ACCEPTED, false, None),
@@ -38,10 +48,22 @@ impl Received {
             money_moved,
             refusal_code: refusal.map(|refusal| refusal.code.name().to_owned()),
             refusal_message: refusal.map(|refusal| refusal.message.clone()),
+            cancelled: false,
+            answers_cancel,
         }
     }
 
+    fn ignores_a_cancel(&self) -> bool {
+        !self.answers_cancel
+            && !self.cancelled
+            && !self.money_moved
+            && self.bank_decision == ACCEPTED
+    }
+
     fn lookup(self) -> BankLookup {
+        if self.cancelled {
+            return BankLookup::Cancelled;
+        }
         let decision = if self.bank_decision == REFUSED {
             BankDecision::Refused(Refusal {
                 code: self
@@ -62,6 +84,10 @@ impl Received {
 
     fn answer(self) -> BankAnswer {
         match self.lookup() {
+            BankLookup::Cancelled => BankAnswer::Refused(Refusal {
+                code: RefusalCode::Other,
+                message: CANCELLED_MESSAGE.to_owned(),
+            }),
             BankLookup::Received {
                 decision: BankDecision::Refused(refusal),
                 ..
@@ -77,6 +103,17 @@ impl Received {
 impl PretendBank {
     pub fn new(database: Database) -> Self {
         Self { database }
+    }
+
+    async fn received(&self, request_id: &str) -> Result<Option<Received>, sqlx::Error> {
+        sqlx::query_as::<_, Received>(concat!(
+            "SELECT ",
+            received!(),
+            " FROM pretend_bank_received_transfer WHERE request_id = $1"
+        ))
+        .bind(request_id)
+        .fetch_optional(self.database.pool())
+        .await
     }
 
     fn ends_in(transfer: &BankTransfer, suffix: &str) -> bool {
@@ -95,7 +132,9 @@ impl PretendBank {
                 code: RefusalCode::Other,
                 message: REFUSAL_MESSAGE.to_owned(),
             })
-        } else if Self::ends_in(transfer, PROCESSING_ACCOUNT_SUFFIX) {
+        } else if Self::ends_in(transfer, PROCESSING_ACCOUNT_SUFFIX)
+            || Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX)
+        {
             BankAnswer::NoAnswer
         } else {
             BankAnswer::Accepted
@@ -117,19 +156,24 @@ impl Bank for PretendBank {
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
-        let decided = Received::of(&Self::decides(transfer));
-        let received = sqlx::query_as::<_, Received>(
+        let decided = Received::of(
+            &Self::decides(transfer),
+            !Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX),
+        );
+        let received = sqlx::query_as::<_, Received>(concat!(
             "INSERT INTO pretend_bank_received_transfer \
-             (request_id, bank_decision, money_moved, refusal_code, refusal_message) \
-             VALUES ($1, $2, $3, $4, $5) \
+             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
              ON CONFLICT (request_id) DO UPDATE SET request_id = EXCLUDED.request_id \
-             RETURNING bank_decision, money_moved, refusal_code, refusal_message",
-        )
+             RETURNING ",
+            received!()
+        ))
         .bind(&transfer.request_id)
         .bind(&decided.bank_decision)
         .bind(decided.money_moved)
         .bind(&decided.refusal_code)
         .bind(&decided.refusal_message)
+        .bind(decided.answers_cancel)
         .fetch_one(self.database.pool())
         .await;
         match received {
@@ -142,16 +186,37 @@ impl Bank for PretendBank {
     }
 
     async fn inquire(&self, request_id: &str) -> Option<BankLookup> {
-        let received = sqlx::query_as::<_, Received>(
-            "SELECT bank_decision, money_moved, refusal_code, refusal_message \
-             FROM pretend_bank_received_transfer WHERE request_id = $1",
-        )
-        .bind(request_id)
-        .fetch_optional(self.database.pool())
-        .await;
+        let received = self.received(request_id).await;
         match received {
             Ok(Some(received)) => Some(received.lookup()),
             Ok(None) => Some(BankLookup::NeverReceived),
+            Err(failure) => {
+                error!(request_id, error = %failure, "The pretend bank did not read what it received");
+                None
+            }
+        }
+    }
+
+    async fn cancel(&self, request_id: &str) -> Option<BankLookup> {
+        let cancelled = sqlx::query(
+            "INSERT INTO pretend_bank_received_transfer AS received \
+             (request_id, bank_decision, money_moved, cancelled) VALUES ($1, $2, false, true) \
+             ON CONFLICT (request_id) DO UPDATE SET cancelled = true \
+             WHERE received.bank_decision = $2 AND NOT received.money_moved \
+               AND received.answers_cancel",
+        )
+        .bind(request_id)
+        .bind(ACCEPTED)
+        .execute(self.database.pool())
+        .await;
+        if let Err(failure) = cancelled {
+            error!(request_id, error = %failure, "The pretend bank did not cancel a transfer");
+            return None;
+        }
+        match self.received(request_id).await {
+            Ok(Some(received)) if received.ignores_a_cancel() => None,
+            Ok(Some(received)) => Some(received.lookup()),
+            Ok(None) => None,
             Err(failure) => {
                 error!(request_id, error = %failure, "The pretend bank did not read what it received");
                 None

@@ -9,6 +9,7 @@ use support::{Remittance, request_id, to_bank};
 const STAFF: &str = "operator-kim";
 const PAID: &str = "close-as-paid";
 const NOT_PAID: &str = "close-as-not-paid";
+const ACKNOWLEDGE: &str = "acknowledge-refunded-but-paid";
 
 struct Waiting {
     remittance: Remittance,
@@ -77,6 +78,49 @@ impl Waiting {
         self.remittance
             .jaypay
             .answers_inquiries_about(&self.account, outcome);
+    }
+
+    fn bank_ignores_cancels(&self) {
+        self.remittance
+            .jaypay
+            .with(|ledger| ledger.cancels_unanswered = true);
+    }
+
+    fn closings_by_hand(&self) -> Vec<String> {
+        self.remittance
+            .jaypay
+            .with(|ledger| ledger.close_calls.clone())
+    }
+
+    async fn sweep_and_count(&self) -> String {
+        let metrics = Metrics::default();
+        sweep_once(&self.remittance.remittances, &Gauges::of(&metrics)).await;
+        metrics
+            .encode()
+            .lines()
+            .find(|line| line.starts_with("jaypay_remittance_refunded_but_paid "))
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    async fn resend(&self) -> Value {
+        self.remittance
+            .send(
+                self.remittance
+                    .client()
+                    .post(format!(
+                        "{}/banking/firmbanking/request",
+                        self.remittance.others
+                    ))
+                    .json(&json!({
+                        "requestId": self.transfer_id(),
+                        "toBankName": "jay-bank",
+                        "toBankAccountNumber": self.account,
+                        "moneyAmount": 2500,
+                    })),
+            )
+            .await
+            .1
     }
 
     fn bank_never_got_it(&self) {
@@ -265,104 +309,202 @@ async fn closing_as_paid_completes_the_remittance_through_the_ledger_and_records
 #[tokio::test]
 async fn closing_as_not_paid_voids_the_transfer_then_refunds_the_sender_and_a_late_transfer_never_lands()
  {
-    let waiting = Waiting::not_reached().await;
-    waiting.bank_never_got_it();
-
-    let (status, body) = waiting.close(NOT_PAID).await;
-    let resent = waiting
-        .remittance
-        .send(
+    for bank_got_it in [false, true] {
+        let waiting = if bank_got_it {
+            Waiting::still_processing().await
+        } else {
+            let waiting = Waiting::not_reached().await;
+            waiting.bank_never_got_it();
             waiting
-                .remittance
-                .client()
-                .post(format!(
-                    "{}/banking/firmbanking/request",
-                    waiting.remittance.others
-                ))
-                .json(&json!({
-                    "requestId": waiting.transfer_id(),
-                    "toBankName": "jay-bank",
-                    "toBankAccountNumber": waiting.account,
-                    "moneyAmount": 2500,
-                })),
-        )
-        .await;
+        };
 
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["remittanceStatus"], "REFUNDED");
-    assert_eq!(body["decidedBy"], "STAFF");
-    assert_eq!(waiting.status().await, "REFUNDED");
-    assert_eq!(waiting.balance(), 10000);
-    assert_eq!(waiting.voids(), [waiting.transfer_id()]);
-    assert_eq!(resent.1["transferStatus"], "FAILED", "{}", resent.1);
-    assert_eq!(waiting.landed(), 0);
-    assert_eq!(
-        waiting.rows().await,
-        [
-            row("CLOSE_AS_NOT_PAID", "STARTED", &waiting.transfer_id()),
-            row("CLOSE_AS_NOT_PAID", "ACCEPTED", &waiting.transfer_id()),
-        ]
-    );
-}
+        let (status, body) = waiting.close(NOT_PAID).await;
+        let resent = waiting.resend().await;
+        let inquired = waiting.inquired();
+        waiting.remittance.sweep().await;
 
-#[tokio::test]
-async fn closing_as_not_paid_is_refused_and_refunds_nothing_when_banking_service_cannot_void_the_transfer()
- {
-    for (void, status, error, outcome) in [
-        (
-            "BANK_ANSWER_UNKNOWN",
-            StatusCode::CONFLICT,
-            "BANK_CANNOT_VOID",
-            "BANK_CANNOT_VOID",
-        ),
-        (
-            "NO_ANSWER",
-            StatusCode::SERVICE_UNAVAILABLE,
-            "VOID_NOT_CONFIRMED",
-            "VOID_NOT_CONFIRMED",
-        ),
-        (
-            "APPLIED",
-            StatusCode::CONFLICT,
-            "REMITTANCE_ARRIVED",
-            "ARRIVED",
-        ),
-    ] {
-        let waiting = Waiting::still_processing().await;
-        match void {
-            "NO_ANSWER" => waiting
-                .remittance
-                .jaypay
-                .with(|ledger| ledger.voids_silent = true),
-            "APPLIED" => {
-                let id = waiting.transfer_id();
-                waiting
-                    .remittance
-                    .jaypay
-                    .with(|ledger| ledger.transfer_results.insert(id, "SUCCEEDED".to_owned()));
-            }
-            _ => {}
-        }
-
-        let (answered, body) = waiting.close(NOT_PAID).await;
-
-        assert_eq!(answered, status, "{void} {body}");
-        assert_eq!(body["error"], error, "{void}");
-        assert_eq!(waiting.status().await, "TRANSFERRING", "{void}");
-        assert_eq!(waiting.balance(), 7500, "{void}");
-        assert_eq!(waiting.voids(), [waiting.transfer_id()], "{void}");
+        assert_eq!(status, StatusCode::OK, "{bank_got_it} {body}");
+        assert_eq!(body["remittanceStatus"], "REFUNDED");
+        assert_eq!(body["decidedBy"], "STAFF");
+        assert_eq!(body["outcome"], "BANK_VOIDED");
+        assert_eq!(waiting.status().await, "REFUNDED");
+        assert_eq!(waiting.balance(), 10000);
+        assert_eq!(waiting.voids(), [waiting.transfer_id()]);
+        assert!(waiting.closings_by_hand().is_empty());
+        assert_eq!(resent["transferStatus"], "FAILED", "{resent}");
+        assert_eq!(waiting.landed(), 0);
+        assert_eq!(waiting.inquired(), inquired, "{bank_got_it}");
         assert_eq!(
             waiting.rows().await,
             [
                 row("CLOSE_AS_NOT_PAID", "STARTED", &waiting.transfer_id()),
-                row("CLOSE_AS_NOT_PAID", outcome, &waiting.transfer_id()),
-            ],
-            "{void}"
+                row("CLOSE_AS_NOT_PAID", "BANK_VOIDED", &waiting.transfer_id()),
+            ]
         );
-        let listed = waiting.reviews().await;
-        assert_eq!(listed.len(), 1, "{void}");
-        assert_eq!(listed[0]["reviewReason"], "BANK_STILL_PROCESSING");
     }
+}
+
+#[tokio::test]
+async fn closing_as_not_paid_without_an_answer_of_the_bank_to_its_cancel_refunds_the_sender_and_marks_the_transfer_closed_by_a_person()
+ {
+    for waiting in [
+        Waiting::still_processing().await,
+        Waiting::not_reached().await,
+    ] {
+        waiting.bank_ignores_cancels();
+
+        let (status, body) = waiting.close(NOT_PAID).await;
+        let resent = waiting.resend().await;
+
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["remittanceStatus"], "REFUNDED");
+        assert_eq!(body["decidedBy"], "STAFF");
+        assert_eq!(body["outcome"], "CLOSED_WITHOUT_THE_BANK");
+        assert_eq!(waiting.status().await, "REFUNDED");
+        assert_eq!(waiting.balance(), 10000);
+        assert_eq!(waiting.voids(), [waiting.transfer_id()]);
+        assert_eq!(waiting.closings_by_hand(), [waiting.transfer_id()]);
+        assert_ne!(resent["transferStatus"], "SUCCEEDED", "{resent}");
+        assert_eq!(waiting.landed(), 0);
+        assert_eq!(waiting.reviews().await, Vec::<Value>::new());
+        assert_eq!(
+            waiting.rows().await,
+            [
+                row("CLOSE_AS_NOT_PAID", "STARTED", &waiting.transfer_id()),
+                row(
+                    "CLOSE_AS_NOT_PAID",
+                    "CLOSED_WITHOUT_THE_BANK",
+                    &waiting.transfer_id()
+                ),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_transfer_closed_without_the_bank_that_lands_later_waits_as_refunded_but_paid_until_a_person_acknowledges_it()
+ {
+    let waiting = Waiting::still_processing().await;
+    waiting.bank_ignores_cancels();
+    waiting.close(NOT_PAID).await;
+    let before = waiting.inquired();
+
+    let unanswered = waiting.sweep_and_count().await;
+    let asked_while_processing = waiting.inquired();
+    waiting.bank_answers("APPLIED");
+    let landed = waiting.sweep_and_count().await;
+    let asked_after_it_landed = waiting.inquired();
+    let listed = waiting.reviews().await;
+    let retried = waiting
+        .act_as(
+            "retry",
+            Some(STAFF),
+            json!({ "reasonCode": "OTHER", "reason": "Try again" }),
+        )
+        .await;
+    let without_reference = waiting
+        .act_as(
+            ACKNOWLEDGE,
+            Some(STAFF),
+            json!({ "reasonCode": "OTHER", "reason": "Seen" }),
+        )
+        .await;
+    let (acknowledged, body) = waiting.close(ACKNOWLEDGE).await;
+    let after = waiting.sweep_and_count().await;
+
+    assert_eq!(unanswered, "jaypay_remittance_refunded_but_paid 0");
+    assert_eq!(asked_while_processing, before + 1);
+    assert_eq!(landed, "jaypay_remittance_refunded_but_paid 1");
+    assert_eq!(asked_after_it_landed, asked_while_processing + 1);
+    assert_eq!(waiting.landed(), 1);
+    assert_eq!(waiting.balance(), 10000);
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["reviewReason"], "REFUNDED_BUT_PAID");
+    assert_eq!(listed[0]["state"], "REFUNDED");
+    assert_eq!(listed[0]["bankAnswer"], "APPLIED");
+    assert_eq!(
+        listed[0]["lastError"],
+        "A person closed the transfer as not paid without an answer of the bank and the sender was refunded, and the bank then answered that it paid the receiver, so the money went out twice. Claim it back, then acknowledge it with the evidence"
+    );
+    assert_eq!(retried.0, StatusCode::CONFLICT, "{}", retried.1);
+    assert_eq!(retried.1["error"], "ACTION_DOES_NOT_FIT");
+    assert_eq!(without_reference.0, StatusCode::BAD_REQUEST);
+    assert_eq!(without_reference.1["error"], "REVIEW_REFERENCE_REQUIRED");
+    assert_eq!(acknowledged, StatusCode::OK, "{body}");
+    assert_eq!(body["remittanceStatus"], "REFUNDED");
+    assert_eq!(waiting.reviews().await, Vec::<Value>::new());
+    assert_eq!(after, "jaypay_remittance_refunded_but_paid 0");
+    assert_eq!(waiting.inquired(), asked_after_it_landed);
+    assert_eq!(
+        waiting.rows().await[2..],
+        [(
+            "ACKNOWLEDGE_REFUNDED_BUT_PAID".to_owned(),
+            "REFUNDED ACCEPTED".to_owned(),
+            "-".to_owned()
+        )]
+    );
+}
+
+#[tokio::test]
+async fn closing_as_not_paid_is_refused_and_refunds_nothing_when_banking_service_does_not_answer_the_void()
+ {
+    let waiting = Waiting::still_processing().await;
+    waiting
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.voids_silent = true);
+
+    let (answered, body) = waiting.close(NOT_PAID).await;
+
+    assert_eq!(answered, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(body["error"], "VOID_NOT_CONFIRMED");
+    assert_eq!(waiting.status().await, "TRANSFERRING");
+    assert_eq!(waiting.balance(), 7500);
+    assert_eq!(waiting.voids(), [waiting.transfer_id()]);
+    assert_eq!(
+        waiting.rows().await,
+        [
+            row("CLOSE_AS_NOT_PAID", "STARTED", &waiting.transfer_id()),
+            row(
+                "CLOSE_AS_NOT_PAID",
+                "VOID_NOT_CONFIRMED",
+                &waiting.transfer_id()
+            ),
+        ]
+    );
+    let listed = waiting.reviews().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0]["reviewReason"], "BANK_STILL_PROCESSING");
+}
+
+#[tokio::test]
+async fn a_transfer_that_landed_before_its_void_closes_as_paid_by_the_answer_of_the_bank() {
+    let waiting = Waiting::still_processing().await;
+    let id = waiting.transfer_id();
+    waiting
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.transfer_results.insert(id, "SUCCEEDED".to_owned()));
+
+    let (status, body) = waiting.close(NOT_PAID).await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["remittanceStatus"], "COMPLETED");
+    assert_eq!(body["decidedBy"], "BANK");
+    assert_eq!(body["outcome"], "BANK_SAID_PAID");
+    assert_eq!(waiting.balance(), 7500);
+    assert_eq!(
+        waiting.rows().await,
+        [
+            row("CLOSE_AS_NOT_PAID", "STARTED", &waiting.transfer_id()),
+            row(
+                "CLOSE_AS_NOT_PAID",
+                "BANK_SAID_PAID",
+                &waiting.transfer_id()
+            ),
+        ]
+    );
+    assert_eq!(waiting.reviews().await, Vec::<Value>::new());
 }
 
 #[tokio::test]

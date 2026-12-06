@@ -56,6 +56,10 @@ pub fn routes<S: RemittanceUseCases>(remittances: Arc<S>, amount_max: i64) -> Ro
             "/remittance/reviews/{remittanceId}/close-as-not-paid",
             post(close_as_not_paid::<S>),
         )
+        .route(
+            "/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid",
+            post(acknowledge_refunded_but_paid::<S>),
+        )
         .route("/remittance/{membershipId}", get(history::<S>))
         .with_state(Arc::new(Web {
             remittances,
@@ -103,6 +107,7 @@ struct ClosedDetail<'a> {
     #[serde(flatten)]
     remittance: RemittanceDetail<'a>,
     decided_by: &'static str,
+    outcome: &'static str,
     bank_answer: Option<&'a str>,
 }
 
@@ -115,6 +120,7 @@ impl<'a> From<&'a Acted> for ClosedDetail<'a> {
             } else {
                 "STAFF"
             },
+            outcome: acted.outcome.as_str(),
             bank_answer: acted.remittance.bank.answer.as_deref(),
         }
     }
@@ -239,6 +245,9 @@ fn waits_in_review_for(review: &Review) -> &'static str {
         ReviewReason::BankAnswerMismatch => {
             "The bank refused the transfer although its money moved, so the remittance completed. Confirm it with the evidence from the bank"
         }
+        ReviewReason::RefundedButPaid => {
+            "A person closed the transfer as not paid without an answer of the bank and the sender was refunded, and the bank then answered that it paid the receiver, so the money went out twice. Claim it back, then acknowledge it with the evidence"
+        }
     }
 }
 
@@ -334,6 +343,24 @@ async fn confirm_bank_mismatch<S: RemittanceUseCases>(
     act(
         &web,
         ReviewActionKind::ConfirmBankMismatch,
+        &remittance_id,
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
+async fn acknowledge_refunded_but_paid<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(remittance_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act(
+        &web,
+        ReviewActionKind::AcknowledgeRefundedButPaid,
         &remittance_id,
         &uri,
         &headers,
@@ -471,12 +498,7 @@ async fn act<S: RemittanceUseCases>(
         .answer(StatusCode::CONFLICT),
         Err(ReviewRefused::ActionDoesNotFit) => Answer {
             error: "ACTION_DOES_NOT_FIT",
-            message: "This action does not fit why the remittance waits for review, so nothing changed. A remittance the bank refused although its money moved is only confirmed, and only such a remittance is. Only a transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid.",
-        }
-        .answer(StatusCode::CONFLICT),
-        Err(ReviewRefused::BankCannotVoid) => Answer {
-            error: "BANK_CANNOT_VOID",
-            message: "banking-service cannot void a transfer it sent to the bank, so the remittance is not closed as not paid and the sender is not refunded. The sweep asks the bank again.",
+            message: "This action does not fit why the remittance waits for review, so nothing changed. A remittance the bank refused although its money moved is only confirmed, and only such a remittance is. Only a transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid. A refunded remittance the bank paid after a person closed it is only acknowledged.",
         }
         .answer(StatusCode::CONFLICT),
         Err(ReviewRefused::TransferNeverSent) => Answer {

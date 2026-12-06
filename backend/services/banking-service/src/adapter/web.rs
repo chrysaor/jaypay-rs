@@ -47,6 +47,10 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
         .route("/banking/info", post(info::<B>))
         .route("/banking/firmbanking/request", post(firm_banking::<B>))
         .route("/banking/firmbanking/void", post(void::<B>))
+        .route(
+            "/banking/firmbanking/close-as-not-paid",
+            post(close_as_not_paid::<B>),
+        )
         .route("/banking/firmbanking/inquire", post(inquire::<B>))
         .route("/banking/firmbanking/recharge", post(charge::<B>))
         .route(
@@ -402,8 +406,33 @@ async fn void<B: Bank + 'static>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    voided(&banking, Voids::WithTheBank, &uri, &headers, &body).await
+}
+
+async fn close_as_not_paid<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    voided(&banking, Voids::ByAPerson, &uri, &headers, &body).await
+}
+
+#[derive(Clone, Copy)]
+enum Voids {
+    WithTheBank,
+    ByAPerson,
+}
+
+async fn voided<B: Bank + 'static>(
+    banking: &Banking<B>,
+    voids: Voids,
+    uri: &Uri,
+    headers: &HeaderMap,
+    body: &Bytes,
+) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
+    let fields = match Fields::json(headers, body) {
         Ok(fields) => fields,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
@@ -415,7 +444,11 @@ async fn void<B: Bank + 'static>(
         Ok(request_id) => request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    match banking.void(&request_id).await {
+    let voiding = match voids {
+        Voids::WithTheBank => banking.void(&request_id).await,
+        Voids::ByAPerson => banking.close_as_not_paid(&request_id).await,
+    };
+    match voiding {
         Ok(voiding) => Json(VoidDetail {
             request_id: &request_id,
             outcome: voiding.name(),

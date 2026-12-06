@@ -598,6 +598,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/reviews/[^/]+/close-as-not-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/acknowledge-refunded-but-paid
       filters:
         - type: ExtensionRef
           extensionRef:

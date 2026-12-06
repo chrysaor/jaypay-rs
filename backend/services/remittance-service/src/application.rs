@@ -66,6 +66,7 @@ pub struct Watched {
     pub bank_still_processing: i64,
     pub bank_not_reached: i64,
     pub bank_answer_mismatches: i64,
+    pub refunded_but_paid: i64,
 }
 
 pub trait Remittances {
@@ -118,6 +119,10 @@ pub trait Remittances {
     ) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
 
     fn act(&self, action: &ReviewAction) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn closed_without_the_bank(
+        &self,
+    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,7 +133,6 @@ pub enum ReviewRefused {
     BankAnswerUnknown,
     VoidNotConfirmed,
     ActionDoesNotFit,
-    BankCannotVoid,
     LedgerNotConfirmed,
     TransferNeverSent,
     StoreFailed,
@@ -168,6 +172,8 @@ pub trait Bank {
     fn inquire(&self, request_id: &str) -> impl Future<Output = BankAnswer> + Send;
 
     fn void_transfer(&self, request_id: &str) -> impl Future<Output = Voiding> + Send;
+
+    fn close_transfer_as_not_paid(&self, request_id: &str) -> impl Future<Output = Voiding> + Send;
 }
 
 pub trait Wallet {
@@ -339,6 +345,19 @@ where
                     reached.id,
                     reached.status.as_str(),
                     swept.attempt
+                );
+            }
+        }
+        for closed in self.remittances.closed_without_the_bank().await? {
+            let answer = self.inquire(&closed).await;
+            self.remittances
+                .note_bank(closed.id, closed.status, &answer, None)
+                .await?;
+            if answer.settles() == Settles::Arrived {
+                error!(
+                    remittance_id = %closed.id,
+                    "A person closed the transfer of remittance {} as not paid and refunded the sender, and the bank then paid the receiver, so the money went out twice",
+                    closed.id
                 );
             }
         }
@@ -583,11 +602,26 @@ where
             (Settles::Waits, ReviewActionKind::CloseAsPaid) => {
                 completes(ReviewOutcome::Accepted).await
             }
-            _ => ReviewOutcome::of_closing_as_not_paid(
-                self.void(waiting, Arrival::Transfer, &waiting.transfer_request_id())
-                    .await,
-            ),
+            _ => match ReviewOutcome::of_closing_as_not_paid(
+                self.void_or_close_by_hand(waiting).await,
+            ) {
+                ReviewOutcome::BankSaidPaid => completes(ReviewOutcome::BankSaidPaid).await,
+                outcome => outcome,
+            },
         })
+    }
+
+    async fn void_or_close_by_hand(&self, waiting: &Remittance) -> Voiding {
+        let request_id = waiting.transfer_request_id();
+        match self.void(waiting, Arrival::Transfer, &request_id).await {
+            Voiding::BankAnswerUnknown => {
+                failpoint!(self, CLOSE_BY_HAND_BEFORE_CALL);
+                let closed = self.bank.close_transfer_as_not_paid(&request_id).await;
+                failpoint!(self, CLOSE_BY_HAND_AFTER_CALL);
+                closed
+            }
+            voided => voided,
+        }
     }
 
     async fn void(&self, waiting: &Remittance, arrival: Arrival<'_>, request_id: &str) -> Voiding {
@@ -679,7 +713,8 @@ where
             ReviewActionKind::CloseAsNotPaid => Some(Arrival::Transfer),
             ReviewActionKind::Retry
             | ReviewActionKind::ConfirmBankMismatch
-            | ReviewActionKind::CloseAsPaid => None,
+            | ReviewActionKind::CloseAsPaid
+            | ReviewActionKind::AcknowledgeRefundedButPaid => None,
         };
         let mut action = ReviewAction {
             remittance_id: id,
@@ -724,14 +759,15 @@ where
             ReviewOutcome::Accepted
             | ReviewOutcome::Started
             | ReviewOutcome::BankSaidPaid
-            | ReviewOutcome::BankSaidNotPaid => {}
+            | ReviewOutcome::BankSaidNotPaid
+            | ReviewOutcome::BankVoided
+            | ReviewOutcome::ClosedWithoutTheBank => {}
             ReviewOutcome::Arrived => {
                 let current = self.remittances.find(id).await?;
                 let reached = self.drive(current).await?;
                 return Err(ReviewRefused::Arrived(reached.status));
             }
             ReviewOutcome::VoidNotConfirmed => return Err(ReviewRefused::VoidNotConfirmed),
-            ReviewOutcome::BankCannotVoid => return Err(ReviewRefused::BankCannotVoid),
             ReviewOutcome::LedgerNotConfirmed => return Err(ReviewRefused::LedgerNotConfirmed),
             ReviewOutcome::NoTransfer => return Err(ReviewRefused::TransferNeverSent),
             ReviewOutcome::BankAnswerUnknown

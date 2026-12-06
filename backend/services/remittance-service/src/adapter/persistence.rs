@@ -8,7 +8,8 @@ use crate::{
     application::{Remittances, Review, StoreFailed, SweepPolicy, Swept, Watched},
     domain::{
         BankAccount, BankAnswer, BankRefusal, BankState, MembershipId, NewRemittance, Receiver,
-        Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, ReviewReason, Status,
+        Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, ReviewReason,
+        Settles, Status,
     },
 };
 
@@ -24,7 +25,7 @@ macro_rules! columns {
         "remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
          to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, sweep_attempts, \
          bank_answer, bank_answered_at, bank_processing_since, bank_refusal_code, bank_refusal_message, \
-         bank_answer_mismatch, bank_unreached_since"
+         bank_answer_mismatch, bank_unreached_since, paid_after_refund"
     };
 }
 
@@ -77,6 +78,15 @@ macro_rules! mismatch_unconfirmed {
           AND NOT EXISTS (SELECT 1 FROM review_action \
                           WHERE review_action.remittance_id = remittance.remittance_id \
                             AND review_action.action = $4))"
+    };
+}
+
+macro_rules! refunded_but_paid {
+    () => {
+        "(remittance_status IN ('REFUNDING', 'REFUNDED') AND paid_after_refund \
+          AND NOT EXISTS (SELECT 1 FROM review_action \
+                          WHERE review_action.remittance_id = remittance.remittance_id \
+                            AND review_action.action = $5))"
     };
 }
 
@@ -170,6 +180,7 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
             }),
             answer_mismatch: row.try_get("bank_answer_mismatch").map_err(failed)?,
             unreached_since: row.try_get("bank_unreached_since").map_err(failed)?,
+            paid_after_refund: row.try_get("paid_after_refund").map_err(failed)?,
         },
     })
 }
@@ -253,6 +264,8 @@ impl Remittances for PgRemittances {
              bank_refusal_message = coalesce($6, bank_refusal_message), \
              bank_answer_mismatch = bank_answer_mismatch OR $7, \
              bank_unreached_since = CASE WHEN $8 THEN coalesce(bank_unreached_since, now()) END, \
+             paid_after_refund = paid_after_refund \
+                 OR ($9 AND remittance_status IN ('REFUNDING', 'REFUNDED')), \
              updated_at = now() \
              WHERE remittance_id = $1 AND remittance_status = $2",
         )
@@ -264,6 +277,7 @@ impl Remittances for PgRemittances {
         .bind(refusal.map(|refusal| shortened(&refusal.message)))
         .bind(answer.contradicts_the_money())
         .bind(answer.did_not_reach_the_bank())
+        .bind(answer.settles() == Settles::Arrived)
         .execute(&mut *connection)
         .await
         .map_err(failed)?;
@@ -296,30 +310,39 @@ impl Remittances for PgRemittances {
 
     async fn watched(&self, sweep: SweepPolicy) -> Result<Watched, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        let (given_up, bank_still_processing, bank_not_reached, bank_answer_mismatches) =
-            sqlx::query_as(concat!(
-                "SELECT count(*) FILTER (WHERE ",
-                given_up!(),
-                "), count(*) FILTER (WHERE ",
-                processing_too_long!(),
-                "), count(*) FILTER (WHERE ",
-                unreached_too_long!(),
-                "), count(*) FILTER (WHERE ",
-                mismatch_unconfirmed!(),
-                ") FROM remittance"
-            ))
-            .bind(unfinished())
-            .bind(sweep.attempts)
-            .bind(sweep.bank_processing_review_after.as_secs_f64())
-            .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
-            .fetch_one(&mut *connection)
-            .await
-            .map_err(failed)?;
+        let (
+            given_up,
+            bank_still_processing,
+            bank_not_reached,
+            bank_answer_mismatches,
+            refunded_but_paid,
+        ) = sqlx::query_as(concat!(
+            "SELECT count(*) FILTER (WHERE ",
+            given_up!(),
+            "), count(*) FILTER (WHERE ",
+            processing_too_long!(),
+            "), count(*) FILTER (WHERE ",
+            unreached_too_long!(),
+            "), count(*) FILTER (WHERE ",
+            mismatch_unconfirmed!(),
+            "), count(*) FILTER (WHERE ",
+            refunded_but_paid!(),
+            ") FROM remittance"
+        ))
+        .bind(unfinished())
+        .bind(sweep.attempts)
+        .bind(sweep.bank_processing_review_after.as_secs_f64())
+        .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
+        .bind(ReviewActionKind::AcknowledgeRefundedButPaid.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)?;
         Ok(Watched {
             given_up,
             bank_still_processing,
             bank_not_reached,
             bank_answer_mismatches,
+            refunded_but_paid,
         })
     }
 
@@ -332,6 +355,8 @@ impl Remittances for PgRemittances {
                 WHERE review_action.remittance_id = remittance.remittance_id \
                 ORDER BY action_id DESC LIMIT 1) AS last_outcome, \
              CASE WHEN ",
+            refunded_but_paid!(),
+            " THEN 'REFUNDED_BUT_PAID' WHEN ",
             mismatch_unconfirmed!(),
             " THEN 'BANK_ANSWER_MISMATCH' WHEN ",
             processing_too_long!(),
@@ -346,12 +371,15 @@ impl Remittances for PgRemittances {
             unreached_too_long!(),
             " OR ",
             mismatch_unconfirmed!(),
+            " OR ",
+            refunded_but_paid!(),
             " ORDER BY requested_at, remittance_id"
         ))
         .bind(unfinished())
         .bind(sweep.attempts)
         .bind(sweep.bank_processing_review_after.as_secs_f64())
         .bind(ReviewActionKind::ConfirmBankMismatch.as_str())
+        .bind(ReviewActionKind::AcknowledgeRefundedButPaid.as_str())
         .fetch_all(&mut *connection)
         .await
         .map_err(failed)?;
@@ -409,6 +437,28 @@ impl Remittances for PgRemittances {
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(true)
+    }
+
+    async fn closed_without_the_bank(&self) -> Result<Vec<Remittance>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM remittance WHERE remittance_status IN ('REFUNDING', 'REFUNDED') \
+             AND NOT paid_after_refund \
+             AND (bank_answer IS NULL OR bank_answer = 'STILL_PROCESSING' OR bank_answer IN ",
+            did_not_reach_the_bank!(),
+            ") AND EXISTS (SELECT 1 FROM review_action \
+                         WHERE review_action.remittance_id = remittance.remittance_id \
+                           AND review_action.action = $1 AND review_action.outcome = $2) \
+             ORDER BY requested_at, remittance_id"
+        ))
+        .bind(ReviewActionKind::CloseAsNotPaid.as_str())
+        .bind(ReviewOutcome::ClosedWithoutTheBank.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        rows.iter().map(remittance).collect()
     }
 
     async fn sweep(&self, sweep: SweepPolicy) -> Result<Vec<Swept>, StoreFailed> {

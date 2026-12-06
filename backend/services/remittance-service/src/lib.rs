@@ -54,6 +54,8 @@ pub mod failpoints {
     pub const INQUIRY_AFTER_CALL: &str = "inquiry-after-call";
     pub const VOID_BEFORE_CALL: &str = "void-before-call";
     pub const VOID_AFTER_CALL: &str = "void-after-call";
+    pub const CLOSE_BY_HAND_BEFORE_CALL: &str = "close-by-hand-before-call";
+    pub const CLOSE_BY_HAND_AFTER_CALL: &str = "close-by-hand-after-call";
     pub const REVIEW_BEFORE_COMMIT: &str = "review-before-commit";
     pub const REVIEW_AFTER_COMMIT: &str = "review-after-commit";
 
@@ -94,6 +96,8 @@ pub mod failpoints {
     pub const OF_THE_SWEEP: &[&str] = &[SWEEP_BEFORE_COMMIT, SWEEP_AFTER_COMMIT];
     pub const OF_A_REVIEW: &[&str] = &[REVIEW_BEFORE_COMMIT, REVIEW_AFTER_COMMIT];
     pub const OF_A_VOID: &[&str] = &[VOID_BEFORE_CALL, VOID_AFTER_CALL];
+    pub const OF_A_CLOSING_BY_HAND: &[&str] =
+        &[CLOSE_BY_HAND_BEFORE_CALL, CLOSE_BY_HAND_AFTER_CALL];
     pub const OF_AN_INQUIRY: &[&str] = &[INQUIRY_BEFORE_CALL, INQUIRY_AFTER_CALL];
 
     pub fn all() -> Vec<&'static str> {
@@ -109,6 +113,7 @@ pub mod failpoints {
             OF_THE_SWEEP,
             OF_A_REVIEW,
             OF_A_VOID,
+            OF_A_CLOSING_BY_HAND,
             OF_AN_INQUIRY,
         ]
         .concat()
@@ -171,6 +176,8 @@ pub const BANK_NOT_REACHED: &str = "jaypay_remittance_bank_not_reached";
 pub const BANK_NOT_REACHED_HELP: &str = "Remittances whose inquiry about the transfer has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
 pub const BANK_ANSWER_MISMATCHES: &str = "jaypay_remittance_bank_answer_mismatches";
 pub const BANK_ANSWER_MISMATCHES_HELP: &str = "Completed remittances whose transfer the bank refused although its money moved, which no person has confirmed yet";
+pub const REFUNDED_BUT_PAID: &str = "jaypay_remittance_refunded_but_paid";
+pub const REFUNDED_BUT_PAID_HELP: &str = "Refunded remittances whose transfer a person closed as not paid without an answer of the bank and that the bank then paid, which no person has acknowledged yet";
 pub const BANK_PROCESSING_REVIEW_SECONDS: &str = "REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
 const LONGEST_REVIEW_SECONDS: u64 = 7 * 24 * 3600;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
@@ -200,6 +207,7 @@ pub struct Gauges {
     pub bank_still_processing: Gauge,
     pub bank_not_reached: Gauge,
     pub bank_answer_mismatches: Gauge,
+    pub refunded_but_paid: Gauge,
 }
 
 impl Gauges {
@@ -210,6 +218,7 @@ impl Gauges {
             bank_not_reached: metrics.gauge(BANK_NOT_REACHED, BANK_NOT_REACHED_HELP),
             bank_answer_mismatches: metrics
                 .gauge(BANK_ANSWER_MISMATCHES, BANK_ANSWER_MISMATCHES_HELP),
+            refunded_but_paid: metrics.gauge(REFUNDED_BUT_PAID, REFUNDED_BUT_PAID_HELP),
         }
     }
 }
@@ -292,6 +301,7 @@ pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
         gauges
             .bank_answer_mismatches
             .set(watched.bank_answer_mismatches);
+        gauges.refunded_but_paid.set(watched.refunded_but_paid);
     }
 }
 
