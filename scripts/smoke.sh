@@ -79,6 +79,7 @@ call() {
       {
         printf 'url = "%s"\nrequest = "%s"\n' "$url" "$method"
         printf 'header = "traceparent: 00-%s-%s-01"\n' "$trace" "$(hex 8)"
+        printf 'header = "X-JayPay-Service: smoke"\n'
         [ -z "$body" ] || printf 'header = "Content-Type: %s"\ndata-binary = "%s"\n' "$type" "$(config_string "$body")"
         [ -z "$bearer" ] || printf 'header = "Authorization: Bearer %s"\n' "$bearer"
         [ -z "$forged_member" ] || printf 'header = "X-JayPay-Member-Id: %s"\n' "$forged_member"
@@ -1013,7 +1014,7 @@ gate_trace=$(hex 16)
 as_staff VIEWER request "admin member lookup by a viewer" GET "$member_url" "$gate_trace"
 [ "$(json_field membershipId)" = "$membership_id" ] || fail "admin member lookup returned $(response)"
 ! json_has refreshToken || fail "admin member lookup answered with a refresh token: $(response)"
-member=$(cat "$work/body")
+member=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member.update(reasonCode="CUSTOMER_REQUEST", reason="The smoke test edits a member"); print(json.dumps(member))' "$work/body")
 as_staff VIEWER request "settlement list for a viewer" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
 as_staff VIEWER expect "member edit by a viewer" 403 PUT "$member_url" "$(hex 16)" "$member"
 [ "$(json_field error)" = FORBIDDEN ] || fail "member edit by a viewer answered $(response)"
