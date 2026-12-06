@@ -118,6 +118,11 @@ pub trait Store: Send + Sync {
 
     fn begin(&self) -> impl Future<Output = Result<Self::Work, StoreFailed>> + Send;
 
+    fn find_change(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
+
     fn wallets(
         &self,
         membership_ids: &[String],
@@ -251,13 +256,21 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         membership_id: &str,
         amount: i64,
     ) -> Result<WalletChange, ChangeFailed> {
-        let mut work = self.store.begin().await?;
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
+        if let Some(stored) = self.store.find_change(request_id).await? {
+            return if stored.same_change_as(&pending) {
+                Ok(stored)
+            } else {
+                Err(ChangeFailed::RequestIdReused)
+            };
+        }
+        let account = self.accounts.registered_account(membership_id).await?;
+        let mut work = self.store.begin().await?;
         if let Some(earlier) = earlier(work.books(), &pending).await? {
             return Ok(earlier);
         }
-        let Some(account) = self.accounts.registered_account(membership_id).await? else {
+        let Some(account) = account else {
             let failed = work
                 .books()
                 .settle(request_id, ChangeStatus::Failed)
