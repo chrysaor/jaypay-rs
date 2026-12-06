@@ -8,6 +8,7 @@ import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
+import * as paymentReview from './paymentReview'
 import * as remittanceReview from './remittanceReview'
 import * as review from './review'
 import * as settlement from './settlement'
@@ -37,6 +38,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'refund' })
   },
+  findPaymentReviews: () => paymentReview.findPaymentReviews(),
+  retryPaymentReview: () =>
+    paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -71,7 +75,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -100,6 +104,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
+      'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
       'admin POST /settlement/payout-stop/lift',
     ])

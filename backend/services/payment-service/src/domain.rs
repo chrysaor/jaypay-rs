@@ -166,6 +166,46 @@ pub struct NewPayment {
     pub price: Price,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasonCode {
+    SystemFault,
+    ConfirmedWithTheOtherSide,
+    CustomerRequest,
+    Other,
+}
+
+impl ReasonCode {
+    pub const ALL: [ReasonCode; 4] = [
+        ReasonCode::SystemFault,
+        ReasonCode::ConfirmedWithTheOtherSide,
+        ReasonCode::CustomerRequest,
+        ReasonCode::Other,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::SystemFault => "SYSTEM_FAULT",
+            Self::ConfirmedWithTheOtherSide => "CONFIRMED_WITH_THE_OTHER_SIDE",
+            Self::CustomerRequest => "CUSTOMER_REQUEST",
+            Self::Other => "OTHER",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub code: ReasonCode,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+pub const DEBIT_NOT_CONFIRMED: &str = "The debit of the payer is not confirmed";
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Payment {
     pub id: i64,

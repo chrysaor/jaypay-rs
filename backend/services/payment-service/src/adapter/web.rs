@@ -23,16 +23,19 @@ use serde_json::value::RawValue;
 use crate::{
     application::{
         ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused, PaymentUseCases,
-        SessionRefused, SettlementRefused,
+        ReviewRefused, SessionRefused, SettlementRefused, Swept,
     },
     domain::{
-        ApiKey, Checkout, FeeRate, IssuedKey, MembershipId, Merchant, MerchantStatus, NewPayment,
-        NewSession, OrderId, Payment, PayoutStop, Price, Refusal, RequestId, ReturnUrl, SessionId,
+        ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, MembershipId, Merchant,
+        MerchantStatus, NewPayment, NewSession, OrderId, Payment, PayoutStop, Price, Reason,
+        ReasonCode, Refusal, RequestId, ReturnUrl, SessionId,
     },
 };
 
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_LIFT_REASON: usize = 1000;
+const LONGEST_REVIEW_REASON: usize = 1000;
+const LONGEST_REVIEW_REFERENCE: usize = 200;
 const FEE_RATE_MAX: i64 = 10_000;
 const LONGEST_ORDER_NAME: usize = 100;
 const BEARER: &str = "Bearer ";
@@ -61,6 +64,11 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
     Router::new()
         .route("/payment/request", post(request::<S>))
         .route("/payment/normal-status", get(payable::<S>))
+        .route("/payment/reviews", get(reviews::<S>))
+        .route(
+            "/payment/reviews/{paymentId}/retry",
+            post(retry_review::<S>),
+        )
         .route("/payment/finish-settlement", post(finish_settlement::<S>))
         .route("/payment/history/{membershipId}", get(history::<S>))
         .route(
@@ -543,6 +551,117 @@ async fn payable<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -
     match web.payments.payable().await {
         Ok(payable) => payments(&payable),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewDetail<'a> {
+    payment_id: i64,
+    request_id: &'a str,
+    request_membership_id: &'a str,
+    franchise_id: &'a str,
+    amount: i64,
+    state: &'static str,
+    requested_at: String,
+    age_seconds: i64,
+    attempts: i32,
+    last_error: &'static str,
+}
+
+impl<'a> From<&'a Swept> for ReviewDetail<'a> {
+    fn from(swept: &'a Swept) -> Self {
+        let payment = &swept.payment;
+        Self {
+            payment_id: payment.id,
+            request_id: payment.request.request_id.as_str(),
+            request_membership_id: payment.request.payer.as_str(),
+            franchise_id: payment.request.merchant.as_str(),
+            amount: payment.request.price.amount(),
+            state: payment.status.as_str(),
+            requested_at: jaypay_common::instant::text(payment.requested_at),
+            age_seconds: (OffsetDateTime::now_utc() - payment.requested_at)
+                .whole_seconds()
+                .max(0),
+            attempts: swept.attempt,
+            last_error: DEBIT_NOT_CONFIRMED,
+        }
+    }
+}
+
+async fn reviews<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
+    match web.payments.reviews().await {
+        Ok(waiting) => {
+            Json(waiting.iter().map(ReviewDetail::from).collect::<Vec<_>>()).into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn retry_review<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payment_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let trimmed = |field: &str, longest: usize| {
+        fields
+            .text(field)
+            .ok()
+            .flatten()
+            .map(|value| value.trim().to_owned())
+            .filter(|value| !value.is_empty() && value.chars().count() <= longest)
+    };
+    let Some(note) = trimmed("reason", LONGEST_REVIEW_REASON) else {
+        return rejected(
+            "REVIEW_REASON_REQUIRED",
+            "Send the reason for this action, 1 to 1000 characters.",
+        )
+        .into_response();
+    };
+    let Some(code) = trimmed("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
+        return rejected(
+            "REVIEW_REASON_CODE_UNKNOWN",
+            "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
+        )
+        .into_response();
+    };
+    let Some(staff) = headers
+        .get(STAFF_HEADER)
+        .and_then(|staff| staff.to_str().ok())
+        .map(str::trim)
+        .filter(|staff| !staff.is_empty())
+    else {
+        return Answer {
+            error: "STAFF_NOT_NAMED",
+            message: "Act through the admin console, which names the staff member who acts.",
+        }
+        .answer(StatusCode::FORBIDDEN);
+    };
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No payment with this id waits for review, so nothing changed.",
+    };
+    let Ok(id) = payment_id.parse::<i64>() else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    let reason = Reason {
+        code,
+        note,
+        reference: trimmed("reference", LONGEST_REVIEW_REFERENCE),
+        staff: staff.to_owned(),
+    };
+    match web.payments.retry_review(id, reason).await {
+        Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
     }
 }
 

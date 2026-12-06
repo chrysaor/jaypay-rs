@@ -6,11 +6,23 @@ use tracing::{error, info, warn};
 use crate::domain::{
     API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
     IssuedKey, KeyDigest, Membership, MembershipId, Merchant, NewPayment, NewSession, Payment,
-    PaymentStatus, PayoutAttempt, PayoutStatus, PayoutStop, RECONCILIATION_UNREAD, Reconciliation,
-    Refusal, RequestId, SESSION_RANDOM_BYTES, SessionId,
+    PaymentStatus, PayoutAttempt, PayoutStatus, PayoutStop, RECONCILIATION_UNREAD, Reason,
+    Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, SessionId,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewRefused {
+    NotInReview,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ReviewRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
@@ -191,6 +203,18 @@ pub trait Payments {
 
     fn given_up(&self, attempts: i32) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
+    fn reviews(
+        &self,
+        attempts: i32,
+    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn note_retry(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
@@ -339,6 +363,14 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     ) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
+
+    fn reviews(&self) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn retry_review(
+        &self,
+        id: i64,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Payment, ReviewRefused>> + Send;
 
     fn finish_settlement(
         &self,
@@ -707,6 +739,25 @@ where
 
     async fn payable(&self) -> Result<Vec<Payment>, StoreFailed> {
         self.store.payable().await
+    }
+
+    async fn reviews(&self) -> Result<Vec<Swept>, StoreFailed> {
+        self.store.reviews(self.sweep.attempts).await
+    }
+
+    async fn retry_review(&self, id: i64, reason: Reason) -> Result<Payment, ReviewRefused> {
+        let payment = self
+            .store
+            .note_retry(id, self.sweep.attempts, &reason)
+            .await?
+            .ok_or(ReviewRefused::NotInReview)?;
+        info!(
+            payment_id = id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            "A staff member tried payment {id} that waited for review again"
+        );
+        Ok(self.resume(&payment).await?.unwrap_or(payment))
     }
 
     async fn finish_settlement(&self, payment_id: i64) -> Result<Settled, SettlementRefused> {

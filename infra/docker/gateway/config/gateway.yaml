@@ -544,6 +544,10 @@ spec:
       sectionName: admin
   rules:
     - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/reviews/[0-9]+/retry
         - method: PUT
           path:
             type: RegularExpression
@@ -812,6 +816,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/normal-status
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/reviews
         - method: GET
           path:
             type: RegularExpression
