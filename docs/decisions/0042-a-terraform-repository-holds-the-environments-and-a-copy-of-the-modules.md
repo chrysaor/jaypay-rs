@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0047](0047-the-terraform-repository-reads-the-modules-by-version.md) for the copy of the modules. The Terraform repository of its own and the rest stand
 
 ## Context
 
