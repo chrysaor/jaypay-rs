@@ -64,6 +64,7 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
     - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
     - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
@@ -106,6 +107,7 @@ customerSite:
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }

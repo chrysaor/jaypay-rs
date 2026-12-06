@@ -32,7 +32,7 @@ fn refuse(service: &Payment, account: (&str, &str)) {
 
 async fn switch(service: &Payment, merchant: &str, status: &str) {
     let (answered, body) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             &format!(r#"{{"feeRateBasisPoints":300,"merchantStatus":"{status}"}}"#),
         )

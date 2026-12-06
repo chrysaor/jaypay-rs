@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -53,6 +53,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/checkout/sessions/{sessionId}` |
 | payment-service | GET | `/merchants/{merchantId}` |
 | payment-service | GET | `/merchants/{merchantId}/api-keys` |
+| payment-service | GET | `/merchants/{merchantId}/changes` |
 | payment-service | GET | `/merchants/{merchantId}/payments` |
 | payment-service | GET | `/merchants/{merchantId}/payments/summary` |
 | payment-service | GET | `/merchants/{merchantId}/payouts` |
@@ -711,6 +712,9 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `suspendedAt` | `instant` |
+| `suspensionReason` | `string` |
+| `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
 
 ### GET `/merchants/{merchantId}/api-keys`
 
@@ -724,6 +728,33 @@ Response body: `list of object`
 | `[].keyId` | `int64` |
 | `[].prefix` | `string` |
 | `[].revokedAt` | `instant` |
+
+### GET `/merchants/{merchantId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, SYSTEM` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, ENROLLED, HISTORY_STARTED` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].term` | `one of FEE_RATE, STATUS` |
+| `changes[].valueAfter` | `string` |
+| `changes[].valueBefore` | `string` |
+| `nextBefore` | `int64` |
 
 ### GET `/merchants/{merchantId}/payments`
 
@@ -1142,6 +1173,9 @@ Request body: `object`
 | --- | --- |
 | `feeRateBasisPoints` | `decimal` |
 | `merchantStatus` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 
@@ -1150,6 +1184,9 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `suspendedAt` | `instant` |
+| `suspensionReason` | `string` |
+| `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
 
 ## remittance-service
 

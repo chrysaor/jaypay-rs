@@ -11,10 +11,11 @@ use crate::{
         ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
     },
     domain::{
-        BankAccount, Charge, CheckoutSession, FeeRate, IssuedKey, KeyDigest, Lift, MembershipId,
-        Merchant, MerchantPayout, MerchantStatus, NewPayment, NewSession, OrderId, Payment,
-        PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period, Price, Reason,
-        ReceivedFilter, ReceivedPayment, RequestId, ReturnUrl, Sales, SessionId, SettlementHold,
+        BankAccount, Charge, CheckoutSession, ENROLLED, ENROLLED_REASON, FeeRate, IssuedKey,
+        KeyDigest, Lift, MembershipId, Merchant, MerchantPayout, MerchantStanding, MerchantStatus,
+        NewPayment, NewSession, OrderId, Payment, PaymentStatus, Payout, PayoutAttempt,
+        PayoutStatus, PayoutStop, Period, Price, Reason, ReceivedFilter, ReceivedPayment,
+        RecordedChange, RequestId, ReturnUrl, Sales, SessionId, SettlementHold, Term, TermChange,
         UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
@@ -54,6 +55,12 @@ macro_rules! select_payouts_where {
              JOIN payment ON payment.payment_id = payout_payment.payment_id WHERE ",
             $condition
         )
+    };
+}
+
+macro_rules! change_columns {
+    () => {
+        "change_id, term, value_before, value_after, reason_code, reason, reference, staff, changed_at"
     };
 }
 
@@ -273,6 +280,43 @@ fn merchant(row: &PgRow) -> Result<Merchant, StoreFailed> {
         )
         .ok_or_else(|| unreadable("merchant_status"))?,
     })
+}
+
+fn recorded_change(row: &PgRow) -> Result<RecordedChange, StoreFailed> {
+    let term: String = row.try_get("term").map_err(failed)?;
+    Ok(RecordedChange {
+        id: row.try_get("change_id").map_err(failed)?,
+        change: TermChange {
+            term: Term::parse(&term).ok_or_else(|| unreadable("term"))?,
+            before: row.try_get("value_before").map_err(failed)?,
+            after: row.try_get("value_after").map_err(failed)?,
+        },
+        reason_code: row.try_get("reason_code").map_err(failed)?,
+        reason: row.try_get("reason").map_err(failed)?,
+        reference: row.try_get("reference").map_err(failed)?,
+        staff: row.try_get("staff").map_err(failed)?,
+        changed_at: row.try_get("changed_at").map_err(failed)?,
+    })
+}
+
+struct Columns {
+    terms: Vec<&'static str>,
+    before: Vec<Option<String>>,
+    after: Vec<String>,
+}
+
+fn columns_of(changes: Vec<TermChange>) -> Columns {
+    let mut columns = Columns {
+        terms: Vec::new(),
+        before: Vec::new(),
+        after: Vec::new(),
+    };
+    for change in changes {
+        columns.terms.push(change.term.as_str());
+        columns.before.push(change.before);
+        columns.after.push(change.after);
+    }
+    columns
 }
 
 fn payout_stop(row: &PgRow) -> Result<PayoutStop, StoreFailed> {
@@ -710,13 +754,32 @@ impl Payments for PgStore {
 
 impl Merchants for PgStore {
     async fn enroll(&self, id: &MembershipId, fee_rate: FeeRate) -> Result<Merchant, StoreFailed> {
+        let enrolled = Merchant {
+            id: id.clone(),
+            fee_rate,
+            status: MerchantStatus::Active,
+        };
+        let columns = columns_of(enrolled.changes_from(None));
         self.changed(
             sqlx::query(
-                "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
-                 VALUES ($1, $2, 'ACTIVE') ON CONFLICT (merchant_id) DO NOTHING",
+                "WITH enrolled AS ( \
+                     INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
+                     VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING \
+                     RETURNING merchant_id) \
+                 INSERT INTO merchant_term_change \
+                     (merchant_id, term, value_before, value_after, reason_code, reason) \
+                 SELECT enrolled.merchant_id, change.term, NULL, change.value_after, $6, $7 \
+                 FROM enrolled, unnest($4::text[], $5::text[]) WITH ORDINALITY \
+                     AS change(term, value_after, position) \
+                 ORDER BY change.position",
             )
             .bind(id.number())
-            .bind(fee_rate.basis_points()),
+            .bind(fee_rate.basis_points())
+            .bind(MerchantStatus::Active.as_str())
+            .bind(&columns.terms)
+            .bind(&columns.after)
+            .bind(ENROLLED)
+            .bind(ENROLLED_REASON),
         )
         .await?;
         self.merchant(id)
@@ -738,26 +801,126 @@ impl Merchants for PgStore {
         .transpose()
     }
 
-    async fn save_merchant(&self, saved: &Merchant) -> Result<Merchant, StoreFailed> {
-        let row = self
-            .row(
-                sqlx::query(
-                    "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
-                     VALUES ($1, $2, $3) \
-                     ON CONFLICT (merchant_id) DO UPDATE \
-                     SET fee_rate_basis_points = excluded.fee_rate_basis_points, \
-                         merchant_status = excluded.merchant_status \
-                     RETURNING merchant_id, fee_rate_basis_points, merchant_status",
+    async fn save_merchant(
+        &self,
+        saved: &Merchant,
+        reason: &Reason,
+    ) -> Result<Merchant, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let created = sqlx::query(
+            "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
+             VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING RETURNING merchant_id",
+        )
+        .bind(saved.id.number())
+        .bind(saved.fee_rate.basis_points())
+        .bind(saved.status.as_str())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let before = match created {
+            Some(_) => None,
+            None => {
+                let row = sqlx::query(
+                    "SELECT merchant_id, fee_rate_basis_points, merchant_status FROM merchant \
+                     WHERE merchant_id = $1 FOR UPDATE",
                 )
                 .bind(saved.id.number())
-                .bind(saved.fee_rate.basis_points())
-                .bind(saved.status.as_str()),
+                .fetch_one(&mut *transaction)
+                .await
+                .map_err(failed)?;
+                Some(merchant(&row)?)
+            }
+        };
+        let changes = saved.changes_from(before.as_ref());
+        if changes.is_empty() {
+            return Ok(saved.clone());
+        }
+        if before.is_some() {
+            sqlx::query(
+                "UPDATE merchant SET fee_rate_basis_points = $2, merchant_status = $3 \
+                 WHERE merchant_id = $1",
             )
-            .await?;
-        row.as_ref()
-            .map(merchant)
-            .transpose()?
-            .ok_or_else(|| unreadable("merchant_id"))
+            .bind(saved.id.number())
+            .bind(saved.fee_rate.basis_points())
+            .bind(saved.status.as_str())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        }
+        let columns = columns_of(changes);
+        sqlx::query(
+            "INSERT INTO merchant_term_change \
+                 (merchant_id, term, value_before, value_after, reason_code, reason, reference, staff) \
+             SELECT $1, change.term, change.value_before, change.value_after, $5, $6, $7, $8 \
+             FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY \
+                 AS change(term, value_before, value_after, position) \
+             ORDER BY change.position",
+        )
+        .bind(saved.id.number())
+        .bind(&columns.terms)
+        .bind(&columns.before)
+        .bind(&columns.after)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(saved.clone())
+    }
+
+    async fn standing(&self, id: &MembershipId) -> Result<Option<MerchantStanding>, StoreFailed> {
+        let Some(row) = self
+            .row(
+                sqlx::query(concat!(
+                    "SELECT merchant.merchant_id, merchant.fee_rate_basis_points, merchant.merchant_status, \
+                     suspension.* FROM merchant \
+                     LEFT JOIN LATERAL (SELECT ",
+                    change_columns!(),
+                    " FROM merchant_term_change \
+                       WHERE merchant_term_change.merchant_id = merchant.merchant_id \
+                         AND term = 'STATUS' AND value_after = 'SUSPENDED' \
+                       ORDER BY change_id DESC LIMIT 1) suspension \
+                     ON merchant.merchant_status = 'SUSPENDED' \
+                     WHERE merchant.merchant_id = $1"
+                ))
+                .bind(id.number()),
+            )
+            .await?
+        else {
+            return Ok(None);
+        };
+        let suspended: Option<i64> = row.try_get("change_id").map_err(failed)?;
+        Ok(Some(MerchantStanding {
+            merchant: merchant(&row)?,
+            suspension: suspended.map(|_| recorded_change(&row)).transpose()?,
+        }))
+    }
+
+    async fn changes_of(
+        &self,
+        id: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<RecordedChange>, StoreFailed> {
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT ",
+                change_columns!(),
+                " FROM merchant_term_change WHERE merchant_id = $1 \
+                   AND ($2::bigint IS NULL OR change_id < $2) \
+                 ORDER BY change_id DESC LIMIT $3"
+            ))
+            .bind(id.number())
+            .bind(before)
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(recorded_change)
+        .collect()
     }
 }
 

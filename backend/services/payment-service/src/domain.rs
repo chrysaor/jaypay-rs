@@ -514,6 +514,78 @@ impl Merchant {
     pub fn switched_on(&self) -> bool {
         self.status == MerchantStatus::Active
     }
+
+    fn terms(&self) -> [(Term, String); 2] {
+        [
+            (Term::FeeRate, self.fee_rate.basis_points().to_string()),
+            (Term::Status, self.status.as_str().to_owned()),
+        ]
+    }
+
+    pub fn changes_from(&self, before: Option<&Merchant>) -> Vec<TermChange> {
+        let before = before.map(Merchant::terms);
+        self.terms()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (term, after))| {
+                let before = before.as_ref().map(|terms| terms[index].1.clone());
+                (before.as_ref() != Some(&after)).then_some(TermChange {
+                    term,
+                    before,
+                    after,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Term {
+    FeeRate,
+    Status,
+}
+
+impl Term {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FeeRate => "FEE_RATE",
+            Self::Status => "STATUS",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::FeeRate, Self::Status]
+            .into_iter()
+            .find(|term| term.as_str() == value)
+    }
+}
+
+pub const ENROLLED: &str = "ENROLLED";
+pub const ENROLLED_REASON: &str =
+    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermChange {
+    pub term: Term,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChange {
+    pub id: i64,
+    pub change: TermChange,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantStanding {
+    pub merchant: Merchant,
+    pub suspension: Option<RecordedChange>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -1152,6 +1224,44 @@ mod tests {
             ReturnUrl::parse(&format!("https://a/{}", "a".repeat(2039))),
             None
         );
+    }
+
+    #[test]
+    fn a_change_of_a_merchant_names_each_term_whose_value_differs_and_every_term_of_a_new_one() {
+        let merchant = |basis_points, status| Merchant {
+            id: MembershipId::parse("9").unwrap(),
+            fee_rate: FeeRate::new(basis_points).unwrap(),
+            status,
+        };
+        let change = |term, before: Option<&str>, after: &str| TermChange {
+            term,
+            before: before.map(str::to_owned),
+            after: after.to_owned(),
+        };
+        let active = merchant(300, MerchantStatus::Active);
+
+        assert_eq!(
+            active.changes_from(None),
+            [
+                change(Term::FeeRate, None, "300"),
+                change(Term::Status, None, "ACTIVE")
+            ]
+        );
+        assert_eq!(active.changes_from(Some(&active)), []);
+        assert_eq!(
+            merchant(250, MerchantStatus::Active).changes_from(Some(&active)),
+            [change(Term::FeeRate, Some("300"), "250")]
+        );
+        assert_eq!(
+            merchant(250, MerchantStatus::Suspended).changes_from(Some(&active)),
+            [
+                change(Term::FeeRate, Some("300"), "250"),
+                change(Term::Status, Some("ACTIVE"), "SUSPENDED")
+            ]
+        );
+        for term in [Term::FeeRate, Term::Status] {
+            assert_eq!(Term::parse(term.as_str()), Some(term));
+        }
     }
 
     #[test]

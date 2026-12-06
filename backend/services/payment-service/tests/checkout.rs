@@ -907,7 +907,7 @@ async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval(
     let session = open(&service, &credential, "3000").await;
     let id = session_id(&session);
     let (status, _) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":100,"merchantStatus":"SUSPENDED"}"#,
         )
@@ -932,7 +932,7 @@ async fn a_merchant_that_is_switched_off_opens_no_session_and_takes_no_approval(
     );
 
     service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE"}"#,
         )

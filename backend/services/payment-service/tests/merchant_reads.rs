@@ -175,7 +175,7 @@ async fn checkout(
 
 async fn switch_off(service: &Payment, merchant: &str) {
     let (status, body) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":250,"merchantStatus":"SUSPENDED"}"#,
         )

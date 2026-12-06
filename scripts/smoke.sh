@@ -1130,15 +1130,35 @@ shop_payment_id=$(json_field paymentId)
 as_staff VIEWER request "the merchant record after its first payment" GET "$shop_url" "$(hex 16)"
 [ "$(json_field feeRateBasisPoints)/$(json_field merchantStatus)" = 300/ACTIVE ] || fail "the first payment recorded the merchant as $(response)"
 as_member "$membership_id" expect "a merchant change on the customer site" 404 PUT "$web/api/payment/merchants/$shop" "$(hex 16)" \
-  '{"feeRateBasisPoints":0,"merchantStatus":"ACTIVE"}'
-as_staff VIEWER expect "switching a merchant off as a viewer" 403 PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED"}'
-as_staff OPERATOR request "switching a merchant off" PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED"}'
+  '{"feeRateBasisPoints":0,"merchantStatus":"ACTIVE","reasonCode":"OTHER","reason":"smoke"}'
+as_staff VIEWER expect "switching a merchant off as a viewer" 403 PUT "$shop_url" "$(hex 16)" \
+  '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED","reasonCode":"OTHER","reason":"smoke"}'
+as_staff OPERATOR expect "switching a merchant off without a reason" 400 PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED"}'
+[ "$(json_field error)" = REVIEW_REASON_REQUIRED ] || fail "switching a merchant off without a reason answered $(response)"
+as_staff OPERATOR request "switching a merchant off" PUT "$shop_url" "$(hex 16)" \
+  '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED","reasonCode":"OTHER","reason":"Smoke switches it off"}'
+[ "$(json_field suspensionReason)" = "Smoke switches it off" ] || fail "the merchant switched off answered $(response)"
+as_staff VIEWER request "the history of the merchant terms" GET "$shop_url/changes" "$(hex 16)"
+python3 - "$work/body" <<'PY' || fail "the history of the merchant terms is $(response)"
+import json, sys
+changes = json.load(open(sys.argv[1]))["changes"]
+assert [(c["term"], c["valueAfter"], c["changedBy"]) for c in changes] == [
+    ("STATUS", "SUSPENDED", "STAFF"), ("STATUS", "ACTIVE", "SYSTEM"), ("FEE_RATE", "300", "SYSTEM")], changes
+assert changes[0]["staff"] and changes[0]["reason"] == "Smoke switches it off", changes
+PY
+as_member "$shop" request "the history of the merchant terms on the customer site" GET "$web/api/payment/merchants/$shop/changes" "$(hex 16)"
+python3 - "$work/body" <<'PY' || fail "the merchant reads the history of its terms as $(response)"
+import json, sys
+changes = json.load(open(sys.argv[1]))["changes"]
+assert len(changes) == 3 and all(c["staff"] is None for c in changes), changes
+PY
 as_staff VIEWER request "the settlement list with a merchant switched off" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
 ! lists "paymentId=$shop_payment_id" || fail "the settlement list holds the payment of a switched-off merchant: $(response)"
 as_member "$membership_id" expect "a payment to a switched-off merchant" 400 POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment off)"
 [ "$(json_field error)" = MERCHANT_SUSPENDED ] || fail "a payment to a switched-off merchant answered $(response)"
-as_staff OPERATOR request "switching a merchant on at 1%" PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE"}'
+as_staff OPERATOR request "switching a merchant on at 1%" PUT "$shop_url" "$(hex 16)" \
+  '{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE","reasonCode":"CUSTOMER_REQUEST","reason":"Smoke switches it on at 1%"}'
 as_staff VIEWER request "the settlement list with the merchant switched on again" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
 lists "paymentId=$shop_payment_id" || fail "the settlement list lacks the payment of a merchant switched on again: $(response)"
 as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/api/payment/payment/request" "$(hex 16)" \

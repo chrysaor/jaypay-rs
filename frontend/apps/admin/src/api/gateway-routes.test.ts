@@ -24,7 +24,16 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findRemittances: () => member.findRemittances('12'),
   findPayments: () => member.findPayments('12'),
   findMerchant: () => merchant.findMerchant('12'),
-  changeMerchant: () => merchant.changeMerchant({ merchantId: '12', feeRateBasisPoints: 300, merchantStatus: 'SUSPENDED' }),
+  findMerchantChanges: () => merchant.findMerchantChanges('12'),
+  changeMerchant: () =>
+    merchant.changeMerchant({
+      merchantId: '12',
+      feeRateBasisPoints: 300,
+      merchantStatus: 'SUSPENDED',
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: '',
+    }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),

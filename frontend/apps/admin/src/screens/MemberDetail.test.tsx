@@ -12,6 +12,23 @@ const remittancesRoute = 'GET /api/remittance/remittance/1'
 const paymentsRoute = 'GET /api/payment/payment/history/1'
 const merchantRoute = 'GET /api/payment/merchants/1'
 const changeMerchantRoute = 'PUT /api/payment/merchants/1'
+const merchantChangesRoute = 'GET /api/payment/merchants/1/changes'
+
+function merchantChange(overrides: object) {
+  return {
+    changeId: 1,
+    term: 'FEE_RATE',
+    valueBefore: null,
+    valueAfter: '300',
+    reasonCode: 'ENROLLED',
+    reason: 'Enrolled by its first payment',
+    reference: null,
+    changedBy: 'SYSTEM',
+    staff: null,
+    changedAt: '2026-11-24T09:00:00.000Z',
+    ...overrides,
+  }
+}
 
 function remittance(overrides: object) {
   return {
@@ -212,6 +229,7 @@ describe('member detail', () => {
       [findRoute]: { body: { ...member, corp: true } },
       [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE' } },
       [changeMerchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 250, merchantStatus: 'SUSPENDED' } },
+      [merchantChangesRoute]: { body: { changes: [merchantChange({})], nextBefore: null } },
     })
     const user = renderApp('/members/1')
 
@@ -222,17 +240,70 @@ describe('member detail', () => {
     await user.clear(feeRate)
     await user.type(feeRate, '250')
     await user.click(card.getByLabelText('Takes payments and gets payouts'))
+    await user.selectOptions(card.getByLabelText('Reason code'), 'OTHER')
+    await user.type(card.getByLabelText('Reason'), ' Chargebacks under review ')
+    await user.type(card.getByLabelText('Reference'), 'RISK-3')
     await user.click(card.getByRole('button', { name: 'Save merchant' }))
 
     expect(await card.findByRole('status')).toHaveTextContent('Saved.')
-    expect(jsonBody(requests.find((r) => r.method === 'PUT'))).toEqual({ feeRateBasisPoints: 250, merchantStatus: 'SUSPENDED' })
+    expect(jsonBody(requests.find((r) => r.method === 'PUT'))).toEqual({
+      feeRateBasisPoints: 250,
+      merchantStatus: 'SUSPENDED',
+      reasonCode: 'OTHER',
+      reason: 'Chargebacks under review',
+      reference: 'RISK-3',
+    })
+  })
+
+  test('an operator cannot save the merchant terms without a reason', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [findRoute]: { body: { ...member, corp: true } },
+      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'ACTIVE' } },
+      [merchantChangesRoute]: { body: { changes: [], nextBefore: null } },
+    })
+    const user = renderApp('/members/1')
+
+    const card = await region('Merchant')
+    expect(await card.findByLabelText('Reason')).toBeRequired()
+    await user.click(card.getByRole('button', { name: 'Save merchant' }))
+
+    expect(requests.some((r) => r.method === 'PUT')).toBe(false)
   })
 
   test('a viewer sees the merchant terms without a way to change them', async () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       [findRoute]: { body: { ...member, corp: true } },
-      [merchantRoute]: { body: { merchantId: '1', feeRateBasisPoints: 300, merchantStatus: 'SUSPENDED' } },
+      [merchantRoute]: {
+        body: {
+          merchantId: '1',
+          feeRateBasisPoints: 300,
+          merchantStatus: 'SUSPENDED',
+          suspendedAt: '2026-11-25T10:00:00.000Z',
+          suspensionReasonCode: 'OTHER',
+          suspensionReason: 'Chargebacks under review',
+        },
+      },
+      [merchantChangesRoute]: {
+        body: {
+          changes: [
+            merchantChange({
+              changeId: 2,
+              term: 'STATUS',
+              valueBefore: 'ACTIVE',
+              valueAfter: 'SUSPENDED',
+              reasonCode: 'OTHER',
+              reason: 'Chargebacks under review',
+              reference: 'RISK-3',
+              changedBy: 'STAFF',
+              staff: 'operator-kim',
+            }),
+            merchantChange({}),
+          ],
+          nextBefore: null,
+        },
+      },
     })
     renderApp('/members/1')
 
@@ -240,6 +311,11 @@ describe('member detail', () => {
     expect(await card.findByLabelText('Fee rate in basis points')).toBeDisabled()
     expect(card.getByLabelText('Takes payments and gets payouts')).not.toBeChecked()
     expect(card.queryByRole('button', { name: 'Save merchant' })).not.toBeInTheDocument()
+    expect(card.queryByLabelText('Reason')).not.toBeInTheDocument()
+    expect(card.getByRole('note')).toHaveTextContent('Chargebacks under review')
+    expect(await card.findByText('operator-kim')).toBeInTheDocument()
+    expect(card.getByText('SYSTEM')).toBeInTheDocument()
+    expect(card.getByText('OTHER: Chargebacks under review (RISK-3)')).toBeInTheDocument()
   })
 
   test('a corporate member that was never paid has no merchant record yet', async () => {

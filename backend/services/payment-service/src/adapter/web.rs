@@ -27,10 +27,10 @@ use crate::{
     },
     domain::{
         ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, Listed, MembershipId, Merchant,
-        MerchantPayout, MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment,
-        PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode,
-        ReceivedFilter, ReceivedPayment, Refusal, RequestId, ReturnUrl, Sales, SessionId,
-        UnpaidPayment,
+        MerchantPayout, MerchantStanding, MerchantStatus, NewPayment, NewSession, OrderId, Page,
+        Payment, PaymentStatus, Payout, PayoutStatus, PayoutStop, Period, Price, Reason,
+        ReasonCode, ReceivedFilter, ReceivedPayment, RecordedChange, Refusal, RequestId, ReturnUrl,
+        Sales, SessionId, UnpaidPayment,
     },
 };
 
@@ -85,6 +85,10 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route("/merchants/{merchantId}/payments", get(received::<S>))
         .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
         .route("/merchants/{merchantId}/payouts", get(payouts_of::<S>))
+        .route(
+            "/merchants/{merchantId}/changes",
+            get(merchant_changes::<S>),
+        )
         .route(
             "/merchants/{merchantId}/api-keys",
             get(keys::<S>).post(issue_key::<S>),
@@ -192,16 +196,67 @@ struct MerchantDetail<'a> {
     merchant_id: &'a str,
     fee_rate_basis_points: i32,
     merchant_status: &'static str,
+    suspended_at: Option<String>,
+    suspension_reason_code: Option<&'a str>,
+    suspension_reason: Option<&'a str>,
 }
 
-impl<'a> From<&'a Merchant> for MerchantDetail<'a> {
-    fn from(merchant: &'a Merchant) -> Self {
+impl<'a> From<&'a MerchantStanding> for MerchantDetail<'a> {
+    fn from(standing: &'a MerchantStanding) -> Self {
+        let merchant = &standing.merchant;
+        let suspension = standing.suspension.as_ref();
         Self {
             merchant_id: merchant.id.as_str(),
             fee_rate_basis_points: merchant.fee_rate.basis_points(),
             merchant_status: merchant.status.as_str(),
+            suspended_at: suspension.map(|change| instant(&change.changed_at)),
+            suspension_reason_code: suspension.map(|change| change.reason_code.as_str()),
+            suspension_reason: suspension.map(|change| change.reason.as_str()),
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeDetail<'a> {
+    change_id: i64,
+    term: &'static str,
+    value_before: Option<&'a str>,
+    value_after: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    changed_by: &'static str,
+    staff: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> ChangeDetail<'a> {
+    fn of(recorded: &'a RecordedChange, names_staff: bool) -> Self {
+        Self {
+            change_id: recorded.id,
+            term: recorded.change.term.as_str(),
+            value_before: recorded.change.before.as_deref(),
+            value_after: &recorded.change.after,
+            reason_code: &recorded.reason_code,
+            reason: &recorded.reason,
+            reference: recorded.reference.as_deref(),
+            changed_by: if recorded.staff.is_some() {
+                "STAFF"
+            } else {
+                "SYSTEM"
+            },
+            staff: recorded.staff.as_deref().filter(|_| names_staff),
+            changed_at: instant(&recorded.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeList<'a> {
+    changes: Vec<ChangeDetail<'a>>,
+    next_before: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -1287,8 +1342,41 @@ async fn change_merchant<S: PaymentUseCases>(
         Ok(changed) => changed,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.change_merchant(changed).await {
-        Ok(merchant) => Json(MerchantDetail::from(&merchant)).into_response(),
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    match web.payments.change_merchant(changed, reason).await {
+        Ok(standing) => Json(MerchantDetail::from(&standing)).into_response(),
+        Err(refused) => merchant_refused(refused, uri.path()),
+    }
+}
+
+async fn merchant_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let names_staff = headers.contains_key(STAFF_HEADER) && !headers.contains_key(SITE_HEADER);
+    match web.payments.merchant_changes(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(ChangeList {
+            changes: items
+                .iter()
+                .map(|change| ChangeDetail::of(change, names_staff))
+                .collect(),
+            next_before,
+        })
+        .into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
     }
 }

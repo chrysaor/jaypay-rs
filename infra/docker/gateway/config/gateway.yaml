@@ -843,6 +843,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/payout-stop
         - method: GET
           path:
@@ -1101,6 +1105,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+/payouts
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:

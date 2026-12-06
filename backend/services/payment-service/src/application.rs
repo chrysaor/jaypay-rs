@@ -6,10 +6,10 @@ use tracing::{error, info, warn};
 use crate::domain::{
     API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
     IssuedKey, KeyDigest, LedgerAnswer, Listed, Membership, MembershipId, Merchant, MerchantPayout,
-    NewPayment, NewSession, Page, Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus,
-    PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
-    Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold,
-    UnpaidPayment,
+    MerchantStanding, NewPayment, NewSession, Page, Payment, PaymentStatus, Payout, PayoutAttempt,
+    PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, Reconciliation, RecordedChange, Refusal, RequestId, SESSION_RANDOM_BYTES,
+    Sales, SessionId, SettlementHold, UnpaidPayment,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -266,7 +266,20 @@ pub trait Merchants {
     fn save_merchant(
         &self,
         merchant: &Merchant,
+        reason: &Reason,
     ) -> impl Future<Output = Result<Merchant, StoreFailed>> + Send;
+
+    fn standing(
+        &self,
+        id: &MembershipId,
+    ) -> impl Future<Output = Result<Option<MerchantStanding>, StoreFailed>> + Send;
+
+    fn changes_of(
+        &self,
+        id: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<RecordedChange>, StoreFailed>> + Send;
 }
 
 pub trait Payouts {
@@ -460,7 +473,13 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     fn merchant(
         &self,
         id: &MembershipId,
-    ) -> impl Future<Output = Result<Merchant, MerchantRefused>> + Send;
+    ) -> impl Future<Output = Result<MerchantStanding, MerchantRefused>> + Send;
+
+    fn merchant_changes(
+        &self,
+        id: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<RecordedChange>, MerchantRefused>> + Send;
 
     fn received(
         &self,
@@ -484,7 +503,8 @@ pub trait PaymentUseCases: Send + Sync + 'static {
     fn change_merchant(
         &self,
         merchant: Merchant,
-    ) -> impl Future<Output = Result<Merchant, MerchantRefused>> + Send;
+        reason: Reason,
+    ) -> impl Future<Output = Result<MerchantStanding, MerchantRefused>> + Send;
 
     fn issue_key(
         &self,
@@ -1047,11 +1067,26 @@ where
             .ok_or(AskRefused::StoreFailed)
     }
 
-    async fn merchant(&self, id: &MembershipId) -> Result<Merchant, MerchantRefused> {
+    async fn merchant(&self, id: &MembershipId) -> Result<MerchantStanding, MerchantRefused> {
         self.store
-            .merchant(id)
+            .standing(id)
             .await?
             .ok_or(MerchantRefused::NotFound)
+    }
+
+    async fn merchant_changes(
+        &self,
+        id: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<RecordedChange>, MerchantRefused> {
+        if self.store.merchant(id).await?.is_none() {
+            return Err(MerchantRefused::NotFound);
+        }
+        let found = self
+            .store
+            .changes_of(id, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |change| change.id))
     }
 
     async fn received(
@@ -1083,11 +1118,28 @@ where
         Ok(page.cut(found, |payout| payout.id))
     }
 
-    async fn change_merchant(&self, merchant: Merchant) -> Result<Merchant, MerchantRefused> {
+    async fn change_merchant(
+        &self,
+        merchant: Merchant,
+        reason: Reason,
+    ) -> Result<MerchantStanding, MerchantRefused> {
         if !self.members.membership(&merchant.id).await?.corp {
             return Err(MerchantRefused::NotFound);
         }
-        Ok(self.store.save_merchant(&merchant).await?)
+        let saved = self.store.save_merchant(&merchant, &reason).await?;
+        info!(
+            merchant_id = saved.id.as_str(),
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            fee_rate_basis_points = saved.fee_rate.basis_points(),
+            merchant_status = saved.status.as_str(),
+            "A staff member saved the fee rate and the status of merchant {}",
+            saved.id.as_str()
+        );
+        self.store
+            .standing(&saved.id)
+            .await?
+            .ok_or(MerchantRefused::StoreFailed)
     }
 
     async fn issue_key(
