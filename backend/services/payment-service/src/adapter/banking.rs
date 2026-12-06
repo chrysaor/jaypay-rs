@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankNotAnswered},
-    domain::{BankAccount, MembershipId, PayoutStatus},
+    domain::{BankAccount, BankAnswer, BankRefusal, MembershipId},
 };
 
 pub struct BankingService {
@@ -38,6 +38,38 @@ struct TransferResult {
     request_id: Option<String>,
     #[serde(default)]
     transfer_status: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
+    #[serde(default)]
+    bank_decision: Option<String>,
+    #[serde(default)]
+    money_moved: Option<bool>,
+    #[serde(default)]
+    refusal_code: Option<String>,
+    #[serde(default)]
+    refusal_message: Option<String>,
+}
+
+impl TransferResult {
+    fn refusal(&self) -> BankRefusal {
+        BankRefusal {
+            code: self
+                .refusal_code
+                .clone()
+                .unwrap_or_else(|| "OTHER".to_owned()),
+            message: self.refusal_message.clone().unwrap_or_default(),
+        }
+    }
+
+    fn refused_by_the_bank(&self) -> bool {
+        self.bank_decision.as_deref() == Some("REFUSED")
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InquiryRequest<'a> {
+    request_id: &'a str,
 }
 
 impl BankingService {
@@ -78,7 +110,7 @@ impl Bank for BankingService {
         }))
     }
 
-    async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> PayoutStatus {
+    async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> BankAnswer {
         let request = TransferRequest {
             request_id,
             to_bank_name: &account.bank_name,
@@ -93,27 +125,82 @@ impl Bank for BankingService {
             Ok(reply) => reply,
             Err(unanswered) => {
                 warn!(request_id, error = %unanswered, "banking-service did not answer the payout");
-                return PayoutStatus::Unconfirmed;
+                return BankAnswer::NotAnswered;
             }
         };
         if let Some(result) = &reply.body
             && result.request_id.as_deref() == Some(request_id)
         {
             match result.transfer_status.as_deref() {
-                Some("SUCCEEDED") => return PayoutStatus::Paid,
-                Some("FAILED") => return PayoutStatus::Refused,
+                Some("SUCCEEDED")
+                    if result.refused_by_the_bank() && result.money_moved != Some(false) =>
+                {
+                    return BankAnswer::LandedDespiteRefusal(result.refusal());
+                }
+                Some("SUCCEEDED") => return BankAnswer::Landed,
+                Some("FAILED") if result.refused_by_the_bank() => {
+                    return BankAnswer::Refused(result.refusal());
+                }
                 _ => {}
             }
         }
         if reply.status == StatusCode::BAD_REQUEST {
             info!(request_id, "banking-service refused the payout as invalid");
-            return PayoutStatus::Refused;
+            return BankAnswer::Refused(BankRefusal {
+                code: "INVALID_REQUEST".to_owned(),
+                message: "banking-service refused the payout as invalid".to_owned(),
+            });
         }
         warn!(
             request_id,
             status = reply.status.as_u16(),
-            "banking-service did not confirm the payout"
+            "banking-service did not confirm the payout, so the next run asks the bank about it"
         );
-        PayoutStatus::Unconfirmed
+        BankAnswer::NotAnswered
+    }
+
+    async fn inquire(&self, request_id: &str) -> BankAnswer {
+        let reply = match self
+            .client
+            .post::<_, TransferResult>(
+                &self.base,
+                "/banking/firmbanking/inquire",
+                &[],
+                &InquiryRequest { request_id },
+            )
+            .await
+        {
+            Ok(reply) => reply,
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "banking-service did not answer an inquiry about a payout");
+                return BankAnswer::NotAnswered;
+            }
+        };
+        let Some(result) = reply
+            .body
+            .filter(|result| result.request_id.as_deref() == Some(request_id))
+        else {
+            warn!(
+                request_id,
+                status = reply.status.as_u16(),
+                "banking-service did not answer an inquiry about a payout"
+            );
+            return BankAnswer::NotAnswered;
+        };
+        match result.outcome.as_deref() {
+            Some("APPLIED") => BankAnswer::Landed,
+            Some("REFUSED") => BankAnswer::Refused(result.refusal()),
+            Some("REFUSED_BUT_MOVED") => BankAnswer::LandedDespiteRefusal(result.refusal()),
+            Some("NEVER_RECEIVED" | "VOIDED") => BankAnswer::NeverReceived,
+            Some("STILL_PROCESSING") => BankAnswer::StillProcessing,
+            Some("NO_TRANSFER") => BankAnswer::NoTransfer,
+            outcome => {
+                info!(
+                    request_id,
+                    outcome, "the bank did not answer an inquiry about a payout"
+                );
+                BankAnswer::NotAnswered
+            }
+        }
     }
 }

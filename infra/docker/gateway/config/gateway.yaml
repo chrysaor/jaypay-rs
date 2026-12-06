@@ -556,6 +556,26 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payouts/[0-9]+/ask-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/new-attempt
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/acknowledge
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/close-as-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/close-as-not-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/unpaid-payments/[0-9]+/settle-again
       filters:
         - type: ExtensionRef
           extensionRef:

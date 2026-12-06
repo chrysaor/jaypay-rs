@@ -10,8 +10,8 @@ use payment_service::{
     },
     application::{Payments, PayoutStops, Payouts},
     domain::{
-        BankAccount, Charge, FeeRate, MembershipId, NewPayment, PaymentStatus, PayoutAttempt,
-        PayoutStatus, Price, RequestId,
+        BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
+        PaymentStatus, PayoutAttempt, PayoutStatus, Price, RequestId,
     },
 };
 use sqlx::Error;
@@ -296,8 +296,14 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         account: account("100-1"),
     };
 
-    let claimed = store.attempt(&first, &merchant, 970).await.unwrap();
-    let again = store
+    let refusal = BankRefusal {
+        code: "NO_SUCH_ACCOUNT".to_owned(),
+        message: "No such account".to_owned(),
+    };
+    let wait = Duration::from_secs(3600);
+
+    let (claimed, _) = store.attempt(&first, &merchant, 970).await.unwrap();
+    let (again, _) = store
         .attempt(
             &PayoutAttempt {
                 account: account("300-1"),
@@ -308,12 +314,7 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         )
         .await
         .unwrap();
-    store
-        .answered(&claimed, PayoutStatus::Refused)
-        .await
-        .unwrap();
-    store.answered(&claimed, PayoutStatus::Paid).await.unwrap();
-    let second = store
+    let too_early = store
         .attempt(
             &PayoutAttempt {
                 payment_id: id,
@@ -325,13 +326,43 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         )
         .await
         .unwrap();
-    let current = store.attempt(&first, &merchant, 970).await.unwrap();
+    let refused = store
+        .answered(&claimed, &BankAnswer::Refused(refusal.clone()), wait)
+        .await
+        .unwrap();
+    let kept = store
+        .answered(&claimed, &BankAnswer::Landed, wait)
+        .await
+        .unwrap();
+    let (second, unconfirmed) = store
+        .attempt(
+            &PayoutAttempt {
+                payment_id: id,
+                attempt: 2,
+                account: account("300-1"),
+            },
+            &merchant,
+            970,
+        )
+        .await
+        .unwrap();
+    let (current, _) = store.attempt(&first, &merchant, 970).await.unwrap();
 
     assert_eq!(claimed, first);
     assert_eq!(again, first);
+    assert_eq!(too_early, (first.clone(), PayoutStatus::Unconfirmed));
+    assert_eq!(
+        (refused, kept),
+        (PayoutStatus::Refused, PayoutStatus::Refused)
+    );
     assert_eq!(second.attempt, 2);
     assert_eq!(second.account, account("300-1"));
+    assert_eq!(unconfirmed, PayoutStatus::Unconfirmed);
     assert_eq!(current, second);
+    assert_eq!(
+        store.last_attempt(id).await.unwrap(),
+        Some((second.clone(), PayoutStatus::Unconfirmed))
+    );
     let payouts: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT request_id, bank_account_number, payout_status FROM payout ORDER BY payout_id",
     )

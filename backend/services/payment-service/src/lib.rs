@@ -46,8 +46,12 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_CONFIRM: &str = "settlement-after-confirm";
     pub const SETTLEMENT_BEFORE_SETTLE: &str = "settlement-before-settle";
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
+    pub const SETTLEMENT_BEFORE_INQUIRY: &str = "settlement-before-inquiry";
+    pub const SETTLEMENT_AFTER_INQUIRY: &str = "settlement-after-inquiry";
     pub const ASK_BEFORE_NOTE: &str = "ask-before-note";
     pub const ASK_AFTER_NOTE: &str = "ask-after-note";
+    pub const ACTION_BEFORE_NOTE: &str = "action-before-note";
+    pub const ACTION_AFTER_NOTE: &str = "action-after-note";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -79,6 +83,36 @@ pub mod failpoints {
         SETTLEMENT_AFTER_RECONCILIATION,
         ASK_BEFORE_NOTE,
         ASK_AFTER_NOTE,
+        SETTLEMENT_BEFORE_INQUIRY,
+        SETTLEMENT_AFTER_INQUIRY,
+        SETTLEMENT_BEFORE_ANSWER,
+        SETTLEMENT_AFTER_ANSWER,
+        SETTLEMENT_BEFORE_CONFIRM,
+        SETTLEMENT_AFTER_CONFIRM,
+        SETTLEMENT_BEFORE_SETTLE,
+        SETTLEMENT_AFTER_SETTLE,
+    ];
+    pub const OF_AN_INQUIRY: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        SETTLEMENT_BEFORE_ACCOUNT,
+        SETTLEMENT_AFTER_ACCOUNT,
+        SETTLEMENT_BEFORE_RECORD,
+        SETTLEMENT_AFTER_RECORD,
+        SETTLEMENT_BEFORE_INQUIRY,
+        SETTLEMENT_AFTER_INQUIRY,
+        SETTLEMENT_BEFORE_ANSWER,
+        SETTLEMENT_AFTER_ANSWER,
+        SETTLEMENT_BEFORE_CONFIRM,
+        SETTLEMENT_AFTER_CONFIRM,
+        SETTLEMENT_BEFORE_SETTLE,
+        SETTLEMENT_AFTER_SETTLE,
+    ];
+    pub const OF_A_NEW_ATTEMPT: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        ACTION_BEFORE_NOTE,
+        ACTION_AFTER_NOTE,
         SETTLEMENT_BEFORE_TRANSFER,
         SETTLEMENT_AFTER_TRANSFER,
         SETTLEMENT_BEFORE_ANSWER,
@@ -132,7 +166,7 @@ use crate::{
         persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, migrations},
         web,
     },
-    application::{PaymentService, PaymentUseCases, RunStopped, SweepPolicy},
+    application::{PaymentService, PaymentUseCases, PayoutPolicy, RunStopped, SweepPolicy},
     domain::FeeRate,
 };
 
@@ -148,6 +182,10 @@ pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
 };
+
+pub const PROCESSING_ALERT_SECONDS: &str = "PAYOUT_PROCESSING_ALERT_SECONDS";
+pub const UNANSWERED_REVIEW_SECONDS: &str = "PAYOUT_UNANSWERED_REVIEW_SECONDS";
+const LONGEST_SECONDS: u64 = 604_800;
 
 pub type Payments = PaymentService<PgStore, MembershipService, MoneyService, BankingService, Flow>;
 
@@ -172,6 +210,7 @@ impl Neighbours {
 pub struct Policy {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
+    pub payouts: PayoutPolicy,
     pub request_timeout: Duration,
 }
 
@@ -180,13 +219,49 @@ impl Default for Policy {
         Self {
             fee_rate: FeeRate::new(FEE_RATE_BASIS_POINTS).expect("300 basis points is a fee rate"),
             sweep: SWEEP,
+            payouts: PayoutPolicy::default(),
             request_timeout: REQUEST_TIMEOUT,
         }
     }
 }
 
+fn seconds(name: &str, set: Option<&str>, unset: Duration) -> Result<Duration, String> {
+    let Some(set) = set else {
+        return Ok(unset);
+    };
+    match set.parse::<u64>() {
+        Ok(seconds) if (1..=LONGEST_SECONDS).contains(&seconds) => Ok(Duration::from_secs(seconds)),
+        _ => Err(format!(
+            "{name} is {set}, not a whole number of seconds from 1 to {LONGEST_SECONDS}"
+        )),
+    }
+}
+
+pub fn payout_policy(
+    processing_alert: Option<&str>,
+    unanswered_review: Option<&str>,
+) -> Result<PayoutPolicy, String> {
+    let unset = PayoutPolicy::default();
+    Ok(PayoutPolicy {
+        processing_alert: seconds(
+            PROCESSING_ALERT_SECONDS,
+            processing_alert,
+            unset.processing_alert,
+        )?,
+        review_after: seconds(
+            UNANSWERED_REVIEW_SECONDS,
+            unanswered_review,
+            unset.review_after,
+        )?,
+    })
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
+    let payouts = payout_policy(
+        std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
+        std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
+    )?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
@@ -195,7 +270,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         neighbours,
         flow,
         metrics.clone(),
-        Policy::default(),
+        Policy {
+            payouts,
+            ..Policy::default()
+        },
     )?);
     tokio::spawn(sweep_every(
         payments.clone(),
@@ -228,7 +306,8 @@ pub fn payments(
         Flow::new(flow, NAME),
         policy.fee_rate,
         policy.sweep,
-    ))
+    )
+    .with_payouts(policy.payouts))
 }
 
 pub fn router(payments: Arc<Payments>, amount_max: i64) -> Router {
@@ -262,5 +341,35 @@ async fn settle_every(payments: Arc<Payments>, every: Duration) {
     loop {
         settle_once(&payments).await;
         sleep(every).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payout_is_flagged_after_an_hour_of_processing_and_needs_review_after_an_hour_without_an_answer_when_nothing_is_set()
+     {
+        let policy = payout_policy(None, None).unwrap();
+
+        assert_eq!(policy.processing_alert, Duration::from_secs(3600));
+        assert_eq!(policy.review_after, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn the_payout_timings_are_read_as_whole_seconds_up_to_a_week() {
+        let policy = payout_policy(Some("600"), Some("604800")).unwrap();
+
+        assert_eq!(policy.processing_alert, Duration::from_secs(600));
+        assert_eq!(policy.review_after, Duration::from_secs(604_800));
+        for wrong in ["0", "604801", "1.5", "an hour", ""] {
+            assert_eq!(
+                payout_policy(None, Some(wrong)).unwrap_err(),
+                format!(
+                    "PAYOUT_UNANSWERED_REVIEW_SECONDS is {wrong}, not a whole number of seconds from 1 to 604800"
+                )
+            );
+        }
     }
 }

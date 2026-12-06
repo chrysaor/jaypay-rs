@@ -274,10 +274,12 @@ tests:
             exp_annotations:
               summary: The ledger refused the payout of 2 paid payments, reason PAYMENT_DEBIT_NOT_IN_LEDGER, so nothing was sent to the bank and the Payouts page of the admin console lists them
 
-  - name: paid payments that wait in two environments for two reasons raise an alert each
+  - name: paid payments that wait in two environments for two reasons raise an alert each and a switched-off merchant raises none
     interval: 1m
     input_series:
       - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="MERCHANT_SWITCHED_OFF", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
+        values: '7200+60x20'
+      - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="NO_BANK_ACCOUNT", instance="payment-service.dev.svc.cluster.local:9080", job="jaypay", namespace="dev", service="payment-service"}'
         values: '7200+60x20'
       - series: 'jaypay_settlement_oldest_unpaid_payment_age_seconds{reason="PAYOUT_UNCONFIRMED", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
         values: '3660+60x20'
@@ -289,14 +291,69 @@ tests:
         exp_alerts:
           - exp_labels:
               namespace: dev
-              reason: MERCHANT_SWITCHED_OFF
+              reason: NO_BANK_ACCOUNT
             exp_annotations:
-              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason MERCHANT_SWITCHED_OFF, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
           - exp_labels:
               namespace: prod
               reason: PAYOUT_UNCONFIRMED
             exp_annotations:
               summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Payouts page of the admin console lists it
+
+  - name: a payout the bank processes too long raises the alert while it lasts
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payouts_to_handle{situation="PROCESSING_OVERDUE", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 1x5 0x5'
+      - series: 'jaypay_settlement_payouts_to_handle{situation="NEEDS_REVIEW", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x12'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: PayoutProcessingOverdue
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PayoutProcessingOverdue
+        exp_alerts:
+          - exp_annotations:
+              summary: The bank has processed 1 payouts for longer than PAYOUT_PROCESSING_ALERT_SECONDS, every settlement run asks it again, and the Payouts page of the admin console lists them as Processing
+      - eval_time: 10m
+        alertname: PayoutProcessingOverdue
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: PayoutNeedsReview
+        exp_alerts: []
+
+  - name: a payout that needs review raises the alert until an operator closes it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payouts_to_handle{situation="NEEDS_REVIEW", instance="payment-service.prod.svc.cluster.local:9080", job="jaypay", namespace="prod", service="payment-service"}'
+        values: '2x5 0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PayoutNeedsReview
+        exp_alerts:
+          - exp_labels:
+              namespace: prod
+            exp_annotations:
+              summary: Nobody could ask the bank about 2 payouts for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, so an operator closes each as paid or as not paid with its evidence on the Payouts page of the admin console
+      - eval_time: 8m
+        alertname: PayoutNeedsReview
+        exp_alerts: []
+
+  - name: a refusal whose money moved raises the alert until an operator acknowledges it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_settlement_payouts_to_handle{situation="PAID_DESPITE_REFUSAL", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '1x5 0x5'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: PayoutPaidDespiteRefusal
+        exp_alerts:
+          - exp_annotations:
+              summary: The bank refused 1 payouts and still moved their money, so they are settled and never sent again, and an operator acknowledges each on the Payouts page of the admin console
+      - eval_time: 8m
+        alertname: PayoutPaidDespiteRefusal
+        exp_alerts: []
 
   - name: an old item in the direct top-up clearing account raises no alert
     interval: 1m

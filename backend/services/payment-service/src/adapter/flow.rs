@@ -118,7 +118,7 @@ impl FlowSteps for Flow {
 
     fn paid_out(&self, payment: &Payment, payout: PayoutStatus) {
         match payout {
-            PayoutStatus::Paid => {
+            status if status.moved_money() => {
                 self.settlement(payment, "MERCHANT_PAID_OUT", FlowOutcome::Succeeded, None)
             }
             PayoutStatus::Refused => self.settlement(
@@ -127,7 +127,7 @@ impl FlowSteps for Flow {
                 FlowOutcome::Failed,
                 Some("The bank refused the payout to the merchant"),
             ),
-            PayoutStatus::Unconfirmed => {}
+            _ => {}
         }
     }
 

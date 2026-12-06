@@ -11,10 +11,11 @@ use crate::{
         ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
     },
     domain::{
-        BankAccount, Charge, CheckoutSession, FeeRate, IssuedKey, KeyDigest, Lift, MembershipId,
-        Merchant, MerchantStatus, NewPayment, NewSession, OrderId, Payment, PaymentStatus, Payout,
-        PayoutAttempt, PayoutStatus, PayoutStop, Price, Reason, RequestId, ReturnUrl, SessionId,
-        SettlementHold, UnpaidPayment, UnpaidReason, unpaid_by_reason,
+        BankAccount, BankAnswer, BankRefusal, Charge, CheckoutSession, FeeRate, IssuedKey,
+        KeyDigest, Lift, MembershipId, Merchant, MerchantStatus, NewPayment, NewSession, OrderId,
+        Payment, PaymentStatus, Payout, PayoutAttempt, PayoutSituation, PayoutStatus, PayoutStop,
+        PayoutsToHandle, Price, Reason, RequestId, ReturnUrl, SessionId, SettlementHold,
+        UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -44,6 +45,7 @@ macro_rules! select_payouts_where {
         concat!(
             "SELECT payout.payout_id, payout.merchant_id, payout.amount, payout.bank_name, \
              payout.bank_account_number, payout.payout_status, payout.requested_at, payout.answered_at, \
+             payout.refusal_code, payout.refusal_message, payout.acknowledged_at, \
              payout_payment.payment_id, payout_payment.attempt, payment.payment_status, \
              NOT EXISTS (SELECT 1 FROM payout_payment later \
                          WHERE later.payment_id = payout_payment.payment_id \
@@ -53,6 +55,41 @@ macro_rules! select_payouts_where {
              JOIN payment ON payment.payment_id = payout_payment.payment_id WHERE ",
             $condition
         )
+    };
+}
+
+macro_rules! last_attempt_of_payment {
+    () => {
+        "SELECT payout_payment.attempt, payout.bank_name, payout.bank_account_number, payout.payout_status \
+         FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id \
+         WHERE payout_payment.payment_id = $1 \
+         ORDER BY payout_payment.attempt DESC LIMIT 1"
+    };
+}
+
+macro_rules! answered_status {
+    ($change:literal) => {
+        concat!(
+            "WITH changed AS (UPDATE payout SET ",
+            $change,
+            " WHERE request_id = $1 AND payout_status = ANY($2) RETURNING payout_status) \
+             SELECT payout_status FROM changed UNION ALL \
+             SELECT payout_status FROM payout WHERE request_id = $1 AND NOT EXISTS (SELECT 1 FROM changed)"
+        )
+    };
+}
+
+macro_rules! the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on {
+    () => {
+        "NOT EXISTS (SELECT 1 FROM payout_payment later \
+                     WHERE later.payment_id = payout_payment.payment_id \
+                       AND later.attempt > payout_payment.attempt) \
+         AND EXISTS (SELECT 1 FROM payment \
+                     WHERE payment.payment_id = payout_payment.payment_id \
+                       AND payment.payment_status = 'PAID' \
+                       AND NOT EXISTS (SELECT 1 FROM merchant \
+                                       WHERE merchant.merchant_id = payment.franchise_id \
+                                         AND merchant.merchant_status <> 'ACTIVE'))"
     };
 }
 
@@ -207,12 +244,71 @@ fn payout(row: &PgRow) -> Result<Payout, StoreFailed> {
         merchant: member(row, "merchant_id")?,
         amount: row.try_get("amount").map_err(failed)?,
         status: payout_status(row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))?,
+        refusal: row
+            .try_get::<Option<String>, _>("refusal_code")
+            .map_err(failed)?
+            .map(|code| -> Result<BankRefusal, StoreFailed> {
+                Ok(BankRefusal {
+                    code,
+                    message: row
+                        .try_get::<Option<String>, _>("refusal_message")
+                        .map_err(failed)?
+                        .unwrap_or_default(),
+                })
+            })
+            .transpose()?,
         requested_at: row.try_get("requested_at").map_err(failed)?,
         answered_at: row.try_get("answered_at").map_err(failed)?,
+        acknowledged_at: row.try_get("acknowledged_at").map_err(failed)?,
         payment_status: PaymentStatus::parse(&payment_status)
             .ok_or_else(|| unreadable("payment_status"))?,
         last_attempt: row.try_get("last_attempt").map_err(failed)?,
     })
+}
+
+fn statuses(statuses: &[PayoutStatus]) -> Vec<&'static str> {
+    statuses.iter().map(|status| status.as_str()).collect()
+}
+
+fn attempt_of(payment_id: i64, row: &PgRow) -> Result<(PayoutAttempt, PayoutStatus), StoreFailed> {
+    Ok((
+        PayoutAttempt {
+            payment_id,
+            attempt: row.try_get("attempt").map_err(failed)?,
+            account: BankAccount {
+                bank_name: row.try_get("bank_name").map_err(failed)?,
+                account_number: row.try_get("bank_account_number").map_err(failed)?,
+            },
+        },
+        payout_status(row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))?,
+    ))
+}
+
+async fn insert_action(
+    transaction: &mut sqlx::PgConnection,
+    payment_id: i64,
+    payout_id: Option<i64>,
+    action: &str,
+    status_before: &str,
+    reason: &Reason,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO review_action \
+         (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(payment_id)
+    .bind(payout_id)
+    .bind(action)
+    .bind(status_before)
+    .bind(reason.code.as_str())
+    .bind(&reason.note)
+    .bind(&reason.reference)
+    .bind(&reason.staff)
+    .execute(transaction)
+    .await
+    .map_err(failed)?;
+    Ok(())
 }
 
 fn merchant(row: &PgRow) -> Result<Merchant, StoreFailed> {
@@ -642,12 +738,19 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> Result<PayoutAttempt, StoreFailed> {
+    ) -> Result<(PayoutAttempt, PayoutStatus), StoreFailed> {
         self.changed(
             sqlx::query(
-                "WITH claimed AS ( \
+                "WITH previous AS ( \
+                     SELECT payout_payment.attempt, payout.payout_status \
+                     FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id \
+                     WHERE payout_payment.payment_id = $6 \
+                     ORDER BY payout_payment.attempt DESC LIMIT 1), \
+                 claimed AS ( \
                      INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at) \
-                     VALUES ($1, $2, $3, $4, $5, 'UNCONFIRMED', now()) \
+                     SELECT $1, $2, $3, $4, $5, 'UNCONFIRMED', now() \
+                     WHERE coalesce((SELECT attempt FROM previous), 0) = $7 - 1 \
+                       AND coalesce((SELECT payout_status = ANY($8) FROM previous), true) \
                      ON CONFLICT (request_id) DO NOTHING \
                      RETURNING payout_id) \
                  INSERT INTO payout_payment (payout_id, payment_id, attempt) \
@@ -659,46 +762,56 @@ impl Payouts for PgStore {
             .bind(&attempt.account.bank_name)
             .bind(&attempt.account.account_number)
             .bind(attempt.payment_id)
-            .bind(attempt.attempt),
+            .bind(attempt.attempt)
+            .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT)),
         )
         .await?;
-        let row = self
-            .row(
-                sqlx::query(
-                    "SELECT payout_payment.attempt, payout.bank_name, payout.bank_account_number \
-                     FROM payout_payment JOIN payout ON payout.payout_id = payout_payment.payout_id \
-                     WHERE payout_payment.payment_id = $1 \
-                     ORDER BY payout_payment.attempt DESC LIMIT 1",
-                )
-                .bind(attempt.payment_id),
-            )
+        self.last_attempt(attempt.payment_id)
             .await?
-            .ok_or_else(|| unreadable("payout_payment"))?;
-        Ok(PayoutAttempt {
-            payment_id: attempt.payment_id,
-            attempt: row.try_get("attempt").map_err(failed)?,
-            account: BankAccount {
-                bank_name: row.try_get("bank_name").map_err(failed)?,
-                account_number: row.try_get("bank_account_number").map_err(failed)?,
-            },
-        })
+            .ok_or_else(|| unreadable("payout_payment"))
+    }
+
+    async fn last_attempt(
+        &self,
+        payment_id: i64,
+    ) -> Result<Option<(PayoutAttempt, PayoutStatus)>, StoreFailed> {
+        self.row(sqlx::query(last_attempt_of_payment!()).bind(payment_id))
+            .await?
+            .as_ref()
+            .map(|row| attempt_of(payment_id, row))
+            .transpose()
     }
 
     async fn answered(
         &self,
         attempt: &PayoutAttempt,
-        answer: PayoutStatus,
-    ) -> Result<(), StoreFailed> {
-        self.changed(
-            sqlx::query(
-                "UPDATE payout SET payout_status = $2, answered_at = now() \
-                 WHERE request_id = $1 AND payout_status = 'UNCONFIRMED'",
-            )
+        answer: &BankAnswer,
+        review_after: Duration,
+    ) -> Result<PayoutStatus, StoreFailed> {
+        let open = statuses(&PayoutStatus::OPEN);
+        let query = match (answer.status(), answer) {
+            (Some(status), _) => sqlx::query(answered_status!(
+                "payout_status = $3, refusal_code = $4, refusal_message = $5, unanswered_since = NULL, \
+                 answered_at = CASE WHEN $3 = 'PROCESSING' THEN answered_at ELSE now() END"
+            ))
             .bind(attempt.request_id())
-            .bind(answer.as_str()),
-        )
-        .await?;
-        Ok(())
+            .bind(open)
+            .bind(status.as_str())
+            .bind(answer.refusal().map(|refusal| refusal.code.clone()))
+            .bind(answer.refusal().map(|refusal| refusal.message.clone())),
+            (None, BankAnswer::NotAnswered) => sqlx::query(answered_status!(
+                "unanswered_since = coalesce(unanswered_since, now()), \
+                 payout_status = CASE WHEN coalesce(unanswered_since, now()) <= now() - make_interval(secs => $3) \
+                                      THEN 'NEEDS_REVIEW' ELSE payout_status END"
+            ))
+            .bind(attempt.request_id())
+            .bind(open)
+            .bind(review_after.as_secs_f64()),
+            (None, _) => sqlx::query("SELECT payout_status FROM payout WHERE request_id = $1")
+                .bind(attempt.request_id()),
+        };
+        let row = self.row(query).await?.ok_or_else(|| unreadable("payout"))?;
+        payout_status(&row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))
     }
 
     async fn hold(&self, payment_id: i64, hold: SettlementHold) -> Result<(), StoreFailed> {
@@ -753,6 +866,40 @@ impl Payouts for PgStore {
         Ok(unpaid)
     }
 
+    async fn to_handle(
+        &self,
+        processing_alert: Duration,
+    ) -> Result<Vec<PayoutsToHandle>, StoreFailed> {
+        let row = self
+            .row(
+                sqlx::query(
+                    "SELECT \
+                     count(*) FILTER (WHERE payout_status = 'PROCESSING' \
+                                        AND requested_at <= now() - make_interval(secs => $1)) AS processing_overdue, \
+                     count(*) FILTER (WHERE payout_status = 'NEEDS_REVIEW') AS needs_review, \
+                     count(*) FILTER (WHERE payout_status = 'PAID_DESPITE_REFUSAL' \
+                                        AND acknowledged_at IS NULL) AS paid_despite_refusal \
+                     FROM payout WHERE payout_status IN ('PROCESSING', 'NEEDS_REVIEW', 'PAID_DESPITE_REFUSAL')",
+                )
+                .bind(processing_alert.as_secs_f64()),
+            )
+            .await?
+            .ok_or_else(|| unreadable("payout"))?;
+        let to_handle = PayoutSituation::ALL
+            .into_iter()
+            .map(|situation| {
+                Ok(PayoutsToHandle {
+                    situation,
+                    payouts: row
+                        .try_get(situation.as_str().to_lowercase().as_str())
+                        .map_err(failed)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
+        self.unpaid.report_to_handle(to_handle.clone());
+        Ok(to_handle)
+    }
+
     async fn payouts(&self, status: PayoutStatus, limit: i64) -> Result<Vec<Payout>, StoreFailed> {
         self.rows(
             sqlx::query(select_payouts_where!(
@@ -781,22 +928,59 @@ impl Payouts for PgStore {
         reason: &Reason,
     ) -> Result<Option<(PayoutAttempt, Payment)>, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
-        let Some(waiting) = sqlx::query(
+        let Some(waiting) = sqlx::query(concat!(
             "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
-             payout.bank_account_number \
+             payout.bank_account_number, payout.payout_status \
              FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
-             WHERE payout.payout_id = $1 AND payout.payout_status = 'UNCONFIRMED' \
-               AND NOT EXISTS (SELECT 1 FROM payout_payment later \
-                               WHERE later.payment_id = payout_payment.payment_id \
-                                 AND later.attempt > payout_payment.attempt) \
-               AND EXISTS (SELECT 1 FROM payment \
-                           WHERE payment.payment_id = payout_payment.payment_id \
-                             AND payment.payment_status = 'PAID' \
-                             AND NOT EXISTS (SELECT 1 FROM merchant \
-                                             WHERE merchant.merchant_id = payment.franchise_id \
-                                               AND merchant.merchant_status <> 'ACTIVE')) \
-             FOR UPDATE OF payout",
+             WHERE payout.payout_id = $1 AND payout.payout_status = ANY($2) AND ",
+            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            " FOR UPDATE OF payout"
+        ))
+        .bind(payout_id)
+        .bind(statuses(&PayoutStatus::OPEN))
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let payment_id: i64 = waiting.try_get("payment_id").map_err(failed)?;
+        let (attempt, status) = attempt_of(payment_id, &waiting)?;
+        let Some(paid) = sqlx::query(select_where!("payment_id = $1"))
+            .bind(payment_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        insert_action(
+            &mut transaction,
+            payment_id,
+            Some(payout_id),
+            "ASK_BANK_AGAIN",
+            status.as_str(),
+            reason,
         )
+        .await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some((attempt, payment(&paid)?)))
+    }
+
+    async fn note_new_attempt(
+        &self,
+        payout_id: i64,
+        reason: &Reason,
+    ) -> Result<Option<(i64, PayoutAttempt, Payment)>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(refused) = sqlx::query(concat!(
+            "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
+             payout.bank_account_number, payout.payout_status, payout.merchant_id, payout.amount \
+             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
+             WHERE payout.payout_id = $1 AND payout.payout_status = 'REFUSED' AND ",
+            the_last_attempt_of_a_paid_payment_of_a_merchant_switched_on!(),
+            " FOR UPDATE OF payout"
+        ))
         .bind(payout_id)
         .fetch_optional(&mut *transaction)
         .await
@@ -804,38 +988,170 @@ impl Payouts for PgStore {
         else {
             return Ok(None);
         };
-        let attempt = PayoutAttempt {
-            payment_id: waiting.try_get("payment_id").map_err(failed)?,
-            attempt: waiting.try_get("attempt").map_err(failed)?,
-            account: BankAccount {
-                bank_name: waiting.try_get("bank_name").map_err(failed)?,
-                account_number: waiting.try_get("bank_account_number").map_err(failed)?,
-            },
+        let payment_id: i64 = refused.try_get("payment_id").map_err(failed)?;
+        let (previous, _) = attempt_of(payment_id, &refused)?;
+        let next = PayoutAttempt {
+            attempt: previous.attempt + 1,
+            ..previous
         };
-        let Some(paid) = sqlx::query(select_where!("payment_id = $1"))
-            .bind(attempt.payment_id)
-            .fetch_optional(&mut *transaction)
-            .await
-            .map_err(failed)?
+        let Some(new_payout) = sqlx::query_scalar::<_, i64>(
+            "INSERT INTO payout (request_id, merchant_id, amount, bank_name, bank_account_number, payout_status, requested_at) \
+             VALUES ($1, $2, $3, $4, $5, 'UNCONFIRMED', now()) \
+             ON CONFLICT (request_id) DO NOTHING RETURNING payout_id",
+        )
+        .bind(next.request_id())
+        .bind(refused.try_get::<i64, _>("merchant_id").map_err(failed)?)
+        .bind(refused.try_get::<i64, _>("amount").map_err(failed)?)
+        .bind(&next.account.bank_name)
+        .bind(&next.account.account_number)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
         else {
             return Ok(None);
         };
         sqlx::query(
-            "INSERT INTO review_action \
-             (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
-             VALUES ($1, $2, 'ASK_BANK_AGAIN', 'UNCONFIRMED', $3, $4, $5, $6)",
+            "INSERT INTO payout_payment (payout_id, payment_id, attempt) VALUES ($1, $2, $3)",
         )
-        .bind(attempt.payment_id)
-        .bind(payout_id)
-        .bind(reason.code.as_str())
-        .bind(&reason.note)
-        .bind(&reason.reference)
-        .bind(&reason.staff)
+        .bind(new_payout)
+        .bind(payment_id)
+        .bind(next.attempt)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        insert_action(
+            &mut transaction,
+            payment_id,
+            Some(payout_id),
+            "NEW_ATTEMPT",
+            PayoutStatus::Refused.as_str(),
+            reason,
+        )
+        .await?;
+        let paid = sqlx::query(select_where!("payment_id = $1"))
+            .bind(payment_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        Ok(Some((attempt, payment(&paid)?)))
+        Ok(Some((new_payout, next, payment(&paid)?)))
+    }
+
+    async fn acknowledge(&self, payout_id: i64, reason: &Reason) -> Result<bool, StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "WITH acknowledged AS ( \
+                     UPDATE payout SET acknowledged_at = now() \
+                     WHERE payout_id = $1 AND payout_status = 'PAID_DESPITE_REFUSAL' AND acknowledged_at IS NULL \
+                     RETURNING payout_id) \
+                 INSERT INTO review_action \
+                 (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
+                 SELECT payout_payment.payment_id, $1, 'ACKNOWLEDGE', 'PAID_DESPITE_REFUSAL', $2, $3, $4, $5 \
+                 FROM acknowledged JOIN payout_payment ON payout_payment.payout_id = acknowledged.payout_id",
+            )
+            .bind(payout_id)
+            .bind(reason.code.as_str())
+            .bind(&reason.note)
+            .bind(&reason.reference)
+            .bind(&reason.staff),
+        )
+        .await
+    }
+
+    async fn close(
+        &self,
+        payout_id: i64,
+        closed_as: PayoutStatus,
+        reason: &Reason,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(payment_id) = sqlx::query_scalar::<_, i64>(
+            "UPDATE payout SET payout_status = $2, answered_at = now(), unanswered_since = NULL \
+             FROM payout_payment \
+             WHERE payout.payout_id = $1 AND payout.payout_status = 'NEEDS_REVIEW' \
+               AND payout_payment.payout_id = payout.payout_id \
+               AND NOT EXISTS (SELECT 1 FROM payout_payment later \
+                               WHERE later.payment_id = payout_payment.payment_id \
+                                 AND later.attempt > payout_payment.attempt) \
+             RETURNING payout_payment.payment_id",
+        )
+        .bind(payout_id)
+        .bind(closed_as.as_str())
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let action = match closed_as {
+            PayoutStatus::ClosedAsPaid => "CLOSE_AS_PAID",
+            _ => "CLOSE_AS_NOT_PAID",
+        };
+        insert_action(
+            &mut transaction,
+            payment_id,
+            Some(payout_id),
+            action,
+            PayoutStatus::NeedsReview.as_str(),
+            reason,
+        )
+        .await?;
+        let paid = sqlx::query(select_where!("payment_id = $1"))
+            .bind(payment_id)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(payment(&paid)?))
+    }
+
+    async fn note_settle_again(
+        &self,
+        payment_id: i64,
+        reason: &Reason,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        let ledger_holds: Vec<&str> = SettlementHold::ALL
+            .into_iter()
+            .filter(|hold| hold.from_the_ledger())
+            .map(SettlementHold::as_str)
+            .collect();
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(held) = sqlx::query_scalar::<_, String>(
+            "SELECT settlement_hold FROM payment \
+             WHERE payment_id = $1 AND payment_status = 'PAID' AND settlement_hold = ANY($2) \
+               AND NOT EXISTS (SELECT 1 FROM merchant \
+                               WHERE merchant.merchant_id = payment.franchise_id \
+                                 AND merchant.merchant_status <> 'ACTIVE') \
+             FOR UPDATE",
+        )
+        .bind(payment_id)
+        .bind(ledger_holds)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        insert_action(
+            &mut transaction,
+            payment_id,
+            None,
+            "SETTLE_AGAIN",
+            &held,
+            reason,
+        )
+        .await?;
+        let released = sqlx::query(concat!(
+            "UPDATE payment SET settlement_hold = NULL, settlement_held_at = NULL \
+             WHERE payment_id = $1 RETURNING ",
+            columns!()
+        ))
+        .bind(payment_id)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(payment(&released)?))
     }
 }
 

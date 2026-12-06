@@ -8,6 +8,12 @@ const unpaidRoute = 'GET /api/payment/settlement/unpaid-payments'
 const unconfirmedRoute = 'GET /api/payment/settlement/payouts?status=UNCONFIRMED'
 const refusedRoute = 'GET /api/payment/settlement/payouts?status=REFUSED'
 const askRoute = 'POST /api/payment/settlement/payouts/5/ask-again'
+const reviewRoute = 'GET /api/payment/settlement/payouts?status=NEEDS_REVIEW'
+const closeRoute = 'POST /api/payment/settlement/payouts/5/close-as-not-paid'
+const newAttemptRoute = 'POST /api/payment/settlement/payouts/6/new-attempt'
+const despiteRoute = 'GET /api/payment/settlement/payouts?status=PAID_DESPITE_REFUSAL'
+const acknowledgeRoute = 'POST /api/payment/settlement/payouts/7/acknowledge'
+const settleAgainRoute = 'POST /api/payment/settlement/unpaid-payments/44/settle-again'
 
 const unpaid = {
   paymentId: 41,
@@ -32,11 +38,23 @@ const payout = {
   bankName: 'jaybank',
   bankAccountNumber: '100-1',
   payoutStatus: 'UNCONFIRMED',
+  refusalCode: null,
+  refusalMessage: null,
   paymentStatus: 'PAID',
   lastAttempt: true,
   requestedAt: '2026-12-06T01:00:00.000Z',
   answeredAt: null,
+  acknowledgedAt: null,
   waitingSeconds: 120,
+}
+const refused = {
+  ...payout,
+  payoutId: 6,
+  requestId: 'settlement-43',
+  payoutStatus: 'REFUSED',
+  refusalCode: 'NO_SUCH_ACCOUNT',
+  refusalMessage: 'No such account',
+  answeredAt: '2026-12-06T01:00:05.000Z',
 }
 
 function many(count: number) {
@@ -82,7 +100,6 @@ describe('payouts', () => {
   })
 
   test('lists the payouts of the chosen status without an action for a viewer', async () => {
-    const refused = { ...payout, payoutId: 6, requestId: 'settlement-43', payoutStatus: 'REFUSED', answeredAt: '2026-12-06T01:00:05.000Z' }
     fakeRoutes({
       ...signedInAs('VIEWER'),
       [unpaidRoute]: { body: [] },
@@ -98,7 +115,110 @@ describe('payouts', () => {
     expect(row.getByText('Not yet, 2 min')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Ask the bank again' })).not.toBeInTheDocument()
     await user.selectOptions(screen.getByLabelText('Payout status'), 'REFUSED')
-    expect(await screen.findByRole('row', { name: /settlement-43/ })).toBeInTheDocument()
+    const refusal = within(await screen.findByRole('row', { name: /settlement-43/ }))
+    expect(refusal.getByText('NO_SUCH_ACCOUNT: No such account')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Send a new attempt' })).not.toBeInTheDocument()
+  })
+
+  test('offers every payout status of the settlement', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [unpaidRoute]: { body: [] }, [unconfirmedRoute]: { body: [] } })
+    renderApp('/payouts')
+
+    const options = within(await screen.findByLabelText('Payout status')).getAllByRole('option')
+    expect(options.map((option) => option.getAttribute('value'))).toEqual([
+      'UNCONFIRMED',
+      'PROCESSING',
+      'NEEDS_REVIEW',
+      'REFUSED',
+      'PAID_DESPITE_REFUSAL',
+      'NOT_SENT',
+      'PAID',
+      'CLOSED_AS_PAID',
+      'CLOSED_AS_NOT_PAID',
+    ])
+  })
+
+  test('an operator sends a new attempt after a refusal with the reason', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [unpaidRoute]: { body: [] },
+      [unconfirmedRoute]: { body: [] },
+      [refusedRoute]: { body: [refused] },
+      [newAttemptRoute]: { body: { ...refused, payoutId: 8, attempt: 2, payoutStatus: 'PAID', paymentStatus: 'SETTLED', refusalCode: null, refusalMessage: null } },
+    })
+    renderApp('/payouts?status=REFUSED')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for settlement-43'), 'The merchant fixed the account')
+    await user.click(screen.getByRole('button', { name: 'Send a new attempt' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The bank paid the payout. The payment is SETTLED.')
+    const sent = received.find((request) => `${request.method} ${request.url}` === newAttemptRoute)
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The merchant fixed the account' })
+  })
+
+  test('a payout that needs review is closed as paid or as not paid with the evidence', async () => {
+    const review = { ...payout, payoutStatus: 'NEEDS_REVIEW' }
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [unpaidRoute]: { body: [] },
+      [reviewRoute]: { body: [review] },
+      [closeRoute]: { body: { ...review, payoutStatus: 'CLOSED_AS_NOT_PAID' } },
+    })
+    renderApp('/payouts?status=NEEDS_REVIEW')
+    const user = userEvent.setup()
+
+    expect(await screen.findByRole('button', { name: 'Close as paid' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Ask the bank again' })).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for settlement-42'), 'The statement shows no transfer')
+    await user.type(screen.getByLabelText('Reference for settlement-42'), 'STATEMENT-12')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The payout is closed as not paid')
+    const sent = received.find((request) => `${request.method} ${request.url}` === closeRoute)
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The statement shows no transfer', reference: 'STATEMENT-12' })
+  })
+
+  test('a refusal whose money moved is acknowledged once', async () => {
+    const despite = { ...refused, payoutId: 7, requestId: 'settlement-44', payoutStatus: 'PAID_DESPITE_REFUSAL', paymentStatus: 'SETTLED' }
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [unpaidRoute]: { body: [] },
+      [despiteRoute]: { body: [despite, { ...despite, payoutId: 9, requestId: 'settlement-45', acknowledgedAt: '2026-12-06T02:00:00.000Z' }] },
+      [acknowledgeRoute]: { body: { ...despite, acknowledgedAt: '2026-12-06T03:00:00.000Z' } },
+    })
+    renderApp('/payouts?status=PAID_DESPITE_REFUSAL')
+    const user = userEvent.setup()
+
+    const acknowledged = within(await screen.findByRole('row', { name: /settlement-45/ }))
+    expect(acknowledged.queryByRole('button')).not.toBeInTheDocument()
+    await user.type(screen.getByLabelText('Reason for settlement-44'), 'The bank confirmed the transfer')
+    await user.click(screen.getByRole('button', { name: 'Acknowledge' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The bank refused the payout, and its money moved.')
+    expect(received.some((request) => `${request.method} ${request.url}` === acknowledgeRoute)).toBe(true)
+  })
+
+  test('an operator settles again a payment the ledger refused', async () => {
+    const ledger = { ...unpaid, paymentId: 44, reason: 'PAYMENT_DEBIT_OF_ANOTHER_AMOUNT' }
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [unpaidRoute]: { body: [ledger, unpaid] },
+      [unconfirmedRoute]: { body: [] },
+      [settleAgainRoute]: { body: { paymentId: 44, paymentStatus: 'SETTLED' } },
+    })
+    renderApp('/payouts')
+    const user = userEvent.setup()
+
+    const row = within(await screen.findByRole('row', { name: /#44/ }))
+    expect(row.getByText('The ledger holds the debit of the payment with another amount')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /#41/ })).queryByRole('button')).not.toBeInTheDocument()
+    await user.type(row.getByLabelText('Reason for payment 44'), 'The ledger entry was corrected')
+    await user.click(row.getByRole('button', { name: 'Settle again' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The payment is SETTLED.')
+    const sent = received.find((request) => `${request.method} ${request.url}` === settleAgainRoute)
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The ledger entry was corrected' })
   })
 
   test('an ask waits for a reason and sends the reason code, the reason and the reference', async () => {

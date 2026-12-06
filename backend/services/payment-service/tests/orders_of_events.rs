@@ -26,8 +26,8 @@ use jaypay_common::{
 use payment_service::{
     AMOUNT_MAX, Neighbours, Payments,
     failpoints::{
-        FailPointRegistry, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT,
-        OF_A_SWEEP, OF_AN_ASK,
+        FailPointRegistry, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY,
+        OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK, OF_AN_INQUIRY,
     },
 };
 use proptest::{
@@ -50,7 +50,7 @@ const PAYERS: usize = 2;
 const MERCHANTS: usize = 2;
 const FIRST_PAYER: i64 = 100_000_000_001;
 const FIRST_MERCHANT: i64 = 900_000_000_001;
-const FEE_RATES_THAT_LEAVE_A_PAYOUT: [i64; 6] = [0, 1, 250, 300, 3333, 9999];
+const FEE_RATES_THAT_LEAVE_A_PAYOUT: [i64; 6] = [0, 1, 250, 300, 333, 1000];
 const RUNS_TO_SETTLE: usize = 2;
 const STAFF: &str = "operator-1";
 const A_CASE_ENDS_WITHIN: Duration = Duration::from_secs(120);
@@ -59,8 +59,7 @@ const DEBITED_AT_MOST_ONCE: &str = "the payer is debited at most once per paymen
 const PAID_OUT_AT_MOST_ONCE: &str = "a payout lands at the bank at most once per payment, over all its attempts, by the stored payout and on the stored account";
 const FEE_AND_PAYOUT_ADD_UP: &str =
     "the fee and the payout of every payment add up to the price that was asked";
-const NO_ATTEMPT_AFTER_AN_UNANSWERED_ONE: &str =
-    "a payout attempt is replaced only after the bank refused it";
+const NO_ATTEMPT_AFTER_AN_UNANSWERED_ONE: &str = "a payout attempt is replaced only after the bank never received it or refused it without moving the money";
 const PAYOUT_STOP_HOLDS: &str =
     "no transfer goes to the bank while a payout stop is in force or the ledger is off or unread";
 const SWITCHED_OFF_IS_NOT_PAID: &str =
@@ -86,8 +85,33 @@ enum Transferring {
     #[default]
     Confirms,
     Refuses,
+    RefusesAndMovesTheMoney,
+    Processes,
+    NeverReceives,
     DoesNotAnswer,
     LosesTheAnswer,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Inquiring {
+    #[default]
+    Answers,
+    DoesNotAnswer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Outcome {
+    Landed,
+    Refused,
+    MovedDespiteRefusal,
+    Processing,
+    NeverReceived,
+}
+
+impl Outcome {
+    fn landed(self) -> bool {
+        matches!(self, Self::Landed | Self::MovedDespiteRefusal)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -131,7 +155,13 @@ struct Recorded {
 struct Transfer {
     account: String,
     amount: i64,
-    landed: bool,
+    outcome: Outcome,
+}
+
+impl Transfer {
+    fn landed(&self) -> bool {
+        self.outcome.landed()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -142,8 +172,7 @@ struct Landing {
 }
 
 enum Transferred {
-    Landed,
-    Refused,
+    Answered(Outcome),
     Invalid,
     Reused,
 }
@@ -154,6 +183,7 @@ struct Books {
     recording: Answering,
     confirming: Answering,
     transferring: Transferring,
+    inquiring: Inquiring,
     reconciling: Reconciling,
     balances: BTreeMap<String, i64>,
     accounts: BTreeMap<String, u32>,
@@ -224,38 +254,59 @@ impl Books {
         if amount < 1 {
             return Transferred::Invalid;
         }
-        let landed = match self.transfers.get(id) {
+        let outcome = match self.transfers.get(id) {
             Some(first) if first.account != account || first.amount != amount => {
                 self.bank_complaints.push(format!(
                     "{id} was sent to {account} by {amount} after {first:?}"
                 ));
                 return Transferred::Reused;
             }
-            Some(first) => first.landed,
+            Some(first) => first.outcome,
             None => {
-                let landed = self.transferring != Transferring::Refuses;
+                let outcome = match self.transferring {
+                    Transferring::Refuses => Outcome::Refused,
+                    Transferring::RefusesAndMovesTheMoney => Outcome::MovedDespiteRefusal,
+                    Transferring::Processes => Outcome::Processing,
+                    Transferring::NeverReceives => Outcome::NeverReceived,
+                    _ => Outcome::Landed,
+                };
                 self.transfers.insert(
                     id.to_owned(),
                     Transfer {
                         account: account.to_owned(),
                         amount,
-                        landed,
+                        outcome,
                     },
                 );
-                if landed {
-                    self.landings.push(Landing {
-                        id: id.to_owned(),
-                        account: account.to_owned(),
-                        amount,
-                    });
+                if outcome.landed() {
+                    self.lands(id, account, amount);
                 }
-                landed
+                outcome
             }
         };
-        if landed {
-            Transferred::Landed
-        } else {
-            Transferred::Refused
+        Transferred::Answered(outcome)
+    }
+
+    fn lands(&mut self, id: &str, account: &str, amount: i64) {
+        self.landings.push(Landing {
+            id: id.to_owned(),
+            account: account.to_owned(),
+            amount,
+        });
+    }
+
+    fn finishes_processing(&mut self) {
+        let processing: Vec<(String, String, i64)> = self
+            .transfers
+            .iter_mut()
+            .filter(|(_, transfer)| transfer.outcome == Outcome::Processing)
+            .map(|(id, transfer)| {
+                transfer.outcome = Outcome::Landed;
+                (id.clone(), transfer.account.clone(), transfer.amount)
+            })
+            .collect();
+        for (id, account, amount) in processing {
+            self.lands(&id, &account, amount);
         }
     }
 
@@ -299,6 +350,7 @@ impl World {
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/banking/account/{member}", get(account))
                 .route("/banking/firmbanking/request", post(firmbanking))
+                .route("/banking/firmbanking/inquire", post(inquire))
                 .with_state(self.clone()),
         )
         .await)
@@ -328,7 +380,9 @@ impl World {
             books.recording = Answering::Answers;
             books.confirming = Answering::Answers;
             books.transferring = Transferring::Confirms;
+            books.inquiring = Inquiring::Answers;
             books.reconciling = Reconciling::Balanced;
+            books.finishes_processing();
         });
     }
 
@@ -526,16 +580,51 @@ async fn firmbanking(State(world): State<World>, Json(request): Json<Value>) -> 
     if transferring == Transferring::LosesTheAnswer {
         return unavailable();
     }
-    let status = match transferred {
-        Transferred::Landed => "SUCCEEDED",
-        Transferred::Refused => "FAILED",
+    let outcome = match transferred {
+        Transferred::Answered(outcome) => outcome,
         Transferred::Invalid => return refused(StatusCode::BAD_REQUEST, "INVALID_AMOUNT"),
         Transferred::Reused => return refused(StatusCode::CONFLICT, "REQUEST_ID_REUSED"),
     };
+    let mut answer = match outcome {
+        Outcome::Processing => {
+            return refused(StatusCode::SERVICE_UNAVAILABLE, "TRANSFER_NOT_CONFIRMED");
+        }
+        Outcome::Landed => {
+            json!({"transferStatus": "SUCCEEDED", "bankDecision": "ACCEPTED", "moneyMoved": true})
+        }
+        Outcome::MovedDespiteRefusal => {
+            json!({"transferStatus": "SUCCEEDED", "bankDecision": "REFUSED", "moneyMoved": true, "refusalCode": "HOLDER_MISMATCH", "refusalMessage": "The holder differs"})
+        }
+        Outcome::Refused => {
+            json!({"transferStatus": "FAILED", "bankDecision": "REFUSED", "moneyMoved": false, "refusalCode": "LIMIT_EXCEEDED", "refusalMessage": "Over the limit"})
+        }
+        Outcome::NeverReceived => json!({"transferStatus": "FAILED"}),
+    };
+    answer["requestId"] = json!(id);
+    answer["moneyAmount"] = json!(amount);
+    Json(answer).into_response()
+}
+
+async fn inquire(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let id = text(&request["requestId"]);
+    let outcome = world.with(|books| {
+        if books.inquiring == Inquiring::DoesNotAnswer {
+            return "BANK_DID_NOT_ANSWER";
+        }
+        match books.transfers.get(&id).map(|transfer| transfer.outcome) {
+            None => "NO_TRANSFER",
+            Some(Outcome::Landed) => "APPLIED",
+            Some(Outcome::Refused) => "REFUSED",
+            Some(Outcome::MovedDespiteRefusal) => "REFUSED_BUT_MOVED",
+            Some(Outcome::Processing) => "STILL_PROCESSING",
+            Some(Outcome::NeverReceived) => "NEVER_RECEIVED",
+        }
+    });
     Json(json!({
         "requestId": id,
-        "moneyAmount": amount,
-        "transferStatus": status,
+        "outcome": outcome,
+        "refusalCode": "LIMIT_EXCEEDED",
+        "refusalMessage": "Over the limit",
     }))
     .into_response()
 }
@@ -576,6 +665,10 @@ enum Event {
         payment: usize,
         dies_at: Option<&'static str>,
     },
+    OperatorSendsANewAttempt {
+        payment: usize,
+        dies_at: Option<&'static str>,
+    },
     Settles {
         runs: usize,
     },
@@ -588,6 +681,8 @@ enum Event {
         meanwhile: Meanwhile,
     },
     BankTransfers(Transferring),
+    BankAnswersInquiries(Inquiring),
+    BankFinishesProcessing,
     LedgerRecords(Answering),
     LedgerConfirms(Answering),
     LedgerReconciles(Reconciling),
@@ -628,6 +723,7 @@ fn answering() -> impl Strategy<Value = Answering> {
 fn points_of_a_run() -> Vec<&'static str> {
     OF_A_SETTLEMENT
         .iter()
+        .chain(OF_AN_INQUIRY)
         .chain(OF_A_PAYOUT_STOP)
         .copied()
         .collect()
@@ -640,6 +736,8 @@ fn every_point() -> impl Iterator<Item = &'static str> {
         .chain(OF_A_SWEEP.iter().copied())
         .chain(OF_A_REVIEW_RETRY.iter().copied())
         .chain(OF_AN_ASK.iter().copied())
+        .chain(OF_AN_INQUIRY.iter().copied())
+        .chain(OF_A_NEW_ATTEMPT.iter().copied())
 }
 
 impl ReferenceStateMachine for Orders {
@@ -740,12 +838,22 @@ impl ReferenceStateMachine for Orders {
                 select(vec![
                     Transferring::Confirms,
                     Transferring::Refuses,
+                    Transferring::RefusesAndMovesTheMoney,
+                    Transferring::Processes,
+                    Transferring::NeverReceives,
                     Transferring::DoesNotAnswer,
                     Transferring::LosesTheAnswer,
                 ])
                 .prop_map(Event::BankTransfers)
                 .boxed(),
             ),
+            (
+                1,
+                select(vec![Inquiring::Answers, Inquiring::DoesNotAnswer])
+                    .prop_map(Event::BankAnswersInquiries)
+                    .boxed(),
+            ),
+            (1, Just(Event::BankFinishesProcessing).boxed()),
             (1, answering().prop_map(Event::LedgerRecords).boxed()),
             (1, answering().prop_map(Event::LedgerConfirms).boxed()),
             (
@@ -803,6 +911,15 @@ impl ReferenceStateMachine for Orders {
                     })
                     .boxed(),
             ));
+            events.push((
+                1,
+                (0..drawn.payments, death_at(OF_A_NEW_ATTEMPT))
+                    .prop_map(|(payment, dies_at)| Event::OperatorSendsANewAttempt {
+                        payment,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
         }
         Union::new_weighted(events).boxed()
     }
@@ -820,7 +937,8 @@ impl ReferenceStateMachine for Orders {
         match event {
             Event::PayAgain { payment }
             | Event::OperatorRetries { payment, .. }
-            | Event::OperatorAsksTheBankAgain { payment, .. } => *payment < drawn.payments,
+            | Event::OperatorAsksTheBankAgain { payment, .. }
+            | Event::OperatorSendsANewAttempt { payment, .. } => *payment < drawn.payments,
             _ => true,
         }
     }
@@ -1496,9 +1614,10 @@ impl Run<'_> {
         )
     }
 
-    async fn an_operator_asks_the_bank_again(
+    async fn an_operator_acts_on_the_last_payout(
         &self,
         payment: usize,
+        action: &str,
         dies_at: Option<&'static str>,
     ) -> Result<(), Broken> {
         let stack = self.stack;
@@ -1519,7 +1638,7 @@ impl Run<'_> {
         let ask = stack
             .client
             .post(format!(
-                "{}/settlement/payouts/{payout}/ask-again",
+                "{}/settlement/payouts/{payout}/{action}",
                 stack.service
             ))
             .header("x-jaypay-staff", STAFF)
@@ -1536,7 +1655,11 @@ impl Run<'_> {
                 Err(_)
                     | Ok(StatusCode::OK | StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE)
             ),
-            || format!("the ask about the payout {payout} of payment {id} was answered {answer:?}"),
+            || {
+                format!(
+                    "the {action} of the payout {payout} of payment {id} was answered {answer:?}"
+                )
+            },
         )
     }
 
@@ -1585,7 +1708,11 @@ impl Run<'_> {
                 self.an_operator_retries(payment, dies_at).await?;
             }
             Event::OperatorAsksTheBankAgain { payment, dies_at } => {
-                self.an_operator_asks_the_bank_again(payment, dies_at)
+                self.an_operator_acts_on_the_last_payout(payment, "ask-again", dies_at)
+                    .await?;
+            }
+            Event::OperatorSendsANewAttempt { payment, dies_at } => {
+                self.an_operator_acts_on_the_last_payout(payment, "new-attempt", dies_at)
                     .await?;
             }
             Event::Settles { runs } => stack.settles(runs).await?,
@@ -1594,6 +1721,10 @@ impl Run<'_> {
             Event::BankTransfers(transferring) => {
                 stack.world.with(|books| books.transferring = transferring);
             }
+            Event::BankAnswersInquiries(inquiring) => {
+                stack.world.with(|books| books.inquiring = inquiring);
+            }
+            Event::BankFinishesProcessing => stack.world.with(Books::finishes_processing),
             Event::LedgerRecords(recording) => {
                 stack.world.with(|books| books.recording = recording);
             }
@@ -1766,12 +1897,16 @@ impl Run<'_> {
                 let at_the_bank = books
                     .transfers
                     .get(&attempt.request_id)
-                    .map(|transfer| transfer.landed);
+                    .map(Transfer::landed);
                 holds(
                     NO_ATTEMPT_AFTER_AN_UNANSWERED_ONE,
                     attempt.attempt == number
                         && attempt.request_id == request_id_of(*payment, number)
-                        && (!replaced || attempt.status == "REFUSED" && at_the_bank == Some(false)),
+                        && (!replaced
+                            || matches!(
+                                attempt.status.as_str(),
+                                "REFUSED" | "NOT_SENT" | "CLOSED_AS_NOT_PAID"
+                            ) && at_the_bank == Some(false)),
                     || {
                         format!(
                             "payment {payment} has {} attempts, and attempt {number} is {attempt:?} while the bank says it landed: {at_the_bank:?}",
@@ -1785,9 +1920,9 @@ impl Run<'_> {
                         .get(payment)
                         .is_some_and(|stored| stored.payout == attempt.amount)
                         && match attempt.status.as_str() {
-                            "PAID" => at_the_bank == Some(true),
-                            "REFUSED" => at_the_bank == Some(false),
-                            "UNCONFIRMED" => true,
+                            "PAID" | "PAID_DESPITE_REFUSAL" => at_the_bank == Some(true),
+                            "REFUSED" | "NOT_SENT" => at_the_bank == Some(false),
+                            "UNCONFIRMED" | "PROCESSING" | "NEEDS_REVIEW" => true,
                             _ => false,
                         },
                     || {
@@ -1819,7 +1954,9 @@ impl Run<'_> {
             let last_is_paid = attempts
                 .get(&payment.id)
                 .and_then(|all| all.last())
-                .is_some_and(|last| last.status == "PAID");
+                .is_some_and(|last| {
+                    matches!(last.status.as_str(), "PAID" | "PAID_DESPITE_REFUSAL")
+                });
             let agrees = match payment.status.as_str() {
                 "SETTLED" => debited(payment) && landings == 1 && confirmed && last_is_paid,
                 "PAID" => debited(payment) && landings <= 1,

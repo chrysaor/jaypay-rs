@@ -1,0 +1,56 @@
+# 0067. Every situation of a payout has a state and its handling
+
+## Release
+
+0.15.0 (unreleased)
+
+## Status
+
+accepted
+
+## Context
+
+A payout had three states, `UNCONFIRMED`, `PAID` and `REFUSED`. Every answer of the bank that was not a plain payment or a plain refusal stayed `UNCONFIRMED`, and decision [0058](0058-a-paid-payment-that-is-not-paid-out-is-listed-with-its-reason-and-a-payout-is-only-asked-again.md) left out a new request id after a refusal, a close by hand and any handling of a refusal whose money moved, because nothing could ask the bank without sending the transfer. Since [0062](0062-banking-service-asks-the-bank-about-a-transfer-without-sending-it.md) banking-service can. [#279](https://github.com/chrysaor/jaypay-rs/issues/279) asks that every situation of a payout have a state and its handling. The owner set three rules for it: no state only says that the answer is not known, a refusal carries its reason and a refusal whose money moved is told apart from one whose money did not, and an action of a person writes the reason code, the reason, the evidence and the operator in the transaction of the change and cannot be changed or deleted.
+
+## Options
+
+Only the one design of the issue was recorded: a state for each situation, with the handling the issue names.
+
+## Decision
+
+This replaces what 0058 left out.
+
+| Situation | State | Handling |
+| --- | --- | --- |
+| The answer is lost | `UNCONFIRMED` | A run and Ask the bank again ask the bank and never send again. A transfer the bank holds no row of is sent under the same request id |
+| The bank paid | `PAID` | The ledger confirms the payout, the payment becomes `SETTLED` |
+| The bank processes it | `PROCESSING` | Each run asks again. `PayoutProcessingOverdue` after `PAYOUT_PROCESSING_ALERT_SECONDS` |
+| The bank never received it | `NOT_SENT` | The run sends a new attempt under a new request id |
+| Refused, no money moved | `REFUSED` | `refusal_code` and `refusal_message` are stored and listed. A person sends a new attempt |
+| Refused, but the money moved | `PAID_DESPITE_REFUSAL` | Never sent again, the ledger confirms it and the payment becomes `SETTLED`. `PayoutPaidDespiteRefusal` and the list until a person acknowledges it |
+| The ledger refuses the payout, the reasons of [0063](0063-a-payout-whose-payment-debit-the-ledger-does-not-hold-is-refused.md) | `settlement_hold` of the payment | Once the cause is fixed, a person settles the payment again |
+| Nobody could ask the bank for `PAYOUT_UNANSWERED_REVIEW_SECONDS` | `NEEDS_REVIEW` | A person closes it as paid, `CLOSED_AS_PAID`, or as not paid, `CLOSED_AS_NOT_PAID`, with evidence. The close asks the bank once more first, and an answer of the bank wins |
+
+- A new attempt follows only `NOT_SENT`, `REFUSED` or `CLOSED_AS_NOT_PAID`. The attempt is inserted only while the attempt before it is in one of these states, so two runs or two persons make it once.
+- A paid payment of a merchant that is switched off is listed and raises no alert: `PaidPaymentNotPaidOut` leaves out `MERCHANT_SWITCHED_OFF`.
+- Every action uses the frame of 0058: `review_action`, `operator` or `admin`, the `X-JayPay-Staff` header, `reasonCode`, `reason` and `reference`.
+- The refusal is stored in the new columns `payout.refusal_code` and `payout.refusal_message`, with `unanswered_since` and `acknowledged_at`, added by `0009_payout_states`.
+
+## What we gave up
+
+- A release before this one does not read the new states of `payout_status`. The columns are only added, so it runs on the schema, but it reads a payout in a new state as unknown.
+- A payout closed as not paid that the bank pays later is paid twice by the next attempt. The close rests on the evidence the person gives.
+- The bank simulator of banking-service forgets its transfers when it restarts and then answers that it never received them, so a payout sent before the restart can be sent again, as 0062 says.
+- A new attempt by a person goes to the account of the refused attempt. A run sends to another account once the merchant registers it.
+
+## When to decide again
+
+- When the remittance and the top-up ask the bank the same way, [#280](https://github.com/chrysaor/jaypay-rs/issues/280).
+- When two persons have to agree on a close, [#34](https://github.com/chrysaor/jaypay-rs/issues/34).
+
+## Links
+
+- [#279](https://github.com/chrysaor/jaypay-rs/issues/279)
+- [0058](0058-a-paid-payment-that-is-not-paid-out-is-listed-with-its-reason-and-a-payout-is-only-asked-again.md)
+- [0062](0062-banking-service-asks-the-bank-about-a-transfer-without-sending-it.md)
+- [0063](0063-a-payout-whose-payment-debit-the-ledger-does-not-hold-is-refused.md)

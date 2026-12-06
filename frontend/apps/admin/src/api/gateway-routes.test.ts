@@ -45,7 +45,12 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findUnpaidPayments: () => payout.findUnpaidPayments(),
   findPayouts: () => payout.findPayouts('UNCONFIRMED'),
-  askBankAgain: () => payout.askBankAgain({ payoutId: 5, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  actOnPayout: async () => {
+    for (const action of payout.payoutActions) {
+      await payout.actOnPayout({ payoutId: 5, action, reasonCode: 'OTHER', reason: 'Checked', reference: '' }).catch(() => undefined)
+    }
+  },
+  settleAgain: () => payout.settleAgain({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -112,6 +117,11 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
       'operator POST /settlement/payouts/[0-9]+/ask-again',
+      'operator POST /settlement/payouts/[0-9]+/new-attempt',
+      'operator POST /settlement/payouts/[0-9]+/acknowledge',
+      'operator POST /settlement/payouts/[0-9]+/close-as-paid',
+      'operator POST /settlement/payouts/[0-9]+/close-as-not-paid',
+      'operator POST /settlement/unpaid-payments/[0-9]+/settle-again',
       'admin POST /settlement/payout-stop/lift',
     ])
   })

@@ -14,9 +14,21 @@ groups:
         annotations:
           summary: Settlement on {{ $labels.instance }} pays no merchant until an admin lifts the payout stop, because the ledger did not reconcile or could not be read
       - alert: PaidPaymentNotPaidOut
-        expr: max by (namespace, reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds) > 3600
+        expr: max by (namespace, reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds{reason!="MERCHANT_SWITCHED_OFF"}) > 3600
         annotations:
           summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Payouts page of the admin console lists it
+      - alert: PayoutProcessingOverdue
+        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PROCESSING_OVERDUE"}) > 0
+        annotations:
+          summary: The bank has processed {{ $value }} payouts for longer than PAYOUT_PROCESSING_ALERT_SECONDS, every settlement run asks it again, and the Payouts page of the admin console lists them as Processing
+      - alert: PayoutNeedsReview
+        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="NEEDS_REVIEW"}) > 0
+        annotations:
+          summary: Nobody could ask the bank about {{ $value }} payouts for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, so an operator closes each as paid or as not paid with its evidence on the Payouts page of the admin console
+      - alert: PayoutPaidDespiteRefusal
+        expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PAID_DESPITE_REFUSAL"}) > 0
+        annotations:
+          summary: The bank refused {{ $value }} payouts and still moved their money, so they are settled and never sent again, and an operator acknowledges each on the Payouts page of the admin console
       - alert: PaymentDebitDoesNotMatchTheLedger
         expr: max by (namespace, reason) (jaypay_settlement_unpaid_payments{reason=~"PAYMENT_DEBIT_.+"}) > 0
         annotations:

@@ -4,12 +4,16 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link, useSearchParams } from 'react-router'
 import {
-  askBankAgain,
+  actOnPayout,
   findPayouts,
   findUnpaidPayments,
   payoutStatuses,
+  settleAgain,
+  type Evidence,
   type Payout,
+  type PayoutAction,
   type PayoutStatus,
+  type UnpaidPayment,
 } from '../api/payout'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { Pager, PastLastPage } from '../Pager'
@@ -20,22 +24,57 @@ const reasons: Record<string, string> = {
   MERCHANT_SWITCHED_OFF: 'The merchant is switched off',
   NO_BANK_ACCOUNT: 'The merchant has no registered bank account',
   LEDGER_REFUSED: 'The ledger refused to record the payout',
+  PAYMENT_DEBIT_NOT_IN_LEDGER: 'The ledger holds no debit of the payment',
+  PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT: 'The ledger holds the debit of the payment for another merchant',
+  PAYMENT_DEBIT_OF_ANOTHER_AMOUNT: 'The ledger holds the debit of the payment with another amount',
+  PAYMENT_DEBIT_OF_ANOTHER_FEE: 'The ledger holds the debit of the payment with another fee',
   PAYOUT_UNCONFIRMED: 'The bank has not answered the payout',
+  PAYOUT_PROCESSING: 'The bank still processes the payout',
+  PAYOUT_NEEDS_REVIEW: 'Nobody could ask the bank about the payout for too long',
+  PAYOUT_NOT_SENT: 'The bank never received the payout, and the next run sends a new attempt',
   PAYOUT_REFUSED: 'The bank refused the payout',
   PAYOUT_NOT_SETTLED: 'The bank paid, and the ledger has not confirmed it',
   NOT_TRIED: 'No settlement run has tried it',
 }
 
+const ledgerReasons = new Set([
+  'LEDGER_REFUSED',
+  'PAYMENT_DEBIT_NOT_IN_LEDGER',
+  'PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT',
+  'PAYMENT_DEBIT_OF_ANOTHER_AMOUNT',
+  'PAYMENT_DEBIT_OF_ANOTHER_FEE',
+])
+
 const statusLabels: Record<PayoutStatus, string> = {
   UNCONFIRMED: 'Unconfirmed',
+  PROCESSING: 'Processing',
+  NEEDS_REVIEW: 'Needs review',
   REFUSED: 'Refused',
+  PAID_DESPITE_REFUSAL: 'Paid despite a refusal',
+  NOT_SENT: 'Not sent',
   PAID: 'Paid',
+  CLOSED_AS_PAID: 'Closed as paid',
+  CLOSED_AS_NOT_PAID: 'Closed as not paid',
 }
 
 const answers: Record<string, string> = {
   PAID: 'The bank paid the payout.',
   REFUSED: 'The bank refused the payout.',
   UNCONFIRMED: 'The bank still has not answered.',
+  PROCESSING: 'The bank still processes the payout.',
+  NEEDS_REVIEW: 'The bank still has not answered, so the payout needs review.',
+  NOT_SENT: 'The bank never received the payout, so the next run sends a new attempt.',
+  PAID_DESPITE_REFUSAL: 'The bank refused the payout, and its money moved.',
+  CLOSED_AS_PAID: 'The payout is closed as paid.',
+  CLOSED_AS_NOT_PAID: 'The payout is closed as not paid, so the next run sends a new attempt.',
+}
+
+const actionLabels: Record<PayoutAction, string> = {
+  'ask-again': 'Ask the bank again',
+  'new-attempt': 'Send a new attempt',
+  acknowledge: 'Acknowledge',
+  'close-as-paid': 'Close as paid',
+  'close-as-not-paid': 'Close as not paid',
 }
 
 function formatWaiting(seconds: number) {
@@ -51,24 +90,40 @@ function payoutStatusOf(value: string | null): PayoutStatus {
   return payoutStatuses.find((status) => status === value) ?? 'UNCONFIRMED'
 }
 
-function Ask({ payout }: { payout: Payout }) {
-  const queryClient = useQueryClient()
+function actionsOf(payout: Payout): PayoutAction[] {
+  if (payout.payoutStatus === 'PAID_DESPITE_REFUSAL') return payout.acknowledgedAt === null ? ['acknowledge'] : []
+  if (!payout.lastAttempt || payout.paymentStatus !== 'PAID') return []
+  switch (payout.payoutStatus) {
+    case 'UNCONFIRMED':
+    case 'PROCESSING':
+      return ['ask-again']
+    case 'NEEDS_REVIEW':
+      return ['ask-again', 'close-as-paid', 'close-as-not-paid']
+    case 'REFUSED':
+      return ['new-attempt']
+    default:
+      return []
+  }
+}
+
+function EvidenceForm({
+  subject,
+  buttons,
+  pending,
+  onAct,
+}: {
+  subject: string
+  buttons: { key: string; label: string }[]
+  pending: boolean
+  onAct: (key: string, evidence: Evidence) => void
+}) {
   const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
   const [reason, setReason] = useState('')
   const [reference, setReference] = useState('')
-  const ask = useMutation({
-    mutationFn: askBankAgain,
-    onSuccess: () => {
-      setReason('')
-      setReference('')
-      void queryClient.invalidateQueries({ queryKey: ['payouts'] })
-      void queryClient.invalidateQueries({ queryKey: ['unpaid-payments'] })
-    },
-  })
   return (
     <div className="stack">
       <label>
-        Reason code for {payout.requestId}
+        Reason code for {subject}
         <select
           value={reasonCode}
           onChange={(event) => {
@@ -83,7 +138,7 @@ function Ask({ payout }: { payout: Payout }) {
         </select>
       </label>
       <label>
-        Reason for {payout.requestId}
+        Reason for {subject}
         <input
           value={reason}
           maxLength={1000}
@@ -93,7 +148,7 @@ function Ask({ payout }: { payout: Payout }) {
         />
       </label>
       <label>
-        Reference for {payout.requestId}
+        Reference for {subject}
         <input
           value={reference}
           maxLength={200}
@@ -103,27 +158,85 @@ function Ask({ payout }: { payout: Payout }) {
         />
       </label>
       <div className="toolbar">
-        <button
-          type="button"
-          disabled={ask.isPending || reason.trim() === ''}
-          onClick={() => {
-            ask.mutate({ payoutId: payout.payoutId, reasonCode, reason: reason.trim(), reference: reference.trim() })
-          }}
-        >
-          Ask the bank again
-        </button>
+        {buttons.map((button) => (
+          <button
+            key={button.key}
+            type="button"
+            disabled={pending || reason.trim() === ''}
+            onClick={() => {
+              onAct(button.key, { reasonCode, reason: reason.trim(), reference: reference.trim() })
+              setReason('')
+              setReference('')
+            }}
+          >
+            {button.label}
+          </button>
+        ))}
       </div>
-      {ask.data ? (
+    </div>
+  )
+}
+
+function Act({ payout, actions }: { payout: Payout; actions: PayoutAction[] }) {
+  const queryClient = useQueryClient()
+  const act = useMutation({
+    mutationFn: actOnPayout,
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['payouts'] })
+      void queryClient.invalidateQueries({ queryKey: ['unpaid-payments'] })
+    },
+  })
+  return (
+    <div className="stack">
+      <EvidenceForm
+        subject={payout.requestId}
+        buttons={actions.map((action) => ({ key: action, label: actionLabels[action] }))}
+        pending={act.isPending}
+        onAct={(action, evidence) => {
+          act.mutate({ ...evidence, payoutId: payout.payoutId, action: action as PayoutAction })
+        }}
+      />
+      {act.data ? (
         <p className="notice notice-success" role="status">
-          {answers[ask.data.payoutStatus] ?? ask.data.payoutStatus} The payment is {ask.data.paymentStatus}.
+          {answers[act.data.payoutStatus] ?? act.data.payoutStatus} The payment is {act.data.paymentStatus}.
         </p>
       ) : null}
-      <ErrorNotice error={ask.error} />
+      <ErrorNotice error={act.error} />
+    </div>
+  )
+}
+
+function SettleAgain({ payment }: { payment: UnpaidPayment }) {
+  const queryClient = useQueryClient()
+  const settle = useMutation({
+    mutationFn: settleAgain,
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['payouts'] })
+      void queryClient.invalidateQueries({ queryKey: ['unpaid-payments'] })
+    },
+  })
+  return (
+    <div className="stack">
+      <EvidenceForm
+        subject={`payment ${String(payment.paymentId)}`}
+        buttons={[{ key: 'settle-again', label: 'Settle again' }]}
+        pending={settle.isPending}
+        onAct={(_, evidence) => {
+          settle.mutate({ ...evidence, paymentId: payment.paymentId })
+        }}
+      />
+      {settle.data ? (
+        <p className="notice notice-success" role="status">
+          The payment is {settle.data.paymentStatus}.
+        </p>
+      ) : null}
+      <ErrorNotice error={settle.error} />
     </div>
   )
 }
 
 function UnpaidPayments() {
+  const { editMembers } = useAccess()
   const unpaid = useQuery({ queryKey: ['unpaid-payments'], queryFn: findUnpaidPayments })
   const [params, setParams] = useSearchParams()
   const reason = params.get('reason') ?? ''
@@ -145,7 +258,9 @@ function UnpaidPayments() {
       <h2 id="unpaid-payments">Paid payments not paid out</h2>
       <p className="summary">
         Every paid payment that no settlement run has paid out to its merchant, with the reason it waits. A payment
-        leaves this list once it is settled. The alert PaidPaymentNotPaidOut fires when one has waited an hour.
+        leaves this list once it is settled. The alert PaidPaymentNotPaidOut fires when one has waited an hour, except
+        for a merchant that is switched off, which waits here only. Once the cause of a refusal of the ledger is fixed,
+        an operator settles the payment again with a reason.
       </p>
       <ErrorNotice error={unpaid.error} />
       {unpaid.data?.length === 0 ? <p className="empty">Every paid payment is paid out.</p> : null}
@@ -191,6 +306,7 @@ function UnpaidPayments() {
                     <th>Waiting</th>
                     <th>Reason</th>
                     <th>Last payout</th>
+                    {editMembers ? <th>Payment action</th> : null}
                   </tr>
                 </thead>
                 <tbody>
@@ -209,6 +325,9 @@ function UnpaidPayments() {
                           ? 'None'
                           : `Payout ${String(payment.payoutId)}, ${payment.payoutStatus ?? ''}`}
                       </td>
+                      {editMembers ? (
+                        <td>{ledgerReasons.has(payment.reason) ? <SettleAgain payment={payment} /> : null}</td>
+                      ) : null}
                     </tr>
                   ))}
                 </tbody>
@@ -234,15 +353,17 @@ function PayoutsOfStatus() {
   const status = payoutStatusOf(params.get('status'))
   const payouts = useQuery({ queryKey: ['payouts', status], queryFn: () => findPayouts(status) })
   const rows = payouts.data ?? []
-  const acts = editMembers && status === 'UNCONFIRMED'
+  const acts = editMembers && rows.some((payout) => actionsOf(payout).length > 0)
   return (
     <section aria-labelledby="payouts-of-status">
       <h2 id="payouts-of-status">Payouts by status</h2>
       <p className="summary">
         The newest 200 payouts of a status. A payout is one transfer to the bank account of a merchant, under one
-        request id. Asking the bank again sends the same request id, so the bank pays it at most once. Nothing is asked
-        while the payouts are stopped or the merchant is switched off. Every ask is recorded with its reason code,
-        reason and reference.
+        request id. Asking the bank again asks about that request id and sends nothing. A new attempt follows only a
+        payout the bank never received or refused without moving the money. A payout that needs review is closed as
+        paid or as not paid with the evidence in its reference, after the bank is asked once more. A refusal whose
+        money moved stays flagged until it is acknowledged. Every action is recorded with its reason code, reason and
+        reference.
       </p>
       <div className="toolbar">
         <label>
@@ -276,6 +397,7 @@ function PayoutsOfStatus() {
               <th>Account</th>
               <th>Requested</th>
               <th>Answered</th>
+              <th>Refusal</th>
               <th>Payment status</th>
               {acts ? <th>Payout action</th> : null}
             </tr>
@@ -300,9 +422,13 @@ function PayoutsOfStatus() {
                     ? `Not yet, ${formatWaiting(payout.waitingSeconds)}`
                     : formatDateTime(payout.answeredAt)}
                 </td>
+                <td>{payout.refusalCode === null ? 'None' : `${payout.refusalCode}: ${payout.refusalMessage ?? ''}`}</td>
                 <td>{payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`}</td>
                 {acts ? (
-                  <td>{payout.lastAttempt && payout.paymentStatus === 'PAID' ? <Ask payout={payout} /> : null}</td>
+                  <td>
+                    {actionsOf(payout).length > 0 ? <Act payout={payout} actions={actionsOf(payout)} /> : null}
+                    {payout.acknowledgedAt === null ? null : `Acknowledged ${formatDateTime(payout.acknowledgedAt)}`}
+                  </td>
                 ) : null}
               </tr>
             ))}
