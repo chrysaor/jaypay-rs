@@ -43,6 +43,7 @@ For each environment the module also creates an IAM policy that allows listing, 
 - one internet gateway, and one NAT gateway in the first zone through which every private subnet leaves. When that zone fails, the private subnets reach nothing outside. One gateway is the price of a first run, not of production
 - no subnet gives an instance a public address
 - the default security group without a rule
+- a flow log of all traffic in a log group of the module, kept for `log_retention_days`, 7, and encrypted with a KMS key that only CloudWatch Logs uses for that group
 - the tags by which the cluster named in `cluster` finds the subnets for its load balancers
 
 ## The cluster
@@ -52,7 +53,7 @@ For each environment the module also creates an IAM policy that allows listing, 
 - the API answers inside the network and, from outside, only to the address blocks in `api_access`. `0.0.0.0/0` is refused
 - access through access entries, not the `aws-auth` ConfigMap. The principal that applies is an administrator, and so is every ARN in `administrators`
 - the Kubernetes secrets encrypted with a KMS key of the cluster
-- the `api`, `audit` and `authenticator` logs in a log group of the module, kept for `log_retention_days`, 7
+- the five logs of the control plane, `api`, `audit`, `authenticator`, `controllerManager` and `scheduler`, encrypted with a KMS key that only CloudWatch Logs uses for that group, in a log group of the module, kept for `log_retention_days`, 7
 - one managed node group with a fixed number of on-demand nodes, whose role may only join the cluster, run the network plugin and pull images
 - the add-ons `vpc-cni`, `kube-proxy`, `coredns`, `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The volume driver gets its rights through pod identity. The cluster has no default storage class: the environment creates one for `ebs.csi.aws.com` before the charts ask for a volume
 
@@ -65,7 +66,7 @@ The output `security_group` is the security group of the cluster, for a database
 - the version in `engine_version`, the one the tests and the Compose stack run
 - capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again
 - in the given subnets, without a public address, and reachable on port 5432 only from the security groups in `clients`, which are the nodes of the cluster
-- encrypted storage, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
+- storage encrypted with a KMS key of the module, which rotates every year and goes 7 days after a destroy, the backups of `backup_days`, 7, Performance Insights for 7 days under the same key, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret. No password is in the configuration or in the state
 - `kept_after_destroy`, true unless the environment says otherwise, protects the cluster against deletion and takes a last snapshot. The environment of a trial sets it to false, so that `terraform destroy` removes the cluster and leaves nothing
 
 The module creates no database inside the cluster. The release `databases` of the environment creates one for each service, as `infra/docker/postgres/initdb.d/01-databases.sql` lists them, from inside the network, see [A database outside the cluster](../../deploy/README.md#a-database-outside-the-cluster). Aurora refuses a connection without TLS, so every workload connects with the certificate authority in `deploy/authorities`.
@@ -96,7 +97,15 @@ Only after the owner confirmed the AWS profile and the budget, in the directory 
 3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
 4. `terraform destroy`.
 
-While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs, and for the storage and the secret of the database. After `destroy` only the key of the secrets is left, for the 7 days in which its deletion can be cancelled, and the state bucket.
+While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs of the control plane and the flow log of the network, and for the storage and the secret of the database. Each of the four KMS keys costs a monthly fee while it exists.
+
+`terraform destroy` removes everything the modules created, and that includes what a console does not show next to the cluster:
+
+- the log group of the control plane, `/aws/eks/<name>/cluster`, and the flow log of the network with its log group, `/aws/vpc/<name>/flow`, and its role, `<name>-flow-log`
+- Performance Insights, which goes with the instance of the database
+- the backups of the database, when the environment sets `kept_after_destroy` to false
+
+After `destroy` the state bucket is left, and four KMS keys for the 7 days in which a deletion can be cancelled, at no fee: the one of the Kubernetes secrets, the one of the storage of the database, and the ones of the two log groups. Check with `aws kms list-keys` and `aws logs describe-log-groups` that nothing else is. The cluster can write a last line after its log group is gone, which creates the group again without a key and without an end: delete it by hand then.
 
 ## First setup
 

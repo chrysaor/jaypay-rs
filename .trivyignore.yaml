@@ -11,3 +11,15 @@ misconfigurations:
     paths:
       - infra/terraform/modules/state-bucket/main.tf
     statement: The state bucket has no access log bucket, see decision 0027.
+  - id: AWS-0040
+    paths:
+      - infra/terraform/modules/cluster/main.tf
+    statement: The API of the cluster answers from outside so that a person and GitHub Actions reach it without a path into the network, see decision 0046.
+  - id: AWS-0041
+    paths:
+      - infra/terraform/modules/cluster/main.tf
+    statement: The API opens only to the address blocks in api_access, and the module refuses 0.0.0.0/0, see decision 0046.
+  - id: AWS-0343
+    paths:
+      - infra/terraform/modules/database/main.tf
+    statement: The module protects the database unless the environment sets kept_after_destroy to false, which the example of a trial does, see decision 0046.
