@@ -27,3 +27,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-05 | [A dependency could not write to its volume on EKS](2026-12-05-a-dependency-could-not-write-to-its-volume-on-eks.md) | [#196](https://github.com/chrysaor/jaypay-rs/issues/196) |
 | 2026-12-06 | [The EKS cluster enforced no NetworkPolicy](2026-12-06-eks-enforced-no-network-policy.md) | [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
 | 2026-12-06 | [The sweep tests failed when the clock of the Docker VM stepped back](2026-12-06-sweep-tests-failed-when-the-vm-clock-stepped-back.md) | [#213](https://github.com/chrysaor/jaypay-rs/issues/213) |
+| 2026-12-06 | [The Collector check failed on a time layout that two log formats shared](2026-12-06-the-collector-check-failed-on-a-time-layout-two-formats-shared.md) | [#252](https://github.com/chrysaor/jaypay-rs/issues/252) |
