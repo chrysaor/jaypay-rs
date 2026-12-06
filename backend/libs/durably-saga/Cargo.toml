@@ -20,6 +20,10 @@ uuid.workspace = true
 [features]
 failpoints = ["dep:fail-parallel", "fail-parallel/failpoints"]
 
+[[example]]
+name = "trip"
+test = true
+
 [dev-dependencies]
 durably-saga = { workspace = true, features = ["failpoints"] }
 durably-testkit.workspace = true
