@@ -5,6 +5,7 @@ import { useState } from 'react'
 import { Link } from 'react-router'
 import { actOnReview, findReviews, type Review, type ReviewAction } from '../api/review'
 import { useAccess } from '../permissions'
+import { RemittanceReviews } from './RemittanceReviews'
 
 const outcomes: Record<string, string> = {
   REFUNDED: 'The bank confirmed the refund, so the top-up failed and left this list.',
@@ -139,6 +140,7 @@ export function Reviews() {
           </tbody>
         </table>
       ) : null}
+      <RemittanceReviews />
     </>
   )
 }

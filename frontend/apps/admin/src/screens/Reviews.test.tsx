@@ -19,9 +19,11 @@ const review = {
   lastError: 'The bank has not confirmed the refund',
 }
 
+const remittances = { 'GET /api/remittance/remittance/reviews': { body: [] } }
+
 describe('reviews', () => {
   test('lists the top-ups that need review with what the bank last said', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
     renderApp('/reviews')
 
     const row = within(await screen.findByRole('row', { name: /r-1/ }))
@@ -32,14 +34,14 @@ describe('reviews', () => {
   })
 
   test('says when nothing needs review', async () => {
-    fakeRoutes({ ...signedInAs(), [listRoute]: { body: [] } })
+    fakeRoutes({ ...signedInAs(), ...remittances, [listRoute]: { body: [] } })
     renderApp('/reviews')
 
     expect(await screen.findByText('Nothing needs review.')).toBeInTheDocument()
   })
 
   test('a viewer gets no action', async () => {
-    fakeRoutes({ ...signedInAs('VIEWER'), [listRoute]: { body: [review] } })
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [review] } })
     renderApp('/reviews')
 
     await screen.findByRole('row', { name: /r-1/ })
@@ -50,6 +52,7 @@ describe('reviews', () => {
   test('an action waits for a reason and sends it', async () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
+      ...remittances,
       [listRoute]: { body: [review] },
       [resolveRoute]: { body: { requestId: 'r-1', outcome: 'CHARGED' } },
     })
@@ -69,6 +72,7 @@ describe('reviews', () => {
   test('asking the bank again shows what it answered', async () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
+      ...remittances,
       [listRoute]: { body: [review] },
       [askRoute]: { body: { requestId: 'r-1', outcome: 'UNCONFIRMED' } },
     })

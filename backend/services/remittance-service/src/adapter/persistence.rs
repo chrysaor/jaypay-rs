@@ -7,7 +7,10 @@ use uuid::Uuid;
 
 use crate::{
     application::{Remittances, StoreFailed, Swept},
-    domain::{BankAccount, MembershipId, NewRemittance, Receiver, Remittance, RequestId, Status},
+    domain::{
+        BankAccount, MembershipId, NewRemittance, Receiver, Remittance, RequestId, ReviewAction,
+        Status,
+    },
 };
 
 pub fn migrations() -> Migrator {
@@ -198,6 +201,65 @@ impl Remittances for PgRemittances {
         .fetch_one(&mut *connection)
         .await
         .map_err(failed)
+    }
+
+    async fn reviews(&self, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
+        let unfinished: Vec<&str> = Status::UNFINISHED
+            .iter()
+            .map(|status| status.as_str())
+            .collect();
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            select_where!("remittance_status = ANY($1) AND sweep_attempts >= $2"),
+            " ORDER BY requested_at, remittance_id"
+        ))
+        .bind(unfinished)
+        .bind(attempts)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        rows.iter()
+            .map(|row| {
+                Ok(Swept {
+                    remittance: remittance(row)?,
+                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
+                })
+            })
+            .collect()
+    }
+
+    async fn act(&self, action: &ReviewAction) -> Result<bool, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let found = sqlx::query(
+            "UPDATE remittance SET remittance_status = $3, updated_at = now() \
+             WHERE remittance_id = $1 AND remittance_status = $2",
+        )
+        .bind(action.remittance_id)
+        .bind(action.status_before.as_str())
+        .bind(action.moves_to().unwrap_or(action.status_before).as_str())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if found.rows_affected() != 1 {
+            return Ok(false);
+        }
+        sqlx::query(
+            "INSERT INTO review_action \
+             (remittance_id, action, status_before, reason_code, reason, reference, staff) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7)",
+        )
+        .bind(action.remittance_id)
+        .bind(action.kind.as_str())
+        .bind(action.status_before.as_str())
+        .bind(action.reason.code.as_str())
+        .bind(&action.reason.note)
+        .bind(&action.reason.reference)
+        .bind(&action.reason.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(true)
     }
 
     async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {

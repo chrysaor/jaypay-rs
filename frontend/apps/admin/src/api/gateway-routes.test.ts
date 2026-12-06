@@ -8,6 +8,7 @@ import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
+import * as remittanceReview from './remittanceReview'
 import * as review from './review'
 import * as settlement from './settlement'
 
@@ -29,6 +30,12 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   actOnReview: async () => {
     await review.actOnReview({ requestId: 'r-1', reason: 'Checked', action: 'ask-again' }).catch(() => undefined)
     await review.actOnReview({ requestId: 'r-1', reason: 'Checked', action: 'REFUNDED' })
+  },
+  findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
+  actOnRemittanceReview: async () => {
+    const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'retry' }).catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'refund' })
   },
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
@@ -64,7 +71,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, review, settlement).filter(
+    const apiCalls = functionsOf(eventFlow, member, membership, membershipShared, merchant, money, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -91,6 +98,8 @@ describe('the admin console routes of the gateway', () => {
       'operator PUT /memberships/[^/]+',
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
+      'operator POST /remittance/reviews/[^/]+/retry',
+      'operator POST /remittance/reviews/[^/]+/refund',
       'operator PUT /merchants/[0-9]+',
       'admin POST /settlement/payout-stop/lift',
     ])
