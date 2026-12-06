@@ -152,6 +152,7 @@ Grafana provisions both data sources and three dashboards in the JayPay folder: 
 | `VAULT_TOKEN` | Root token of the Vault dev server, used only by `vault/encryption-key.sh` inside the Vault container | yes | 48 hex characters |
 | `VAULT_MEMBERSHIP_TOKEN` | Vault token of membership-service, which may only read `kv-v1/data/encrypt/dbkey`. `vault/encryption-key.sh` creates it when Vault starts | yes | 48 hex characters |
 | `ENCRYPTION_KEY` | AES key written to Vault at `kv-v1/data/encrypt/dbkey` when Vault starts; membership-service encrypts member data with it and refuses to start without it | yes | 32 hex characters |
+| `PAYMENT_WEBHOOK_ENCRYPTION_KEY` | AES-GCM key with which payment-service seals the signing secret of every merchant webhook endpoint before it stores it; payment-service refuses to start without it, and a new key cannot open the secrets sealed with the old one | yes | 32 hex characters |
 | `CUSTOMER_ACCOUNTS_CLIENT_SECRET` | Secret of the Keycloak client `jaypay-membership-service`, with which membership-service creates the account of a new member in the realm `customer`. The realm import sets it | yes | 48 hex characters |
 | `CLICKHOUSE_PASSWORD` | Password of the ClickHouse user `otel`, used by the Collector and `make smoke` | yes | 48 hex characters |
 | `CLICKHOUSE_GRAFANA_PASSWORD` | Password of the ClickHouse user `grafana`, which may only read the `otel` database, used by the Grafana datasource | yes | 48 hex characters |

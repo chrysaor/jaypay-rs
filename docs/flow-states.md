@@ -76,6 +76,18 @@ payment-service. The truth is the `refund` row, the running totals `refunded_amo
 | `SUCCEEDED` after the payout, the merchant still owes its share | `refund.after_payout`, and the receivable of the merchant in the ledger less the `payout_offset` of its later payouts | The next payouts of the merchant, which keep it back | `MerchantBalanceNegativeTooLong` while it owes more than it is owed for too long, and `GET /settlement/negative-balances` | Nothing in the console | Gap 12 |
 | `SUCCEEDED`, `REFUSED` | Final, with `ledger_entry_key` or `refusal_reason` and `concluded_at` | Nothing | | | |
 
+## Webhook to a merchant
+
+payment-service. The truth is `durably_outbox` until the dispatcher takes an event, then `webhook_event` and a row of `webhook_delivery` for each endpoint. The money has moved already: a webhook only tells the merchant, so a lost one costs the merchant its knowledge of a refund, not money. See [0074](decisions/0074-a-merchant-is-told-about-its-refunds-by-a-signed-webhook-sent-at-least-once-from-the-outbox.md).
+
+| State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
+| --- | --- | --- | --- | --- | --- |
+| The event waits in the outbox | `durably_outbox`, committed with the change of the refund | The dispatcher of every instance, every second, which writes `webhook_event` and the deliveries once | Never gives up. `OutboxMessageWaits` after 5 minutes | Nothing | No page lists the messages that wait. Gap 1 |
+| `PENDING`, not yet tried or waiting for a retry | `webhook_delivery.delivery_status` with `attempts`, `last_status_code`, `last_error`, `last_tried_at` and `next_attempt_at` | The senders of every instance, every second, at most one delivery of each endpoint at a time, after 30 seconds doubling up to an hour | After the twelfth failed attempt it becomes `FAILED` | Read it from `GET /settlement/webhook-deliveries?status=PENDING` or `GET /merchants/{merchantId}/webhook-deliveries?status=PENDING`. Disabling the endpoint makes it `FAILED`, recorded in `webhook_endpoint_change` | No screen yet. No alert on the age of a pending delivery: `jaypay_webhook_deliveries_pending_oldest_age_seconds` is served, and none reads it |
+| `PENDING`, held by a sender | The same row with `lease_token` and `lease_until`, 60 seconds | The answer, recorded only under the same lease. A sender that died leaves the lease, and another sender takes the delivery again once it runs out, with the same event id | As above | As above | The merchant may receive the event twice, and tells the copies apart by `JayPay-Event-Id` |
+| `FAILED` | `webhook_delivery.delivery_status` with `failed_at` and the last error | A resend | `WebhookDeliveriesFailed` while one failed in the last 24 hours, and `GET /settlement/webhook-deliveries` lists it | The merchant or staff resend it with a reason, which `webhook_delivery_action` keeps with the status and the attempts before, and it becomes `PENDING` with a fresh count | No screen yet. An endpoint that keeps failing stays `ENABLED` |
+| `SUCCEEDED` | Final, with `delivered_at` and the status the endpoint answered | Nothing | | | |
+
 ## Bank transfer
 
 banking-service. The truth is `bank_transfer`.

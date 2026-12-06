@@ -83,6 +83,13 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+/refund-controls" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls/changes" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/webhook-endpoints" }
+    - { role: operator, service: payment, method: POST, path: "/merchants/[0-9]+/webhook-endpoints/[0-9]+/disable" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/webhook-endpoints/[0-9]+/changes" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/webhook-deliveries" }
+    - { role: viewer, service: payment, method: GET, path: /settlement/webhook-deliveries }
+    - { role: operator, service: payment, method: POST, path: "/settlement/webhook-deliveries/[0-9]+/resend" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/statement" }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }

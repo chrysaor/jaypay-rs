@@ -584,6 +584,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+/refund-controls
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints/[0-9]+/disable
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/webhook-deliveries/[0-9]+/resend
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -912,6 +920,26 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+/refund-controls/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints/[0-9]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-deliveries
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/webhook-deliveries
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/statement
       filters:
         - type: ExtensionRef
           extensionRef:

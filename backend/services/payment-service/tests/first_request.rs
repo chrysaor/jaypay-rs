@@ -43,6 +43,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         FlowEvents::start(&kafka_that_never_answers().await, &Metrics::default()),
         metrics,
         Policy::default(),
+        support::test_encryption(),
     )
     .unwrap();
     let service = serve(payment_service::router(Arc::new(payments), AMOUNT_MAX)).await;

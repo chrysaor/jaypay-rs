@@ -22,9 +22,9 @@ use jaypay_common::{
 };
 use payment_service::{
     AMOUNT_MAX, Neighbours, Payments, Policy,
-    adapter::persistence::migrations,
+    adapter::{encryption::Aes, persistence::migrations},
     application::SweepPolicy,
-    domain::{FeeRate, RefundPolicy},
+    domain::{FeeRate, RefundPolicy, webhook::WebhookPolicy},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -57,7 +57,23 @@ pub fn test_policy() -> Policy {
         refund: RefundPolicy::default(),
         negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
         request_timeout: Duration::from_secs(2),
+        webhook: TEST_WEBHOOKS,
     }
+}
+
+pub const TEST_WEBHOOKS: WebhookPolicy = WebhookPolicy {
+    attempts: 3,
+    first_retry: Duration::from_secs(30),
+    longest_retry: Duration::from_secs(3600),
+    timeout: Duration::from_secs(1),
+    lease: Duration::from_secs(60),
+    previous_secret_lasts: Duration::from_secs(3600),
+    senders: 4,
+    private_addresses_allowed: true,
+};
+
+pub fn test_encryption() -> Aes {
+    Aes::new(&Uuid::new_v4().simple().to_string()).unwrap()
 }
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
@@ -181,6 +197,10 @@ impl Payment {
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {
+        Self::start_with(postgres, test_policy()).await
+    }
+
+    pub async fn start_with(postgres: Postgres, policy: Policy) -> Self {
         let jaypay = JayPay::default();
         let url = jaypay.start().await;
         let metrics = Metrics::default();
@@ -201,7 +221,8 @@ impl Payment {
                 neighbours,
                 flow,
                 metrics.clone(),
-                test_policy(),
+                policy,
+                test_encryption(),
             )
             .unwrap(),
         );

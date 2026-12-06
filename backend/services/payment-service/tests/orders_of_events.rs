@@ -1308,6 +1308,7 @@ impl Stack {
                 flow,
                 metrics.clone(),
                 test_policy(),
+                support::test_encryption(),
             )
             .unwrap(),
         );

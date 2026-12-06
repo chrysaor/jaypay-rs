@@ -3,6 +3,14 @@ use time::format_description::well_known::Rfc3339;
 
 use tracing::{error, info, warn};
 
+mod webhooks;
+
+pub use webhooks::{
+    AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,
+    SendOutcome, StatementRefused, WebhookBacklog, WebhookRefused, WebhookSender, WebhookStore,
+    WebhookUseCases,
+};
+
 use crate::domain::{
     API_KEY_RANDOM_BYTES, ApiKey, ApprovalDecision, AskedRefund, BankAccount, Charge, Checkout,
     CheckoutSession, Debit, FeeRate, IssuedKey, KeyDigest, KeyHolder, KeyScope, LedgerAnswer,
@@ -12,7 +20,7 @@ use crate::domain::{
     PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
     ReceivedPayment, Reconciliation, Refund, RefundAsked, RefundControlChange, RefundControls,
     RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES,
-    Sales, SessionId, SettlementHold, UnpaidPayment, mismatches,
+    Sales, SessionId, SettlementHold, UnpaidPayment, mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -608,7 +616,7 @@ pub trait FlowSteps {
     fn refund_concluded(&self, refund: &Refund);
 }
 
-pub trait PaymentUseCases: Send + Sync + 'static {
+pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
     fn request(
         &self,
         requested: NewPayment,
@@ -813,6 +821,7 @@ pub trait Store:
     + ApiKeys
     + Sessions
     + Refunds
+    + WebhookStore
 {
 }
 
@@ -824,7 +833,8 @@ impl<
         + MerchantReconciliations
         + ApiKeys
         + Sessions
-        + Refunds,
+        + Refunds
+        + WebhookStore,
 > Store for T
 {
 }
@@ -835,12 +845,15 @@ fn random<const N: usize>() -> [u8; N] {
     bytes
 }
 
-pub struct PaymentService<S, M, W, B, F> {
+pub struct PaymentService<S, M, W, B, F, H, E> {
     store: S,
     members: M,
     wallet: W,
     bank: B,
     flow: F,
+    sender: H,
+    encryption: E,
+    webhooks: WebhookPolicy,
     fee_rate: FeeRate,
     sweep: SweepPolicy,
     refund_policy: RefundPolicy,
@@ -849,20 +862,25 @@ pub struct PaymentService<S, M, W, B, F> {
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
-impl<S, M, W, B, F> PaymentService<S, M, W, B, F>
+impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Sync,
     M: Members + Sync,
     W: Wallet + Sync,
     B: Bank + Sync,
     F: FlowSteps + Sync,
+    H: WebhookSender + Sync,
+    E: Encryption + Sync,
 {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         store: S,
         members: M,
         wallet: W,
         bank: B,
         flow: F,
+        sender: H,
+        encryption: E,
         fee_rate: FeeRate,
         sweep: SweepPolicy,
     ) -> Self {
@@ -872,6 +890,9 @@ where
             wallet,
             bank,
             flow,
+            sender,
+            encryption,
+            webhooks: WebhookPolicy::default(),
             fee_rate,
             sweep,
             refund_policy: RefundPolicy::default(),
@@ -879,6 +900,10 @@ where
             #[cfg(feature = "failpoints")]
             failpoints: Default::default(),
         }
+    }
+
+    pub fn with_webhook_policy(self, webhooks: WebhookPolicy) -> Self {
+        Self { webhooks, ..self }
     }
 
     pub fn with_refund_policy(self, refund_policy: RefundPolicy) -> Self {
@@ -1386,13 +1411,15 @@ where
     }
 }
 
-impl<S, M, W, B, F> PaymentUseCases for PaymentService<S, M, W, B, F>
+impl<S, M, W, B, F, H, E> PaymentUseCases for PaymentService<S, M, W, B, F, H, E>
 where
     S: Store + Send + Sync + 'static,
     M: Members + Send + Sync + 'static,
     W: Wallet + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
     F: FlowSteps + Send + Sync + 'static,
+    H: WebhookSender + Send + Sync + 'static,
+    E: Encryption + Send + Sync + 'static,
 {
     async fn request(&self, requested: NewPayment) -> Result<Payment, PaymentRefused> {
         let payment = match self.store.find_by_request_id(&requested.request_id).await? {

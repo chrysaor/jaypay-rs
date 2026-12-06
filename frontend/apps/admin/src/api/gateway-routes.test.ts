@@ -72,6 +72,13 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/refund-controls',
   'PUT /merchants/[0-9]+/refund-controls',
   'GET /merchants/[0-9]+/refund-controls/changes',
+  'GET /merchants/[0-9]+/webhook-endpoints',
+  'POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',
+  'GET /merchants/[0-9]+/webhook-endpoints/[0-9]+/changes',
+  'GET /merchants/[0-9]+/webhook-deliveries',
+  'GET /settlement/webhook-deliveries',
+  'POST /settlement/webhook-deliveries/[0-9]+/resend',
+  'GET /merchants/[0-9]+/statement',
   'POST /settlement/payout-stop/lift',
 ]
 
@@ -121,7 +128,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review or a refund, approve or refuse a refund, control the refunds of a merchant, refund a payment or reconcile a merchant again, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review or a refund, approve or refuse a refund, control the refunds of a merchant, refund a payment, reconcile a merchant again, disable the webhook endpoint of a merchant or resend a webhook, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
@@ -140,6 +147,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /settlement/refunds/[0-9]+/approve',
       'operator POST /settlement/refunds/[0-9]+/refuse',
       'operator PUT /merchants/[0-9]+/refund-controls',
+      'operator POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',
+      'operator POST /settlement/webhook-deliveries/[0-9]+/resend',
       'admin POST /settlement/payout-stop/lift',
     ])
   })

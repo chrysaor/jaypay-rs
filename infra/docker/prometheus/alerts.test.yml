@@ -575,6 +575,21 @@ tests:
           - exp_annotations:
               summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
 
+  - name: a webhook delivery that failed after its last attempt raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_webhook_deliveries_failed{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WebhookDeliveriesFailed
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WebhookDeliveriesFailed
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED
+
   - name: a merchant whose balance stays negative longer than allowed raises the alert
     interval: 1m
     input_series:

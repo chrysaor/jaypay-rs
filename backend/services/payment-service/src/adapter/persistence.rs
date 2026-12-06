@@ -30,6 +30,10 @@ use crate::{
     },
 };
 
+mod webhooks;
+
+pub use webhooks::{WebhookFanOut, merchant_webhook_key};
+
 pub fn migrations() -> Migrator {
     sqlx::migrate!()
 }
@@ -1774,6 +1778,7 @@ impl Refunds for PgStore {
             .await
             .map_err(failed)?;
         }
+        webhooks::publish_refund_event(&mut transaction, None, &taken).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(if status != RefundStatus::Refused {
             RefundAsked::Taken(taken)
@@ -1836,6 +1841,7 @@ impl Refunds for PgStore {
                 .await?
             }
         };
+        webhooks::publish_refund_event(&mut transaction, Some(held.status), &moved).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(Some((moved, true)))
     }
@@ -2025,6 +2031,7 @@ impl Refunds for PgStore {
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        webhooks::publish_refund_event(&mut transaction, Some(held.status), &acted).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(RefundActed::Acted(Box::new(acted)))
     }
@@ -2095,6 +2102,7 @@ impl Refunds for PgStore {
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        webhooks::publish_refund_event(&mut transaction, Some(held.status), &decided).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(RefundActed::Acted(Box::new(decided)))
     }

@@ -7,6 +7,8 @@ use std::{
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
+pub mod webhook;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestId(String);
 
@@ -933,16 +935,24 @@ pub enum KeyScope {
     Checkout,
     Read,
     Refund,
+    Webhook,
 }
 
 impl KeyScope {
-    pub const ALL: [KeyScope; 3] = [KeyScope::Checkout, KeyScope::Read, KeyScope::Refund];
+    pub const ALL: [KeyScope; 4] = [
+        KeyScope::Checkout,
+        KeyScope::Read,
+        KeyScope::Refund,
+        KeyScope::Webhook,
+    ];
+    pub const UNASKED: [KeyScope; 3] = [KeyScope::Checkout, KeyScope::Read, KeyScope::Refund];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Checkout => "CHECKOUT",
             Self::Read => "READ",
             Self::Refund => "REFUND",
+            Self::Webhook => "WEBHOOK",
         }
     }
 

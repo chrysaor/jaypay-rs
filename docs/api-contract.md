@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -62,6 +62,10 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/merchants/{merchantId}/refund-controls` |
 | payment-service | GET | `/merchants/{merchantId}/refund-controls/changes` |
 | payment-service | GET | `/merchants/{merchantId}/refunds` |
+| payment-service | GET | `/merchants/{merchantId}/statement` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-deliveries` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-endpoints` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
@@ -73,8 +77,13 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/settlement/payouts` |
 | payment-service | GET | `/settlement/refunds` |
 | payment-service | GET | `/settlement/unpaid-payments` |
+| payment-service | GET | `/settlement/webhook-deliveries` |
 | payment-service | POST | `/checkout/sessions` |
 | payment-service | POST | `/merchants/{merchantId}/api-keys` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
@@ -87,6 +96,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
 | payment-service | POST | `/settlement/refunds/{refundId}/close` |
 | payment-service | POST | `/settlement/refunds/{refundId}/refuse` |
+| payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
 | payment-service | PUT | `/merchants/{merchantId}` |
 | payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | remittance-service | GET | `/remittance/reviews` |
@@ -95,7 +105,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-74 endpoints.
+84 endpoints.
 
 ## banking-service
 
@@ -986,6 +996,121 @@ Response body: `object`
 | `refunds[].requester` | `string` |
 | `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
 
+### GET `/merchants/{merchantId}/statement`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `from` | `instant` | yes |
+| `to` | `instant` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `fees` | `int64` |
+| `feesBack` | `int64` |
+| `from` | `instant` |
+| `lines` | `list of object` |
+| `lines[].amount` | `int64` |
+| `lines[].at` | `instant` |
+| `lines[].fee` | `int64` |
+| `lines[].feeBack` | `int64` |
+| `lines[].kind` | `one of SALE, REFUND` |
+| `lines[].net` | `int64` |
+| `lines[].paymentId` | `int64` |
+| `lines[].refundId` | `int64` |
+| `merchantId` | `string` |
+| `net` | `int64` |
+| `refunds` | `int64` |
+| `sales` | `int64` |
+| `to` | `instant` |
+
+### GET `/merchants/{merchantId}/webhook-deliveries`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of PENDING, SUCCEEDED, FAILED` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deliveries` | `list of object` |
+| `deliveries[].attempts` | `int32` |
+| `deliveries[].createdAt` | `instant` |
+| `deliveries[].deliveredAt` | `instant` |
+| `deliveries[].deliveryId` | `int64` |
+| `deliveries[].deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `deliveries[].endpointId` | `int64` |
+| `deliveries[].eventId` | `string` |
+| `deliveries[].eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `deliveries[].failedAt` | `instant` |
+| `deliveries[].lastError` | `string` |
+| `deliveries[].lastStatusCode` | `int32` |
+| `deliveries[].lastTriedAt` | `instant` |
+| `deliveries[].merchantId` | `string` |
+| `deliveries[].nextAttemptAt` | `instant` |
+| `deliveries[].refundId` | `int64` |
+| `deliveries[].url` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/webhook-endpoints`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `endpoints` | `list of object` |
+| `endpoints[].createdAt` | `instant` |
+| `endpoints[].disabledAt` | `instant` |
+| `endpoints[].endpointId` | `int64` |
+| `endpoints[].endpointStatus` | `one of ENABLED, DISABLED` |
+| `endpoints[].merchantId` | `string` |
+| `endpoints[].previousSigningSecretValidUntil` | `instant` |
+| `endpoints[].url` | `string` |
+
+### GET `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].change` | `one of CREATED, DISABLED, SIGNING_SECRET_ROTATED` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER` |
+| `changes[].endpointId` | `int64` |
+| `changes[].member` | `string` |
+| `changes[].merchantId` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].url` | `string` |
+| `nextBefore` | `int64` |
+
 ### GET `/payment/checkout/{sessionId}`
 
 Request body: none
@@ -1235,6 +1360,41 @@ Response body: `list of object`
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
+### GET `/settlement/webhook-deliveries`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of PENDING, SUCCEEDED, FAILED` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deliveries` | `list of object` |
+| `deliveries[].attempts` | `int32` |
+| `deliveries[].createdAt` | `instant` |
+| `deliveries[].deliveredAt` | `instant` |
+| `deliveries[].deliveryId` | `int64` |
+| `deliveries[].deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `deliveries[].endpointId` | `int64` |
+| `deliveries[].eventId` | `string` |
+| `deliveries[].eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `deliveries[].failedAt` | `instant` |
+| `deliveries[].lastError` | `string` |
+| `deliveries[].lastStatusCode` | `int32` |
+| `deliveries[].lastTriedAt` | `instant` |
+| `deliveries[].merchantId` | `string` |
+| `deliveries[].nextAttemptAt` | `instant` |
+| `deliveries[].refundId` | `int64` |
+| `deliveries[].url` | `string` |
+| `nextBefore` | `int64` |
+
 ### POST `/checkout/sessions`
 
 Request body: `object`
@@ -1278,6 +1438,106 @@ Response body: `object`
 | `keyId` | `int64` |
 | `prefix` | `string` |
 | `scopes` | `list of string` |
+
+### POST `/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `attempts` | `int32` |
+| `createdAt` | `instant` |
+| `deliveredAt` | `instant` |
+| `deliveryId` | `int64` |
+| `deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `endpointId` | `int64` |
+| `eventId` | `string` |
+| `eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `failedAt` | `instant` |
+| `lastError` | `string` |
+| `lastStatusCode` | `int32` |
+| `lastTriedAt` | `instant` |
+| `merchantId` | `string` |
+| `nextAttemptAt` | `instant` |
+| `refundId` | `int64` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `url` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `signingSecret` | `string` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `signingSecret` | `string` |
+| `url` | `string` |
 
 ### POST `/payment/checkout/{sessionId}/approve`
 
@@ -1621,6 +1881,37 @@ Response body: `object`
 | `requestedAt` | `instant` |
 | `requester` | `string` |
 | `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/webhook-deliveries/{deliveryId}/resend`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `attempts` | `int32` |
+| `createdAt` | `instant` |
+| `deliveredAt` | `instant` |
+| `deliveryId` | `int64` |
+| `deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `endpointId` | `int64` |
+| `eventId` | `string` |
+| `eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `failedAt` | `instant` |
+| `lastError` | `string` |
+| `lastStatusCode` | `int32` |
+| `lastTriedAt` | `instant` |
+| `merchantId` | `string` |
+| `nextAttemptAt` | `instant` |
+| `refundId` | `int64` |
+| `url` | `string` |
 
 ### PUT `/merchants/{merchantId}`
 

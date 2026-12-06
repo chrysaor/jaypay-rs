@@ -43,6 +43,8 @@ use crate::{
     },
 };
 
+mod webhooks;
+
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_LIFT_REASON: usize = 1000;
 const LONGEST_REVIEW_REASON: usize = 1000;
@@ -91,6 +93,42 @@ struct Web<S> {
 pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
     Router::new()
         .route("/payment/request", post(request::<S>))
+        .route(
+            "/merchants/{merchantId}/webhook-endpoints",
+            post(webhooks::add_endpoint::<S>).get(webhooks::endpoints::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable",
+            post(webhooks::disable_endpoint::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret",
+            post(webhooks::rotate_signing_secret::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes",
+            get(webhooks::endpoint_changes::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/webhook-deliveries",
+            get(webhooks::merchant_deliveries::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend",
+            post(webhooks::resend_merchant_delivery::<S>),
+        )
+        .route(
+            "/settlement/webhook-deliveries",
+            get(webhooks::all_deliveries::<S>),
+        )
+        .route(
+            "/settlement/webhook-deliveries/{deliveryId}/resend",
+            post(webhooks::resend_any_delivery::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/statement",
+            get(webhooks::statement::<S>),
+        )
         .route("/payment/normal-status", get(payable::<S>))
         .route("/payment/reviews", get(reviews::<S>))
         .route(
@@ -398,13 +436,13 @@ fn asked_scopes(
     path: &str,
 ) -> Result<Vec<KeyScope>, Box<Response>> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(KeyScope::ALL.to_vec());
+        return Ok(KeyScope::UNASKED.to_vec());
     }
     let fields = Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))?;
     let invalid = || {
         rejected(
             "INVALID_SCOPES",
-            "Send scopes as a list of one or more of CHECKOUT, READ and REFUND, or no body for every scope.",
+            "Send scopes as a list of one or more of CHECKOUT, READ, REFUND and WEBHOOK, or no body for CHECKOUT, READ and REFUND.",
         )
         .into_response()
         .into()

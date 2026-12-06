@@ -50,6 +50,10 @@ groups:
         expr: max by (namespace) (jaypay_merchant_balances_negative_overdue) > 0
         annotations:
           summary: '{{ $value }} merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them'
+      - alert: WebhookDeliveriesFailed
+        expr: max by (namespace) (jaypay_webhook_deliveries_failed) > 0
+        annotations:
+          summary: '{{ $value }} webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED'
   - name: ledger
     rules:
       - alert: LedgerDoesNotReconcile

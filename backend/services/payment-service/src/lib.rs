@@ -58,6 +58,8 @@ pub mod failpoints {
     pub const REFUND_SWEEP_AFTER_PICK: &str = "refund-sweep-after-pick";
     pub const REFUND_BEFORE_STAFF: &str = "refund-before-staff";
     pub const REFUND_AFTER_STAFF: &str = "refund-after-staff";
+    pub const WEBHOOK_BEFORE_SEND: &str = "webhook-before-send";
+    pub const WEBHOOK_AFTER_SEND: &str = "webhook-after-send";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -137,6 +139,7 @@ pub mod failpoints {
 use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
+use durably_outbox::{Dispatcher, DispatcherConfig};
 use jaypay_common::{
     config,
     database::Database,
@@ -145,22 +148,25 @@ use jaypay_common::{
     metrics::{Gauge, Metrics},
     server::App,
 };
-use tokio::time::sleep;
+use tokio::{sync::Semaphore, time::sleep};
 use tracing::{error, warn};
 
 use crate::{
     adapter::{
         banking::BankingService,
+        encryption::Aes,
         flow::Flow,
         membership::MembershipService,
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         money::MoneyService,
-        persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, migrations},
+        persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, WebhookFanOut, migrations},
         web,
+        webhook::HttpWebhookSender,
     },
     application::{PaymentService, PaymentUseCases, RunStopped, SweepPolicy},
     domain::{
         FeeRate, NEGATIVE_BALANCE_OVERDUE_AFTER, REFUND_LIMIT, REFUND_WINDOW_DAYS, RefundPolicy,
+        webhook::WebhookPolicy,
     },
 };
 
@@ -200,12 +206,37 @@ pub const REFUNDS_AWAITING_APPROVAL_OLDEST: &str =
     "jaypay_refunds_awaiting_approval_oldest_age_seconds";
 pub const REFUNDS_AWAITING_APPROVAL_OLDEST_HELP: &str =
     "How long the oldest refund that waits for an operator to approve it has waited, in seconds";
+pub const WEBHOOK_ENCRYPTION_KEY: &str = "PAYMENT_WEBHOOK_ENCRYPTION_KEY";
+pub const WEBHOOK_PRIVATE_ADDRESSES_ALLOWED: &str = "PAYMENT_WEBHOOK_PRIVATE_ADDRESSES_ALLOWED";
+pub const WEBHOOK_DELIVER_EVERY: Duration = Duration::from_secs(1);
+pub const WEBHOOK_DELIVERIES_FAILED: &str = "jaypay_webhook_deliveries_failed";
+pub const WEBHOOK_DELIVERIES_FAILED_HELP: &str = "Webhook deliveries to merchants that failed in the last 24 hours after every attempt and wait for the merchant or an operator to resend them";
+pub const WEBHOOK_DELIVERIES_PENDING: &str = "jaypay_webhook_deliveries_pending";
+pub const WEBHOOK_DELIVERIES_PENDING_HELP: &str =
+    "Webhook deliveries to merchants that have not succeeded yet and are tried again";
+pub const WEBHOOK_DELIVERIES_PENDING_OLDEST: &str =
+    "jaypay_webhook_deliveries_pending_oldest_age_seconds";
+pub const WEBHOOK_DELIVERIES_PENDING_OLDEST_HELP: &str =
+    "How long the oldest webhook delivery that has not succeeded yet has waited, in seconds";
+pub const OUTBOX_MESSAGES: &str = "jaypay_outbox_messages";
+pub const OUTBOX_MESSAGES_HELP: &str = "Messages in durably_outbox that are not sent yet";
+pub const OUTBOX_OLDEST: &str = "jaypay_outbox_oldest_message_age_seconds";
+pub const OUTBOX_OLDEST_HELP: &str =
+    "Time since the oldest message in durably_outbox was published, 0 when it is empty";
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
 };
 
-pub type Payments = PaymentService<PgStore, MembershipService, MoneyService, BankingService, Flow>;
+pub type Payments = PaymentService<
+    PgStore,
+    MembershipService,
+    MoneyService,
+    BankingService,
+    Flow,
+    HttpWebhookSender,
+    Aes,
+>;
 
 #[derive(Clone, Debug)]
 pub struct Neighbours {
@@ -231,6 +262,7 @@ pub struct Policy {
     pub refund: RefundPolicy,
     pub negative_balance_overdue_after: Duration,
     pub request_timeout: Duration,
+    pub webhook: WebhookPolicy,
 }
 
 impl Default for Policy {
@@ -241,6 +273,7 @@ impl Default for Policy {
             refund: RefundPolicy::default(),
             negative_balance_overdue_after: NEGATIVE_BALANCE_OVERDUE_AFTER,
             request_timeout: REQUEST_TIMEOUT,
+            webhook: WebhookPolicy::default(),
         }
     }
 }
@@ -276,6 +309,34 @@ pub fn merchant_reconcile_every(value: &str) -> Option<Duration> {
         .map(Duration::from_secs)
 }
 
+pub fn webhook_private_addresses_allowed(value: Option<&str>) -> Option<bool> {
+    match value.map(str::trim) {
+        None | Some("") | Some("false") => Some(false),
+        Some("true") => Some(true),
+        Some(_) => None,
+    }
+}
+
+fn webhook_encryption_from_env() -> Result<Aes, Box<dyn Error>> {
+    Ok(Aes::new(&config::required(WEBHOOK_ENCRYPTION_KEY)?)?)
+}
+
+fn webhook_private_addresses_allowed_from_env() -> Result<bool, Box<dyn Error>> {
+    let value = std::env::var(WEBHOOK_PRIVATE_ADDRESSES_ALLOWED).ok();
+    webhook_private_addresses_allowed(value.as_deref()).ok_or_else(|| {
+        format!("{WEBHOOK_PRIVATE_ADDRESSES_ALLOWED} must be true or false, and it is false when it is not set").into()
+    })
+}
+
+pub fn webhook_dispatcher(database: &Database) -> Dispatcher<WebhookFanOut> {
+    let pool = database.pool().clone();
+    Dispatcher::new(
+        pool.clone(),
+        WebhookFanOut::new(pool),
+        DispatcherConfig::default(),
+    )
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
@@ -287,6 +348,8 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             )
         })?;
     let refund = refund_policy_from_env()?;
+    let encryption = webhook_encryption_from_env()?;
+    let private_addresses_allowed = webhook_private_addresses_allowed_from_env()?;
     let negative_balance_overdue_after = negative_balance_overdue_after(&config::required(
         NEGATIVE_BALANCE_OVERDUE,
     )?)
@@ -308,9 +371,21 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         Policy {
             refund,
             negative_balance_overdue_after,
+            webhook: WebhookPolicy {
+                private_addresses_allowed,
+                ..WebhookPolicy::default()
+            },
             ..Policy::default()
         },
+        encryption,
     )?);
+    let dispatcher = webhook_dispatcher(&database);
+    tokio::spawn(async move { dispatcher.run(std::future::pending::<()>()).await });
+    tokio::spawn(deliver_webhooks_every(
+        payments.clone(),
+        WebhookGauges::new(&metrics),
+        WEBHOOK_DELIVER_EVERY,
+    ));
     tokio::spawn(sweep_every(
         payments.clone(),
         metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
@@ -340,6 +415,7 @@ pub fn payments(
     flow: FlowEvents,
     metrics: Metrics,
     policy: Policy,
+    encryption: Aes,
 ) -> Result<Payments, reqwest::Error> {
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
     let unpaid = UnpaidGauges::new(&metrics);
@@ -351,9 +427,12 @@ pub fn payments(
         MoneyService::new(client.clone(), neighbours.money),
         BankingService::new(client, neighbours.banking),
         Flow::new(flow, NAME),
+        HttpWebhookSender::new(policy.webhook.private_addresses_allowed),
+        encryption,
         policy.fee_rate,
         policy.sweep,
     )
+    .with_webhook_policy(policy.webhook)
     .with_refund_policy(policy.refund)
     .with_negative_balance_overdue_after(policy.negative_balance_overdue_after))
 }
@@ -425,6 +504,61 @@ pub async fn sweep_refunds_once(payments: &Payments, gauges: &RefundGauges) {
 async fn sweep_refunds_every(payments: Arc<Payments>, gauges: RefundGauges, every: Duration) {
     loop {
         sweep_refunds_once(&payments, &gauges).await;
+        sleep(every).await;
+    }
+}
+
+pub struct WebhookGauges {
+    failed: Gauge,
+    pending: Gauge,
+    pending_oldest: Gauge,
+    outbox: Gauge,
+    outbox_oldest: Gauge,
+}
+
+impl WebhookGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        Self {
+            failed: metrics.gauge(WEBHOOK_DELIVERIES_FAILED, WEBHOOK_DELIVERIES_FAILED_HELP),
+            pending: metrics.gauge(WEBHOOK_DELIVERIES_PENDING, WEBHOOK_DELIVERIES_PENDING_HELP),
+            pending_oldest: metrics.gauge(
+                WEBHOOK_DELIVERIES_PENDING_OLDEST,
+                WEBHOOK_DELIVERIES_PENDING_OLDEST_HELP,
+            ),
+            outbox: metrics.gauge(OUTBOX_MESSAGES, OUTBOX_MESSAGES_HELP),
+            outbox_oldest: metrics.gauge(OUTBOX_OLDEST, OUTBOX_OLDEST_HELP),
+        }
+    }
+}
+
+pub async fn count_webhooks(payments: &Payments, gauges: &WebhookGauges) {
+    if let Ok(backlog) = payments.webhook_backlog().await {
+        gauges.failed.set(backlog.failed);
+        gauges.pending.set(backlog.pending);
+        gauges
+            .pending_oldest
+            .set(backlog.oldest_pending_age_seconds);
+        gauges.outbox.set(backlog.outbox_messages);
+        gauges.outbox_oldest.set(backlog.outbox_oldest_age_seconds);
+    }
+}
+
+async fn deliver_webhooks_every(payments: Arc<Payments>, gauges: WebhookGauges, every: Duration) {
+    let senders = Arc::new(Semaphore::new(payments.webhook_policy().senders.max(1)));
+    loop {
+        if let Ok(claimed) = payments.claim_webhooks(senders.available_permits()).await {
+            for delivery in claimed {
+                let Ok(sender) = senders.clone().acquire_owned().await else {
+                    return;
+                };
+                let payments = payments.clone();
+                tokio::spawn(async move {
+                    let _ = payments.send_webhook(&delivery).await;
+                    drop(sender);
+                });
+            }
+        }
+        count_webhooks(&payments, &gauges).await;
         sleep(every).await;
     }
 }
