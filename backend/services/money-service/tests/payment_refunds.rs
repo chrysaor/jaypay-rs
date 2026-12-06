@@ -430,6 +430,259 @@ async fn refuses_a_refund_without_its_fields_and_changes_nothing() {
     assert_eq!(entries_of(&money, &paid).await, 0);
 }
 
+fn payout_body(paid: &Paid, amount: i64, fee: i64, offset: Option<i64>) -> String {
+    let mut body = json!({
+        "paymentId": paid.payment_id,
+        "debitRequestId": paid.debit,
+        "merchantId": paid.merchant,
+        "amount": amount,
+        "fee": fee,
+    });
+    if let Some(offset) = offset {
+        body["offset"] = json!(offset);
+    }
+    body.to_string()
+}
+
+async fn paid_out(money: &Money, paid: &Paid, amount: i64, fee: i64, offset: Option<i64>) {
+    let (status, body) = money
+        .post_json("/ledger/payouts", &payout_body(paid, amount, fee, offset))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+fn after_payout(paid: &Paid, refund_id: i64, amount: i64, fee: i64) -> String {
+    let mut body: Value = serde_json::from_str(&refund_body(paid, refund_id, amount, fee)).unwrap();
+    body["afterPayout"] = json!(true);
+    body.to_string()
+}
+
+async fn receivable_of(money: &Money, merchant: &str) -> i64 {
+    money
+        .count(
+            "SELECT coalesce(sum(amount), 0)::bigint FROM ledger_line WHERE account_type = 'MERCHANT_RECEIVABLES' AND account_owner = $1",
+            merchant,
+        )
+        .await
+}
+
+async fn lines_of(money: &Money, key: &str) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT account_type || ' ' || account_owner || ' ' || amount FROM ledger_line WHERE entry_key = $1 ORDER BY line_id",
+    )
+    .bind(key)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap()
+}
+
+async fn another_sale(money: &Money, of: &Paid, price: i64, fee: i64) -> Paid {
+    let payment_id = new_member();
+    let debit = format!("payment-{payment_id}-decrease");
+    let payer = money.member_with_balance(price).await;
+    money
+        .pay(&debit, &payer, &of.merchant, price, &fee.to_string())
+        .await;
+    Paid {
+        payment_id,
+        debit,
+        payer,
+        merchant: of.merchant.clone(),
+    }
+}
+
+#[tokio::test]
+async fn a_refund_after_the_payout_is_held_as_a_receivable_from_the_merchant() {
+    let money = Money::start().await;
+    let paid = paid(&money, 10000, 300).await;
+    paid_out(&money, &paid, 9700, 300, None).await;
+    let before = money.reconciliation().await;
+
+    let (status, recorded) = money
+        .post_json("/ledger/refunds", &after_payout(&paid, 1, 4000, 120))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert_eq!(
+        lines_of(&money, &format!("refund:{}:1", paid.payment_id)).await,
+        [
+            format!("MERCHANT_RECEIVABLES {} 3880", paid.merchant),
+            "FEE_REVENUE  120".to_owned(),
+            format!("WALLET {} -4000", paid.payer),
+        ]
+    );
+    let after = money.reconciliation().await;
+    let moved = |pointer: &str| {
+        after.pointer(pointer).unwrap().as_i64().unwrap()
+            - before.pointer(pointer).unwrap().as_i64().unwrap()
+    };
+    assert_eq!(moved("/merchantReceivables"), 3880);
+    assert_eq!(moved("/merchantPayables"), 0);
+    assert_eq!(moved("/wallets"), 4000);
+    assert_eq!(after["difference"], 0);
+    assert_eq!(receivable_of(&money, &paid.merchant).await, 3880);
+    assert_eq!(money.balance_of(&paid.payer).await, 4000);
+    let (_, page) = money
+        .get(&format!("/ledger/merchants?upTo={}", paid.payment_id))
+        .await;
+    assert_eq!(page["merchants"][0]["receivable"], 3880);
+    assert_eq!(page["merchants"][0]["refunds"], 1);
+    assert_eq!(page["merchants"][0]["confirmedPayouts"], 0);
+    assert_eq!(page["merchants"][0]["openPayouts"], 9700);
+}
+
+#[tokio::test]
+async fn a_refund_after_the_payout_may_reach_the_ledger_before_the_payout_and_never_gives_back_more_than_the_payment()
+ {
+    let money = Money::start().await;
+    let paid = paid(&money, 10000, 300).await;
+
+    let (early, _) = money
+        .post_json("/ledger/refunds", &after_payout(&paid, 1, 4000, 120))
+        .await;
+    paid_out(&money, &paid, 9700, 300, None).await;
+    let (over, refused) = money
+        .post_json("/ledger/refunds", &after_payout(&paid, 2, 6001, 180))
+        .await;
+    let (rest, _) = money
+        .post_json("/ledger/refunds", &after_payout(&paid, 3, 6000, 180))
+        .await;
+
+    assert_eq!(early, StatusCode::OK);
+    assert_eq!(over, StatusCode::CONFLICT);
+    assert_eq!(refused["error"], "REFUND_OVER_THE_PAYMENT");
+    assert_eq!(rest, StatusCode::OK);
+    assert_eq!(receivable_of(&money, &paid.merchant).await, 9700);
+    assert_eq!(payables_of(&money, &paid.merchant).await, 0);
+    assert_eq!(money.reconciliation().await["difference"], 0);
+}
+
+#[tokio::test]
+async fn a_payout_keeps_back_what_the_merchant_owes_and_sends_only_the_rest() {
+    let money = Money::start().await;
+    let first = paid(&money, 10000, 300).await;
+    paid_out(&money, &first, 9700, 300, None).await;
+    money
+        .post_json("/ledger/refunds", &after_payout(&first, 1, 4000, 120))
+        .await;
+    let second = another_sale(&money, &first, 10000, 300).await;
+
+    paid_out(&money, &second, 9700, 300, Some(3880)).await;
+    let (confirmed, _) = money
+        .post_json(
+            "/ledger/payouts/confirm",
+            &json!({ "paymentId": second.payment_id }).to_string(),
+        )
+        .await;
+
+    assert_eq!(confirmed, StatusCode::OK);
+    let key = format!("payout:{}", second.payment_id);
+    assert_eq!(
+        lines_of(&money, &key).await,
+        [
+            format!("MERCHANT_PAYABLES {} 9700", second.merchant),
+            format!("BANK_TRANSFER_CLEARING {key} -5820"),
+            format!("MERCHANT_RECEIVABLES {} -3880", second.merchant),
+        ]
+    );
+    assert_eq!(receivable_of(&money, &first.merchant).await, 0);
+    assert_eq!(payables_of(&money, &first.merchant).await, 0);
+    let (_, page) = money.get("/ledger/merchants").await;
+    let merchant = page["merchants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|merchant| merchant["merchantId"] == second.merchant.as_str())
+        .unwrap()
+        .clone();
+    let page = json!({ "merchants": [merchant] });
+    assert_eq!(page["merchants"][0]["receivable"], 0);
+    assert_eq!(page["merchants"][0]["openPayouts"], 9700);
+    assert_eq!(page["merchants"][0]["confirmedPayouts"], 5820);
+    assert_eq!(money.reconciliation().await["difference"], 0);
+}
+
+#[tokio::test]
+async fn refuses_to_keep_back_more_than_the_merchant_owes_or_more_than_the_payout() {
+    let money = Money::start().await;
+    let first = paid(&money, 10000, 300).await;
+    paid_out(&money, &first, 9700, 300, None).await;
+    money
+        .post_json("/ledger/refunds", &after_payout(&first, 1, 4000, 120))
+        .await;
+    let second = another_sale(&money, &first, 1000, 30).await;
+
+    let (over_the_payout, refused) = money
+        .post_json("/ledger/payouts", &payout_body(&second, 970, 30, Some(971)))
+        .await;
+    let (below_zero, invalid) = money
+        .post_json("/ledger/payouts", &payout_body(&second, 970, 30, Some(-1)))
+        .await;
+    let third = another_sale(&money, &first, 10000, 300).await;
+    let (owed, too_much) = money
+        .post_json(
+            "/ledger/payouts",
+            &payout_body(&third, 9700, 300, Some(3881)),
+        )
+        .await;
+
+    assert_eq!(over_the_payout, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "INVALID_OFFSET");
+    assert_eq!(below_zero, StatusCode::BAD_REQUEST);
+    assert_eq!(invalid["error"], "INVALID_OFFSET");
+    assert_eq!(owed, StatusCode::CONFLICT);
+    assert_refused(
+        &too_much,
+        "OFFSET_OVER_THE_RECEIVABLE",
+        "The merchant owes less than the offset, so the payout was not recorded.",
+    );
+    assert_eq!(receivable_of(&money, &first.merchant).await, 3880);
+    assert_eq!(payables_of(&money, &first.merchant).await, 10670);
+}
+
+#[tokio::test]
+async fn concurrent_payouts_of_one_merchant_never_keep_back_more_than_it_owes() {
+    let money = Arc::new(Money::start().await);
+    let first = paid(&money, 10000, 300).await;
+    paid_out(&money, &first, 9700, 300, None).await;
+    money
+        .post_json("/ledger/refunds", &after_payout(&first, 1, 4000, 120))
+        .await;
+    let mut sales = Vec::new();
+    for _ in 0..CONCURRENT_REQUESTS {
+        sales.push(another_sale(&money, &first, 10000, 300).await);
+    }
+    let sales = Arc::new(std::sync::Mutex::new(sales));
+
+    let answers = concurrently(CONCURRENT_REQUESTS, {
+        let (money, sales) = (money.clone(), sales.clone());
+        move || {
+            let (money, sales) = (money.clone(), sales.clone());
+            async move {
+                let sale = sales.lock().unwrap().pop().unwrap();
+                money
+                    .post_json(
+                        "/ledger/payouts",
+                        &payout_body(&sale, 9700, 300, Some(3880)),
+                    )
+                    .await
+                    .0
+            }
+        }
+    })
+    .await;
+
+    assert_eq!(
+        answers
+            .iter()
+            .filter(|status| **status == StatusCode::OK)
+            .count(),
+        1
+    );
+    assert_eq!(receivable_of(&money, &first.merchant).await, 0);
+    assert_eq!(money.reconciliation().await["difference"], 0);
+}
+
 #[tokio::test]
 async fn the_ledger_of_each_merchant_counts_its_refunds() {
     let money = Money::start().await;

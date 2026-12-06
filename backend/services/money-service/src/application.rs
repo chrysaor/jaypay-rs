@@ -50,6 +50,7 @@ impl From<AccountNotConfirmed> for ChangeFailed {
 pub enum PayoutFailed {
     RecordedOtherwise,
     DebitMismatch(DebitMismatch),
+    OffsetOverTheReceivable,
     NotRecorded,
     StoreFailed,
 }
@@ -61,6 +62,7 @@ pub struct PayoutRequest {
     pub merchant_id: String,
     pub amount: i64,
     pub fee: Option<i64>,
+    pub offset: i64,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -263,6 +265,16 @@ pub trait Books: Send {
         &mut self,
         refund: &PaymentRefund,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn refunds_before_payout_of(
+        &mut self,
+        debit_request_id: &str,
+    ) -> impl Future<Output = Result<Vec<Entry>, StoreFailed>> + Send;
+
+    fn receivable_of(
+        &mut self,
+        merchant_id: &str,
+    ) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 }
 
 pub struct MoneyService<S, M, A, F> {
@@ -534,7 +546,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         let mut work = self.store.begin().await?;
         let books = work.books();
         books.find_for_update(&asked.debit_request_id).await?;
-        let payout = Entry::payout(&asked.payment_id, &asked.merchant_id, asked.amount);
+        let payout = Entry::payout(
+            &asked.payment_id,
+            &asked.merchant_id,
+            asked.amount,
+            asked.offset,
+        );
         if let Some(recorded) = books.find_entry(&payout.key).await? {
             return if recorded == payout {
                 Ok(())
@@ -542,7 +559,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 Err(PayoutFailed::RecordedOtherwise)
             };
         }
-        let refunds = books.refunds_of(&asked.debit_request_id).await?;
+        let refunds = books
+            .refunds_before_payout_of(&asked.debit_request_id)
+            .await?;
         let backed = match books.find_entry(&asked.debit_request_id).await? {
             Some(debit) => {
                 debit
@@ -561,6 +580,18 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 asked.payment_id
             );
             return Err(PayoutFailed::DebitMismatch(mismatch));
+        }
+        if asked.offset > 0 && books.receivable_of(&asked.merchant_id).await? < asked.offset {
+            info!(
+                payment_id = asked.payment_id,
+                merchant_id = asked.merchant_id,
+                offset = asked.offset,
+                "The payout of payment {} is refused, because merchant {} owes less than the offset {}",
+                asked.payment_id,
+                asked.merchant_id,
+                asked.offset
+            );
+            return Err(PayoutFailed::OffsetOverTheReceivable);
         }
         if !books.record(&payout).await? {
             match books.find_entry(&payout.key).await? {
@@ -596,10 +627,11 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             );
             Err(failed)
         };
-        if books
-            .find_entry(&Entry::payout_key(&asked.payment_id))
-            .await?
-            .is_some()
+        if !asked.after_payout
+            && books
+                .find_entry(&Entry::payout_key(&asked.payment_id))
+                .await?
+                .is_some()
         {
             return refused(RefundFailed::PayoutRecorded);
         }

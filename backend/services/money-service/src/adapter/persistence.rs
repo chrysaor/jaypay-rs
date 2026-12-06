@@ -43,6 +43,7 @@ struct MerchantLedgerRow {
     open_payouts: i64,
     confirmed_payouts: i64,
     refunds: i64,
+    receivable: i64,
 }
 
 impl PgMoney {
@@ -508,10 +509,15 @@ impl Store for PgMoney {
                  WHERE account_type = 'MERCHANT_PAYABLES' AND ($2::text IS NULL OR account_owner > $2) \
                  GROUP BY account_owner ORDER BY account_owner LIMIT $3 \
              ), payouts AS ( \
-                 SELECT entry_key AS payout_key, account_owner AS merchant_id, sum(amount) AS recorded \
+                 SELECT entry_key AS payout_key, account_owner AS merchant_id \
                  FROM counted WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'payout:%' \
                    AND account_owner IN (SELECT merchant_id FROM merchants) \
                  GROUP BY entry_key, account_owner \
+             ), sent AS ( \
+                 SELECT entry_key AS payout_key, -sum(amount) AS recorded FROM counted \
+                 WHERE account_type = 'BANK_TRANSFER_CLEARING' AND account_owner = entry_key \
+                   AND entry_key IN (SELECT payout_key FROM payouts) \
+                 GROUP BY entry_key \
              ), clearing AS ( \
                  SELECT account_owner AS payout_key, -sum(amount) AS open FROM counted \
                  WHERE account_type = 'BANK_TRANSFER_CLEARING' \
@@ -519,21 +525,29 @@ impl Store for PgMoney {
                  GROUP BY account_owner \
              ), paid_out AS ( \
                  SELECT payouts.merchant_id, sum(coalesce(clearing.open, 0)) AS open, \
-                        sum(payouts.recorded - coalesce(clearing.open, 0)) AS confirmed \
+                        sum(coalesce(sent.recorded, 0) - coalesce(clearing.open, 0)) AS confirmed \
                  FROM payouts LEFT JOIN clearing ON clearing.payout_key = payouts.payout_key \
+                 LEFT JOIN sent ON sent.payout_key = payouts.payout_key \
                  GROUP BY payouts.merchant_id \
              ), refunded AS ( \
                  SELECT account_owner AS merchant_id, count(DISTINCT entry_key) AS refunds FROM counted \
-                 WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'refund:%' \
+                 WHERE account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES') AND entry_key LIKE 'refund:%' \
+                   AND account_owner IN (SELECT merchant_id FROM merchants) \
+                 GROUP BY account_owner \
+             ), owed AS ( \
+                 SELECT account_owner AS merchant_id, sum(amount) AS receivable FROM counted \
+                 WHERE account_type = 'MERCHANT_RECEIVABLES' \
                    AND account_owner IN (SELECT merchant_id FROM merchants) \
                  GROUP BY account_owner \
              ) \
              SELECT merchants.merchant_id, merchants.payables::bigint AS payables, \
                     coalesce(paid_out.open, 0)::bigint AS open_payouts, \
                     coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts, \
-                    coalesce(refunded.refunds, 0)::bigint AS refunds \
+                    coalesce(refunded.refunds, 0)::bigint AS refunds, \
+                    coalesce(owed.receivable, 0)::bigint AS receivable \
              FROM merchants LEFT JOIN paid_out ON paid_out.merchant_id = merchants.merchant_id \
              LEFT JOIN refunded ON refunded.merchant_id = merchants.merchant_id \
+             LEFT JOIN owed ON owed.merchant_id = merchants.merchant_id \
              ORDER BY merchants.merchant_id"
         ))
         .bind(page.up_to)
@@ -558,6 +572,7 @@ impl Store for PgMoney {
                     open_payouts: row.open_payouts,
                     confirmed_payouts: row.confirmed_payouts,
                     refunds: row.refunds,
+                    receivable: row.receivable,
                 })
                 .collect(),
             next_after,
@@ -883,31 +898,21 @@ impl Books for PgConnection {
     }
 
     async fn refunds_of(&mut self, debit_request_id: &str) -> Result<Vec<Entry>, StoreFailed> {
-        let keys: Vec<String> = sqlx::query_scalar(
-            "SELECT entry_key FROM payment_refund WHERE debit_request_id = $1 ORDER BY entry_key",
-        )
-        .bind(debit_request_id)
-        .fetch_all(&mut *self)
-        .await
-        .map_err(failed)?;
-        let mut refunds = Vec::with_capacity(keys.len());
-        for key in keys {
-            refunds.push(self.find_entry(&key).await?.ok_or_else(|| {
-                error!(
-                    entry_key = key,
-                    "A refund of a payment names a ledger entry that holds no line"
-                );
-                StoreFailed
-            })?);
-        }
-        Ok(refunds)
+        refund_entries(self, debit_request_id, false).await
+    }
+
+    async fn refunds_before_payout_of(
+        &mut self,
+        debit_request_id: &str,
+    ) -> Result<Vec<Entry>, StoreFailed> {
+        refund_entries(self, debit_request_id, true).await
     }
 
     async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO payment_refund \
-             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee, after_payout) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
         )
         .bind(refund.key())
         .bind(number(&refund.payment_id)?)
@@ -917,11 +922,57 @@ impl Books for PgConnection {
         .bind(member_number(&refund.merchant_id)?)
         .bind(refund.amount)
         .bind(refund.fee)
+        .bind(refund.after_payout)
         .execute(&mut *self)
         .await
         .map_err(failed)?;
         Ok(())
     }
+
+    async fn receivable_of(&mut self, merchant_id: &str) -> Result<i64, StoreFailed> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('merchant-receivables:' || $1, 0))",
+        )
+        .bind(merchant_id)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT coalesce(sum(amount), 0)::bigint FROM ledger_line \
+             WHERE account_type = 'MERCHANT_RECEIVABLES' AND account_owner = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)
+    }
+}
+
+async fn refund_entries(
+    books: &mut PgConnection,
+    debit_request_id: &str,
+    before_payout_only: bool,
+) -> Result<Vec<Entry>, StoreFailed> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT entry_key FROM payment_refund WHERE debit_request_id = $1 \
+         AND NOT ($2 AND after_payout) ORDER BY entry_key",
+    )
+    .bind(debit_request_id)
+    .bind(before_payout_only)
+    .fetch_all(&mut *books)
+    .await
+    .map_err(failed)?;
+    let mut refunds = Vec::with_capacity(keys.len());
+    for key in keys {
+        refunds.push(books.find_entry(&key).await?.ok_or_else(|| {
+            error!(
+                entry_key = key,
+                "A refund of a payment names a ledger entry that holds no line"
+            );
+            StoreFailed
+        })?);
+    }
+    Ok(refunds)
 }
 
 fn number(value: &str) -> Result<i64, StoreFailed> {

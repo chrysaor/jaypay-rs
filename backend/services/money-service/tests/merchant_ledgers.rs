@@ -65,6 +65,7 @@ fn merchant(id: &str, payables: i64, open: i64, confirmed: i64) -> Value {
         "openPayouts": open,
         "confirmedPayouts": confirmed,
         "refunds": 0,
+        "receivable": 0,
     })
 }
 

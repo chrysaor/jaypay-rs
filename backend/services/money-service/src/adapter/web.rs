@@ -214,6 +214,10 @@ impl From<PayoutFailed> for Refused {
                     "The debit under this debitRequestId took another fee, so the payout was not recorded.",
                 ))
             }
+            PayoutFailed::OffsetOverTheReceivable => Self::Conflict(Rejection::new(
+                "OFFSET_OVER_THE_RECEIVABLE",
+                "The merchant owes less than the offset, so the payout was not recorded.",
+            )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
@@ -777,12 +781,14 @@ async fn record_payout(
             fields.decimal("amount")?,
             fields.decimal("fee")?,
         );
+        let sent = amount(sent)?;
         let asked = PayoutRequest {
             payment_id: payment_id(payment)?,
             debit_request_id: request_id(debit)?,
             merchant_id: member_number(merchant, "merchantId")?,
-            amount: amount(sent)?,
+            amount: sent,
             fee: payout_fee(fee)?,
+            offset: payout_offset(fields.decimal("offset")?, sent)?,
         };
         money.record_payout(&asked).await?;
         let PayoutRequest {
@@ -833,6 +839,21 @@ fn refund_fee(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
         })
 }
 
+fn payout_offset(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
+    value
+        .map_or(Some(0), |offset| {
+            offset
+                .whole_number_from_zero_up_to(amount.unsigned_abs())
+                .and_then(|offset| i64::try_from(offset).ok())
+        })
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_OFFSET",
+                "Send the offset kept for what the merchant owes as a whole number from 0 to the amount, or no offset.",
+            )
+        })
+}
+
 async fn record_refund(
     State(money): Service,
     uri: Uri,
@@ -850,6 +871,7 @@ async fn record_refund(
             merchant_id: member_number(fields.text("merchantId")?, "merchantId")?,
             amount: sent,
             fee: refund_fee(fields.decimal("fee")?, sent)?,
+            after_payout: fields.flag("afterPayout")?,
         };
         money.record_refund(&asked).await?;
         Ok(RefundDetail {
@@ -956,6 +978,7 @@ struct ReconciliationDetail {
     mismatched_wallet_count: i64,
     mismatched_wallets: Vec<MismatchDetail>,
     recharge_suspense: ClearingDetail,
+    merchant_receivables: i64,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -964,6 +987,7 @@ impl From<Reconciliation> for ReconciliationDetail {
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
+            merchant_receivables: reconciliation.merchant_receivables,
             fee_revenue: reconciliation.fee_revenue,
             direct_top_up_clearing: reconciliation.direct_top_up_clearing.into(),
             bank_transfer_clearing: reconciliation.bank_transfer_clearing.into(),
@@ -1004,6 +1028,7 @@ struct MerchantLedgerDetail {
     open_payouts: i64,
     confirmed_payouts: i64,
     refunds: i64,
+    receivable: i64,
 }
 
 #[derive(Serialize)]
@@ -1028,12 +1053,14 @@ impl From<MerchantLedgers> for MerchantLedgersDetail {
                          open_payouts,
                          confirmed_payouts,
                          refunds,
+                         receivable,
                      }| MerchantLedgerDetail {
                         merchant_id,
                         payables,
                         open_payouts,
                         confirmed_payouts,
                         refunds,
+                        receivable,
                     },
                 )
                 .collect(),

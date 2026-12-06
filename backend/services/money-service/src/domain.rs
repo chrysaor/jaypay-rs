@@ -167,6 +167,7 @@ impl RechargeFailure {
 pub enum AccountType {
     Wallet,
     MerchantPayables,
+    MerchantReceivables,
     FeeRevenue,
     Bank,
     DirectTopUpClearing,
@@ -179,6 +180,7 @@ impl AccountType {
         match self {
             Self::Wallet => "WALLET",
             Self::MerchantPayables => "MERCHANT_PAYABLES",
+            Self::MerchantReceivables => "MERCHANT_RECEIVABLES",
             Self::FeeRevenue => "FEE_REVENUE",
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
@@ -191,6 +193,7 @@ impl AccountType {
         [
             Self::Wallet,
             Self::MerchantPayables,
+            Self::MerchantReceivables,
             Self::FeeRevenue,
             Self::Bank,
             Self::DirectTopUpClearing,
@@ -241,6 +244,10 @@ impl Account {
 
     pub fn merchant_payables(merchant_id: &str) -> Self {
         Self::of(AccountType::MerchantPayables, merchant_id)
+    }
+
+    pub fn merchant_receivables(merchant_id: &str) -> Self {
+        Self::of(AccountType::MerchantReceivables, merchant_id)
     }
 
     pub fn direct_top_up_clearing(entry_key: &str) -> Self {
@@ -305,6 +312,7 @@ pub struct PaymentRefund {
     pub merchant_id: String,
     pub amount: i64,
     pub fee: i64,
+    pub after_payout: bool,
 }
 
 impl PaymentRefund {
@@ -423,13 +431,14 @@ impl Entry {
         format!("{PAYOUT_PREFIX}{payment_id}")
     }
 
-    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
+    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64, offset: i64) -> Self {
         let key = Self::payout_key(payment_id);
         Self::of(
             &key,
             [
                 debit(Account::merchant_payables(merchant_id), amount),
-                credit(Account::bank_transfer_clearing(&key), amount),
+                credit(Account::bank_transfer_clearing(&key), amount - offset),
+                credit(Account::merchant_receivables(merchant_id), offset),
             ],
         )
     }
@@ -443,7 +452,11 @@ impl Entry {
             &refund.key(),
             [
                 debit(
-                    Account::merchant_payables(&refund.merchant_id),
+                    if refund.after_payout {
+                        Account::merchant_receivables(&refund.merchant_id)
+                    } else {
+                        Account::merchant_payables(&refund.merchant_id)
+                    },
                     refund.amount - refund.fee,
                 ),
                 debit(Account::fee_revenue(), refund.fee),
@@ -507,7 +520,8 @@ impl Entry {
         let left = self.less(earlier);
         let price_left = left.sum_of(AccountType::Wallet);
         let fee_left = -left.sum_of(AccountType::FeeRevenue);
-        let owed_left = -left.sum_of(AccountType::MerchantPayables);
+        let owed_left = -left.sum_of(AccountType::MerchantPayables)
+            - left.sum_of(AccountType::MerchantReceivables);
         if refund.fee > fee_left {
             return Err(RefundMismatch::OverTheFee);
         }
@@ -616,6 +630,7 @@ pub struct Reconciliation {
     pub bank: i64,
     pub wallets: i64,
     pub merchant_payables: i64,
+    pub merchant_receivables: i64,
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
@@ -634,6 +649,7 @@ pub struct MerchantLedger {
     pub open_payouts: i64,
     pub confirmed_payouts: i64,
     pub refunds: i64,
+    pub receivable: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -671,6 +687,7 @@ impl Reconciliation {
         let bank = debit_of(AccountType::Bank);
         let wallets = -debit_of(AccountType::Wallet);
         let merchant_payables = -debit_of(AccountType::MerchantPayables);
+        let merchant_receivables = debit_of(AccountType::MerchantReceivables);
         let fee_revenue = -debit_of(AccountType::FeeRevenue);
         let direct_top_ups = clearing(
             AccountType::DirectTopUpClearing,
@@ -688,6 +705,7 @@ impl Reconciliation {
             bank,
             wallets,
             merchant_payables,
+            merchant_receivables,
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
@@ -698,6 +716,7 @@ impl Reconciliation {
                 - held_recharges.balance
                 - wallet_balances
                 - merchant_payables
+                + merchant_receivables
                 - fee_revenue,
             unbalanced_entries,
             mismatched_wallet_count,
@@ -1138,7 +1157,7 @@ mod tests {
 
     #[test]
     fn confirming_an_entry_moves_only_what_it_sent_to_the_bank_transfer_clearing() {
-        let payout = Entry::payout("9", "5", 2910);
+        let payout = Entry::payout("9", "5", 2910, 0);
 
         assert_eq!(
             payout.confirmed_by_the_bank(),
