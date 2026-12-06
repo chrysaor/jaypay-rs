@@ -986,7 +986,7 @@ async fn an_entry_whose_lines_do_not_add_up_is_counted() {
 }
 
 #[tokio::test]
-async fn the_reconciliation_answers_its_fields_in_the_order_of_the_java_record() {
+async fn the_reconciliation_answers_the_fields_of_the_java_record_in_its_order_and_then_its_own() {
     let money = Money::start().await;
     let response = money
         .client()
@@ -1000,6 +1000,6 @@ async fn the_reconciliation_answers_its_fields_in_the_order_of_the_java_record()
 
     assert_eq!(
         response,
-        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[]}"#
+        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null}}"#
     );
 }

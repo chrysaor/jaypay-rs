@@ -171,6 +171,7 @@ pub enum AccountType {
     Bank,
     DirectTopUpClearing,
     BankTransferClearing,
+    RechargeSuspense,
 }
 
 impl AccountType {
@@ -182,6 +183,7 @@ impl AccountType {
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
             Self::BankTransferClearing => "BANK_TRANSFER_CLEARING",
+            Self::RechargeSuspense => "RECHARGE_SUSPENSE",
         }
     }
 
@@ -193,6 +195,7 @@ impl AccountType {
             Self::Bank,
             Self::DirectTopUpClearing,
             Self::BankTransferClearing,
+            Self::RechargeSuspense,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
@@ -246,6 +249,10 @@ impl Account {
 
     pub fn bank_transfer_clearing(entry_key: &str) -> Self {
         Self::of(AccountType::BankTransferClearing, entry_key)
+    }
+
+    pub fn recharge_suspense(request_id: &str) -> Self {
+        Self::of(AccountType::RechargeSuspense, request_id)
     }
 }
 
@@ -306,6 +313,26 @@ impl Entry {
             [
                 debit(Account::bank(), amount),
                 credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn recharge_held(request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{request_id}-held"),
+            [
+                debit(Account::bank(), amount),
+                credit(Account::recharge_suspense(request_id), amount),
+            ],
+        )
+    }
+
+    pub fn recharge_released(request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{request_id}-released"),
+            [
+                debit(Account::recharge_suspense(request_id), amount),
+                credit(Account::bank(), amount),
             ],
         )
     }
@@ -450,6 +477,7 @@ pub struct Reconciliation {
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
+    pub recharge_suspense: Clearing,
     pub wallet_balances: i64,
     pub difference: i64,
     pub unbalanced_entries: i64,
@@ -487,6 +515,10 @@ impl Reconciliation {
             AccountType::BankTransferClearing,
             -debit_of(AccountType::BankTransferClearing),
         );
+        let held_recharges = clearing(
+            AccountType::RechargeSuspense,
+            -debit_of(AccountType::RechargeSuspense),
+        );
         Self {
             bank,
             wallets,
@@ -494,9 +526,11 @@ impl Reconciliation {
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
+            recharge_suspense: held_recharges,
             wallet_balances,
             difference: bank + direct_top_ups.balance
                 - bank_transfers.balance
+                - held_recharges.balance
                 - wallet_balances
                 - merchant_payables
                 - fee_revenue,

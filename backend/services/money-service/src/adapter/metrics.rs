@@ -94,6 +94,7 @@ impl Collector for LedgerGauges {
                 "BANK_TRANSFER_CLEARING",
                 &reconciliation.bank_transfer_clearing,
             ),
+            ("RECHARGE_SUSPENSE", &reconciliation.recharge_suspense),
         ] {
             ConstGauge::new(oldest_item_age_seconds(clearing))
                 .encode(ages.encode_family(&[("account", account)])?)?;
@@ -113,6 +114,7 @@ impl Collector for LedgerGauges {
 #[derive(Clone, Copy, Debug)]
 struct GaveUp {
     rollbacks_unconfirmed: i64,
+    needing_review: i64,
     outbox: Waiting,
     deadlines: Overdue,
 }
@@ -133,8 +135,15 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
+        let needing_review = sqlx::query_scalar(
+            "SELECT count(*) FROM wallet_change \
+             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL",
+        )
+        .fetch_one(pool)
+        .await?;
         let found = GaveUp {
             rollbacks_unconfirmed,
+            needing_review,
             outbox: durably_outbox::waiting(pool).await?,
             deadlines: durably_deadline::overdue(pool).await?,
         };
@@ -164,6 +173,12 @@ impl Collector for GaveUpGauges {
             "jaypay_recharge_rollbacks_unconfirmed",
             "Top-ups whose rollback the bank never confirmed, so nobody knows whether the charge was refunded",
             found.rollbacks_unconfirmed as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharges_needing_review",
+            "Top-ups whose rollback is still unconfirmed after the bank was asked for the last time, so a person has to settle them",
+            found.needing_review as f64,
         )?;
         gauge(
             &mut encoder,

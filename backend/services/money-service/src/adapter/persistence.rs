@@ -358,7 +358,7 @@ impl Store for PgMoney {
             "SELECT account_type, count(*), floor(extract(epoch FROM now() - min(opened_at)))::bigint FROM ( \
                  SELECT line.account_type, line.account_owner, min(entry.recorded_at) AS opened_at \
                  FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-                 WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING') \
+                 WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING', 'RECHARGE_SUSPENSE') \
                  GROUP BY line.account_type, line.account_owner HAVING sum(line.amount) <> 0 \
              ) open_items GROUP BY account_type",
         )
@@ -526,6 +526,18 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?
         .try_into()
+    }
+
+    async fn need_review(&mut self, request_id: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE wallet_change SET review_needed_at = now() \
+             WHERE request_id = $1 AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NULL",
+        )
+        .bind(request_id)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     async fn settle_refund(

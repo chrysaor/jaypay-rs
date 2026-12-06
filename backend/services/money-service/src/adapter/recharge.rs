@@ -21,8 +21,8 @@ use crate::{
         membership::MembershipService,
     },
     application::{
-        Members, Recharging, StoreFailed, fail_recharging, finish_recharging,
-        leave_rollback_unconfirmed,
+        Members, Recharging, StoreFailed, fail_recharging, finish_recharging, hold_in_suspense,
+        need_review, release_from_suspense,
     },
     domain::{RechargeFailure, RegisteredAccount, WalletChange},
 };
@@ -39,6 +39,8 @@ pub struct RechargeTiming {
     pub deadline: Duration,
     pub rollback_retry_after: Duration,
     pub rollback_attempts: u32,
+    pub ask_after: Duration,
+    pub asks: u32,
 }
 
 impl Default for RechargeTiming {
@@ -47,6 +49,8 @@ impl Default for RechargeTiming {
             deadline: Duration::from_secs(60),
             rollback_retry_after: Duration::from_secs(30),
             rollback_attempts: 5,
+            ask_after: Duration::from_secs(300),
+            asks: 9,
         }
     }
 }
@@ -81,10 +85,12 @@ pub enum RechargeState {
     CheckingAccount(RechargeOrder),
     Charging(RechargeOrder),
     RollingBack { order: RechargeOrder, sent: u32 },
+    Asking { order: RechargeOrder, asked: u32 },
     Recharged,
     Failed,
     RolledBack,
     RollbackUnconfirmed,
+    ReviewNeeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,7 +135,13 @@ pub enum RechargeEffect {
     Credit {
         recharge_id: String,
     },
-    LeaveRollbackUnconfirmed {
+    HoldInSuspense {
+        recharge_id: String,
+    },
+    ReleaseFromSuspense {
+        recharge_id: String,
+    },
+    NeedReview {
         recharge_id: String,
     },
 }
@@ -186,6 +198,28 @@ impl Recharge {
         .send(ROLL_BACK, &order)
         .deadline(retry_after)
     }
+
+    fn wait_to_ask(&self, order: RechargeOrder, asked: u32) -> RechargeStep {
+        let doubled = if asked < self.timing.asks {
+            asked.saturating_sub(1).min(16)
+        } else {
+            0
+        };
+        Step::to(RechargeState::Asking { order, asked })
+            .deadline(self.timing.ask_after * (1 << doubled))
+    }
+
+    fn hold(&self, order: RechargeOrder) -> RechargeStep {
+        let held = RechargeEffect::HoldInSuspense {
+            recharge_id: order.recharge_id.clone(),
+        };
+        self.wait_to_ask(order, 0).effect(held)
+    }
+
+    fn ask(&self, order: RechargeOrder, asked: u32) -> RechargeStep {
+        self.wait_to_ask(order.clone(), asked + 1)
+            .send(ROLL_BACK, &order)
+    }
 }
 
 fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
@@ -195,8 +229,8 @@ fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
     })
 }
 
-fn leave_unconfirmed(order: &RechargeOrder) -> RechargeStep {
-    Step::end(RechargeState::RollbackUnconfirmed).effect(RechargeEffect::LeaveRollbackUnconfirmed {
+fn review(order: &RechargeOrder) -> RechargeStep {
+    Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::NeedReview {
         recharge_id: order.recharge_id.clone(),
     })
 }
@@ -253,12 +287,21 @@ impl Saga for Recharge {
                 },
             ) => Step::end(S::RolledBack),
             (
-                S::RollingBack { order, .. },
+                S::Asking { order, .. },
+                M::RolledBack {
+                    answer: RefundAnswer::Finished,
+                    ..
+                },
+            ) => Step::end(S::RolledBack).effect(RechargeEffect::ReleaseFromSuspense {
+                recharge_id: order.recharge_id,
+            }),
+            (
+                S::RollingBack { order, .. } | S::Asking { order, .. },
                 M::RolledBack {
                     answer: RefundAnswer::Refused,
                     ..
                 },
-            ) => leave_unconfirmed(&order),
+            ) => review(&order),
             (state, _) => Step::to(state),
         }
     }
@@ -279,7 +322,9 @@ impl Saga for Recharge {
             S::RollingBack { order, sent } if sent < self.timing.rollback_attempts => {
                 self.roll_back(order, sent)
             }
-            S::RollingBack { order, .. } => leave_unconfirmed(&order),
+            S::RollingBack { order, .. } => self.hold(order),
+            S::Asking { order, asked } if asked < self.timing.asks => self.ask(order, asked),
+            S::Asking { order, .. } => review(&order),
             state => Step::to(state),
         }
     }
@@ -331,14 +376,32 @@ impl Saga for Recharge {
                     ),
                 }
             }
-            RechargeEffect::LeaveRollbackUnconfirmed { recharge_id } => {
+            RechargeEffect::HoldInSuspense { recharge_id } => {
                 error!(
                     recharge_id,
-                    "The bank did not confirm the refund of a failed recharge, so it is left with an unconfirmed rollback"
+                    "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
                 );
-                leave_rollback_unconfirmed(connection, &recharge_id)
+                hold_in_suspense(connection, &recharge_id)
                     .await
                     .map_err(store)?;
+            }
+            RechargeEffect::ReleaseFromSuspense { recharge_id } => {
+                if release_from_suspense(connection, &recharge_id)
+                    .await
+                    .map_err(store)?
+                {
+                    info!(
+                        recharge_id,
+                        "The bank confirmed the refund of a failed recharge late, so its amount left the suspense account"
+                    );
+                }
+            }
+            RechargeEffect::NeedReview { recharge_id } => {
+                error!(
+                    recharge_id,
+                    "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
+                );
+                need_review(connection, &recharge_id).await.map_err(store)?;
             }
         }
         Ok(())

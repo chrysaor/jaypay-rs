@@ -425,6 +425,10 @@ Response body: `object`
 | `mismatchedWallets[].ledgerBalance` | `int64` |
 | `mismatchedWallets[].membershipId` | `string` |
 | `mismatchedWallets[].walletBalance` | `int64` |
+| `rechargeSuspense` | `object` |
+| `rechargeSuspense.balance` | `int64` |
+| `rechargeSuspense.items` | `int64` |
+| `rechargeSuspense.oldestItemAgeSeconds` | `int64` |
 | `unbalancedEntries` | `int64` |
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
