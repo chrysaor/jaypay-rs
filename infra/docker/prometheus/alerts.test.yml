@@ -394,7 +394,7 @@ tests:
             exp_annotations:
               summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
 
-  - name: a deadline that is due for more than five minutes raises the alert
+  - name: a deadline that was first due more than five minutes ago raises the alert
     interval: 1m
     input_series:
       - series: 'jaypay_deadline_oldest_overdue_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
@@ -409,7 +409,7 @@ tests:
           - exp_labels:
               service: money-service
             exp_annotations:
-              summary: A deadline of money-service has been due for 6m 0s and did not run
+              summary: A deadline of money-service was first due 6m 0s ago and has not completed, because no worker ran it or it keeps failing
 
   - name: a deadline that used all its attempts raises the alert
     interval: 1m
@@ -426,7 +426,7 @@ tests:
           - exp_labels:
               service: money-service
             exp_annotations:
-              summary: 1 deadlines of money-service used all their attempts and never run again
+              summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
 
   - name: a remittance the sweep gave up raises the alert
     interval: 1m
@@ -477,4 +477,27 @@ tests:
               summary: money-service dropped flow steps in the last 10 minutes, reason kafka, so the Event flow page misses them
       - eval_time: 30m
         alertname: FlowStepsDropped
+        exp_alerts: []
+
+  - name: a worker that panicked raises the alert for ten minutes after the last panic
+    interval: 1m
+    input_series:
+      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="recharge-deadlines"}'
+        values: '0x5 0+1x5 5x30'
+      - series: 'jaypay_worker_panics_total{instance="money-service:9080", job="jaypay", service="money-service", worker="recharge-steps"}'
+        values: '0x40'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: WorkerPanicked
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: WorkerPanicked
+        exp_alerts:
+          - exp_labels:
+              service: money-service
+              worker: recharge-deadlines
+            exp_annotations:
+              summary: The worker recharge-deadlines of money-service panicked in the last 10 minutes and went on, so what it worked on failed and is tried again
+      - eval_time: 30m
+        alertname: WorkerPanicked
         exp_alerts: []

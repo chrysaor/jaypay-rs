@@ -11,6 +11,7 @@ const reviewSchema = z.object({
   ageSeconds: z.number(),
   attempts: z.number(),
   lastError: z.string().nullable(),
+  deadlineId: z.string().nullable(),
 })
 
 const actedSchema = z.object({ requestId: z.string(), outcome: z.string() })

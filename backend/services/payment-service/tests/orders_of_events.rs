@@ -70,6 +70,8 @@ const MONEY_IS_CONSERVED: &str = "money is conserved: what the payers were debit
 const ANSWERS_STAY_TRUE: &str = "an answer about a payment stays true";
 const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
+const A_STEP_IS_PUBLISHED_ONCE: &str =
+    "the flow of a payment holds its accepted request and the debit of its payer at most once";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 
@@ -958,6 +960,15 @@ struct Run<'a> {
     opening: Vec<i64>,
     topped_up: Vec<i64>,
     asked: Vec<Asked>,
+    published: BTreeMap<(String, String), usize>,
+}
+
+fn is_published_once(step: &str, outcome: &str) -> bool {
+    match step {
+        "PAYER_DEBITED" => true,
+        "PAYMENT_REQUESTED" => outcome == "SUCCEEDED",
+        _ => false,
+    }
 }
 
 async fn at_once<T, F>(copies: usize, work: impl Fn() -> F) -> Vec<Result<T, JoinError>>
@@ -1037,6 +1048,15 @@ impl Stack {
 
     fn pool(&self) -> &PgPool {
         self.database.pool()
+    }
+
+    fn takes_flow_steps(&self) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let mut taken = Vec::new();
+        while let Ok((step, _)) = steps.try_recv() {
+            taken.push(serde_json::to_value(step).unwrap());
+        }
+        taken
     }
 
     async fn starts_empty(&self, opening: &[i64]) {
@@ -1401,6 +1421,7 @@ impl Stack {
             opening: drawn.opening.clone(),
             topped_up: vec![0; drawn.opening.len()],
             asked: Vec::new(),
+            published: BTreeMap::new(),
         };
         let checked = async {
             run.holds_after_every_event().await?;
@@ -1662,8 +1683,23 @@ impl Run<'_> {
         Ok(())
     }
 
-    async fn holds_after_every_event(&self) -> Result<(), Broken> {
+    async fn holds_after_every_event(&mut self) -> Result<(), Broken> {
         let stack = self.stack;
+        for step in stack.takes_flow_steps() {
+            let (flow_id, outcome, step) = (
+                text(&step["flowId"]),
+                text(&step["outcome"]),
+                text(&step["step"]),
+            );
+            if is_published_once(&step, &outcome) {
+                *self.published.entry((flow_id, step)).or_default() += 1;
+            }
+        }
+        for ((flow_id, step), times) in &self.published {
+            holds(A_STEP_IS_PUBLISHED_ONCE, *times == 1, || {
+                format!("the flow {flow_id} holds {step} {times} times")
+            })?;
+        }
         let stored = stack.stored().await;
         let attempts = stack.attempts().await;
         let books = stack.world.with(|books| books.clone());

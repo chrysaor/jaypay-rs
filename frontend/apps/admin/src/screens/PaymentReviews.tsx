@@ -6,6 +6,7 @@ import { Link } from 'react-router'
 import { findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { LateWork } from './LateWork'
 
 function Actions({ review }: { review: PaymentReview }) {
   const queryClient = useQueryClient()
@@ -134,6 +135,7 @@ export function PaymentReviews() {
           </tbody>
         </table>
       ) : null}
+      <LateWork />
     </>
   )
 }

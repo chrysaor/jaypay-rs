@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-pub use durably_core::{Backoff, BoxError};
+pub use durably_core::{Backoff, BoxError, Panics};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -15,9 +15,10 @@ use uuid::Uuid;
 /// The SQL that creates the tables of this crate, oldest first. Apply each
 /// once, in order, with the migration tool of the application. The tables
 /// are created in the first schema of the connection's `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!(
-    "../migrations/0001_create_durably_deadline.sql"
-)];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_create_durably_deadline.sql"),
+    include_str!("../migrations/0002_durably_deadline_first_due_at.sql"),
+];
 
 /// The identifier of a scheduled deadline.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -39,8 +40,8 @@ where
 {
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO durably_deadline (id, kind, payload, due_at) \
-         VALUES ($1, $2, $3, now() + make_interval(secs => $4))",
+        "INSERT INTO durably_deadline (id, kind, payload, due_at, first_due_at) \
+         VALUES ($1, $2, $3, now() + make_interval(secs => $4), now() + make_interval(secs => $4))",
     )
     .bind(id)
     .bind(kind)
@@ -67,7 +68,31 @@ pub async fn cancel<'c>(
     Ok(result.rows_affected() == 1)
 }
 
-/// A deadline that used all its attempts and will not run again.
+/// Makes a failed deadline due now with all its attempts, and returns
+/// whether it was failed. A deadline that did not fail, or is gone, is left
+/// as it is and returns `false`, so of two calls for one failed deadline
+/// only the first returns `true`.
+///
+/// The deadline keeps its last error and the time it was first due. Pass
+/// the caller's transaction as `executor` to commit the new run with a
+/// record of who asked for it.
+pub async fn run_again<'c>(
+    executor: impl PgExecutor<'c>,
+    id: DeadlineId,
+) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "UPDATE durably_deadline \
+         SET failed_at = NULL, attempts = 0, due_at = now(), \
+             lease_token = NULL, lease_until = NULL \
+         WHERE id = $1 AND failed_at IS NOT NULL",
+    )
+    .bind(id.0)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// A deadline that used all its attempts and does not run again by itself.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FailedDeadline {
     /// The deadline.
@@ -87,19 +112,21 @@ pub struct FailedDeadline {
 pub struct Overdue {
     /// The number of deadlines that used all their attempts.
     pub failed: u64,
-    /// The time since the oldest deadline that can still run was due, by the
-    /// clock of the database. `None` when none is due.
+    /// The time since the oldest deadline that can still run was first due,
+    /// by the clock of the database. `None` when none was due yet.
     pub oldest: Option<Duration>,
 }
 
-/// Counts the failed deadlines and measures how long the oldest deadline
-/// that can still run has been due. A retry moves a deadline into the
-/// future, so a deadline that waits for its next attempt is not due.
+/// Counts the failed deadlines and measures how long ago the oldest deadline
+/// that can still run was first due. A retry does not make a deadline
+/// younger, so a deadline that keeps failing is overdue since the time it
+/// was scheduled for.
 pub async fn overdue<'c>(executor: impl PgExecutor<'c>) -> Result<Overdue, sqlx::Error> {
     let (failed, oldest): (i64, Option<f64>) = sqlx::query_as(
         "SELECT count(*) FILTER (WHERE failed_at IS NOT NULL), \
-                extract(epoch FROM now() - min(due_at) \
-                    FILTER (WHERE failed_at IS NULL AND due_at <= now()))::float8 \
+                extract(epoch FROM now() - min(LEAST(first_due_at, due_at)) \
+                    FILTER (WHERE failed_at IS NULL \
+                        AND LEAST(first_due_at, due_at) <= now()))::float8 \
          FROM durably_deadline",
     )
     .fetch_one(executor)
@@ -127,6 +154,66 @@ pub async fn failed<'c>(executor: impl PgExecutor<'c>) -> Result<Vec<FailedDeadl
             attempts: attempts.unsigned_abs(),
             last_error,
         })
+        .collect())
+}
+
+/// A deadline that was first due some time ago and is still in the table:
+/// one that no worker took, one that waits for its next attempt, or one that
+/// used all its attempts.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LateDeadline {
+    /// The deadline.
+    pub id: DeadlineId,
+    /// The kind it was scheduled with.
+    pub kind: String,
+    /// The payload it was scheduled with.
+    pub payload: Value,
+    /// The number of attempts made.
+    pub attempts: u32,
+    /// The error of the last attempt that failed.
+    pub last_error: Option<String>,
+    /// The time since it was first due, by the clock of the database.
+    pub late: Duration,
+    /// Whether it used all its attempts and will not run again.
+    pub failed: bool,
+}
+
+type LateRow = (Uuid, String, Value, i32, Option<String>, f64, bool);
+
+/// Lists the deadlines that were first due more than `longer_than` ago and
+/// the failed ones of any age, the one that was due first at the head, at
+/// most `limit` of them. A retry does not take a deadline off the list.
+pub async fn late<'c>(
+    executor: impl PgExecutor<'c>,
+    longer_than: Duration,
+    limit: u32,
+) -> Result<Vec<LateDeadline>, sqlx::Error> {
+    let rows: Vec<LateRow> = sqlx::query_as(
+        "SELECT id, kind, payload, attempts, last_error, \
+                extract(epoch FROM now() - LEAST(first_due_at, due_at))::float8, \
+                failed_at IS NOT NULL \
+         FROM durably_deadline \
+         WHERE failed_at IS NOT NULL \
+            OR LEAST(first_due_at, due_at) <= now() - make_interval(secs => $1) \
+         ORDER BY LEAST(first_due_at, due_at), id LIMIT $2",
+    )
+    .bind(longer_than.as_secs_f64())
+    .bind(i64::from(limit))
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, kind, payload, attempts, last_error, late, failed)| LateDeadline {
+                id: DeadlineId(id),
+                kind,
+                payload,
+                attempts: attempts.unsigned_abs(),
+                last_error,
+                late: Duration::from_secs_f64(late.max(0.0)),
+                failed,
+            },
+        )
         .collect())
 }
 
@@ -250,6 +337,7 @@ pub struct DeadlineWorker<H> {
     handler: H,
     kinds: Vec<String>,
     config: WorkerConfig,
+    panics: Panics,
 }
 
 struct Claim {
@@ -266,11 +354,24 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
             handler,
             kinds,
             config,
+            panics: Panics::default(),
         }
     }
 
-    /// Takes one due deadline, if there is one, and runs it.
+    /// The panics that [`DeadlineWorker::run`] outlived. Take it before the
+    /// worker moves into its task, and serve its count as a metric.
+    pub fn panics(&self) -> Panics {
+        self.panics.clone()
+    }
+
+    /// Takes one due deadline, if there is one, and runs it. A panic of the
+    /// handler unwinds into the caller, and the deadline waits for its lease
+    /// to end.
     pub async fn run_once(&self) -> Result<Option<Outcome>, sqlx::Error> {
+        self.step(false).await
+    }
+
+    async fn step(&self, outliving_panics: bool) -> Result<Option<Outcome>, sqlx::Error> {
         let Some(claim) = self.claim().await? else {
             return Ok(None);
         };
@@ -282,7 +383,10 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
                 .map(Some);
         }
         let mut tx = self.pool.begin().await?;
-        if let Err(error) = self.handler.handle(&mut tx, &claim.deadline).await {
+        if let Err(error) = self
+            .handle(&mut tx, &claim.deadline, outliving_panics)
+            .await
+        {
             tx.rollback().await?;
             if error.is::<Leave>() {
                 return self.leave(&claim).await.map(Some);
@@ -309,8 +413,32 @@ impl<H: DeadlineHandler> DeadlineWorker<H> {
     }
 
     /// Runs deadlines until `shutdown` completes.
+    ///
+    /// A handler that panics is counted in [`DeadlineWorker::panics`], its
+    /// transaction is rolled back, and its deadline is retried as if the
+    /// handler had returned an error. A panic anywhere else in a step is
+    /// counted too, and the deadline it had taken waits for its lease to
+    /// end. Either way the worker goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
-        durably_core::run_until(self.config.poll_interval, shutdown, || self.run_once()).await;
+        durably_core::run_until(self.config.poll_interval, shutdown, &self.panics, || {
+            self.step(true)
+        })
+        .await;
+    }
+
+    async fn handle(
+        &self,
+        conn: &mut PgConnection,
+        deadline: &Deadline,
+        outliving_panics: bool,
+    ) -> Result<(), BoxError> {
+        if outliving_panics {
+            self.panics
+                .caught(self.handler.handle(conn, deadline))
+                .await?
+        } else {
+            self.handler.handle(conn, deadline).await
+        }
     }
 
     async fn claim(&self) -> Result<Option<Claim>, sqlx::Error> {
