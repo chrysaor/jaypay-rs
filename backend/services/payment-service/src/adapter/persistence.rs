@@ -6,7 +6,7 @@ use tracing::error;
 
 use crate::{
     application::{
-        ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
+        ApiKeys, Claimed, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
     },
     domain::{
         BankAccount, Charge, CheckoutSession, FeeRate, IssuedKey, KeyDigest, Lift, MembershipId,
@@ -335,8 +335,8 @@ impl Payments for PgStore {
         request: &NewPayment,
         fee_rate: FeeRate,
         charge: Charge,
-    ) -> Result<Payment, StoreFailed> {
-        self.changed(
+    ) -> Result<Claimed, StoreFailed> {
+        let stored_by_this_claim = self.changed(
             sqlx::query(
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
                  fee_rate_basis_points, fee, payout, payment_status, requested_at) \
@@ -352,9 +352,14 @@ impl Payments for PgStore {
             .bind(charge.payout),
         )
         .await?;
-        self.find_by_request_id(&request.request_id)
+        let payment = self
+            .find_by_request_id(&request.request_id)
             .await?
-            .ok_or_else(|| unreadable("request_id"))
+            .ok_or_else(|| unreadable("request_id"))?;
+        Ok(Claimed {
+            payment,
+            stored_by_this_claim,
+        })
     }
 
     async fn conclude(&self, id: i64, outcome: PaymentStatus) -> Result<bool, StoreFailed> {
@@ -460,30 +465,36 @@ impl Payments for PgStore {
         payment(&row).map(Some)
     }
 
-    async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
-        let rows = self
-            .rows(
+    async fn sweep_next(
+        &self,
+        retry_after: Duration,
+        attempts: i32,
+        swept: &[i64],
+    ) -> Result<Option<Swept>, StoreFailed> {
+        let row = self
+            .row(
                 sqlx::query(concat!(
                     "UPDATE payment SET sweep_attempts = sweep_attempts + 1 \
-                     WHERE payment_id IN (SELECT payment_id FROM payment \
-                                          WHERE payment_status = 'REQUESTED' AND sweep_attempts < $1 \
-                                            AND requested_at < now() - make_interval(secs => $2 * (sweep_attempts + 1)) \
-                                          FOR UPDATE SKIP LOCKED) \
+                     WHERE payment_id = (SELECT payment_id FROM payment \
+                                         WHERE payment_status = 'REQUESTED' AND sweep_attempts < $1 \
+                                           AND requested_at < now() - make_interval(secs => $2 * (sweep_attempts + 1)) \
+                                           AND payment_id <> ALL($3) \
+                                         LIMIT 1 FOR UPDATE SKIP LOCKED) \
                      RETURNING ",
                     columns!()
                 ))
                 .bind(attempts)
-                .bind(retry_after.as_secs_f64()),
+                .bind(retry_after.as_secs_f64())
+                .bind(swept),
             )
             .await?;
-        rows.iter()
-            .map(|row| {
-                Ok(Swept {
-                    payment: payment(row)?,
-                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
-                })
+        row.map(|row| {
+            Ok(Swept {
+                payment: payment(&row)?,
+                attempt: row.try_get("sweep_attempts").map_err(failed)?,
             })
-            .collect()
+        })
+        .transpose()
     }
 
     async fn payable(&self) -> Result<Vec<Payment>, StoreFailed> {

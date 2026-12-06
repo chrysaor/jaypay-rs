@@ -6,7 +6,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    application::{Remittances, StoreFailed, Swept},
+    application::{Claimed, Remittances, StoreFailed, Swept},
     domain::{
         BankAccount, MembershipId, NewRemittance, Receiver, Remittance, RequestId, ReviewAction,
         Status,
@@ -113,7 +113,7 @@ impl Remittances for PgRemittances {
             .await
     }
 
-    async fn claim(&self, request: &NewRemittance) -> Result<Remittance, StoreFailed> {
+    async fn claim(&self, request: &NewRemittance) -> Result<Claimed, StoreFailed> {
         let (kind, to_member, bank_name, account_number) = match &request.receiver {
             Receiver::Member(member) => (MEMBER, Some(member.number()), None, None),
             Receiver::BankAccount(account) => (
@@ -124,7 +124,7 @@ impl Remittances for PgRemittances {
             ),
         };
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        sqlx::query(
+        let stored = sqlx::query(
             "INSERT INTO remittance (remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
              to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, updated_at) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'REQUESTED', now(), now()) \
@@ -140,11 +140,17 @@ impl Remittances for PgRemittances {
         .bind(request.amount)
         .execute(&mut *connection)
         .await
-        .map_err(failed)?;
+        .map_err(failed)?
+        .rows_affected();
         drop(connection);
-        self.find_by_request_id(&request.request_id)
+        let remittance = self
+            .find_by_request_id(&request.request_id)
             .await?
-            .ok_or_else(|| unreadable("request_id"))
+            .ok_or_else(|| unreadable("request_id"))?;
+        Ok(Claimed {
+            remittance,
+            stored_by_this_claim: stored == 1,
+        })
     }
 
     async fn advance(&self, id: Uuid, from: Status, to: Status) -> Result<bool, StoreFailed> {
@@ -262,35 +268,41 @@ impl Remittances for PgRemittances {
         Ok(true)
     }
 
-    async fn sweep(&self, retry_after: Duration, attempts: i32) -> Result<Vec<Swept>, StoreFailed> {
+    async fn sweep_next(
+        &self,
+        retry_after: Duration,
+        attempts: i32,
+        swept: &[Uuid],
+    ) -> Result<Option<Swept>, StoreFailed> {
         let unfinished: Vec<&str> = Status::UNFINISHED
             .iter()
             .map(|status| status.as_str())
             .collect();
         let mut connection = self.database.acquire().await.map_err(failed)?;
-        let rows = sqlx::query(concat!(
+        let row = sqlx::query(concat!(
             "UPDATE remittance SET sweep_attempts = sweep_attempts + 1 \
-             WHERE remittance_id IN (SELECT remittance_id FROM remittance \
-                                     WHERE remittance_status = ANY($1) AND sweep_attempts < $2 \
-                                       AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
-                                     FOR UPDATE SKIP LOCKED) \
+             WHERE remittance_id = (SELECT remittance_id FROM remittance \
+                                    WHERE remittance_status = ANY($1) AND sweep_attempts < $2 \
+                                      AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
+                                      AND remittance_id <> ALL($4) \
+                                    LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING ",
             columns!()
         ))
             .bind(unfinished)
             .bind(attempts)
             .bind(retry_after.as_secs_f64())
-            .fetch_all(&mut *connection)
+            .bind(swept)
+            .fetch_optional(&mut *connection)
             .await
             .map_err(failed)?;
         drop(connection);
-        rows.iter()
-            .map(|row| {
-                Ok(Swept {
-                    remittance: remittance(row)?,
-                    attempt: row.try_get("sweep_attempts").map_err(failed)?,
-                })
+        row.map(|row| {
+            Ok(Swept {
+                remittance: remittance(&row)?,
+                attempt: row.try_get("sweep_attempts").map_err(failed)?,
             })
-            .collect()
+        })
+        .transpose()
     }
 }
