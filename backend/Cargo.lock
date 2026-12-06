@@ -2184,8 +2184,12 @@ name = "payment-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "fail-parallel",
  "getrandom 0.4.3",
  "jaypay-common",
+ "payment-service",
+ "proptest",
+ "proptest-state-machine",
  "reqwest",
  "serde",
  "serde_json",
