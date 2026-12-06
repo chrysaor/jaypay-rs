@@ -62,7 +62,7 @@ banking-service. The truth is `bank_transfer`.
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
-| `PENDING` | `bank_transfer.status` | The same request sent again. banking-service retries nothing itself: the saga, the sweep of a remittance and the settlement run are what send it again | The alert and list of the flow that sent it | Through the flow that sent it | A transfer whose caller gave up has no list of its own. It is found through the remittance, the top-up or the payout that waits. None beyond those |
+| `PENDING` | `bank_transfer.status`, once the request ended. While the bank is asked the row is not committed yet | The same request sent again. banking-service retries nothing itself: the saga, the sweep of a remittance and the settlement run are what send it again | The alert and list of the flow that sent it | Through the flow that sent it | A request that stops after the bank was asked, because the process stops or the caller closes the connection, leaves no row at all, although the bank may have moved the money. Only the row of the caller says that something waits. Gap 10 |
 
 ## Messages
 
@@ -93,6 +93,7 @@ banking-service. The truth is `bank_transfer`.
 | 7 | A payout that is unconfirmed, refused or recorded otherwise has at most an alert on the clearing account and no list or action | No issue yet, one with gap 6 |
 | 8 | The payout stop is lifted through a route without a screen | No issue yet |
 | 9 | A record a Kafka reader cannot process leaves a log line only | [#221](https://github.com/chrysaor/jaypay-rs/issues/221) |
+| 10 | banking-service asks the bank inside the transaction that inserted the `PENDING` row, so a request that stops after the bank was asked keeps no row | [#244](https://github.com/chrysaor/jaypay-rs/issues/244) |
 
 ## A stop between two writes
 
@@ -100,6 +101,6 @@ Can a process stop between two writes so that money moved and no row says so? Re
 
 - A remittance and a payment store their row and commit it before any call to money-service, and every call carries a request id made from that row. A stop after a call leaves the row in the state before the call, and the repeat of the call is applied once.
 - A payout stores its attempt as `UNCONFIRMED` before the transfer is sent.
-- A bank transfer stores its row as `PENDING` before it is sent to the bank. Sending it once relies on the bank remembering the request id.
+- A bank transfer does not hold: banking-service inserts the row as `PENDING` and asks the bank in the same transaction, so a stop after the bank was asked rolls the row back, and the repeat asks the bank a second time under the same request id. That the money moves once then rests on the bank remembering the request id alone. The Toxiproxy tests of #209 found it. Gap 10.
 - The saga writes the wallet change, the saga and the first call in one transaction, and each answer moves the saga in the transaction that writes the next call.
 - A wallet change of money-service writes the balance and the ledger entry in one transaction.
