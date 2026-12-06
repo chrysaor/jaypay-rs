@@ -499,7 +499,10 @@ impl Work for PgWork {
     }
 
     async fn commit(self) -> Result<(), StoreFailed> {
-        self.transaction.commit().await.map_err(failed)
+        failpoint!(self.recharge, MONEY_BEFORE_COMMIT);
+        self.transaction.commit().await.map_err(failed)?;
+        failpoint!(self.recharge, MONEY_AFTER_COMMIT);
+        Ok(())
     }
 }
 

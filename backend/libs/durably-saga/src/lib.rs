@@ -25,6 +25,42 @@ pub const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_index_durably_saga_ended_at.sql"),
 ];
 
+/// The places where a test can stop a step of a saga, compiled only with the
+/// feature `failpoints`. Each is the name of a fail point of the
+/// `fail-parallel` crate, looked up in the registry that
+/// [`Saga::failpoints`] returns. A step runs in the caller's transaction, so
+/// every one of them is before the commit.
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    /// The instance is locked and the step is decided, and nothing of it is
+    /// written yet.
+    pub const BEFORE_STEP: &str = "saga-before-step";
+    /// [`Saga::perform`](crate::Saga::perform) ran every effect of the step.
+    pub const AFTER_EFFECTS: &str = "saga-after-effects";
+    /// The commands of the step are in the outbox.
+    pub const AFTER_COMMANDS: &str = "saga-after-commands";
+    /// The deadline and the state are written, and the caller has not
+    /// committed yet.
+    pub const AFTER_STEP: &str = "saga-after-step";
+
+    /// Every fail point of this crate, in the order a step passes them.
+    pub const ALL: &[&str] = &[BEFORE_STEP, AFTER_EFFECTS, AFTER_COMMANDS, AFTER_STEP];
+}
+
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($saga:expr, $name:ident) => {
+        fail_parallel::fail_point!($saga.failpoints(), failpoints::$name)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($saga:expr, $name:ident) => {};
+}
+
 /// A saga: a state machine whose instances are stored in `durably_saga`, one
 /// row per instance, and moved one step at a time by [`deliver`] and by
 /// [`Timeouts`].
@@ -78,6 +114,13 @@ pub trait Saga: Send + Sync {
         conn: &mut PgConnection,
         effect: Self::Effect,
     ) -> impl Future<Output = Result<(), BoxError>> + Send;
+
+    /// The registry that says where a step of this saga stops, at the places
+    /// that [`failpoints`] names. The default stops nowhere.
+    #[cfg(feature = "failpoints")]
+    fn failpoints(&self) -> std::sync::Arc<failpoints::FailPointRegistry> {
+        std::sync::Arc::default()
+    }
 }
 
 /// What a saga does in one step: the state it goes to, whether the instance
@@ -407,15 +450,18 @@ async fn apply<S: Saga>(
     step: Step<S::State, S::Effect>,
 ) -> Result<(), Error> {
     let state = serde_json::to_value(&step.state).map_err(Error::Serialize)?;
+    failpoint!(saga, BEFORE_STEP);
     for effect in step.effects {
         saga.perform(&mut *conn, effect)
             .await
             .map_err(Error::Effect)?;
     }
+    failpoint!(saga, AFTER_EFFECTS);
     for (kind, payload) in step.commands {
         let payload = payload.map_err(Error::Serialize)?;
         durably_outbox::publish(&mut *conn, id, &kind, &payload).await?;
     }
+    failpoint!(saga, AFTER_COMMANDS);
     let pending = current.filter(|deadline| Some(*deadline) != firing);
     let change = if step.ends {
         DeadlineChange::Clear
@@ -445,5 +491,6 @@ async fn apply<S: Saga>(
     .bind(step.ends)
     .execute(conn)
     .await?;
+    failpoint!(saga, AFTER_STEP);
     Ok(())
 }

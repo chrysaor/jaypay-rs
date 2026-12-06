@@ -149,6 +149,20 @@ impl Banking {
         self.with(|world| world.charges.len())
     }
 
+    pub fn charges_of(&self, id: &str) -> usize {
+        self.with(|world| {
+            world
+                .charges
+                .iter()
+                .filter(|charged| *charged == id)
+                .count()
+        })
+    }
+
+    pub fn rollbacks_of(&self, id: &str) -> usize {
+        self.with(|world| world.rollbacks.iter().filter(|sent| *sent == id).count())
+    }
+
     pub fn rollbacks(&self) -> usize {
         self.with(|world| world.rollbacks.len())
     }

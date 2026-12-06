@@ -318,6 +318,7 @@ impl Money {
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
             recharge: RECHARGE_TIMING,
+            failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
     }
@@ -329,6 +330,7 @@ impl Money {
             banking: banking.start().await,
             request_timeout,
             recharge: RECHARGE_TIMING,
+            failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
     }

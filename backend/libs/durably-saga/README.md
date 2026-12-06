@@ -149,6 +149,17 @@ Messages reach `deliver` from wherever they arrive:
 - From the same service: call `deliver` in the transaction that produces the message, such as the one that stores a request, so the request and the start of its saga commit together.
 - From deadlines: run a `DeadlineWorker` with `Timeouts` in each process.
 
+## Fail points
+
+With the feature `failpoints` a step stops where a test tells it to, so the test names the place where the process dies. The feature brings the `fail-parallel` crate and is off by default: without it the crate holds no fail point and does not depend on `fail-parallel`. Return a registry from `Saga::failpoints` and set a name of `durably_saga::failpoints` to `panic` in it. A step runs in the caller's transaction, so each of them is before the commit. `tests/failpoints.rs` stops a step that a message and a deadline started at each of them and checks that it left nothing and that the next delivery applies it once.
+
+| Name | Where the step is |
+| --- | --- |
+| `saga-before-step` | The instance is locked and the step is decided, and nothing of it is written yet. |
+| `saga-after-effects` | `perform` ran every effect of the step. |
+| `saga-after-commands` | The commands of the step are in the outbox. |
+| `saga-after-step` | The deadline and the state are written, and the caller has not committed yet. |
+
 ## The table
 
 | Column | Meaning |

@@ -11,6 +11,7 @@ durably-deadline.workspace = true
 durably-events.workspace = true
 durably-outbox.workspace = true
 durably-saga.workspace = true
+fail-parallel = { workspace = true, optional = true }
 jaypay-common.workspace = true
 prometheus-client.workspace = true
 reqwest.workspace = true
@@ -23,8 +24,17 @@ tokio.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 
+[features]
+failpoints = [
+    "dep:fail-parallel",
+    "fail-parallel/failpoints",
+    "durably-outbox/failpoints",
+    "durably-saga/failpoints",
+]
+
 [dev-dependencies]
 durably-inbox.workspace = true
+money-service = { workspace = true, features = ["failpoints"] }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true
 rskafka.workspace = true
