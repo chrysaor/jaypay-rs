@@ -8,7 +8,7 @@ use tracing::error;
 use crate::{
     adapter::metrics::UnpaidGauges,
     application::{
-        ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
+        ApiKeys, Claimed, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
     },
     domain::{
         BankAccount, ChangedBy, Charge, CheckoutSession, ENROLLED, ENROLLED_REASON, FeeRate,
@@ -585,8 +585,8 @@ impl Payments for PgStore {
         request: &NewPayment,
         fee_rate: FeeRate,
         charge: Charge,
-    ) -> Result<Payment, StoreFailed> {
-        self.changed(
+    ) -> Result<Claimed, StoreFailed> {
+        let stored_by_this_claim = self.changed(
             sqlx::query(
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
                  fee_rate_basis_points, fee, payout, payment_status, requested_at) \
@@ -602,9 +602,14 @@ impl Payments for PgStore {
             .bind(charge.payout),
         )
         .await?;
-        self.find_by_request_id(&request.request_id)
+        let payment = self
+            .find_by_request_id(&request.request_id)
             .await?
-            .ok_or_else(|| unreadable("request_id"))
+            .ok_or_else(|| unreadable("request_id"))?;
+        Ok(Claimed {
+            payment,
+            stored_by_this_claim,
+        })
     }
 
     async fn conclude(&self, id: i64, outcome: PaymentStatus) -> Result<bool, StoreFailed> {

@@ -4,7 +4,8 @@ use std::time::Duration;
 
 use durably_deadline::{
     Backoff, BoxError, Deadline, DeadlineHandler, DeadlineId, DeadlineWorker, FailedDeadline,
-    Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, overdue, schedule,
+    LateDeadline, Leave, MIGRATIONS, Outcome, Overdue, WorkerConfig, cancel, failed, late, overdue,
+    run_again, schedule,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::{PgConnection, PgPool};
@@ -14,7 +15,7 @@ use tokio::task::JoinSet;
 const EFFECT: &str = "CREATE TABLE effect (deadline_id uuid NOT NULL, worker text NOT NULL, attempt integer NOT NULL)";
 
 async fn database() -> Postgres {
-    Postgres::start(&[MIGRATIONS[0], EFFECT]).await
+    Postgres::start(&[MIGRATIONS[0], MIGRATIONS[1], EFFECT]).await
 }
 
 #[derive(Clone)]
@@ -27,6 +28,7 @@ struct Probe {
     release: Option<Arc<Notify>>,
     fail: bool,
     leave: bool,
+    panics: Arc<AtomicUsize>,
 }
 
 impl Probe {
@@ -40,7 +42,13 @@ impl Probe {
             release: None,
             fail: false,
             leave: false,
+            panics: Arc::default(),
         }
+    }
+
+    fn panicking(self, times: usize) -> Probe {
+        self.panics.store(times, Ordering::SeqCst);
+        self
     }
 
     fn leaving(mut self) -> Probe {
@@ -82,6 +90,13 @@ impl DeadlineHandler for Probe {
         if let Some(release) = &self.release {
             release.notified().await;
         }
+        let panics = self
+            .panics
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok();
+        assert!(!panics, "the handler panicked");
         if self.fail {
             return Err("the handler refused".into());
         }
@@ -648,4 +663,311 @@ async fn overdue_counts_the_failed_deadlines_and_measures_the_oldest_that_is_due
         oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
         "{oldest:?}"
     );
+}
+
+async fn first_due_ago(pool: &PgPool, id: DeadlineId, seconds: f64) {
+    sqlx::query(
+        "UPDATE durably_deadline SET due_at = now() - make_interval(secs => $2), \
+                first_due_at = now() - make_interval(secs => $2) WHERE id = $1",
+    )
+    .bind(id.0)
+    .bind(seconds)
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_that_keeps_failing_is_overdue_since_it_was_first_due_however_often_it_is_retried()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    first_due_ago(&pool, id, 90.0).await;
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        Probe::new("worker").failing(),
+        config(Duration::from_secs(30)),
+    );
+
+    let retried = worker.run_once().await.unwrap();
+    let waits = seconds_until_due(&pool, id).await;
+    let found = overdue(&pool).await.unwrap();
+
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { .. })),
+        "{retried:?}"
+    );
+    assert!(waits > 0.0, "{waits}");
+    assert_eq!(found.failed, 0);
+    let oldest = found.oldest.unwrap();
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_written_before_its_first_due_time_was_kept_is_overdue_since_its_due_time() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE durably_deadline SET first_due_at = NULL, due_at = now() - interval '90 seconds' \
+         WHERE id = $1",
+    )
+    .bind(id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let oldest = overdue(&pool).await.unwrap().oldest.unwrap();
+    let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
+
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, id);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_lists_the_deadlines_first_due_longer_ago_than_an_age_oldest_first_and_no_more_than_the_limit()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let mut ids = Vec::new();
+    for (payload, seconds) in [("young", 30.0), ("old", 200.0), ("older", 300.0)] {
+        let id = schedule(&pool, "reminder", payload, Duration::ZERO)
+            .await
+            .unwrap();
+        first_due_ago(&pool, id, seconds).await;
+        ids.push(id);
+    }
+    schedule(&pool, "reminder", "later", Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let failing = schedule(&pool, "other", "failing", Duration::ZERO)
+        .await
+        .unwrap();
+    first_due_ago(&pool, failing, 400.0).await;
+    let once = WorkerConfig {
+        max_attempts: 1,
+        ..config(Duration::from_secs(30))
+    };
+    let probe = Probe::new("worker").failing();
+    let gives_up = DeadlineWorker::new(db.pool().await, probe.clone().knowing(&["other"]), once);
+    let retries = DeadlineWorker::new(db.pool().await, probe, config(Duration::from_secs(30)));
+    let failed = gives_up.run_once().await.unwrap();
+    let retried = retries.run_once().await.unwrap();
+
+    let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
+    let two = late(&pool, Duration::from_secs(60), 2).await.unwrap();
+
+    assert_eq!(failed, Some(Outcome::Failed(failing)), "{failed:?}");
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { id, .. }) if id == ids[2]),
+        "{retried:?}"
+    );
+    let waited: Vec<Duration> = listed.iter().map(|deadline| deadline.late).collect();
+    assert!(
+        waited[0] >= Duration::from_secs(400)
+            && waited[1] >= Duration::from_secs(300)
+            && waited[1] < Duration::from_secs(330)
+            && waited[2] >= Duration::from_secs(200),
+        "{waited:?}"
+    );
+    assert_eq!(
+        listed
+            .into_iter()
+            .map(|deadline| LateDeadline {
+                late: Duration::ZERO,
+                ..deadline
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            LateDeadline {
+                id: failing,
+                kind: "other".to_owned(),
+                payload: serde_json::json!("failing"),
+                attempts: 1,
+                last_error: Some("the handler refused".to_owned()),
+                late: Duration::ZERO,
+                failed: true,
+            },
+            LateDeadline {
+                id: ids[2],
+                kind: "reminder".to_owned(),
+                payload: serde_json::json!("older"),
+                attempts: 1,
+                last_error: Some("the handler refused".to_owned()),
+                late: Duration::ZERO,
+                failed: false,
+            },
+            LateDeadline {
+                id: ids[1],
+                kind: "reminder".to_owned(),
+                payload: serde_json::json!("old"),
+                attempts: 0,
+                last_error: None,
+                late: Duration::ZERO,
+                failed: false,
+            },
+        ]
+    );
+    assert_eq!(
+        two.iter().map(|deadline| deadline.id).collect::<Vec<_>>(),
+        vec![failing, ids[2]]
+    );
+}
+
+async fn retry_of(pool: &PgPool, id: DeadlineId) -> Option<(i32, bool, f64, Option<String>)> {
+    sqlx::query_as(
+        "SELECT attempts, lease_token IS NULL AND lease_until IS NULL, \
+                extract(epoch FROM due_at - now())::float8, last_error \
+         FROM durably_deadline WHERE id = $1 AND last_error IS NOT NULL",
+    )
+    .bind(id.0)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+async fn effects_by_deadline(pool: &PgPool) -> Vec<(uuid::Uuid, i32)> {
+    sqlx::query_as("SELECT deadline_id, attempt FROM effect ORDER BY attempt")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_handler_that_panics_is_retried_like_one_that_failed_and_the_worker_goes_on() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let worker = DeadlineWorker::new(
+        db.pool().await,
+        Probe::new("worker").panicking(1),
+        config(Duration::from_secs(3600)),
+    );
+    let panics = worker.panics();
+    let first = schedule(&pool, "reminder", "first", Duration::ZERO)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let next = schedule(&pool, "reminder", "next", Duration::ZERO)
+        .await
+        .unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move {
+        worker
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+
+    eventually("the worker to run the next deadline", || async {
+        (effects_by_deadline(&pool).await == [(next.0, 1)]).then_some(())
+    })
+    .await;
+    let (attempts, released, retry_in, error) =
+        eventually("the retry of the deadline to be stored", || async {
+            retry_of(&pool, first).await
+        })
+        .await;
+    make_due(&pool).await;
+    eventually("the worker to run the deadline of the panic", || async {
+        (effects_by_deadline(&pool).await.len() == 2).then_some(())
+    })
+    .await;
+    let stopped = stop.send(());
+    let ran = running.await;
+
+    stopped.unwrap();
+    ran.unwrap();
+    assert_eq!(attempts, 1);
+    assert!(released, "the lease was kept");
+    assert!((8.0..=10.0).contains(&retry_in), "retry in {retry_in}");
+    assert_eq!(error.as_deref(), Some("panicked: the handler panicked"));
+    assert_eq!(panics.count(), 1);
+    assert_eq!(
+        effects_by_deadline(&pool).await,
+        vec![(next.0, 1), (first.0, 2)]
+    );
+    assert!(failed(&pool).await.unwrap().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_failed_deadline_that_is_run_again_is_due_at_once_with_all_its_attempts() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = schedule(&pool, "reminder", "pay", Duration::ZERO)
+        .await
+        .unwrap();
+    let waiting = schedule(&pool, "reminder", "later", Duration::from_secs(3600))
+        .await
+        .unwrap();
+    let twice = WorkerConfig {
+        max_attempts: 2,
+        ..config(Duration::from_secs(30))
+    };
+    let refusing = DeadlineWorker::new(pool.clone(), Probe::new("refusing").failing(), twice);
+    assert!(matches!(
+        refusing.run_once().await.unwrap(),
+        Some(Outcome::Retrying { .. })
+    ));
+    make_due_now(&pool, id).await;
+    assert_eq!(
+        refusing.run_once().await.unwrap(),
+        Some(Outcome::Failed(id))
+    );
+    let stays_failed = refusing.run_once().await.unwrap();
+    let late_however_young = late(&pool, Duration::from_secs(3600), 10).await.unwrap();
+
+    let ran_again = run_again(&pool, id).await.unwrap();
+    let a_second_time = run_again(&pool, id).await.unwrap();
+    let one_that_did_not_fail = run_again(&pool, waiting).await.unwrap();
+    let one_that_is_gone = run_again(&pool, DeadlineId(uuid::Uuid::new_v4()))
+        .await
+        .unwrap();
+    let listed = failed(&pool).await.unwrap();
+    let first = refusing.run_once().await.unwrap();
+    let healthy = Probe::new("healthy");
+    make_due_now(&pool, id).await;
+    let second = DeadlineWorker::new(pool.clone(), healthy.clone(), twice)
+        .run_once()
+        .await
+        .unwrap();
+
+    assert_eq!(stays_failed, None);
+    assert_eq!(late_however_young.len(), 1);
+    assert_eq!(late_however_young[0].id, id);
+    assert!(late_however_young[0].failed);
+    assert!(ran_again);
+    assert!(!a_second_time);
+    assert!(!one_that_did_not_fail);
+    assert!(!one_that_is_gone);
+    assert!(listed.is_empty());
+    assert!(
+        matches!(first, Some(Outcome::Retrying { id: retried, attempt: 1, .. }) if retried == id),
+        "{first:?}"
+    );
+    assert_eq!(second, Some(Outcome::Completed(id)));
+    assert_eq!(*healthy.attempts.lock().unwrap(), vec![2]);
+}
+
+async fn make_due_now(pool: &PgPool, id: DeadlineId) {
+    sqlx::query("UPDATE durably_deadline SET due_at = now() - interval '1 second' WHERE id = $1")
+        .bind(id.0)
+        .execute(pool)
+        .await
+        .unwrap();
 }

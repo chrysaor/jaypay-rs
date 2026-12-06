@@ -49,7 +49,6 @@ const MEMBERS: usize = 3;
 const FIRST_MEMBER: u64 = 100_000_000_001;
 const BANK: &str = "jay-bank";
 const STAFF: &str = "operator-kim";
-const REQUESTED: &str = "REMITTANCE_REQUESTED";
 const A_CASE_ENDS_WITHIN: Duration = Duration::from_secs(120);
 
 const DEBITED_AT_MOST_ONCE: &str =
@@ -70,7 +69,7 @@ const AN_ANSWER_STAYS: &str = "a request is answered with its ended remittance o
 const NO_STATUS_GOES_BACK: &str =
     "a remittance only moves on to a status that follows the one it had, and an ended one stays";
 const A_STEP_IS_PUBLISHED_ONCE: &str =
-    "the flow of a remittance holds each of its money moves at most once";
+    "the flow of a remittance holds its request and each of its money moves at most once";
 const NO_PANIC_WITHOUT_A_FAIL_POINT: &str = "a process without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 
@@ -1650,10 +1649,7 @@ impl Run<'_> {
         }
         for step in stack.remittance.takes_flow_steps() {
             let (request_id, step) = (text(&step["flowId"]), text(&step["step"]));
-            if step != REQUESTED {
-                let times = self.published.entry((request_id, step)).or_default();
-                *times += 1;
-            }
+            *self.published.entry((request_id, step)).or_default() += 1;
         }
         for ((request_id, step), times) in &self.published {
             holds(A_STEP_IS_PUBLISHED_ONCE, *times == 1, || {
