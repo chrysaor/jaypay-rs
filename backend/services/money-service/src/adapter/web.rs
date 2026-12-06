@@ -24,8 +24,8 @@ use crate::{
     },
     application::{ChangeFailed, MoneyService, PayoutFailed, ReviewFailed, StoreFailed},
     domain::{
-        Clearing, Payee, Reconciliation, Resolution, Review, TopUp, Wallet, WalletChange,
-        WalletMismatch, well_formed_number, well_formed_request_id,
+        Clearing, Payee, Reason, ReasonCode, Reconciliation, Resolution, Review, TopUp, Wallet,
+        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -35,6 +35,7 @@ type Service = State<Arc<Money>>;
 
 pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_REVIEW_REASON: usize = 1000;
+const LONGEST_REVIEW_REFERENCE: usize = 200;
 
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
@@ -553,23 +554,36 @@ struct ReviewActed {
 }
 
 struct Acting {
-    staff: String,
-    reason: String,
+    reason: Reason,
     fields: Fields,
 }
 
 fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
     let fields = Fields::json(headers, body)?;
-    let reason = fields
-        .text("reason")?
-        .map(|reason| reason.trim().to_owned())
-        .filter(|reason| !reason.is_empty() && reason.chars().count() <= LONGEST_REVIEW_REASON)
+    let trimmed = |field: &str, longest: usize| {
+        Ok::<_, Refused>(
+            fields
+                .text(field)?
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty() && value.chars().count() <= longest),
+        )
+    };
+    let note = trimmed("reason", LONGEST_REVIEW_REASON)?.ok_or_else(|| {
+        Rejection::new(
+            "REVIEW_REASON_REQUIRED",
+            "Send the reason for this action, 1 to 1000 characters.",
+        )
+    })?;
+    let code = trimmed("reasonCode", 64)?
+        .as_deref()
+        .and_then(ReasonCode::named)
         .ok_or_else(|| {
             Rejection::new(
-                "REVIEW_REASON_REQUIRED",
-                "Send the reason for this action, 1 to 1000 characters.",
+                "REVIEW_REASON_CODE_UNKNOWN",
+                "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
             )
         })?;
+    let reference = trimmed("reference", LONGEST_REVIEW_REFERENCE)?;
     let staff = headers
         .get(STAFF_HEADER)
         .and_then(|staff| staff.to_str().ok())
@@ -583,8 +597,12 @@ fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
         })?
         .to_owned();
     Ok(Acting {
-        staff,
-        reason,
+        reason: Reason {
+            code,
+            note,
+            reference,
+            staff,
+        },
         fields,
     })
 }
@@ -598,9 +616,7 @@ async fn ask_again(
 ) -> Response {
     let answer = async {
         let acting = acting(&headers, &body)?;
-        let asked = money
-            .ask_again(&request_id, &acting.reason, &acting.staff)
-            .await?;
+        let asked = money.ask_again(&request_id, &acting.reason).await?;
         Ok(ReviewActed {
             request_id,
             outcome: asked.name(),
@@ -630,7 +646,7 @@ async fn resolve_review(
                 )
             })?;
         money
-            .resolve_review(&request_id, resolution, &acting.reason, &acting.staff)
+            .resolve_review(&request_id, resolution, &acting.reason)
             .await?;
         Ok(ReviewActed {
             request_id,
