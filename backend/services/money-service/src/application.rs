@@ -1,9 +1,9 @@
 use tracing::info;
 
 use crate::domain::{
-    Account, ChangeStatus, ChangeType, Entry, Payee, RechargeFailure, Reconciliation, RefundAsked,
-    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Wallet,
-    WalletChange, WalletEvent, debit_of_the_remittance,
+    Account, ChangeStatus, ChangeType, Entry, Payee, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
+    Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -546,8 +546,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         &self,
         request_id: &str,
         resolution: Resolution,
-        reason: &str,
-        staff: &str,
+        reason: &Reason,
     ) -> Result<(), ReviewFailed> {
         let mut work = self.store.begin().await?;
         let change = reviewed(work.books(), request_id).await?;
@@ -557,8 +556,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 request_id: request_id.to_owned(),
                 action: ReviewActionKind::Resolve,
                 outcome: resolution.name(),
-                reason: reason.to_owned(),
-                staff: staff.to_owned(),
+                reason: reason.clone(),
             })
             .await?;
         work.commit().await?;
@@ -636,8 +634,7 @@ impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps> MoneyService
     pub async fn ask_again(
         &self,
         request_id: &str,
-        reason: &str,
-        staff: &str,
+        reason: &Reason,
     ) -> Result<RefundAsked, ReviewFailed> {
         {
             let mut work = self.store.begin().await?;
@@ -656,8 +653,7 @@ impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps> MoneyService
                 request_id: request_id.to_owned(),
                 action: ReviewActionKind::AskAgain,
                 outcome: asked.name(),
-                reason: reason.to_owned(),
-                staff: staff.to_owned(),
+                reason: reason.clone(),
             })
             .await?;
         work.commit().await?;
