@@ -16,11 +16,12 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
 
 | Service | Method | Path |
 | --- | --- | --- |
 | banking-service | GET | `/banking/account/{membershipId}` |
+| banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | POST | `/banking/account/register` |
 | banking-service | POST | `/banking/account/register-eda` |
 | banking-service | POST | `/banking/firmbanking/recharge` |
@@ -33,6 +34,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | membership-service | GET | `/memberships/address/{addressName}` |
 | membership-service | GET | `/memberships/merchants` |
 | membership-service | GET | `/memberships/{membershipId}` |
+| membership-service | GET | `/memberships/{membershipId}/changes` |
 | membership-service | GET | `/memberships/{membershipId}/name` |
 | membership-service | POST | `/memberships` |
 | membership-service | PUT | `/memberships/{membershipId}` |
@@ -52,6 +54,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | DELETE | `/merchants/{merchantId}/api-keys/{keyId}` |
 | payment-service | GET | `/checkout/sessions/{sessionId}` |
 | payment-service | GET | `/merchants/{merchantId}` |
+| payment-service | GET | `/merchants/{merchantId}/api-key-changes` |
 | payment-service | GET | `/merchants/{merchantId}/api-keys` |
 | payment-service | GET | `/merchants/{merchantId}/changes` |
 | payment-service | GET | `/merchants/{merchantId}/payments` |
@@ -98,6 +101,38 @@ Response body: `object`
 | `membershipId` | `string` |
 | `registeredBankAccountId` | `string` |
 
+### GET `/banking/account/{membershipId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].accountAfter.bankAccountNumber` | `string` |
+| `changes[].accountAfter.bankName` | `string` |
+| `changes[].accountAfter.linkedStatusIsValid` | `boolean` |
+| `changes[].accountAfter.registeredBankAccountId` | `string` |
+| `changes[].accountBefore.bankAccountNumber` | `string` |
+| `changes[].accountBefore.bankName` | `string` |
+| `changes[].accountBefore.linkedStatusIsValid` | `boolean` |
+| `changes[].accountBefore.registeredBankAccountId` | `string` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, INSIDE_THE_NETWORK` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
+
 ### POST `/banking/account/register`
 
 Request body: `object`
@@ -107,6 +142,9 @@ Request body: `object`
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
 | `membershipId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `valid` | `boolean` |
 
 Response body: `object`
@@ -129,6 +167,9 @@ Request body: `object`
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
 | `membershipId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `valid` | `boolean` |
 
 Response body: none
@@ -331,6 +372,33 @@ Response body: `object`
 | `name` | `string` |
 | `valid` | `boolean` |
 
+### GET `/memberships/{membershipId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].field` | `one of NAME, EMAIL, ADDRESS, VALID, CORP` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, INSIDE_THE_NETWORK, SIGN_UP_UNDONE` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].valueAfter` | `string` |
+| `changes[].valueBefore` | `string` |
+| `nextBefore` | `int64` |
+
 ### GET `/memberships/{membershipId}/name`
 
 Request body: none
@@ -377,6 +445,9 @@ Request body: `object`
 | `email` | `string` |
 | `membershipId` | `string` |
 | `name` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `valid` | `boolean` |
 
 Response body: `object`
@@ -671,7 +742,13 @@ Response body: `object`
 
 ### DELETE `/merchants/{merchantId}/api-keys/{keyId}`
 
-Request body: none
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 
@@ -715,6 +792,33 @@ Response body: `object`
 | `suspendedAt` | `instant` |
 | `suspensionReason` | `string` |
 | `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
+
+### GET `/merchants/{merchantId}/api-key-changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].action` | `one of ISSUED, REVOKED` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER` |
+| `changes[].keyId` | `int64` |
+| `changes[].prefix` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
 
 ### GET `/merchants/{merchantId}/api-keys`
 
@@ -1014,7 +1118,13 @@ Response body: `object`
 
 ### POST `/merchants/{merchantId}/api-keys`
 
-Request body: none
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 

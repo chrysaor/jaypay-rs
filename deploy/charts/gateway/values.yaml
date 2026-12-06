@@ -113,6 +113,7 @@ customerSite:
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }
