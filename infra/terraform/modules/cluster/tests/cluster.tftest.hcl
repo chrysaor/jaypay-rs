@@ -5,6 +5,18 @@ mock_provider "aws" {
     }
   }
 
+  mock_data "aws_caller_identity" {
+    defaults = {
+      account_id = "000000000000"
+    }
+  }
+
+  mock_data "aws_region" {
+    defaults = {
+      region = "ap-northeast-1"
+    }
+  }
+
   mock_data "aws_partition" {
     defaults = {
       partition = "aws"
@@ -81,12 +93,12 @@ run "access_is_given_through_access_entries_and_the_secrets_are_encrypted_with_a
   }
 }
 
-run "the_cluster_writes_its_api_audit_and_authenticator_logs" {
+run "the_cluster_writes_every_log_of_its_control_plane" {
   command = plan
 
   assert {
-    condition     = aws_eks_cluster.this.enabled_cluster_log_types == toset(["api", "audit", "authenticator"])
-    error_message = "the cluster does not write the three logs"
+    condition     = aws_eks_cluster.this.enabled_cluster_log_types == toset(["api", "audit", "authenticator", "controllerManager", "scheduler"])
+    error_message = "the cluster does not write the five logs of its control plane"
   }
 }
 
@@ -143,5 +155,24 @@ run "the_network_plugin_enforces_network_policies" {
   assert {
     condition     = jsondecode(aws_eks_addon.this["vpc-cni"].configuration_values).enableNetworkPolicy == "true"
     error_message = "the vpc-cni add-on has to enforce NetworkPolicy, which it does not by default"
+  }
+}
+
+run "the_log_group_of_the_cluster_is_encrypted_with_a_key_that_only_cloudwatch_logs_uses_for_that_group" {
+  command = plan
+
+  assert {
+    condition     = aws_kms_key.logs.enable_key_rotation && aws_kms_key.logs.deletion_window_in_days == 7
+    error_message = "the key of the logs does not rotate, or outlives a destroy by more than 7 days"
+  }
+
+  assert {
+    condition     = [for statement in jsondecode(aws_kms_key.logs.policy).Statement : statement.Condition.ArnEquals["kms:EncryptionContext:aws:logs:arn"] if try(statement.Principal.Service, "") == "logs.ap-northeast-1.amazonaws.com"] == ["arn:aws:logs:ap-northeast-1:000000000000:log-group:/aws/eks/jaypay-dev/cluster"]
+    error_message = "CloudWatch Logs may not use the key, or may use it for another log group"
+  }
+
+  assert {
+    condition     = [for statement in jsondecode(aws_kms_key.logs.policy).Statement : statement.Action if try(statement.Principal.AWS, "") == "arn:aws:iam::000000000000:root"] == ["kms:*"]
+    error_message = "the account does not administer the key"
   }
 }
