@@ -1,3 +1,4 @@
+pub mod approvals;
 pub mod banking;
 pub mod encryption;
 pub mod flow;

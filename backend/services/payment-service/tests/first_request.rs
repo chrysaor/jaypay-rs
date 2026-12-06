@@ -6,7 +6,7 @@ use std::{
 };
 
 use jaypay_common::{database::Database, flow::FlowEvents, metrics::Metrics};
-use payment_service::{AMOUNT_MAX, Neighbours, Policy, adapter::persistence::migrations};
+use payment_service::{Neighbours, Policy, adapter::persistence::migrations};
 use reqwest::StatusCode;
 use support::{Postgres, serve, url};
 
@@ -33,6 +33,7 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         .unwrap();
     database.migrate(migrations()).await.unwrap();
     let knows_nobody = url(serve(axum::Router::new()).await);
+    let pool = database.pool().clone();
     let payments = payment_service::payments(
         database,
         Neighbours {
@@ -46,7 +47,13 @@ async fn answers_a_first_request_that_sends_a_flow_step_without_waiting_for_kafk
         support::test_encryption(),
     )
     .unwrap();
-    let service = serve(payment_service::router(Arc::new(payments), AMOUNT_MAX)).await;
+    let (router, _) = support::staffed_router(
+        Arc::new(payments),
+        pool,
+        url(serve(axum::Router::new()).await),
+        &Metrics::default(),
+    );
+    let service = serve(router).await;
 
     let started = Instant::now();
     let response = reqwest::Client::new()

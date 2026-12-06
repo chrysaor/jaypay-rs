@@ -13,15 +13,22 @@ use axum::{
     routing::{delete, get, post},
 };
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::{
+        APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, HttpAloneBook, NewApproval,
+        Opened, gate, waiting_answer,
+    },
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
     staff::{self, STAFF_HEADER},
 };
 use serde::Serialize;
-use serde_json::value::RawValue;
+use serde_json::{json, value::RawValue};
 
 use crate::{
+    PaymentApprovals,
+    adapter::approvals,
     application::{
         ActionRefused, ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
         PaymentUseCases, ReconcileRefused, RefundRefused, ReviewRefused, ScheduleRefused,
@@ -87,12 +94,19 @@ const INVALID_REQUEST: Answer = Answer {
     message: "Send a JSON body with the fields this endpoint documents.",
 };
 
+pub struct StaffGate {
+    pub tiers: Tiers,
+    pub alone: HttpAloneBook,
+    pub approvals: Arc<PaymentApprovals>,
+}
+
 struct Web<S> {
     payments: Arc<S>,
     amount_max: i64,
+    gate: StaffGate,
 }
 
-pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
+pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: StaffGate) -> Router {
     Router::new()
         .route("/payment/request", post(request::<S>))
         .route(
@@ -261,6 +275,7 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .with_state(Arc::new(Web {
             payments,
             amount_max,
+            gate,
         }))
 }
 
@@ -1172,6 +1187,9 @@ async fn act_on_payout<S: PaymentUseCases>(
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
+    if matches!(action, PayoutAction::Close(_)) && reason.reference.is_none() {
+        return EVIDENCE_REQUIRED.answer(StatusCode::BAD_REQUEST);
+    }
     if matches!(action, PayoutAction::AcknowledgeClosedButPaid) && reason.reference.is_none() {
         return rejected(
             "REVIEW_REFERENCE_REQUIRED",
@@ -1196,12 +1214,60 @@ async fn act_on_payout<S: PaymentUseCases>(
                 .acknowledge(id, PayoutStatus::ClosedButPaid, reason)
                 .await
         }
-        PayoutAction::Close(closed_as) => web.payments.close_payout(id, closed_as, reason).await,
+        PayoutAction::Close(closed_as) => match gated(web, id, closed_as, &reason).await {
+            Ok(Some(waiting)) => return waiting,
+            Ok(None) => web.payments.close_payout(id, closed_as, reason, None).await,
+            Err(refused) => Err(refused),
+        },
     };
     match acted {
         Ok(payout) => Json(PayoutDetail::from(&payout)).into_response(),
         Err(refused) => action_refused(refused, not_waiting, uri.path()),
     }
+}
+
+async fn gated<S: PaymentUseCases>(
+    web: &Web<S>,
+    payout_id: i64,
+    closed_as: PayoutStatus,
+    reason: &Reason,
+) -> Result<Option<Response>, ActionRefused> {
+    let payout = web
+        .payments
+        .payout_in_review(payout_id)
+        .await?
+        .ok_or(ActionRefused::NotWaiting)?;
+    let subject = approvals::subject(payout_id);
+    match web.gate.approvals.book.open_on(&subject).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Ok(Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT))),
+        Err(_) => return Err(ActionRefused::StoreFailed),
+    }
+    let action = AloneAction {
+        staff: &reason.staff,
+        amount: payout.amount,
+        service: approvals::SERVICE,
+        action: approvals::action_of(closed_as),
+        subject: &subject,
+    };
+    let Gate::NeedsApproval(needed, why) = gate(web.gate.tiers, &web.gate.alone, &action).await
+    else {
+        return Ok(None);
+    };
+    let new = NewApproval {
+        action: approvals::action_of(closed_as),
+        subject: subject.clone(),
+        amount: payout.amount,
+        needed,
+        why,
+        reason: approvals::staff_reason(reason),
+        detail: json!({"payoutId": payout_id, "paymentId": payout.attempt.payment_id, "merchantId": payout.merchant.as_str()}),
+    };
+    Ok(Some(match web.gate.approvals.book.open(&new).await {
+        Ok(Opened::Waiting(request)) => waiting_answer(&request),
+        Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
+    }))
 }
 
 async fn ask_bank_again<S: PaymentUseCases>(

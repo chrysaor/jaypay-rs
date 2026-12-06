@@ -68,6 +68,7 @@ pub mod failpoints {
     pub const WEBHOOK_AFTER_SEND: &str = "webhook-after-send";
     pub const ACTION_BEFORE_NOTE: &str = "action-before-note";
     pub const ACTION_AFTER_NOTE: &str = "action-after-note";
+    pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -189,6 +190,8 @@ use std::{error::Error, sync::Arc, time::Duration};
 use axum::Router;
 use durably_outbox::{Dispatcher, DispatcherConfig};
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},
     config,
     database::Database,
     flow::FlowEvents,
@@ -201,6 +204,7 @@ use tracing::{error, warn};
 
 use crate::{
     adapter::{
+        approvals::PaymentCarry,
         banking::BankingService,
         encryption::Aes,
         flow::Flow,
@@ -228,6 +232,7 @@ pub const SWEEPS_GIVEN_UP: &str = "jaypay_payment_sweeps_given_up";
 pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished payments that the sweep tried as often as it may and no longer tries";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
+pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_SECONDS: i64 = 3600;
@@ -430,6 +435,8 @@ pub fn webhook_dispatcher(database: &Database) -> Dispatcher<WebhookFanOut> {
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
+    let tiers = config::approval_tiers()?;
+    let money = neighbours.money.clone();
     let payouts = payout_policy(
         std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
         std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
@@ -502,8 +509,19 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         payments.clone(),
         MERCHANT_RECONCILE_DUE_CHECK_EVERY,
     ));
+    let approving = approvals(
+        payments.clone(),
+        database.pool().clone(),
+        &metrics,
+        Duration::from_secs(u64::from(config::count_or(
+            "APPROVAL_WAITS_AT_MOST_SECONDS",
+            APPROVAL_WAITS_AT_MOST_SECONDS,
+        )?)),
+    );
+    let gate = staff_gate(approving.clone(), tiers, money, &metrics)?;
+    tokio::spawn(approvals_every(approving.clone(), SWEEP_EVERY));
     Ok(App::with_database(
-        router(payments, AMOUNT_MAX),
+        router(payments, AMOUNT_MAX, approving, gate),
         metrics,
         database,
     ))
@@ -541,8 +559,61 @@ pub fn payments(
     .with_payouts(policy.payouts))
 }
 
-pub fn router(payments: Arc<Payments>, amount_max: i64) -> Router {
-    web::routes(payments, amount_max)
+pub type PaymentApprovals = Approvals<PaymentCarry<Payments>>;
+
+pub fn approvals(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    metrics: &Metrics,
+    waits_at_most: Duration,
+) -> Arc<PaymentApprovals> {
+    Arc::new(Approvals {
+        book: ApprovalBook::new(pool),
+        carry: Arc::new(PaymentCarry {
+            #[cfg(feature = "failpoints")]
+            failpoints: payments.failpoints(),
+            payments,
+        }),
+        gauges: ApprovalGauges::new(metrics),
+        waits_at_most,
+    })
+}
+
+pub fn staff_gate(
+    approvals: Arc<PaymentApprovals>,
+    tiers: Tiers,
+    money: Url,
+    metrics: &Metrics,
+) -> Result<web::StaffGate, reqwest::Error> {
+    Ok(web::StaffGate {
+        tiers,
+        alone: HttpAloneBook::new(
+            HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+            money,
+        ),
+        approvals,
+    })
+}
+
+pub fn router(
+    payments: Arc<Payments>,
+    amount_max: i64,
+    approvals: Arc<PaymentApprovals>,
+    gate: web::StaffGate,
+) -> Router {
+    web::routes(payments, amount_max, gate).merge(jaypay_common::approval_book::routes(
+        "/settlement",
+        approvals,
+    ))
+}
+
+async fn approvals_every(approvals: Arc<PaymentApprovals>, every: Duration) {
+    loop {
+        if let Err(error) = approvals.sweep().await {
+            warn!(%error, "Could not sweep the actions of staff that wait for approval");
+        }
+        sleep(every).await;
+    }
 }
 
 pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {

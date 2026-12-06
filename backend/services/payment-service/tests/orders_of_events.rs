@@ -24,7 +24,7 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments,
+    Neighbours, Payments,
     failpoints::{
         FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REFUND,
         OF_A_REFUND_SWEEP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK,
@@ -487,6 +487,7 @@ impl World {
                 .route("/money/decrease", post(decrease))
                 .route("/ledger/payouts", post(record_payout))
                 .route("/ledger/payouts/confirm", post(confirm_payout))
+                .route("/ledger/staff-alone-actions", post(acted_alone))
                 .route("/ledger/refunds", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
@@ -689,6 +690,10 @@ async fn confirm_payout(State(world): State<World>, Json(request): Json<Value>) 
         }
         Json(json!({ "paymentId": payment })).into_response()
     })
+}
+
+async fn acted_alone() -> Response {
+    Json(json!({"recorded": true, "totalBefore": 0})).into_response()
 }
 
 async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -> Response {
@@ -1514,6 +1519,7 @@ impl Stack {
     async fn start() -> Self {
         let world = World::default();
         let neighbour = world.start().await;
+        let money = neighbour.clone();
         let postgres = Postgres::start().await;
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
@@ -1536,11 +1542,9 @@ impl Stack {
             )
             .unwrap(),
         );
-        let app = App::with_database(
-            payment_service::router(payments.clone(), AMOUNT_MAX),
-            metrics,
-            database.clone(),
-        );
+        let (router, _) =
+            support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
+        let app = App::with_database(router, metrics, database.clone());
         Self {
             failpoints: payments.failpoints(),
             payments,
@@ -2173,7 +2177,7 @@ impl Run<'_> {
                 stack.service
             ))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank answers again"}))
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank answers again", "reference": "BANK-CASE-7"}))
             .send();
         let answer = stack
             .dying_at(dies_at.map(|point| (point, 0)), ask)

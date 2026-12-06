@@ -398,6 +398,9 @@ services:
       service: money-service
     environment:
       <<: *telemetry-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/money
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -413,6 +416,9 @@ services:
       service: remittance-service
     environment:
       <<: *telemetry-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -429,6 +435,9 @@ services:
       service: payment-service
     environment:
       <<: *telemetry-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092

@@ -80,6 +80,8 @@ pub struct Ledger {
     pub refunds_lost: i32,
     pub refund_refusing_with: Option<String>,
     pub payers_without_wallet: HashSet<String>,
+    pub alone_actions: Vec<(String, String, i64)>,
+    pub alone_book_down: bool,
 }
 
 #[derive(Clone, Default)]
@@ -249,6 +251,7 @@ impl JayPay {
             .route("/money/decrease", post(decrease))
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
+            .route("/ledger/staff-alone-actions", post(alone_action))
             .route("/ledger/refunds", post(record_refund))
             .route("/ledger/reconciliation", get(reconciliation))
             .route("/ledger/merchants", get(merchant_ledgers))
@@ -414,6 +417,36 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             .unwrap();
     }
     answer
+}
+
+async fn alone_action(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let action = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.alone_book_down {
+            return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+        }
+        let staff = text(&action["staff"]);
+        let key = format!(
+            "{}:{}:{}:{staff}",
+            text(&action["service"]),
+            text(&action["action"]),
+            text(&action["subject"])
+        );
+        let total_before: i64 = ledger
+            .alone_actions
+            .iter()
+            .filter(|(by, earlier, _)| *by == staff && *earlier != key)
+            .map(|(_, _, amount)| amount)
+            .sum();
+        let earlier = ledger.alone_actions.iter().any(|(_, at, _)| *at == key);
+        let recorded = earlier || total_before <= action["limit"].as_i64().unwrap();
+        if recorded && !earlier {
+            ledger
+                .alone_actions
+                .push((staff, key, action["amount"].as_i64().unwrap()));
+        }
+        axum::Json(json!({"recorded": recorded, "totalBefore": total_before})).into_response()
+    })
 }
 
 async fn confirm_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {

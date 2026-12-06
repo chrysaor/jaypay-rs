@@ -14,6 +14,7 @@ use std::{
 
 use axum::Router;
 use jaypay_common::{
+    approval::Tiers,
     database::Database,
     flow::{FlowEvents, WaitingSteps},
     http_client::Url,
@@ -21,7 +22,7 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments, Policy,
+    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
     adapter::{encryption::Aes, persistence::migrations},
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
@@ -182,10 +183,35 @@ pub fn url(address: SocketAddr) -> Url {
     Url::parse(&format!("http://{address}")).unwrap()
 }
 
+pub fn owner_tiers() -> Tiers {
+    Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
+}
+
+pub fn staffed_router(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+) -> (Router, Arc<PaymentApprovals>) {
+    let approvals = payment_service::approvals(
+        payments.clone(),
+        pool,
+        metrics,
+        Duration::from_secs(7 * 24 * 60 * 60),
+    );
+    let gate =
+        payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
+    (
+        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate),
+        approvals,
+    )
+}
+
 pub struct Payment {
     pub service: String,
     pub management: String,
     pub payments: Arc<Payments>,
+    pub approvals: Arc<PaymentApprovals>,
     pub balances: payment_service::BalanceGauges,
     pub database: Database,
     pub jaypay: JayPay,
@@ -231,15 +257,18 @@ impl Payment {
             .unwrap(),
         );
         let balances = payment_service::BalanceGauges::new(&metrics);
-        let app = App::with_database(
-            payment_service::router(payments.clone(), AMOUNT_MAX),
-            metrics,
-            database.clone(),
+        let (router, approvals) = staffed_router(
+            payments.clone(),
+            database.pool().clone(),
+            neighbours.money.clone(),
+            &metrics,
         );
+        let app = App::with_database(router, metrics, database.clone());
         Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             payments,
+            approvals,
             balances,
             database,
             jaypay,

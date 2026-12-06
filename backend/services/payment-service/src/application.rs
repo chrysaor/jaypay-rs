@@ -66,6 +66,7 @@ pub struct LedgerPage {
     pub next_after: Option<String>,
 }
 
+#[derive(Debug)]
 pub enum ActionRefused {
     NotWaiting,
     NotHeld,
@@ -469,6 +470,7 @@ pub trait Payouts {
         closed_as: PayoutStatus,
         outcome: Option<CloseOutcome>,
         reason: &Reason,
+        approval: Option<i64>,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
 
     fn closed_without_the_bank(
@@ -802,11 +804,17 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         reason: Reason,
     ) -> impl Future<Output = Result<Payout, ActionRefused>> + Send;
 
+    fn payout_in_review(
+        &self,
+        payout_id: i64,
+    ) -> impl Future<Output = Result<Option<Payout>, StoreFailed>> + Send;
+
     fn close_payout(
         &self,
         payout_id: i64,
         closed_as: PayoutStatus,
         reason: Reason,
+        approval: Option<i64>,
     ) -> impl Future<Output = Result<Payout, ActionRefused>> + Send;
 
     fn settle_again(
@@ -1960,17 +1968,24 @@ where
         self.payout_now(payout_id).await
     }
 
+    async fn payout_in_review(&self, payout_id: i64) -> Result<Option<Payout>, StoreFailed> {
+        Ok(self
+            .store
+            .payout(payout_id)
+            .await?
+            .filter(|payout| payout.status == PayoutStatus::NeedsReview && payout.last_attempt))
+    }
+
     async fn close_payout(
         &self,
         payout_id: i64,
         closed_as: PayoutStatus,
         reason: Reason,
+        approval: Option<i64>,
     ) -> Result<Payout, ActionRefused> {
         let payout = self
-            .store
-            .payout(payout_id)
+            .payout_in_review(payout_id)
             .await?
-            .filter(|payout| payout.status == PayoutStatus::NeedsReview && payout.last_attempt)
             .ok_or(ActionRefused::NotWaiting)?;
         let request_id = payout.attempt.request_id();
         failpoint!(self, SETTLEMENT_BEFORE_INQUIRY);
@@ -2020,7 +2035,7 @@ where
         failpoint!(self, ACTION_BEFORE_NOTE);
         let closed = self
             .store
-            .close(payout_id, closed_as, outcome, &reason)
+            .close(payout_id, closed_as, outcome, &reason, approval)
             .await?;
         failpoint!(self, ACTION_AFTER_NOTE);
         let payment = closed.ok_or(ActionRefused::NotWaiting)?;

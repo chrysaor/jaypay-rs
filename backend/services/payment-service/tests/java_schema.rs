@@ -109,7 +109,8 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
         )
         .await,
         [
-            "1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17"
+            "1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
+            "19"
         ]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());

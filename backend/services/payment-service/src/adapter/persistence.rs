@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use jaypay_common::{database::Database, metrics::Gauge};
+use jaypay_common::{approval_book::carried_out_in, database::Database, metrics::Gauge};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
 use time::OffsetDateTime;
 use tracing::error;
@@ -598,11 +598,12 @@ async fn insert_action(
     status_before: &str,
     reason: &Reason,
     outcome: Option<CloseOutcome>,
+    approval: Option<i64>,
 ) -> Result<(), StoreFailed> {
     sqlx::query(
         "INSERT INTO review_action \
-         (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff, outcome) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+         (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff, outcome, approval_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
     )
     .bind(payment_id)
     .bind(payout_id)
@@ -613,6 +614,7 @@ async fn insert_action(
     .bind(&reason.reference)
     .bind(&reason.staff)
     .bind(outcome.map(CloseOutcome::as_str))
+    .bind(approval)
     .execute(transaction)
     .await
     .map_err(failed)?;
@@ -1763,6 +1765,7 @@ impl Payouts for PgStore {
             status.as_str(),
             reason,
             None,
+            None,
         )
         .await?;
         transaction.commit().await.map_err(failed)?;
@@ -1835,6 +1838,7 @@ impl Payouts for PgStore {
             PayoutStatus::Refused.as_str(),
             reason,
             None,
+            None,
         )
         .await?;
         let paid = sqlx::query(select_where!("payment_id = $1"))
@@ -1884,6 +1888,7 @@ impl Payouts for PgStore {
         closed_as: PayoutStatus,
         outcome: Option<CloseOutcome>,
         reason: &Reason,
+        approval: Option<i64>,
     ) -> Result<Option<Payment>, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         let Some(payment_id) = sqlx::query_scalar::<_, i64>(
@@ -1918,8 +1923,14 @@ impl Payouts for PgStore {
             PayoutStatus::NeedsReview.as_str(),
             reason,
             outcome,
+            approval,
         )
         .await?;
+        if let Some(approval) = approval {
+            carried_out_in(&mut transaction, approval, closed_as.as_str())
+                .await
+                .map_err(failed)?;
+        }
         let paid = sqlx::query(select_where!("payment_id = $1"))
             .bind(payment_id)
             .fetch_one(&mut *transaction)
@@ -2022,6 +2033,7 @@ impl Payouts for PgStore {
             "SETTLE_AGAIN",
             &held,
             reason,
+            None,
             None,
         )
         .await?;
