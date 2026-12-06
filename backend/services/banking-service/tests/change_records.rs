@@ -292,10 +292,10 @@ async fn staff_and_the_member_read_the_account_history_newest_first_and_only_sta
     assert!(newest["changedAt"].is_string());
     assert_eq!(
         newest["accountBefore"],
-        json!({"registeredBankAccountId": "1", "bankName": "KB bank", "bankAccountNumber": "100-1", "linkedStatusIsValid": true})
+        json!({"registeredBankAccountId": "1", "bankName": "KB bank", "bankAccountNumber": "****00-1", "linkedStatusIsValid": true})
     );
     assert_eq!(newest["accountAfter"]["registeredBankAccountId"], "2");
-    assert_eq!(newest["accountAfter"]["bankAccountNumber"], "100-2");
+    assert_eq!(newest["accountAfter"]["bankAccountNumber"], "****00-2");
     assert_eq!(changes[1]["accountBefore"], Value::Null);
     assert_eq!(changes[1]["changedBy"], "SYSTEM");
     let mut without_staff = by_staff.clone();
@@ -326,6 +326,59 @@ async fn staff_and_the_member_read_the_account_history_newest_first_and_only_sta
         assert_eq!(status, expected, "{body}");
         assert_eq!(body["error"], refusal, "{body}");
     }
+}
+
+#[tokio::test]
+async fn the_account_history_shows_only_the_last_four_characters_of_an_account_number() {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+    for number in ["1002-12345678", "123"] {
+        let (status, _) = banking
+            .post_json(
+                "/banking/account/register",
+                &registration("1", number, true),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let url = format!("{}/banking/account/1/changes", banking.service);
+
+    let (_, by_staff) = banking
+        .send(banking.client().get(&url).header("x-jaypay-staff", STAFF))
+        .await;
+    let (_, by_member) = banking
+        .send(
+            banking
+                .client()
+                .get(&url)
+                .header(SITE, "true")
+                .header(MEMBER, "1"),
+        )
+        .await;
+
+    for answer in [&by_staff, &by_member] {
+        let changes = &answer["changes"];
+        assert_eq!(
+            changes[0]["accountAfter"]["bankAccountNumber"], "****",
+            "{answer}"
+        );
+        assert_eq!(
+            changes[0]["accountBefore"]["bankAccountNumber"], "****5678",
+            "{answer}"
+        );
+        assert_eq!(
+            changes[1]["accountAfter"]["bankAccountNumber"], "****5678",
+            "{answer}"
+        );
+    }
+    let (_, account) = banking
+        .send(
+            banking
+                .client()
+                .get(format!("{}/banking/account/1", banking.service)),
+        )
+        .await;
+    assert_eq!(account["bankAccountNumber"], "123");
 }
 
 const RECORDED: &[(&str, &str)] = &[

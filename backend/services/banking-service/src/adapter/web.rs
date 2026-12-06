@@ -25,7 +25,8 @@ use crate::{
     domain::{
         AccountChange, BankTransfer, ChangedBy, CompanyAccount, ExternalBankingInfo,
         LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
-        RegisteredBankAccount, Registration, StaffReason, TransferStatus, well_formed_request_id,
+        RegisteredBankAccount, Registration, StaffReason, TransferStatus, masked,
+        well_formed_request_id,
     },
 };
 
@@ -201,7 +202,7 @@ fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Res
 struct AccountView<'a> {
     registered_bank_account_id: String,
     bank_name: Option<&'a str>,
-    bank_account_number: Option<&'a str>,
+    bank_account_number: Option<String>,
     linked_status_is_valid: bool,
 }
 
@@ -210,7 +211,7 @@ impl<'a> From<&'a RegisteredBankAccount> for AccountView<'a> {
         Self {
             registered_bank_account_id: account.registered_bank_account_id.to_string(),
             bank_name: account.bank_name.as_deref(),
-            bank_account_number: account.bank_account_number.as_deref(),
+            bank_account_number: account.bank_account_number.as_deref().map(masked),
             linked_status_is_valid: account.linked_status_is_valid,
         }
     }

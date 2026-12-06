@@ -178,7 +178,7 @@ describe('member detail', () => {
               ...recorded,
               changeId: 3,
               accountBefore: null,
-              accountAfter: { registeredBankAccountId: '5', bankName: 'Jay Bank', bankAccountNumber: '9002-1', linkedStatusIsValid: true },
+              accountAfter: { registeredBankAccountId: '5', bankName: 'Jay Bank', bankAccountNumber: '****02-1', linkedStatusIsValid: true },
               changedBy: 'MEMBER',
             },
           ],
@@ -198,7 +198,7 @@ describe('member detail', () => {
     expect(await card.findByText('operator-kim')).toBeInTheDocument()
     expect(card.getByText('CUSTOMER_REQUEST: Opened a shop (CALL-7)')).toBeInTheDocument()
     expect(card.getByText('Corporate account')).toBeInTheDocument()
-    expect(await card.findByText('Jay Bank 9002-1')).toBeInTheDocument()
+    expect(await card.findByText('Jay Bank ****02-1')).toBeInTheDocument()
     expect(await card.findByText('jp_1a2b3c4d (#8)')).toBeInTheDocument()
     expect(card.getByText('Revoked')).toBeInTheDocument()
     expect(card.getAllByText('MEMBER')).toHaveLength(3)

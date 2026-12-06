@@ -61,6 +61,8 @@ A member who reads its own history through the customer site gets every row with
 | `GET /banking/account/{membershipId}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
 | `GET /merchants/{merchantId}/api-key-changes` | A viewer, an operator or an admin; the merchant itself, as the signed-in member or with its API key, without the staff names | The admin console gateway, the customer site gateway, or payment-service directly with the API key, as decision 0064 reads |
 
+The history of a bank account shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. The stored rows hold no number, only the ids of the accounts.
+
 Each answers `{"changes": [...], "nextBefore": ...}`, newest first, 50 rows unless `size` asks for 1 to 200, and the rows older than `before` when it is given, like `GET /merchants/{merchantId}/changes`.
 
 ## What the check does not catch

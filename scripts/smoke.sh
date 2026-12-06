@@ -1059,7 +1059,7 @@ as_member "$merchant" request "the own changes of a member" GET "$web/api/member
 [ "$(json_field changes.0.changedBy)" = STAFF ] && [ -z "$(json_field changes.0.staff)" ] ||
   fail "the own changes of a member name the staff member or lack the change: $(response)"
 as_staff VIEWER request "the changes of the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id/changes" "$(hex 16)"
-[ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "1002-$run" ] || fail "the changes of the bank account of the member answered $(response)"
+[ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "****${run: -4}" ] || fail "the changes of the bank account of the member answered $(response)"
 expect "the member list without a token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the admin console with a customer token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the customer site" 404 GET "$web/api/membership/memberships?search=$membership_id" "$(hex 16)"

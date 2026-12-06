@@ -289,6 +289,18 @@ impl ChangedBy {
     }
 }
 
+const SHOWN_DIGITS: usize = 4;
+
+pub fn masked(account_number: &str) -> String {
+    let characters: Vec<char> = account_number.chars().collect();
+    let shown = if characters.len() > SHOWN_DIGITS {
+        &characters[characters.len() - SHOWN_DIGITS..]
+    } else {
+        &[]
+    };
+    format!("****{}", shown.iter().collect::<String>())
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountChange {
     pub id: i64,
@@ -305,6 +317,15 @@ pub struct AccountChange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_masked_account_number_shows_only_its_last_four_characters() {
+        assert_eq!(masked("1002-12345678"), "****5678");
+        assert_eq!(masked("12345"), "****2345");
+        assert_eq!(masked("1234"), "****");
+        assert_eq!(masked("123"), "****");
+        assert_eq!(masked(""), "****");
+    }
 
     fn company() -> CompanyAccount {
         CompanyAccount {
