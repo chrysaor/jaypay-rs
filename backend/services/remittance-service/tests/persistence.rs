@@ -238,7 +238,12 @@ async fn sweeps_at_once_pick_each_remittance_once_in_one_wait() {
     let mut due = Vec::new();
     for number in 0..8 {
         let request_id = format!("sweep-at-once-{number}");
-        let id = remittances.claim(&to_member(&request_id)).await.unwrap().id;
+        let id = remittances
+            .claim(&to_member(&request_id))
+            .await
+            .unwrap()
+            .remittance
+            .id;
         requested_seconds_ago(&database, id, 90.0).await;
         due.push(request_id);
     }
