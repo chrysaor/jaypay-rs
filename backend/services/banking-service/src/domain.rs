@@ -112,6 +112,7 @@ impl BankDecision {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum BankLookup {
     NeverReceived,
+    Cancelled,
     Received {
         decision: BankDecision,
         money_moved: bool,
@@ -122,6 +123,7 @@ impl BankLookup {
     pub fn name(&self) -> &'static str {
         match self {
             Self::NeverReceived => "NEVER_RECEIVED",
+            Self::Cancelled => "CANCELLED",
             Self::Received {
                 decision: BankDecision::Accepted,
                 money_moved: true,
@@ -207,6 +209,12 @@ impl Settlement {
                 money_moved: Some(false),
                 failure: Some(FailureReason::NeverReceived),
             },
+            BankLookup::Cancelled => Self {
+                status: TransferStatus::Cancelled,
+                decision: None,
+                money_moved: Some(false),
+                failure: None,
+            },
             BankLookup::Received {
                 decision,
                 money_moved,
@@ -290,6 +298,7 @@ pub enum Voiding {
     Failed,
     Applied,
     BankAnswerUnknown,
+    ClosedAsNotPaid,
 }
 
 impl Voiding {
@@ -308,6 +317,7 @@ impl Voiding {
             Self::Failed => "FAILED",
             Self::Applied => "APPLIED",
             Self::BankAnswerUnknown => "BANK_ANSWER_UNKNOWN",
+            Self::ClosedAsNotPaid => "CLOSED_AS_NOT_PAID",
         }
     }
 }
@@ -773,6 +783,12 @@ mod tests {
                 TransferStatus::Failed,
                 Some(FailureReason::NeverReceived),
                 Inquiry::NeverReceived,
+            ),
+            (
+                BankLookup::Cancelled,
+                TransferStatus::Cancelled,
+                None,
+                Inquiry::Voided,
             ),
         ];
         for (lookup, status, failure, inquiry) in cases {

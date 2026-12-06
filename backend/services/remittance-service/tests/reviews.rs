@@ -88,6 +88,14 @@ impl Stuck {
             remittance.sweep().await;
         }
         assert_eq!(remittance.stored_status(&request_id).await, stays);
+        sqlx::query(
+            "UPDATE remittance SET bank_unreached_since = bank_unreached_since - interval '2 hours' \
+             WHERE request_id = $1",
+        )
+        .bind(&request_id)
+        .execute(remittance.database.pool())
+        .await
+        .unwrap();
         let id = remittance.stored_remittance_id(&request_id).await;
         Self {
             remittance,
@@ -364,7 +372,7 @@ async fn a_credit_that_arrives_after_the_refund_by_hand_is_refused_and_moves_no_
 }
 
 #[tokio::test]
-async fn a_refund_by_hand_of_a_transfer_the_bank_may_have_been_asked_about_is_refused_and_the_list_says_why()
+async fn a_refund_by_hand_of_a_transfer_whose_bank_cannot_be_reached_is_refused_and_the_list_says_why()
  {
     let stuck = Stuck::in_a_transfer(|ledger, account| {
         ledger.accounts_the_bank_is_silent_about.insert(account);
@@ -383,23 +391,26 @@ async fn a_refund_by_hand_of_a_transfer_the_bank_may_have_been_asked_about_is_re
     assert_eq!(body["error"], "BANK_ANSWER_UNKNOWN");
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0]["state"], "TRANSFERRING");
+    assert_eq!(listed[0]["reviewReason"], "BANK_NOT_REACHED");
+    assert_eq!(listed[0]["bankAnswer"], "BANK_DID_NOT_ANSWER");
+    assert!(listed[0]["bankUnreachedSince"].is_string(), "{}", listed[0]);
     assert_eq!(
         listed[0]["lastError"],
-        "The sender is debited and the bank transfer is not confirmed. A refund was refused because the bank may have been asked to send the transfer and its answer is not known. Try again to ask the bank"
+        "The sender is debited and the inquiry about the transfer has not reached the bank, which the sweep keeps asking. Close it as paid or as not paid with the evidence from the bank. A refund was refused because the inquiry did not reach the bank. The sweep asks the bank again"
     );
-    assert_eq!(retried.1["remittanceStatus"], "COMPLETED", "{}", retried.1);
-    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 7500);
-    assert_eq!(stuck.refunds_asked(), 0);
+    assert_eq!(retried.1["remittanceStatus"], "REFUNDED", "{}", retried.1);
+    assert_eq!(stuck.remittance.jaypay.balance(&stuck.sender), 10000);
+    assert_eq!(stuck.refunds_asked(), 1);
     assert_eq!(
         stuck.remittance.jaypay.transfers_to(&stuck.receiver).len(),
-        1
+        0
     );
     let transfer = stuck.arrival("transfer");
     assert_eq!(
         stuck.outcomes().await,
         [
             outcome("TRANSFERRING", "STARTED", &transfer),
-            outcome("TRANSFERRING", "BANK_ANSWER_UNKNOWN", &transfer),
+            outcome("TRANSFERRING", "BANK_NOT_REACHED", &transfer),
             outcome("TRANSFERRING", "ACCEPTED", "-"),
         ]
     );

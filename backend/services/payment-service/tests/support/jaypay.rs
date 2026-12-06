@@ -63,6 +63,9 @@ pub struct Ledger {
     pub never_received_accounts: HashSet<String>,
     pub inquiries_unanswered: bool,
     pub inquired: Vec<String>,
+    pub cancels_unanswered: bool,
+    pub voids_failing: bool,
+    pub voids: Vec<String>,
     pub transfers: HashMap<String, (Value, String)>,
     pub sent: Vec<String>,
     pub asked: Vec<Value>,
@@ -229,6 +232,11 @@ impl JayPay {
             .route("/banking/account/{member}", get(account))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
+            .route("/banking/firmbanking/void", post(void))
+            .route(
+                "/banking/firmbanking/close-as-not-paid",
+                post(close_as_not_paid),
+            )
             .with_state(self.clone());
         url(serve(router).await)
     }
@@ -515,6 +523,48 @@ async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         answer["requestId"] = json!(id);
         answer["outcome"] = json!(outcome);
         respond(200, answer.to_string())
+    })
+}
+
+async fn void(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    cancelled(&jaypay, &body, "void")
+}
+
+async fn close_as_not_paid(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    cancelled(&jaypay, &body, "close-as-not-paid")
+}
+
+fn cancelled(jaypay: &JayPay, body: &Bytes, call: &str) -> Response {
+    let id = text(&read(body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.voids.push(format!("{call} {id}"));
+        if ledger.voids_failing {
+            return respond(503, r#"{"status":503}"#);
+        }
+        let Some((transfer, status)) = ledger.transfers.get(&id).cloned() else {
+            return respond(500, r#"{"status":500}"#);
+        };
+        let unanswered = ledger.cancels_unanswered
+            || ledger
+                .silent_accounts
+                .contains(&text(&transfer["toBankAccountNumber"]));
+        let outcome = match status.as_str() {
+            "SUCCEEDED" | "REFUSED_BUT_MOVED" => "APPLIED",
+            "FAILED" | "NEVER_RECEIVED" => "FAILED",
+            "CANCELLED" => "VOIDED",
+            _ if call == "close-as-not-paid" => "CLOSED_AS_NOT_PAID",
+            _ if unanswered => "BANK_ANSWER_UNKNOWN",
+            _ => {
+                ledger
+                    .transfers
+                    .insert(id.clone(), (transfer, "CANCELLED".to_owned()));
+                "VOIDED"
+            }
+        };
+        respond(
+            200,
+            json!({"requestId": id, "outcome": outcome}).to_string(),
+        )
     })
 }
 

@@ -33,7 +33,7 @@ The owner chose void, then refund, on 2026-12-06. Asking was not taken because a
 
 - The void is committed in another service before the remittance changes. A refund that stops between the two leaves a remittance that still reads `DEBITED` or `TRANSFERRING` and can only be refunded, by the next refund by hand or by the next try, which the voided id refuses. The `STARTED` row says who started it and why.
 - A refund by hand writes two rows where it wrote one.
-- A bank transfer whose answer is not known stays in the list until the bank answers a repeat. No person can end it.
+- A bank transfer whose answer is not known stays in the list until the bank answers a repeat. No person can end it. Decision [0065](0065-a-remittance-asks-the-bank-about-its-transfer-before-it-sends-or-refunds.md) changed this: a refund by hand asks the bank first, and is refused only while the bank says it still processes the transfer, it is being sent or the bank cannot be reached.
 - A `PENDING` row of `bank_transfer` that the Java version wrote keeps `asks = 0` whatever happened, so banking-service voids it although the bank may have been asked.
 - The void routes check no caller, as the other routes between the services. The gateway does not route them.
 - A version of money-service before this one cannot read a `wallet_change` row with the status `VOIDED` and answers 500 for its request id.

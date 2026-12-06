@@ -30,13 +30,20 @@ use tokio::{
 const LONGER_THAN_THE_TEST: Duration = Duration::from_secs(30);
 const EVERY_INTERFACE: &str = "0.0.0.0";
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 struct RecordingBank {
     pretend: Arc<PretendBank>,
     asked: Arc<Mutex<Vec<String>>>,
 }
 
 impl RecordingBank {
+    fn over(banking: Database) -> Self {
+        Self {
+            pretend: Arc::new(PretendBank::new(banking)),
+            asked: Arc::default(),
+        }
+    }
+
     fn asked(&self, request_id: &str) -> usize {
         self.asked
             .lock()
@@ -74,6 +81,10 @@ impl Bank for RecordingBank {
     async fn inquire(&self, request_id: &str) -> Option<BankLookup> {
         self.pretend.inquire(request_id).await
     }
+
+    async fn cancel(&self, request_id: &str) -> Option<BankLookup> {
+        self.pretend.cancel(request_id).await
+    }
 }
 
 struct Stack {
@@ -96,7 +107,7 @@ impl Stack {
         let banking = database_of_banking_service(&postgres).await;
         let members = Members::default();
         let membership = members.start().await;
-        let bank = RecordingBank::default();
+        let bank = RecordingBank::over(banking.clone());
         let listener = TcpListener::bind((EVERY_INTERFACE, free_port()))
             .await
             .unwrap();

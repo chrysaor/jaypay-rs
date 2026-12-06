@@ -976,6 +976,11 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
             message: "The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed.",
         }
         .answer(StatusCode::CONFLICT),
+        ActionRefused::TransferNotCancelled => Answer {
+            error: "TRANSFER_NOT_CANCELLED",
+            message: "banking-service could not cancel the transfer of the payout or close it as not paid, so nothing was closed. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         ActionRefused::StoreFailed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
     }
 }

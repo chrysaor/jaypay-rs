@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankNotAnswered},
-    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId},
+    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId, TransferCancel},
 };
 
 pub struct BankingService {
@@ -77,6 +77,36 @@ struct InquiryRequest<'a> {
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self { client, base }
+    }
+}
+
+impl BankingService {
+    async fn cancel(&self, path: &'static str, request_id: &str) -> Option<TransferCancel> {
+        let reply = match self
+            .client
+            .post::<_, TransferResult>(&self.base, path, &[], &InquiryRequest { request_id })
+            .await
+        {
+            Ok(reply) => reply,
+            Err(unanswered) => {
+                warn!(request_id, path, error = %unanswered, "banking-service did not answer the cancel of a payout");
+                return None;
+            }
+        };
+        let cancel = reply
+            .body
+            .filter(|result| result.request_id.as_deref() == Some(request_id))
+            .and_then(|result| result.outcome)
+            .and_then(|outcome| TransferCancel::named(&outcome));
+        if cancel.is_none() {
+            warn!(
+                request_id,
+                path,
+                status = reply.status.as_u16(),
+                "banking-service did not answer the cancel of a payout"
+            );
+        }
+        cancel
     }
 }
 
@@ -213,5 +243,14 @@ impl Bank for BankingService {
                 BankAnswer::NotAnswered
             }
         }
+    }
+
+    async fn void(&self, request_id: &str) -> Option<TransferCancel> {
+        self.cancel("/banking/firmbanking/void", request_id).await
+    }
+
+    async fn close_as_not_paid(&self, request_id: &str) -> Option<TransferCancel> {
+        self.cancel("/banking/firmbanking/close-as-not-paid", request_id)
+            .await
     }
 }

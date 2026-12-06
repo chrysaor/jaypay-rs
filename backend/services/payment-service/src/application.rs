@@ -11,7 +11,7 @@ use crate::domain::{
     PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle,
     Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
     ReconcileSchedule, Reconciliation, RecordedChange, Refusal, RequestId, SESSION_RANDOM_BYTES,
-    Sales, ScheduleChange, SessionId, SettlementHold, UnpaidPayment, mismatches,
+    Sales, ScheduleChange, SessionId, SettlementHold, TransferCancel, UnpaidPayment, mismatches,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -61,6 +61,7 @@ pub enum ActionRefused {
     PayoutsStopped,
     LedgerNotRead,
     BankAnswered,
+    TransferNotCancelled,
     StoreFailed,
 }
 
@@ -546,6 +547,13 @@ pub trait Bank {
     ) -> impl Future<Output = BankAnswer> + Send;
 
     fn inquire(&self, request_id: &str) -> impl Future<Output = BankAnswer> + Send;
+
+    fn void(&self, request_id: &str) -> impl Future<Output = Option<TransferCancel>> + Send;
+
+    fn close_as_not_paid(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Option<TransferCancel>> + Send;
 }
 
 pub trait FlowSteps {
@@ -1162,6 +1170,18 @@ where
         self.record(attempt, &answer).await
     }
 
+    async fn follow_the_bank(
+        &self,
+        attempt: &PayoutAttempt,
+        answer: &BankAnswer,
+    ) -> Result<Payout, ActionRefused> {
+        let status = self.record(attempt, answer).await?;
+        if let Some(payment) = self.store.find(attempt.payment_id).await? {
+            self.after_the_bank_answered(&payment, status).await?;
+        }
+        Err(ActionRefused::BankAnswered)
+    }
+
     async fn record(
         &self,
         attempt: &PayoutAttempt,
@@ -1512,15 +1532,36 @@ where
             .await?
             .filter(|payout| payout.status == PayoutStatus::NeedsReview && payout.last_attempt)
             .ok_or(ActionRefused::NotWaiting)?;
+        let request_id = payout.attempt.request_id();
         failpoint!(self, SETTLEMENT_BEFORE_INQUIRY);
-        let answer = self.bank.inquire(&payout.attempt.request_id()).await;
+        let answer = self.bank.inquire(&request_id).await;
         failpoint!(self, SETTLEMENT_AFTER_INQUIRY);
         if answer != BankAnswer::NotAnswered {
-            let status = self.record(&payout.attempt, &answer).await?;
-            if let Some(payment) = self.store.find(payout.attempt.payment_id).await? {
-                self.after_the_bank_answered(&payment, status).await?;
+            return self.follow_the_bank(&payout.attempt, &answer).await;
+        }
+        if closed_as == PayoutStatus::ClosedAsNotPaid {
+            let cancel = match self.bank.void(&request_id).await {
+                Some(TransferCancel::BankAnswerUnknown) => {
+                    self.bank.close_as_not_paid(&request_id).await
+                }
+                cancel => cancel,
+            };
+            match cancel {
+                Some(cancel) if cancel.never_sends_it() => info!(
+                    payout_id,
+                    request_id,
+                    "banking-service never sends the transfer of payout {} after it was closed as not paid",
+                    payout_id
+                ),
+                Some(TransferCancel::Applied) => {
+                    let answer = match self.bank.inquire(&request_id).await {
+                        BankAnswer::NotAnswered => BankAnswer::Landed,
+                        answer => answer,
+                    };
+                    return self.follow_the_bank(&payout.attempt, &answer).await;
+                }
+                _ => return Err(ActionRefused::TransferNotCancelled),
             }
-            return Err(ActionRefused::BankAnswered);
         }
         failpoint!(self, ACTION_BEFORE_NOTE);
         let closed = self.store.close(payout_id, closed_as, &reason).await?;

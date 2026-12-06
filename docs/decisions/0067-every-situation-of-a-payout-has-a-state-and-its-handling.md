@@ -29,7 +29,7 @@ This replaces what 0058 left out.
 | Refused, no money moved | `REFUSED` | `refusal_code` and `refusal_message` are stored and listed. A person sends a new attempt |
 | Refused, but the money moved | `PAID_DESPITE_REFUSAL` | Never sent again, the ledger confirms it and the payment becomes `SETTLED`. `PayoutPaidDespiteRefusal` and the list until a person acknowledges it |
 | The ledger refuses the payout, the reasons of [0063](0063-a-payout-whose-payment-debit-the-ledger-does-not-hold-is-refused.md) | `settlement_hold` of the payment | Once the cause is fixed, a person settles the payment again |
-| Nobody could ask the bank for `PAYOUT_UNANSWERED_REVIEW_SECONDS` | `NEEDS_REVIEW` | A person closes it as paid, `CLOSED_AS_PAID`, or as not paid, `CLOSED_AS_NOT_PAID`, with evidence. The close asks the bank once more first, and an answer of the bank wins |
+| Nobody could ask the bank for `PAYOUT_UNANSWERED_REVIEW_SECONDS` | `NEEDS_REVIEW` | A person closes it as paid, `CLOSED_AS_PAID`, or as not paid, `CLOSED_AS_NOT_PAID`, with evidence. The close asks the bank once more first, and an answer of the bank wins. A close as not paid then asks banking-service to cancel the transfer, and to close it as not paid when the bank does not answer the cancel, so that it is never sent again. A cancel that finds the money moved makes the payout follow the bank |
 
 - A new attempt follows only `NOT_SENT`, `REFUSED` or `CLOSED_AS_NOT_PAID`. The attempt is inserted only while the attempt before it is in one of these states, so two runs or two persons make it once.
 - A paid payment of a merchant that is switched off is listed and raises no alert: `PaidPaymentNotPaidOut` leaves out `MERCHANT_SWITCHED_OFF`.
@@ -39,7 +39,7 @@ This replaces what 0058 left out.
 ## What we gave up
 
 - A release before this one does not read the new states of `payout_status`. The columns are only added, so it runs on the schema, but it reads a payout in a new state as unknown.
-- A payout closed as not paid that the bank pays later is paid twice by the next attempt. The close rests on the evidence the person gives.
+- A payout closed as not paid is never sent again, but a bank that already holds the transfer and answers neither the inquiry nor the cancel can still pay it, and then the next attempt pays the merchant twice. Nothing asks the bank about it after the close, and the close rests on the evidence the person gives.
 - The bank simulator of banking-service forgets its transfers when it restarts and then answers that it never received them, so a payout sent before the restart can be sent again, as 0062 says.
 - A new attempt by a person goes to the account of the refused attempt. A run sends to another account once the merchant registers it.
 

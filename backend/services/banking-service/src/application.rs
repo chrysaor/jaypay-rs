@@ -62,6 +62,8 @@ pub trait Bank: Send + Sync {
     fn send(&self, transfer: &BankTransfer) -> impl Future<Output = BankAnswer> + Send;
 
     fn inquire(&self, request_id: &str) -> impl Future<Output = Option<BankLookup>> + Send;
+
+    fn cancel(&self, request_id: &str) -> impl Future<Output = Option<BankLookup>> + Send;
 }
 
 pub trait Members: Send + Sync {
@@ -139,6 +141,11 @@ pub trait Transfers: Send + Sync {
     fn recount_refused_but_moved(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
     fn cancel_unasked(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
+
+    fn close_as_not_paid(
         &self,
         request_id: &str,
     ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
@@ -308,6 +315,41 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
     }
 
     pub async fn void(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let status = self.cancelled_unless_asked(request_id).await?;
+        let voiding = if status == TransferStatus::Pending {
+            self.cancel_with_the_bank(request_id).await?
+        } else {
+            Voiding::of(status)
+        };
+        info!(
+            request_id,
+            outcome = voiding.name(),
+            "A transfer was asked to be void"
+        );
+        Ok(voiding)
+    }
+
+    pub async fn close_as_not_paid(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let status = match self.cancelled_unless_asked(request_id).await? {
+            TransferStatus::Pending => self.store.close_as_not_paid(request_id).await?,
+            settled => settled,
+        };
+        let voiding = match status {
+            TransferStatus::Pending => Voiding::ClosedAsNotPaid,
+            settled => Voiding::of(settled),
+        };
+        warn!(
+            request_id,
+            outcome = voiding.name(),
+            "A person closed a transfer as not paid without an answer of the bank"
+        );
+        Ok(voiding)
+    }
+
+    async fn cancelled_unless_asked(
+        &self,
+        request_id: &str,
+    ) -> Result<TransferStatus, StoreFailed> {
         let recorded = self
             .store
             .record(
@@ -315,18 +357,47 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
                 TransferStatus::Cancelled,
             )
             .await?;
-        let status = if recorded.is_final() {
-            recorded.status()
+        if recorded.is_final() {
+            Ok(recorded.status())
         } else {
-            self.store.cancel_unasked(request_id).await?
+            self.store.cancel_unasked(request_id).await
+        }
+    }
+
+    async fn cancel_with_the_bank(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
+        let lease = match self.store.hold(request_id, self.timing.lease).await? {
+            Some(Taken::Ours(lease)) => lease,
+            Some(Taken::Settled(settlement)) => return Ok(Voiding::of(settlement.status)),
+            Some(Taken::Theirs) | None => return Ok(Voiding::BankAnswerUnknown),
         };
-        let voiding = Voiding::of(status);
-        info!(
-            request_id,
-            outcome = voiding.name(),
-            "A transfer was asked to be void"
-        );
-        Ok(voiding)
+        let answer = timeout(self.timing.bank_answer, self.bank.cancel(request_id))
+            .await
+            .ok()
+            .flatten();
+        let Some(lookup) = answer else {
+            warn!(
+                request_id,
+                "the bank did not answer the cancel of a transfer"
+            );
+            self.store.release(request_id, &lease).await?;
+            return Ok(Voiding::BankAnswerUnknown);
+        };
+        let settlement = Settlement::after(&lookup);
+        if !self
+            .store
+            .note_inquiry(request_id, &lease, &lookup, &settlement)
+            .await?
+        {
+            return Ok(Voiding::BankAnswerUnknown);
+        }
+        if settlement.status == TransferStatus::RefusedButMoved {
+            error!(
+                request_id,
+                "The bank refused a transfer and moved its money, so it must never be sent again"
+            );
+            self.store.recount_refused_but_moved().await?;
+        }
+        Ok(Voiding::of(settlement.status))
     }
 
     pub async fn reverse(

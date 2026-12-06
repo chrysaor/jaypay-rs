@@ -94,7 +94,23 @@ groups:
       - alert: RemittanceSweepGaveUp
         expr: max by (namespace) (jaypay_remittance_sweeps_given_up) > 0
         annotations:
-          summary: '{{ $value }} remittances are unfinished and the sweep no longer tries them'
+          summary: '{{ $value }} remittances are unfinished and the sweep no longer tries them. An operator tries them again or refunds them from the review list'
+      - alert: RemittanceBankStillProcessing
+        expr: max by (namespace) (jaypay_remittance_bank_still_processing) > 0
+        annotations:
+          summary: '{{ $value }} remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank'
+      - alert: RemittanceBankNotReached
+        expr: max by (namespace) (jaypay_remittance_bank_not_reached) > 0
+        annotations:
+          summary: '{{ $value }} remittances wait for a transfer whose inquiry has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank'
+      - alert: RemittanceBankAnswerMismatch
+        expr: max by (namespace) (jaypay_remittance_bank_answer_mismatches) > 0
+        annotations:
+          summary: '{{ $value }} remittances completed although the bank refused their transfer, because its money moved, and wait for a person to confirm them'
+      - alert: RemittanceRefundedButPaid
+        expr: max by (namespace) (jaypay_remittance_refunded_but_paid) > 0
+        annotations:
+          summary: '{{ $value }} remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence'
       - alert: PaymentSweepGaveUp
         expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0
         annotations:

@@ -50,8 +50,12 @@ pub mod failpoints {
     pub const REFUND_AFTER_COMMIT: &str = "refund-after-commit";
     pub const SWEEP_BEFORE_COMMIT: &str = "sweep-before-commit";
     pub const SWEEP_AFTER_COMMIT: &str = "sweep-after-commit";
+    pub const INQUIRY_BEFORE_CALL: &str = "inquiry-before-call";
+    pub const INQUIRY_AFTER_CALL: &str = "inquiry-after-call";
     pub const VOID_BEFORE_CALL: &str = "void-before-call";
     pub const VOID_AFTER_CALL: &str = "void-after-call";
+    pub const CLOSE_BY_HAND_BEFORE_CALL: &str = "close-by-hand-before-call";
+    pub const CLOSE_BY_HAND_AFTER_CALL: &str = "close-by-hand-after-call";
     pub const REVIEW_BEFORE_COMMIT: &str = "review-before-commit";
     pub const REVIEW_AFTER_COMMIT: &str = "review-after-commit";
 
@@ -92,6 +96,9 @@ pub mod failpoints {
     pub const OF_THE_SWEEP: &[&str] = &[SWEEP_BEFORE_COMMIT, SWEEP_AFTER_COMMIT];
     pub const OF_A_REVIEW: &[&str] = &[REVIEW_BEFORE_COMMIT, REVIEW_AFTER_COMMIT];
     pub const OF_A_VOID: &[&str] = &[VOID_BEFORE_CALL, VOID_AFTER_CALL];
+    pub const OF_A_CLOSING_BY_HAND: &[&str] =
+        &[CLOSE_BY_HAND_BEFORE_CALL, CLOSE_BY_HAND_AFTER_CALL];
+    pub const OF_AN_INQUIRY: &[&str] = &[INQUIRY_BEFORE_CALL, INQUIRY_AFTER_CALL];
 
     pub fn all() -> Vec<&'static str> {
         [
@@ -106,6 +113,8 @@ pub mod failpoints {
             OF_THE_SWEEP,
             OF_A_REVIEW,
             OF_A_VOID,
+            OF_A_CLOSING_BY_HAND,
+            OF_AN_INQUIRY,
         ]
         .concat()
     }
@@ -131,7 +140,7 @@ pub mod failpoints {
     }
 }
 
-use std::{error::Error, sync::Arc, time::Duration};
+use std::{env, error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
 use jaypay_common::{
@@ -161,11 +170,58 @@ pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const SWEEPS_GIVEN_UP: &str = "jaypay_remittance_sweeps_given_up";
 pub const SWEEPS_GIVEN_UP_HELP: &str =
     "Unfinished remittances that the sweep tried as often as it may and no longer tries";
+pub const BANK_STILL_PROCESSING: &str = "jaypay_remittance_bank_still_processing";
+pub const BANK_STILL_PROCESSING_HELP: &str = "Remittances whose transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
+pub const BANK_NOT_REACHED: &str = "jaypay_remittance_bank_not_reached";
+pub const BANK_NOT_REACHED_HELP: &str = "Remittances whose inquiry about the transfer has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
+pub const BANK_ANSWER_MISMATCHES: &str = "jaypay_remittance_bank_answer_mismatches";
+pub const BANK_ANSWER_MISMATCHES_HELP: &str = "Completed remittances whose transfer the bank refused although its money moved, which no person has confirmed yet";
+pub const REFUNDED_BUT_PAID: &str = "jaypay_remittance_refunded_but_paid";
+pub const REFUNDED_BUT_PAID_HELP: &str = "Refunded remittances whose transfer a person closed as not paid without an answer of the bank and that the bank then paid, which no person has acknowledged yet";
+pub const BANK_PROCESSING_REVIEW_SECONDS: &str = "REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
+const LONGEST_REVIEW_SECONDS: u64 = 7 * 24 * 3600;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
+    bank_processing_review_after: Duration::from_secs(3600),
 };
+
+pub fn sweep_policy(bank_processing_review: Option<&str>) -> Result<SweepPolicy, String> {
+    let Some(set) = bank_processing_review else {
+        return Ok(SWEEP);
+    };
+    match set.parse::<u64>() {
+        Ok(seconds) if (1..=LONGEST_REVIEW_SECONDS).contains(&seconds) => Ok(SweepPolicy {
+            bank_processing_review_after: Duration::from_secs(seconds),
+            ..SWEEP
+        }),
+        _ => Err(format!(
+            "{BANK_PROCESSING_REVIEW_SECONDS} is {set}, not a whole number of seconds from 1 to {LONGEST_REVIEW_SECONDS}"
+        )),
+    }
+}
+
+pub struct Gauges {
+    pub given_up: Gauge,
+    pub bank_still_processing: Gauge,
+    pub bank_not_reached: Gauge,
+    pub bank_answer_mismatches: Gauge,
+    pub refunded_but_paid: Gauge,
+}
+
+impl Gauges {
+    pub fn of(metrics: &Metrics) -> Self {
+        Self {
+            given_up: metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
+            bank_still_processing: metrics.gauge(BANK_STILL_PROCESSING, BANK_STILL_PROCESSING_HELP),
+            bank_not_reached: metrics.gauge(BANK_NOT_REACHED, BANK_NOT_REACHED_HELP),
+            bank_answer_mismatches: metrics
+                .gauge(BANK_ANSWER_MISMATCHES, BANK_ANSWER_MISMATCHES_HELP),
+            refunded_but_paid: metrics.gauge(REFUNDED_BUT_PAID, REFUNDED_BUT_PAID_HELP),
+        }
+    }
+}
 
 pub type Remittances =
     RemittanceService<PgRemittances, MembershipService, MoneyService, BankingService, Flow>;
@@ -189,6 +245,7 @@ impl Neighbours {
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
+    let sweep = sweep_policy(env::var(BANK_PROCESSING_REVIEW_SECONDS).ok().as_deref())?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
@@ -197,11 +254,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         neighbours,
         flow,
         metrics.clone(),
-        SWEEP,
+        sweep,
     )?);
     tokio::spawn(sweep_every(
         remittances.clone(),
-        metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
+        Gauges::of(&metrics),
         SWEEP_EVERY,
     ));
     Ok(App::with_database(
@@ -233,16 +290,58 @@ pub fn router(remittances: Arc<Remittances>, amount_max: i64) -> Router {
     web::routes(remittances, amount_max)
 }
 
-pub async fn sweep_once(remittances: &Remittances, given_up: &Gauge) {
+pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
     let _ = remittances.sweep().await;
-    if let Ok(count) = remittances.given_up().await {
-        given_up.set(count);
+    if let Ok(watched) = remittances.watched().await {
+        gauges.given_up.set(watched.given_up);
+        gauges
+            .bank_still_processing
+            .set(watched.bank_still_processing);
+        gauges.bank_not_reached.set(watched.bank_not_reached);
+        gauges
+            .bank_answer_mismatches
+            .set(watched.bank_answer_mismatches);
+        gauges.refunded_but_paid.set(watched.refunded_but_paid);
     }
 }
 
-async fn sweep_every(remittances: Arc<Remittances>, given_up: Gauge, every: Duration) {
+async fn sweep_every(remittances: Arc<Remittances>, gauges: Gauges, every: Duration) {
     loop {
-        sweep_once(&remittances, &given_up).await;
+        sweep_once(&remittances, &gauges).await;
         sleep(every).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_transfer_the_bank_still_processes_is_listed_for_review_after_an_hour_when_nothing_is_set()
+    {
+        let policy = sweep_policy(None).unwrap();
+
+        assert_eq!(
+            policy.bank_processing_review_after,
+            Duration::from_secs(3600)
+        );
+        assert_eq!(
+            sweep_policy(Some("600"))
+                .unwrap()
+                .bank_processing_review_after,
+            Duration::from_secs(600)
+        );
+    }
+
+    #[test]
+    fn a_review_time_that_is_not_a_whole_number_of_seconds_up_to_a_week_is_refused() {
+        for refused in ["", "0", "-1", "1.5", "soon", "604801"] {
+            assert_eq!(
+                sweep_policy(Some(refused)).err(),
+                Some(format!(
+                    "REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS is {refused}, not a whole number of seconds from 1 to 604800"
+                ))
+            );
+        }
     }
 }

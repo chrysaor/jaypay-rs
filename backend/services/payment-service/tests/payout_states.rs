@@ -475,14 +475,21 @@ async fn a_person_closes_a_payout_that_needs_review_as_paid_with_evidence_and_th
 async fn a_person_closes_a_payout_that_needs_review_as_not_paid_and_the_next_run_sends_a_new_attempt()
  {
     let (service, one) = unanswered(ACCOUNT).await;
-    service.jaypay.with(|ledger| {
-        ledger.transfers.clear();
-        ledger.inquiries_unanswered = true;
-    });
+    pending_at_the_bank(&service);
+    service
+        .jaypay
+        .with(|ledger| ledger.inquiries_unanswered = true);
 
     let (status, closed) = act_on_payout(&service, one, "close-as-not-paid").await;
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert_eq!(closed["payoutStatus"], "CLOSED_AS_NOT_PAID");
+    assert_eq!(
+        service.jaypay.with(|ledger| ledger.voids.clone()),
+        [
+            format!("void settlement-{one}"),
+            format!("close-as-not-paid settlement-{one}")
+        ]
+    );
     assert_eq!(
         reason_of(&service, one).await.as_deref(),
         Some("PAYOUT_NOT_SENT")
@@ -505,6 +512,83 @@ async fn a_person_closes_a_payout_that_needs_review_as_not_paid_and_the_next_run
     assert_eq!(service.jaypay.landed(), 1);
     assert_eq!(service.status_of(one).await, "SETTLED");
     reconciles(&service).await;
+}
+
+fn pending_at_the_bank(service: &Payment) {
+    service.jaypay.with(|ledger| {
+        for (_, status) in ledger.transfers.values_mut() {
+            *status = "PENDING".to_owned();
+        }
+    });
+}
+
+#[tokio::test]
+async fn closing_a_payout_as_not_paid_cancels_its_transfer_when_the_bank_answers_the_cancel() {
+    let (service, one) = unanswered(ACCOUNT).await;
+    pending_at_the_bank(&service);
+    service.jaypay.with(|ledger| {
+        ledger.silent_accounts.clear();
+        ledger.inquiries_unanswered = true;
+    });
+
+    let (status, closed) = act_on_payout(&service, one, "close-as-not-paid").await;
+
+    assert_eq!(status, StatusCode::OK, "{closed}");
+    assert_eq!(closed["payoutStatus"], "CLOSED_AS_NOT_PAID");
+    assert_eq!(
+        service.jaypay.with(|ledger| ledger.voids.clone()),
+        [format!("void settlement-{one}")]
+    );
+    service
+        .jaypay
+        .with(|ledger| ledger.inquiries_unanswered = false);
+    service.settle().await;
+    service.settle().await;
+    assert_eq!(
+        service.payouts().await,
+        [
+            format!("settlement-{one} 1 100-1 CLOSED_AS_NOT_PAID"),
+            format!("settlement-{one}-2 2 100-1 PAID")
+        ]
+    );
+    assert_eq!(service.jaypay.landed(), 1);
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    reconciles(&service).await;
+}
+
+#[tokio::test]
+async fn a_close_as_not_paid_follows_the_bank_when_the_cancel_finds_the_money_moved() {
+    let (service, one) = unanswered(ACCOUNT).await;
+    service.jaypay.with(|ledger| {
+        ledger.silent_accounts.clear();
+        ledger.inquiries_unanswered = true;
+    });
+
+    let (status, body) = act_on_payout(&service, one, "close-as-not-paid").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error(&body), "BANK_ANSWERED");
+    assert_eq!(status_of_payout(&service, one).await, "PAID");
+    assert_eq!(service.status_of(one).await, "SETTLED");
+    assert!(actions(&service).await.is_empty());
+    reconciles(&service).await;
+}
+
+#[tokio::test]
+async fn a_payout_is_not_closed_as_not_paid_while_banking_service_cannot_cancel_its_transfer() {
+    let (service, one) = unanswered(ACCOUNT).await;
+    pending_at_the_bank(&service);
+    service.jaypay.with(|ledger| {
+        ledger.inquiries_unanswered = true;
+        ledger.voids_failing = true;
+    });
+
+    let (status, body) = act_on_payout(&service, one, "close-as-not-paid").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(error(&body), "TRANSFER_NOT_CANCELLED");
+    assert_eq!(status_of_payout(&service, one).await, "NEEDS_REVIEW");
+    assert!(actions(&service).await.is_empty());
 }
 
 #[tokio::test]

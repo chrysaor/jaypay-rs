@@ -255,6 +255,32 @@ impl BankAnswer {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TransferCancel {
+    Voided,
+    Failed,
+    Applied,
+    BankAnswerUnknown,
+    ClosedAsNotPaid,
+}
+
+impl TransferCancel {
+    pub fn named(outcome: &str) -> Option<Self> {
+        match outcome {
+            "VOIDED" => Some(Self::Voided),
+            "FAILED" => Some(Self::Failed),
+            "APPLIED" => Some(Self::Applied),
+            "BANK_ANSWER_UNKNOWN" => Some(Self::BankAnswerUnknown),
+            "CLOSED_AS_NOT_PAID" => Some(Self::ClosedAsNotPaid),
+            _ => None,
+        }
+    }
+
+    pub fn never_sends_it(self) -> bool {
+        matches!(self, Self::Voided | Self::Failed | Self::ClosedAsNotPaid)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PayoutSituation {
     ProcessingOverdue,
     NeedsReview,
@@ -2275,6 +2301,36 @@ mod tests {
             }
             .due_at(),
             None
+        );
+    }
+
+    #[test]
+    fn only_a_cancel_that_stops_the_transfer_lets_a_payout_close_as_not_paid() {
+        use super::TransferCancel;
+
+        let named: Vec<_> = [
+            "VOIDED",
+            "FAILED",
+            "CLOSED_AS_NOT_PAID",
+            "APPLIED",
+            "BANK_ANSWER_UNKNOWN",
+            "CANCELLED",
+        ]
+        .map(TransferCancel::named)
+        .into_iter()
+        .map(|cancel| cancel.map(TransferCancel::never_sends_it))
+        .collect();
+
+        assert_eq!(
+            named,
+            [
+                Some(true),
+                Some(true),
+                Some(true),
+                Some(false),
+                Some(false),
+                None
+            ]
         );
     }
 }

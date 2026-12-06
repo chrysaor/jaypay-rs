@@ -274,15 +274,13 @@ struct BankScript {
     reached: HashMap<String, usize>,
     left: HashMap<String, usize>,
     delivered: Vec<BankTransfer>,
+    cancels: HashMap<String, usize>,
+    ignores_cancels: bool,
     delay: Duration,
 }
 
 #[derive(Clone, Default)]
-pub struct RecordingBank(
-    Arc<Mutex<BankScript>>,
-    Arc<PretendBank>,
-    Arc<watch::Sender<bool>>,
-);
+pub struct RecordingBank(Arc<Mutex<BankScript>>, Arc<watch::Sender<bool>>);
 
 struct Visit {
     script: Arc<Mutex<BankScript>>,
@@ -372,6 +370,61 @@ impl RecordingBank {
         script.silenced.clear();
         script.refused.clear();
         script.lost.clear();
+        script.ignores_cancels = false;
+    }
+
+    pub fn ignore_cancels(&self) {
+        self.0.lock().unwrap().ignores_cancels = true;
+    }
+
+    pub fn cancels(&self, request_id: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .cancels
+            .get(request_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    async fn cancel_if_it_can(&self, request_id: &str) -> Option<BankLookup> {
+        *self
+            .0
+            .lock()
+            .unwrap()
+            .cancels
+            .entry(request_id.to_owned())
+            .or_default() += 1;
+        let mut held = self.1.subscribe();
+        held.wait_for(|held| !*held).await.unwrap();
+        let mut script = self.0.lock().unwrap();
+        if script.ignores_cancels {
+            return None;
+        }
+        let now = script
+            .inquiries
+            .get(request_id)
+            .cloned()
+            .flatten()
+            .or_else(|| script.kept.get(request_id).cloned());
+        match now {
+            Some(
+                settled @ (BankLookup::Received {
+                    money_moved: true, ..
+                }
+                | BankLookup::Received {
+                    decision: BankDecision::Refused(_),
+                    ..
+                }),
+            ) => Some(settled),
+            _ => {
+                script.inquiries.remove(request_id);
+                script
+                    .kept
+                    .insert(request_id.to_owned(), BankLookup::Cancelled);
+                Some(BankLookup::Cancelled)
+            }
+        }
     }
 
     pub fn slow_down(&self, delay: Duration) {
@@ -379,11 +432,11 @@ impl RecordingBank {
     }
 
     pub fn hold(&self) {
-        self.2.send_replace(true);
+        self.1.send_replace(true);
     }
 
     pub fn let_go(&self) {
-        self.2.send_replace(false);
+        self.1.send_replace(false);
     }
 
     pub fn asked(&self, request_id: &str) -> usize {
@@ -417,13 +470,16 @@ impl RecordingBank {
     }
 
     async fn answer(&self, transfer: &BankTransfer) -> BankAnswer {
-        let mut held = self.2.subscribe();
+        let mut held = self.1.subscribe();
         held.wait_for(|held| !*held).await.unwrap();
         let delay = self.0.lock().unwrap().delay;
         sleep(delay).await;
-        let pretended = self.1.send(transfer).await;
+        let pretended = PretendBank::decides(transfer);
         let mut script = self.0.lock().unwrap();
         *script.asked.entry(transfer.request_id.clone()).or_default() += 1;
+        if script.kept.get(&transfer.request_id) == Some(&BankLookup::Cancelled) {
+            return BankAnswer::Refused(refused_as(RefusalCode::Other));
+        }
         let accounts = [
             &transfer.from_bank_account_number,
             &transfer.to_bank_account_number,
@@ -480,7 +536,7 @@ impl RecordingBank {
             .inquired
             .entry(request_id.to_owned())
             .or_default() += 1;
-        let mut held = self.2.subscribe();
+        let mut held = self.1.subscribe();
         held.wait_for(|held| !*held).await.unwrap();
         let delay = self.0.lock().unwrap().delay;
         sleep(delay).await;
@@ -532,6 +588,10 @@ impl Bank for RecordingBank {
     async fn inquire(&self, request_id: &str) -> Option<BankLookup> {
         self.look_up(request_id).await
     }
+
+    async fn cancel(&self, request_id: &str) -> Option<BankLookup> {
+        self.cancel_if_it_can(request_id).await
+    }
 }
 
 pub fn refused_as(code: RefusalCode) -> Refusal {
@@ -544,6 +604,13 @@ pub fn refused_as(code: RefusalCode) -> Refusal {
 pub fn refused_but_moved(code: RefusalCode) -> BankLookup {
     BankLookup::Received {
         decision: BankDecision::Refused(refused_as(code)),
+        money_moved: true,
+    }
+}
+
+pub fn landed() -> BankLookup {
+    BankLookup::Received {
+        decision: BankDecision::Accepted,
         money_moved: true,
     }
 }
