@@ -2191,6 +2191,7 @@ dependencies = [
  "getrandom 0.4.3",
  "jaypay-common",
  "payment-service",
+ "prometheus-client",
  "proptest",
  "proptest-state-machine",
  "reqwest",

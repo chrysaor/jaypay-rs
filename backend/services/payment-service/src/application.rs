@@ -5,12 +5,28 @@ use tracing::{error, info, warn};
 
 use crate::domain::{
     API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
-    IssuedKey, KeyDigest, Membership, MembershipId, Merchant, NewPayment, NewSession, Payment,
-    PaymentStatus, PayoutAttempt, PayoutStatus, PayoutStop, RECONCILIATION_UNREAD, Reason,
-    Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, SessionId,
+    IssuedKey, KeyDigest, LedgerAnswer, Membership, MembershipId, Merchant, NewPayment, NewSession,
+    Payment, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, RECONCILIATION_UNREAD,
+    Reason, Reconciliation, Refusal, RequestId, SESSION_RANDOM_BYTES, SessionId, SettlementHold,
+    UnpaidPayment,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
+pub const PAYOUT_LIST_SIZE: i64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AskRefused {
+    NotWaiting,
+    PayoutsStopped,
+    LedgerNotRead,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for AskRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewRefused {
@@ -252,6 +268,34 @@ pub trait Payouts {
         attempt: &PayoutAttempt,
         answer: PayoutStatus,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn hold(
+        &self,
+        payment_id: i64,
+        hold: SettlementHold,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn release(
+        &self,
+        payment_id: i64,
+        held: &[SettlementHold],
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
+
+    fn payouts(
+        &self,
+        status: PayoutStatus,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
+
+    fn payout(&self, id: i64) -> impl Future<Output = Result<Option<Payout>, StoreFailed>> + Send;
+
+    fn note_ask(
+        &self,
+        payout_id: i64,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<(PayoutAttempt, Payment)>, StoreFailed>> + Send;
 }
 
 pub trait PayoutStops {
@@ -315,7 +359,7 @@ pub trait Members {
 pub trait Wallet {
     fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
 
-    fn record_payout(&self, payment: &Payment) -> impl Future<Output = bool> + Send;
+    fn record_payout(&self, payment: &Payment) -> impl Future<Output = LedgerAnswer> + Send;
 
     fn confirm_payout(&self, payment: &Payment) -> impl Future<Output = bool> + Send;
 
@@ -377,6 +421,19 @@ pub trait PaymentUseCases: Send + Sync + 'static {
         &self,
         payment_id: i64,
     ) -> impl Future<Output = Result<Settled, SettlementRefused>> + Send;
+
+    fn unpaid(&self) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
+
+    fn payouts(
+        &self,
+        status: PayoutStatus,
+    ) -> impl Future<Output = Result<Vec<Payout>, StoreFailed>> + Send;
+
+    fn ask_bank_again(
+        &self,
+        payout_id: i64,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Payout, AskRefused>> + Send;
 
     fn merchant(
         &self,
@@ -570,22 +627,13 @@ where
         if payable.is_empty() {
             return Ok(());
         }
-        failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
-        let reconciliation = self.wallet.reconcile().await;
-        failpoint!(self, SETTLEMENT_AFTER_RECONCILIATION);
-        let Some(reconciliation) = reconciliation else {
-            warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
-            return Ok(());
-        };
-        if !reconciliation.balanced() {
-            let reason = reconciliation.problem();
-            error!(
-                "Settlement pays nothing out until an admin lifts the payout stop, because {reason}"
-            );
-            failpoint!(self, SETTLEMENT_BEFORE_STOP);
-            self.store.stop(&reason).await?;
-            failpoint!(self, SETTLEMENT_AFTER_STOP);
-            return Ok(());
+        match self.ledger_reconciles().await? {
+            Some(true) => {}
+            Some(false) => return Ok(()),
+            None => {
+                warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
+                return Ok(());
+            }
         }
         let mut accounts: HashMap<MembershipId, Option<BankAccount>> = HashMap::new();
         for payment in payable {
@@ -611,6 +659,9 @@ where
                         merchant.as_str(),
                         payment.id
                     );
+                    self.store
+                        .hold(payment.id, SettlementHold::NoBankAccount)
+                        .await?;
                     self.flow.waiting_for_account(&payment);
                 }
             }
@@ -618,17 +669,62 @@ where
         Ok(())
     }
 
+    async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
+        failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
+        let reconciliation = self.wallet.reconcile().await;
+        failpoint!(self, SETTLEMENT_AFTER_RECONCILIATION);
+        let Some(reconciliation) = reconciliation else {
+            return Ok(None);
+        };
+        if reconciliation.balanced() {
+            return Ok(Some(true));
+        }
+        let reason = reconciliation.problem();
+        error!(
+            "Settlement pays nothing out until an admin lifts the payout stop, because {reason}"
+        );
+        failpoint!(self, SETTLEMENT_BEFORE_STOP);
+        self.store.stop(&reason).await?;
+        failpoint!(self, SETTLEMENT_AFTER_STOP);
+        Ok(Some(false))
+    }
+
     async fn settle(&self, payment: &Payment, account: &BankAccount) -> Result<(), StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
         let recorded = self.wallet.record_payout(payment).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
-        if !recorded {
-            warn!(
-                payment_id = payment.id,
-                "The ledger did not record the payout of payment {} as sent, so nothing is sent and the next run asks again",
-                payment.id
-            );
-            return Ok(());
+        match recorded {
+            LedgerAnswer::Recorded => {
+                self.store
+                    .release(
+                        payment.id,
+                        &[SettlementHold::NoBankAccount, SettlementHold::LedgerRefused],
+                    )
+                    .await?;
+            }
+            LedgerAnswer::Refused => {
+                error!(
+                    payment_id = payment.id,
+                    merchant_id = payment.request.merchant.as_str(),
+                    "The ledger refused to record the payout of payment {} as sent, so nothing is sent and it stays paid until the ledger takes it",
+                    payment.id
+                );
+                self.store
+                    .hold(payment.id, SettlementHold::LedgerRefused)
+                    .await?;
+                return Ok(());
+            }
+            LedgerAnswer::NotAnswered => {
+                warn!(
+                    payment_id = payment.id,
+                    "The ledger did not record the payout of payment {} as sent, so nothing is sent and the next run asks again",
+                    payment.id
+                );
+                self.store
+                    .release(payment.id, &[SettlementHold::NoBankAccount])
+                    .await?;
+                return Ok(());
+            }
         }
         self.flow.settlement_started(payment);
         let first = PayoutAttempt {
@@ -647,6 +743,14 @@ where
             attempt = self.payout_attempt(&next, payment).await?;
             payout = self.pay(&attempt, payment).await?;
         }
+        self.after_the_bank_answered(payment, payout).await
+    }
+
+    async fn after_the_bank_answered(
+        &self,
+        payment: &Payment,
+        payout: PayoutStatus,
+    ) -> Result<(), StoreFailed> {
         self.flow.paid_out(payment, payout);
         match payout {
             PayoutStatus::Paid => {
@@ -843,7 +947,8 @@ where
             .await?
             .ok_or(SettlementRefused::PaymentNotFound)?;
         if paid.status == PaymentStatus::Paid
-            && !(self.wallet.record_payout(&paid).await && self.wallet.confirm_payout(&paid).await)
+            && !(self.wallet.record_payout(&paid).await == LedgerAnswer::Recorded
+                && self.wallet.confirm_payout(&paid).await)
         {
             return Err(SettlementRefused::PayoutNotRecorded);
         }
@@ -860,6 +965,45 @@ where
             payment,
             already_settled: !settled_now,
         })
+    }
+
+    async fn unpaid(&self) -> Result<Vec<UnpaidPayment>, StoreFailed> {
+        self.store.unpaid().await
+    }
+
+    async fn payouts(&self, status: PayoutStatus) -> Result<Vec<Payout>, StoreFailed> {
+        self.store.payouts(status, PAYOUT_LIST_SIZE).await
+    }
+
+    async fn ask_bank_again(&self, payout_id: i64, reason: Reason) -> Result<Payout, AskRefused> {
+        if self.store.latest().await?.is_some_and(|stop| stop.active()) {
+            return Err(AskRefused::PayoutsStopped);
+        }
+        match self.ledger_reconciles().await? {
+            Some(true) => {}
+            Some(false) => return Err(AskRefused::PayoutsStopped),
+            None => return Err(AskRefused::LedgerNotRead),
+        }
+        failpoint!(self, ASK_BEFORE_NOTE);
+        let noted = self.store.note_ask(payout_id, &reason).await?;
+        failpoint!(self, ASK_AFTER_NOTE);
+        let (attempt, payment) = noted.ok_or(AskRefused::NotWaiting)?;
+        info!(
+            payout_id,
+            payment_id = payment.id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            "A staff member asked the bank again about the payout {} of payment {} under the request id {}",
+            payout_id,
+            payment.id,
+            attempt.request_id()
+        );
+        let answer = self.pay(&attempt, &payment).await?;
+        self.after_the_bank_answered(&payment, answer).await?;
+        self.store
+            .payout(payout_id)
+            .await?
+            .ok_or(AskRefused::StoreFailed)
     }
 
     async fn merchant(&self, id: &MembershipId) -> Result<Merchant, MerchantRefused> {

@@ -2,16 +2,19 @@ use std::time::Duration;
 
 use jaypay_common::{database::Database, metrics::Gauge};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
+use time::OffsetDateTime;
 use tracing::error;
 
 use crate::{
+    adapter::metrics::UnpaidGauges,
     application::{
         ApiKeys, Merchants, Payments, PayoutStops, Payouts, Sessions, StoreFailed, Swept,
     },
     domain::{
         BankAccount, Charge, CheckoutSession, FeeRate, IssuedKey, KeyDigest, Lift, MembershipId,
-        Merchant, MerchantStatus, NewPayment, NewSession, OrderId, Payment, PaymentStatus,
+        Merchant, MerchantStatus, NewPayment, NewSession, OrderId, Payment, PaymentStatus, Payout,
         PayoutAttempt, PayoutStatus, PayoutStop, Price, Reason, RequestId, ReturnUrl, SessionId,
+        SettlementHold, UnpaidPayment, UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -36,6 +39,23 @@ macro_rules! select_where {
     };
 }
 
+macro_rules! select_payouts_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT payout.payout_id, payout.merchant_id, payout.amount, payout.bank_name, \
+             payout.bank_account_number, payout.payout_status, payout.requested_at, payout.answered_at, \
+             payout_payment.payment_id, payout_payment.attempt, payment.payment_status, \
+             NOT EXISTS (SELECT 1 FROM payout_payment later \
+                         WHERE later.payment_id = payout_payment.payment_id \
+                           AND later.attempt > payout_payment.attempt) AS last_attempt \
+             FROM payout \
+             JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
+             JOIN payment ON payment.payment_id = payout_payment.payment_id WHERE ",
+            $condition
+        )
+    };
+}
+
 macro_rules! key_columns {
     () => {
         "key_id, merchant_id, key_prefix, created_at, revoked_at"
@@ -55,13 +75,15 @@ macro_rules! select_session_where {
 pub struct PgStore {
     database: Database,
     payouts_stopped: Gauge,
+    unpaid: UnpaidGauges,
 }
 
 impl PgStore {
-    pub fn new(database: Database, payouts_stopped: Gauge) -> Self {
+    pub fn new(database: Database, payouts_stopped: Gauge, unpaid: UnpaidGauges) -> Self {
         Self {
             database,
             payouts_stopped,
+            unpaid,
         }
     }
 
@@ -142,6 +164,54 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
             .ok_or_else(|| unreadable("payment_status"))?,
         requested_at: row.try_get("requested_at").map_err(failed)?,
         approved_at: row.try_get("approved_at").map_err(failed)?,
+    })
+}
+
+fn payout_status(row: &PgRow, column: &str) -> Result<Option<PayoutStatus>, StoreFailed> {
+    row.try_get::<Option<String>, _>(column)
+        .map_err(failed)?
+        .map(|status| PayoutStatus::parse(&status).ok_or_else(|| unreadable(column)))
+        .transpose()
+}
+
+fn unpaid_payment(row: &PgRow) -> Result<UnpaidPayment, StoreFailed> {
+    let switched_on = row
+        .try_get::<Option<String>, _>("merchant_status")
+        .map_err(failed)?
+        .is_none_or(|status| status == MerchantStatus::Active.as_str());
+    let hold = row
+        .try_get::<Option<String>, _>("settlement_hold")
+        .map_err(failed)?
+        .and_then(|hold| SettlementHold::parse(&hold));
+    let last_payout_id: Option<i64> = row.try_get("last_payout_id").map_err(failed)?;
+    let last_payout = last_payout_id.zip(payout_status(row, "last_payout_status")?);
+    Ok(UnpaidPayment {
+        payment: payment(row)?,
+        reason: UnpaidReason::of(switched_on, last_payout.map(|(_, status)| status), hold),
+        last_payout,
+    })
+}
+
+fn payout(row: &PgRow) -> Result<Payout, StoreFailed> {
+    let payment_status: String = row.try_get("payment_status").map_err(failed)?;
+    Ok(Payout {
+        id: row.try_get("payout_id").map_err(failed)?,
+        attempt: PayoutAttempt {
+            payment_id: row.try_get("payment_id").map_err(failed)?,
+            attempt: row.try_get("attempt").map_err(failed)?,
+            account: BankAccount {
+                bank_name: row.try_get("bank_name").map_err(failed)?,
+                account_number: row.try_get("bank_account_number").map_err(failed)?,
+            },
+        },
+        merchant: member(row, "merchant_id")?,
+        amount: row.try_get("amount").map_err(failed)?,
+        status: payout_status(row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))?,
+        requested_at: row.try_get("requested_at").map_err(failed)?,
+        answered_at: row.try_get("answered_at").map_err(failed)?,
+        payment_status: PaymentStatus::parse(&payment_status)
+            .ok_or_else(|| unreadable("payment_status"))?,
+        last_attempt: row.try_get("last_attempt").map_err(failed)?,
     })
 }
 
@@ -629,6 +699,143 @@ impl Payouts for PgStore {
         )
         .await?;
         Ok(())
+    }
+
+    async fn hold(&self, payment_id: i64, hold: SettlementHold) -> Result<(), StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "UPDATE payment SET settlement_hold = $2, settlement_held_at = now() \
+                 WHERE payment_id = $1 AND payment_status = 'PAID' \
+                   AND settlement_hold IS DISTINCT FROM $2",
+            )
+            .bind(payment_id)
+            .bind(hold.as_str()),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn release(&self, payment_id: i64, held: &[SettlementHold]) -> Result<(), StoreFailed> {
+        let held: Vec<&str> = held.iter().map(|hold| hold.as_str()).collect();
+        self.changed(
+            sqlx::query(
+                "UPDATE payment SET settlement_hold = NULL, settlement_held_at = NULL \
+                 WHERE payment_id = $1 AND settlement_hold = ANY($2)",
+            )
+            .bind(payment_id)
+            .bind(held),
+        )
+        .await?;
+        Ok(())
+    }
+
+    async fn unpaid(&self) -> Result<Vec<UnpaidPayment>, StoreFailed> {
+        let unpaid = self
+            .rows(sqlx::query(concat!(
+                "SELECT paid.*, payout.payout_status AS last_payout_status FROM (SELECT ",
+                columns!(),
+                ", settlement_hold, \
+                 (SELECT merchant.merchant_status FROM merchant \
+                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, \
+                 (SELECT payout_payment.payout_id FROM payout_payment \
+                  WHERE payout_payment.payment_id = payment.payment_id \
+                  ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
+                 FROM payment WHERE payment_status = 'PAID') paid \
+                 LEFT JOIN payout ON payout.payout_id = paid.last_payout_id \
+                 ORDER BY paid.payment_id"
+            )))
+            .await?
+            .iter()
+            .map(unpaid_payment)
+            .collect::<Result<Vec<_>, _>>()?;
+        self.unpaid
+            .report(unpaid_by_reason(&unpaid, OffsetDateTime::now_utc()));
+        Ok(unpaid)
+    }
+
+    async fn payouts(&self, status: PayoutStatus, limit: i64) -> Result<Vec<Payout>, StoreFailed> {
+        self.rows(
+            sqlx::query(select_payouts_where!(
+                "payout.payout_status = $1 ORDER BY payout.payout_id DESC LIMIT $2"
+            ))
+            .bind(status.as_str())
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(payout)
+        .collect()
+    }
+
+    async fn payout(&self, id: i64) -> Result<Option<Payout>, StoreFailed> {
+        self.row(sqlx::query(select_payouts_where!("payout.payout_id = $1")).bind(id))
+            .await?
+            .as_ref()
+            .map(payout)
+            .transpose()
+    }
+
+    async fn note_ask(
+        &self,
+        payout_id: i64,
+        reason: &Reason,
+    ) -> Result<Option<(PayoutAttempt, Payment)>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(waiting) = sqlx::query(
+            "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
+             payout.bank_account_number \
+             FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
+             WHERE payout.payout_id = $1 AND payout.payout_status = 'UNCONFIRMED' \
+               AND NOT EXISTS (SELECT 1 FROM payout_payment later \
+                               WHERE later.payment_id = payout_payment.payment_id \
+                                 AND later.attempt > payout_payment.attempt) \
+               AND EXISTS (SELECT 1 FROM payment \
+                           WHERE payment.payment_id = payout_payment.payment_id \
+                             AND payment.payment_status = 'PAID' \
+                             AND NOT EXISTS (SELECT 1 FROM merchant \
+                                             WHERE merchant.merchant_id = payment.franchise_id \
+                                               AND merchant.merchant_status <> 'ACTIVE')) \
+             FOR UPDATE OF payout",
+        )
+        .bind(payout_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let attempt = PayoutAttempt {
+            payment_id: waiting.try_get("payment_id").map_err(failed)?,
+            attempt: waiting.try_get("attempt").map_err(failed)?,
+            account: BankAccount {
+                bank_name: waiting.try_get("bank_name").map_err(failed)?,
+                account_number: waiting.try_get("bank_account_number").map_err(failed)?,
+            },
+        };
+        let Some(paid) = sqlx::query(select_where!("payment_id = $1"))
+            .bind(attempt.payment_id)
+            .fetch_optional(&mut *transaction)
+            .await
+            .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, payout_id, action, status_before, reason_code, reason, reference, staff) \
+             VALUES ($1, $2, 'ASK_BANK_AGAIN', 'UNCONFIRMED', $3, $4, $5, $6)",
+        )
+        .bind(attempt.payment_id)
+        .bind(payout_id)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some((attempt, payment(&paid)?)))
     }
 }
 

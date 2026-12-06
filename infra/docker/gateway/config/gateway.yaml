@@ -552,6 +552,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/ask-again
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -828,6 +832,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-stop
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/unpaid-payments
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts
       filters:
         - type: ExtensionRef
           extensionRef:

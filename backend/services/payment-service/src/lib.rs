@@ -46,6 +46,8 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_CONFIRM: &str = "settlement-after-confirm";
     pub const SETTLEMENT_BEFORE_SETTLE: &str = "settlement-before-settle";
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
+    pub const ASK_BEFORE_NOTE: &str = "ask-before-note";
+    pub const ASK_AFTER_NOTE: &str = "ask-after-note";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -72,6 +74,20 @@ pub mod failpoints {
         PAYMENT_AFTER_CONCLUDE,
     ];
     pub const OF_A_PAYOUT_STOP: &[&str] = &[SETTLEMENT_BEFORE_STOP, SETTLEMENT_AFTER_STOP];
+    pub const OF_AN_ASK: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        ASK_BEFORE_NOTE,
+        ASK_AFTER_NOTE,
+        SETTLEMENT_BEFORE_TRANSFER,
+        SETTLEMENT_AFTER_TRANSFER,
+        SETTLEMENT_BEFORE_ANSWER,
+        SETTLEMENT_AFTER_ANSWER,
+        SETTLEMENT_BEFORE_CONFIRM,
+        SETTLEMENT_AFTER_CONFIRM,
+        SETTLEMENT_BEFORE_SETTLE,
+        SETTLEMENT_AFTER_SETTLE,
+    ];
     pub const OF_A_SETTLEMENT: &[&str] = &[
         SETTLEMENT_BEFORE_RECONCILIATION,
         SETTLEMENT_AFTER_RECONCILIATION,
@@ -111,11 +127,12 @@ use crate::{
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
+        metrics::UnpaidGauges,
         money::MoneyService,
         persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, migrations},
         web,
     },
-    application::{PaymentService, RunStopped, SweepPolicy},
+    application::{PaymentService, PaymentUseCases, RunStopped, SweepPolicy},
     domain::FeeRate,
 };
 
@@ -201,9 +218,10 @@ pub fn payments(
     policy: Policy,
 ) -> Result<Payments, reqwest::Error> {
     let payouts_stopped = metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP);
+    let unpaid = UnpaidGauges::new(&metrics);
     let client = HttpClient::new(metrics, policy.request_timeout)?;
     Ok(PaymentService::new(
-        PgStore::new(database, payouts_stopped),
+        PgStore::new(database, payouts_stopped, unpaid),
         MembershipService::new(client.clone(), neighbours.membership),
         MoneyService::new(client.clone(), neighbours.money),
         BankingService::new(client, neighbours.banking),
@@ -231,13 +249,18 @@ async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) 
     }
 }
 
+pub async fn settle_once(payments: &Payments) {
+    if let Err(RunStopped::BankNotAnswered) = payments.settle_paid_payments().await {
+        error!(
+            "Settlement stopped this run, because banking-service did not answer about the account of a merchant"
+        );
+    }
+    let _ = payments.unpaid().await;
+}
+
 async fn settle_every(payments: Arc<Payments>, every: Duration) {
     loop {
-        if let Err(RunStopped::BankNotAnswered) = payments.settle_paid_payments().await {
-            error!(
-                "Settlement stopped this run, because banking-service did not answer about the account of a merchant"
-            );
-        }
+        settle_once(&payments).await;
         sleep(every).await;
     }
 }

@@ -58,6 +58,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
 | payment-service | GET | `/settlement/payout-stop` |
+| payment-service | GET | `/settlement/payouts` |
+| payment-service | GET | `/settlement/unpaid-payments` |
 | payment-service | POST | `/checkout/sessions` |
 | payment-service | POST | `/merchants/{merchantId}/api-keys` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
@@ -65,6 +67,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/ask-again` |
 | payment-service | PUT | `/merchants/{merchantId}` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
@@ -812,6 +815,53 @@ Response body: `object`
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
 
+### GET `/settlement/payouts`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `string` | yes |
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].amount` | `int64` |
+| `[].answeredAt` | `instant` |
+| `[].attempt` | `int32` |
+| `[].bankAccountNumber` | `string` |
+| `[].bankName` | `string` |
+| `[].lastAttempt` | `boolean` |
+| `[].merchantId` | `string` |
+| `[].paymentId` | `int64` |
+| `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `[].payoutId` | `int64` |
+| `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
+| `[].requestId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].waitingSeconds` | `int64` |
+
+### GET `/settlement/unpaid-payments`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].amount` | `int64` |
+| `[].franchiseId` | `string` |
+| `[].paidAt` | `instant` |
+| `[].paymentId` | `int64` |
+| `[].payoutId` | `int64` |
+| `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].requestId` | `string` |
+| `[].waitingSeconds` | `int64` |
+
 ### POST `/checkout/sessions`
 
 Request body: `object`
@@ -961,6 +1011,35 @@ Response body: `object`
 | `reason` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+
+### POST `/settlement/payouts/{payoutId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
 
 ### PUT `/merchants/{merchantId}`
 

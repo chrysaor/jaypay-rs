@@ -149,6 +149,12 @@ pub enum PayoutStatus {
 }
 
 impl PayoutStatus {
+    pub const ALL: [PayoutStatus; 3] = [
+        PayoutStatus::Unconfirmed,
+        PayoutStatus::Paid,
+        PayoutStatus::Refused,
+    ];
+
     pub fn as_str(self) -> &'static str {
         match self {
             PayoutStatus::Unconfirmed => "UNCONFIRMED",
@@ -156,6 +162,143 @@ impl PayoutStatus {
             PayoutStatus::Refused => "REFUSED",
         }
     }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedgerAnswer {
+    Recorded,
+    Refused,
+    NotAnswered,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum UnpaidReason {
+    MerchantSwitchedOff,
+    NoBankAccount,
+    LedgerRefused,
+    PayoutUnconfirmed,
+    PayoutRefused,
+    PayoutNotSettled,
+    NotTried,
+}
+
+impl UnpaidReason {
+    pub const ALL: [UnpaidReason; 7] = [
+        UnpaidReason::MerchantSwitchedOff,
+        UnpaidReason::NoBankAccount,
+        UnpaidReason::LedgerRefused,
+        UnpaidReason::PayoutUnconfirmed,
+        UnpaidReason::PayoutRefused,
+        UnpaidReason::PayoutNotSettled,
+        UnpaidReason::NotTried,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
+            Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::LedgerRefused => "LEDGER_REFUSED",
+            Self::PayoutUnconfirmed => "PAYOUT_UNCONFIRMED",
+            Self::PayoutRefused => "PAYOUT_REFUSED",
+            Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
+            Self::NotTried => "NOT_TRIED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
+    }
+
+    pub fn of(
+        merchant_switched_on: bool,
+        last_payout: Option<PayoutStatus>,
+        hold: Option<SettlementHold>,
+    ) -> Self {
+        if !merchant_switched_on {
+            return Self::MerchantSwitchedOff;
+        }
+        match (last_payout, hold) {
+            (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
+            (Some(PayoutStatus::Paid), _) => Self::PayoutNotSettled,
+            (_, Some(SettlementHold::NoBankAccount)) => Self::NoBankAccount,
+            (_, Some(SettlementHold::LedgerRefused)) => Self::LedgerRefused,
+            (Some(PayoutStatus::Refused), None) => Self::PayoutRefused,
+            (None, None) => Self::NotTried,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettlementHold {
+    NoBankAccount,
+    LedgerRefused,
+}
+
+impl SettlementHold {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::LedgerRefused => "LEDGER_REFUSED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::NoBankAccount, Self::LedgerRefused]
+            .into_iter()
+            .find(|hold| hold.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnpaidPayment {
+    pub payment: Payment,
+    pub reason: UnpaidReason,
+    pub last_payout: Option<(i64, PayoutStatus)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnpaidOfReason {
+    pub reason: UnpaidReason,
+    pub payments: i64,
+    pub oldest_age_seconds: i64,
+}
+
+pub fn unpaid_by_reason(unpaid: &[UnpaidPayment], now: OffsetDateTime) -> Vec<UnpaidOfReason> {
+    UnpaidReason::ALL
+        .into_iter()
+        .map(|reason| {
+            let ages = unpaid
+                .iter()
+                .filter(|waiting| waiting.reason == reason)
+                .map(|waiting| waiting.payment.waiting_seconds(now));
+            UnpaidOfReason {
+                reason,
+                payments: ages.clone().count() as i64,
+                oldest_age_seconds: ages.max().unwrap_or_default(),
+            }
+        })
+        .collect()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Payout {
+    pub id: i64,
+    pub attempt: PayoutAttempt,
+    pub merchant: MembershipId,
+    pub amount: i64,
+    pub status: PayoutStatus,
+    pub requested_at: OffsetDateTime,
+    pub answered_at: Option<OffsetDateTime>,
+    pub payment_status: PaymentStatus,
+    pub last_attempt: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -228,6 +371,14 @@ impl Payment {
 
     pub fn settlement_id(&self) -> String {
         format!("settlement-{}", self.id)
+    }
+
+    pub fn paid_at(&self) -> OffsetDateTime {
+        self.approved_at.unwrap_or(self.requested_at)
+    }
+
+    pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
+        (now - self.paid_at()).whole_seconds().max(0)
     }
 }
 
@@ -569,6 +720,38 @@ mod tests {
         FeeRate::new(basis_points)
             .unwrap()
             .charge(Price::new(amount).unwrap())
+    }
+
+    #[test]
+    fn a_paid_payment_waits_for_one_reason_the_merchant_first_then_its_last_payout_then_its_hold() {
+        use PayoutStatus::{Paid, Refused, Unconfirmed};
+        use SettlementHold::{LedgerRefused, NoBankAccount};
+        for (switched_on, last_payout, hold, reason) in [
+            (
+                false,
+                Some(Unconfirmed),
+                Some(NoBankAccount),
+                "MERCHANT_SWITCHED_OFF",
+            ),
+            (
+                true,
+                Some(Unconfirmed),
+                Some(LedgerRefused),
+                "PAYOUT_UNCONFIRMED",
+            ),
+            (true, Some(Paid), None, "PAYOUT_NOT_SETTLED"),
+            (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
+            (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
+            (true, Some(Refused), None, "PAYOUT_REFUSED"),
+            (true, None, None, "NOT_TRIED"),
+        ] {
+            assert_eq!(
+                UnpaidReason::of(switched_on, last_payout, hold).as_str(),
+                reason
+            );
+        }
     }
 
     #[test]

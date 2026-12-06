@@ -22,13 +22,13 @@ use serde_json::value::RawValue;
 
 use crate::{
     application::{
-        ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused, PaymentUseCases,
-        ReviewRefused, SessionRefused, SettlementRefused, Swept,
+        ApprovalRefused, AskRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
+        PaymentUseCases, ReviewRefused, SessionRefused, SettlementRefused, Swept,
     },
     domain::{
         ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, MembershipId, Merchant,
-        MerchantStatus, NewPayment, NewSession, OrderId, Payment, PayoutStop, Price, Reason,
-        ReasonCode, Refusal, RequestId, ReturnUrl, SessionId,
+        MerchantStatus, NewPayment, NewSession, OrderId, Payment, Payout, PayoutStatus, PayoutStop,
+        Price, Reason, ReasonCode, Refusal, RequestId, ReturnUrl, SessionId, UnpaidPayment,
     },
 };
 
@@ -95,6 +95,12 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         )
         .route("/settlement/payout-stop", get(payout_stop::<S>))
         .route("/settlement/payout-stop/lift", post(lift::<S>))
+        .route("/settlement/unpaid-payments", get(unpaid::<S>))
+        .route("/settlement/payouts", get(payouts::<S>))
+        .route(
+            "/settlement/payouts/{payoutId}/ask-again",
+            post(ask_bank_again::<S>),
+        )
         .with_state(Arc::new(Web {
             payments,
             amount_max,
@@ -609,6 +615,27 @@ async fn retry_review<S: PaymentUseCases>(
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No payment with this id waits for review, so nothing changed.",
+    };
+    let Ok(id) = payment_id.parse::<i64>() else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    match web.payments.retry_review(id, reason).await {
+        Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+fn review_reason(fields: &Fields, headers: &HeaderMap) -> Result<Reason, Box<Response>> {
     let trimmed = |field: &str, longest: usize| {
         fields
             .text(field)
@@ -618,18 +645,20 @@ async fn retry_review<S: PaymentUseCases>(
             .filter(|value| !value.is_empty() && value.chars().count() <= longest)
     };
     let Some(note) = trimmed("reason", LONGEST_REVIEW_REASON) else {
-        return rejected(
-            "REVIEW_REASON_REQUIRED",
-            "Send the reason for this action, 1 to 1000 characters.",
-        )
-        .into_response();
+        return Err(Box::new(
+            rejected(
+                "REVIEW_REASON_REQUIRED",
+                "Send the reason for this action, 1 to 1000 characters.",
+            )
+            .into_response(),
+        ));
     };
     let Some(code) = trimmed("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
-        return rejected(
+        return Err(Box::new(rejected(
             "REVIEW_REASON_CODE_UNKNOWN",
             "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
         )
-        .into_response();
+        .into_response()));
     };
     let Some(staff) = headers
         .get(STAFF_HEADER)
@@ -637,29 +666,163 @@ async fn retry_review<S: PaymentUseCases>(
         .map(str::trim)
         .filter(|staff| !staff.is_empty())
     else {
-        return Answer {
-            error: "STAFF_NOT_NAMED",
-            message: "Act through the admin console, which names the staff member who acts.",
-        }
-        .answer(StatusCode::FORBIDDEN);
+        return Err(Box::new(
+            Answer {
+                error: "STAFF_NOT_NAMED",
+                message: "Act through the admin console, which names the staff member who acts.",
+            }
+            .answer(StatusCode::FORBIDDEN),
+        ));
     };
-    let not_in_review = Answer {
-        error: "NOT_IN_REVIEW",
-        message: "No payment with this id waits for review, so nothing changed.",
-    };
-    let Ok(id) = payment_id.parse::<i64>() else {
-        return not_in_review.answer(StatusCode::CONFLICT);
-    };
-    let reason = Reason {
+    Ok(Reason {
         code,
         note,
         reference: trimmed("reference", LONGEST_REVIEW_REFERENCE),
         staff: staff.to_owned(),
+    })
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct UnpaidDetail<'a> {
+    payment_id: i64,
+    request_id: &'a str,
+    franchise_id: &'a str,
+    amount: i64,
+    reason: &'static str,
+    paid_at: String,
+    waiting_seconds: i64,
+    payout_id: Option<i64>,
+    payout_status: Option<&'static str>,
+}
+
+impl<'a> From<&'a UnpaidPayment> for UnpaidDetail<'a> {
+    fn from(unpaid: &'a UnpaidPayment) -> Self {
+        let payment = &unpaid.payment;
+        Self {
+            payment_id: payment.id,
+            request_id: payment.request.request_id.as_str(),
+            franchise_id: payment.request.merchant.as_str(),
+            amount: payment.charge.payout,
+            reason: unpaid.reason.as_str(),
+            paid_at: instant(&payment.paid_at()),
+            waiting_seconds: payment.waiting_seconds(OffsetDateTime::now_utc()),
+            payout_id: unpaid.last_payout.map(|(id, _)| id),
+            payout_status: unpaid.last_payout.map(|(_, status)| status.as_str()),
+        }
+    }
+}
+
+async fn unpaid<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
+    match web.payments.unpaid().await {
+        Ok(unpaid) => {
+            Json(unpaid.iter().map(UnpaidDetail::from).collect::<Vec<_>>()).into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutDetail<'a> {
+    payout_id: i64,
+    request_id: String,
+    payment_id: i64,
+    attempt: i32,
+    merchant_id: &'a str,
+    amount: i64,
+    bank_name: &'a str,
+    bank_account_number: &'a str,
+    payout_status: &'static str,
+    payment_status: &'static str,
+    last_attempt: bool,
+    requested_at: String,
+    answered_at: Option<String>,
+    waiting_seconds: i64,
+}
+
+impl<'a> From<&'a Payout> for PayoutDetail<'a> {
+    fn from(payout: &'a Payout) -> Self {
+        Self {
+            payout_id: payout.id,
+            request_id: payout.attempt.request_id(),
+            payment_id: payout.attempt.payment_id,
+            attempt: payout.attempt.attempt,
+            merchant_id: payout.merchant.as_str(),
+            amount: payout.amount,
+            bank_name: &payout.attempt.account.bank_name,
+            bank_account_number: &payout.attempt.account.account_number,
+            payout_status: payout.status.as_str(),
+            payment_status: payout.payment_status.as_str(),
+            last_attempt: payout.last_attempt,
+            requested_at: instant(&payout.requested_at),
+            answered_at: payout.answered_at.as_ref().map(instant),
+            waiting_seconds: (payout.answered_at.unwrap_or_else(OffsetDateTime::now_utc)
+                - payout.requested_at)
+                .whole_seconds()
+                .max(0),
+        }
+    }
+}
+
+async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
+    let status = uri
+        .query()
+        .into_iter()
+        .flat_map(|query| query.split('&'))
+        .find_map(|pair| pair.strip_prefix("status="))
+        .and_then(PayoutStatus::parse);
+    let Some(status) = status else {
+        return rejected(
+            "PAYOUT_STATUS_UNKNOWN",
+            "Send the status UNCONFIRMED, PAID or REFUSED as a query parameter.",
+        )
+        .into_response();
     };
-    match web.payments.retry_review(id, reason).await {
-        Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
-        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
-        Err(ReviewRefused::StoreFailed) => {
+    match web.payments.payouts(status).await {
+        Ok(payouts) => {
+            Json(payouts.iter().map(PayoutDetail::from).collect::<Vec<_>>()).into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn ask_bank_again<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payout_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let not_waiting = Answer {
+        error: "PAYOUT_NOT_WAITING",
+        message: "No payout with this id is the unconfirmed last attempt of a paid payment of a merchant that is switched on, so nothing changed.",
+    };
+    let Ok(id) = payout_id.parse::<i64>() else {
+        return not_waiting.answer(StatusCode::CONFLICT);
+    };
+    match web.payments.ask_bank_again(id, reason).await {
+        Ok(payout) => Json(PayoutDetail::from(&payout)).into_response(),
+        Err(AskRefused::NotWaiting) => not_waiting.answer(StatusCode::CONFLICT),
+        Err(AskRefused::PayoutsStopped) => Answer {
+            error: "PAYOUTS_STOPPED",
+            message: "Settlement pays nothing out until an admin lifts the payout stop, so the bank was not asked.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(AskRefused::LedgerNotRead) => Answer {
+            error: "LEDGER_NOT_READ",
+            message: "The reconciliation of the ledger could not be read, so the bank was not asked. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(AskRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
     }

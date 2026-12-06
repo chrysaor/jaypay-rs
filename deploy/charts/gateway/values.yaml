@@ -62,6 +62,9 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
+    - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
+    - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }

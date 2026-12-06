@@ -27,7 +27,7 @@ use payment_service::{
     AMOUNT_MAX, Neighbours, Payments,
     failpoints::{
         FailPointRegistry, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT,
-        OF_A_SWEEP,
+        OF_A_SWEEP, OF_AN_ASK,
     },
 };
 use proptest::{
@@ -572,6 +572,10 @@ enum Event {
         payment: usize,
         dies_at: Option<&'static str>,
     },
+    OperatorAsksTheBankAgain {
+        payment: usize,
+        dies_at: Option<&'static str>,
+    },
     Settles {
         runs: usize,
     },
@@ -635,6 +639,7 @@ fn every_point() -> impl Iterator<Item = &'static str> {
         .chain(OF_A_REQUEST.iter().copied())
         .chain(OF_A_SWEEP.iter().copied())
         .chain(OF_A_REVIEW_RETRY.iter().copied())
+        .chain(OF_AN_ASK.iter().copied())
 }
 
 impl ReferenceStateMachine for Orders {
@@ -789,6 +794,15 @@ impl ReferenceStateMachine for Orders {
                     .prop_map(|(payment, dies_at)| Event::OperatorRetries { payment, dies_at })
                     .boxed(),
             ));
+            events.push((
+                2,
+                (0..drawn.payments, death_at(OF_AN_ASK))
+                    .prop_map(|(payment, dies_at)| Event::OperatorAsksTheBankAgain {
+                        payment,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
         }
         Union::new_weighted(events).boxed()
     }
@@ -804,9 +818,9 @@ impl ReferenceStateMachine for Orders {
 
     fn preconditions(drawn: &Drawn, event: &Event) -> bool {
         match event {
-            Event::PayAgain { payment } | Event::OperatorRetries { payment, .. } => {
-                *payment < drawn.payments
-            }
+            Event::PayAgain { payment }
+            | Event::OperatorRetries { payment, .. }
+            | Event::OperatorAsksTheBankAgain { payment, .. } => *payment < drawn.payments,
             _ => true,
         }
     }
@@ -1482,6 +1496,50 @@ impl Run<'_> {
         )
     }
 
+    async fn an_operator_asks_the_bank_again(
+        &self,
+        payment: usize,
+        dies_at: Option<&'static str>,
+    ) -> Result<(), Broken> {
+        let stack = self.stack;
+        let Some(id) = self.payment_id_of(payment).await else {
+            return Ok(());
+        };
+        let payout: Option<i64> = sqlx::query_scalar(
+            "SELECT payout_id FROM payout_payment WHERE payment_id = $1 \
+             ORDER BY attempt DESC LIMIT 1",
+        )
+        .bind(id)
+        .fetch_optional(stack.pool())
+        .await
+        .unwrap();
+        let Some(payout) = payout else {
+            return Ok(());
+        };
+        let ask = stack
+            .client
+            .post(format!(
+                "{}/settlement/payouts/{payout}/ask-again",
+                stack.service
+            ))
+            .header("x-jaypay-staff", STAFF)
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank answers again"}))
+            .send();
+        let answer = stack
+            .dying_at(dies_at.map(|point| (point, 0)), ask)
+            .await
+            .map(|answer| answer.status());
+        holds(
+            ANSWERS_STAY_TRUE,
+            matches!(
+                answer,
+                Err(_)
+                    | Ok(StatusCode::OK | StatusCode::CONFLICT | StatusCode::SERVICE_UNAVAILABLE)
+            ),
+            || format!("the ask about the payout {payout} of payment {id} was answered {answer:?}"),
+        )
+    }
+
     async fn applies(&mut self, event: &Event) -> Result<(), Broken> {
         let stack = self.stack;
         match *event {
@@ -1525,6 +1583,10 @@ impl Run<'_> {
             Event::SweepDies { at } => stack.a_sweep_dies(at).await,
             Event::OperatorRetries { payment, dies_at } => {
                 self.an_operator_retries(payment, dies_at).await?;
+            }
+            Event::OperatorAsksTheBankAgain { payment, dies_at } => {
+                self.an_operator_asks_the_bank_again(payment, dies_at)
+                    .await?;
             }
             Event::Settles { runs } => stack.settles(runs).await?,
             Event::SettlementDies { at, passes_first } => stack.a_run_dies(at, passes_first).await,
@@ -1840,33 +1902,70 @@ impl Run<'_> {
             .collect();
         let stop_shown = stack.get("/settlement/payout-stop").await["stopped"] == true;
         let merchants = stack.merchants().await;
+        let unpaid: BTreeMap<i64, Value> = stack
+            .get("/settlement/unpaid-payments")
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
+            .collect();
+        let unconfirmed: BTreeSet<i64> = stack
+            .get("/settlement/payouts?status=UNCONFIRMED")
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|payout| payout["paymentId"].as_i64())
+            .collect();
         for payment in stored.values() {
+            let listed = unpaid.get(&payment.id);
+            let reason = listed
+                .and_then(|waiting| waiting["reason"].as_str())
+                .unwrap_or_default();
+            let last = attempts.get(&payment.id).and_then(|all| all.last());
             let found = match payment.status.as_str() {
-                "FAILED" | "SETTLED" => true,
+                "FAILED" | "SETTLED" => listed.is_none(),
                 "REQUESTED" => {
-                    payment.sweeps >= TEST_SWEEP.attempts && in_review.contains(&payment.id)
+                    listed.is_none()
+                        && payment.sweeps >= TEST_SWEEP.attempts
+                        && in_review.contains(&payment.id)
                 }
                 "PAID" => {
                     let switched_off = merchants
                         .iter()
                         .any(|(index, (on, _))| merchant(*index) == payment.merchant && !on);
-                    let refused_on_the_account_it_still_has = attempts
-                        .get(&payment.id)
-                        .and_then(|all| all.last())
-                        .is_some_and(|last| {
-                            last.status == "REFUSED"
-                                && last.account
-                                    == stack.world.with(|books| {
-                                        books.account_of(&payment.merchant.to_string())
-                                    })
-                        });
-                    stop_shown || switched_off || refused_on_the_account_it_still_has
+                    let refused_on_the_account_it_still_has = last.is_some_and(|last| {
+                        last.status == "REFUSED"
+                            && last.account
+                                == stack
+                                    .world
+                                    .with(|books| books.account_of(&payment.merchant.to_string()))
+                    });
+                    let says_its_last_payout = match last.map(|last| last.status.as_str()) {
+                        Some("UNCONFIRMED") => {
+                            listed.is_some_and(|waiting| waiting["payoutStatus"] == "UNCONFIRMED")
+                                && unconfirmed.contains(&payment.id)
+                        }
+                        Some(status) => {
+                            listed.is_some_and(|waiting| waiting["payoutStatus"] == status)
+                        }
+                        None => listed.is_some_and(|waiting| waiting["payoutId"].is_null()),
+                    };
+                    says_its_last_payout
+                        && if switched_off {
+                            reason == "MERCHANT_SWITCHED_OFF"
+                        } else if stop_shown {
+                            !reason.is_empty() && reason != "MERCHANT_SWITCHED_OFF"
+                        } else {
+                            refused_on_the_account_it_still_has && reason == "PAYOUT_REFUSED"
+                        }
                 }
                 _ => false,
             };
             holds(EVERY_PAYMENT_ENDS, found, || {
                 format!(
-                    "{payment:?} neither ended nor waits in the review list, behind the payout stop, behind a switched-off merchant or behind a payout the bank refused on the account the merchant still has, once every call answers again, every request was repeated and the sweep and the settlement ran"
+                    "{payment:?} neither ended nor waits in the review list or in the list of unpaid payments with the reason it waits for, a switched-off merchant, the payout stop that is shown or a payout the bank refused on the account the merchant still has, once every call answers again, every request was repeated and the sweep and the settlement ran. The list says {listed:?}"
                 )
             })?;
         }
