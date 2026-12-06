@@ -20,8 +20,9 @@ use axum::{
 };
 use banking_service::{
     adapter::{bank::PretendBank, persistence::migrations},
-    application::{Bank, BankAnswer},
+    application::{Bank, BankAnswer, SendTiming},
     domain::{BankTransfer, ExternalBankingInfo},
+    failpoints::FailPointRegistry,
 };
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics, server::App};
 use serde_json::{Value, json};
@@ -31,7 +32,11 @@ use testcontainers::{
     core::{IntoContainerPort, WaitFor},
     runners::AsyncRunner,
 };
-use tokio::{net::TcpListener, time::sleep};
+use tokio::{
+    net::TcpListener,
+    sync::watch,
+    time::{Instant, sleep},
+};
 use uuid::Uuid;
 
 const ATTEMPT: Duration = Duration::from_secs(2);
@@ -245,12 +250,54 @@ struct BankScript {
     silenced: HashSet<String>,
     refused: HashSet<String>,
     asked: HashMap<String, usize>,
+    reached: HashMap<String, usize>,
+    left: HashMap<String, usize>,
     delivered: Vec<BankTransfer>,
     delay: Duration,
 }
 
 #[derive(Clone, Default)]
-pub struct RecordingBank(Arc<Mutex<BankScript>>, Arc<PretendBank>);
+pub struct RecordingBank(
+    Arc<Mutex<BankScript>>,
+    Arc<PretendBank>,
+    Arc<watch::Sender<bool>>,
+);
+
+struct Visit {
+    script: Arc<Mutex<BankScript>>,
+    request_id: String,
+    answered: bool,
+}
+
+impl Visit {
+    fn of(script: &Arc<Mutex<BankScript>>, request_id: &str) -> Self {
+        *script
+            .lock()
+            .unwrap()
+            .reached
+            .entry(request_id.to_owned())
+            .or_default() += 1;
+        Self {
+            script: script.clone(),
+            request_id: request_id.to_owned(),
+            answered: false,
+        }
+    }
+}
+
+impl Drop for Visit {
+    fn drop(&mut self) {
+        if !self.answered {
+            *self
+                .script
+                .lock()
+                .unwrap()
+                .left
+                .entry(self.request_id.clone())
+                .or_default() += 1;
+        }
+    }
+}
 
 impl RecordingBank {
     pub fn silence(&self, bank_account_number: &str) {
@@ -279,6 +326,14 @@ impl RecordingBank {
         self.0.lock().unwrap().delay = delay;
     }
 
+    pub fn hold(&self) {
+        self.2.send_replace(true);
+    }
+
+    pub fn let_go(&self) {
+        self.2.send_replace(false);
+    }
+
     pub fn asked(&self, request_id: &str) -> usize {
         self.0
             .lock()
@@ -287,6 +342,53 @@ impl RecordingBank {
             .get(request_id)
             .copied()
             .unwrap_or_default()
+    }
+
+    pub fn reached(&self, request_id: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .reached
+            .get(request_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    pub fn left(&self, request_id: &str) -> usize {
+        self.0
+            .lock()
+            .unwrap()
+            .left
+            .get(request_id)
+            .copied()
+            .unwrap_or_default()
+    }
+
+    async fn answer(&self, transfer: &BankTransfer) -> BankAnswer {
+        let mut held = self.2.subscribe();
+        held.wait_for(|held| !*held).await.unwrap();
+        let delay = self.0.lock().unwrap().delay;
+        sleep(delay).await;
+        let pretended = self.1.send(transfer).await;
+        let mut script = self.0.lock().unwrap();
+        *script.asked.entry(transfer.request_id.clone()).or_default() += 1;
+        let names = |accounts: &HashSet<String>| {
+            [
+                &transfer.from_bank_account_number,
+                &transfer.to_bank_account_number,
+            ]
+            .into_iter()
+            .flatten()
+            .any(|number| accounts.contains(number))
+        };
+        if names(&script.silenced) {
+            return BankAnswer::NoAnswer;
+        }
+        if names(&script.refused) || pretended == BankAnswer::Refused {
+            return BankAnswer::Refused;
+        }
+        script.delivered.push(transfer.clone());
+        BankAnswer::Accepted
     }
 
     pub fn sent(&self, request_id: &str) -> usize {
@@ -315,28 +417,10 @@ impl Bank for RecordingBank {
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
-        let delay = self.0.lock().unwrap().delay;
-        sleep(delay).await;
-        let pretended = self.1.send(transfer).await;
-        let mut script = self.0.lock().unwrap();
-        *script.asked.entry(transfer.request_id.clone()).or_default() += 1;
-        let names = |accounts: &HashSet<String>| {
-            [
-                &transfer.from_bank_account_number,
-                &transfer.to_bank_account_number,
-            ]
-            .into_iter()
-            .flatten()
-            .any(|number| accounts.contains(number))
-        };
-        if names(&script.silenced) {
-            return BankAnswer::NoAnswer;
-        }
-        if names(&script.refused) || pretended == BankAnswer::Refused {
-            return BankAnswer::Refused;
-        }
-        script.delivered.push(transfer.clone());
-        BankAnswer::Accepted
+        let mut visit = Visit::of(&self.0, &transfer.request_id);
+        let answer = self.answer(transfer).await;
+        visit.answered = true;
+        answer
     }
 }
 
@@ -347,6 +431,7 @@ pub struct Banking {
     pub members: Members,
     pub bank: RecordingBank,
     pub postgres: Postgres,
+    pub failpoints: Arc<FailPointRegistry>,
     client: reqwest::Client,
 }
 
@@ -362,12 +447,28 @@ impl Banking {
     }
 
     pub async fn start_with(postgres: Postgres, members: Members, membership: Url) -> Self {
+        Self::start_sending(postgres, members, membership, SendTiming::default()).await
+    }
+
+    pub async fn start_timed(timing: SendTiming) -> Self {
+        let members = Members::new();
+        let membership = members.start().await;
+        Self::start_sending(Postgres::start().await, members, membership, timing).await
+    }
+
+    async fn start_sending(
+        postgres: Postgres,
+        members: Members,
+        membership: Url,
+        timing: SendTiming,
+    ) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         let bank = RecordingBank::default();
+        let failpoints = Arc::<FailPointRegistry>::default();
         let banking = banking_service::banking(
             database.clone(),
             membership,
@@ -375,7 +476,9 @@ impl Banking {
             metrics.clone(),
             TEST_TIMEOUT,
         )
-        .unwrap();
+        .unwrap()
+        .with_timing(timing)
+        .with_failpoints(failpoints.clone());
         let app = App::with_database(
             banking_service::router(Arc::new(banking)),
             metrics,
@@ -388,6 +491,7 @@ impl Banking {
             members,
             bank,
             postgres,
+            failpoints,
             client: reqwest::Client::new(),
         }
     }
@@ -487,6 +591,37 @@ impl Banking {
             .unwrap()
     }
 
+    pub async fn leases_end(&self) {
+        sqlx::query("UPDATE bank_transfer SET sending_until = now() - interval '1 minute' WHERE sending_until IS NOT NULL")
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+
+    pub async fn sending(&self, request_id: &str) -> Option<bool> {
+        sqlx::query_scalar("SELECT sending_until > now() FROM bank_transfer WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn asks_of(&self, request_id: &str) -> Option<(i32, bool)> {
+        sqlx::query_as("SELECT asks, asked_at IS NOT NULL FROM bank_transfer WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .unwrap()
+    }
+
+    pub async fn status_of(&self, request_id: &str) -> Option<String> {
+        sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(self.database.pool())
+            .await
+            .unwrap()
+    }
+
     pub async fn transfer_row(&self, request_id: &str) -> Option<String> {
         sqlx::query_scalar(
             "SELECT concat_ws(' ', status, coalesce(from_bank_name, '-'), coalesce(from_bank_account_number, '-'), \
@@ -497,6 +632,14 @@ impl Banking {
         .fetch_optional(self.database.pool())
         .await
         .unwrap()
+    }
+}
+
+pub async fn until(what: &str, mut holds: impl FnMut() -> bool) {
+    let gives_up_at = Instant::now() + Duration::from_secs(20);
+    while !holds() {
+        assert!(Instant::now() < gives_up_at, "never happened: {what}");
+        sleep(Duration::from_millis(10)).await;
     }
 }
 

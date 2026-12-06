@@ -233,6 +233,8 @@ name = "banking-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "banking-service",
+ "fail-parallel",
  "jaypay-common",
  "reqwest",
  "serde",
@@ -1899,6 +1901,7 @@ name = "money-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "banking-service",
  "durably-deadline",
  "durably-events",
  "durably-inbox",
@@ -2184,8 +2187,12 @@ name = "payment-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "fail-parallel",
  "getrandom 0.4.3",
  "jaypay-common",
+ "payment-service",
+ "proptest",
+ "proptest-state-machine",
  "reqwest",
  "serde",
  "serde_json",

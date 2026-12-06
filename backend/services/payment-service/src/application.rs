@@ -457,6 +457,8 @@ pub struct PaymentService<S, M, W, B, F> {
     flow: F,
     fee_rate: FeeRate,
     sweep: SweepPolicy,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
 impl<S, M, W, B, F> PaymentService<S, M, W, B, F>
@@ -484,7 +486,14 @@ where
             flow,
             fee_rate,
             sweep,
+            #[cfg(feature = "failpoints")]
+            failpoints: Default::default(),
         }
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
+        self.failpoints.clone()
     }
 
     pub async fn given_up(&self) -> Result<i64, StoreFailed> {
@@ -492,11 +501,13 @@ where
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {
-        for swept in self
+        failpoint!(self, SWEEP_BEFORE_PICK);
+        let picked = self
             .store
             .sweep(self.sweep.retry_after, self.sweep.attempts)
-            .await?
-        {
+            .await?;
+        failpoint!(self, SWEEP_AFTER_PICK);
+        for swept in picked {
             let payment = swept.payment;
             match self.resume(&payment).await? {
                 Some(concluded) => info!(
@@ -528,7 +539,10 @@ where
         if payable.is_empty() {
             return Ok(());
         }
-        let Some(reconciliation) = self.wallet.reconcile().await else {
+        failpoint!(self, SETTLEMENT_BEFORE_RECONCILIATION);
+        let reconciliation = self.wallet.reconcile().await;
+        failpoint!(self, SETTLEMENT_AFTER_RECONCILIATION);
+        let Some(reconciliation) = reconciliation else {
             warn!("Settlement pays nothing out in this run, because {RECONCILIATION_UNREAD}");
             return Ok(());
         };
@@ -537,7 +551,9 @@ where
             error!(
                 "Settlement pays nothing out until an admin lifts the payout stop, because {reason}"
             );
+            failpoint!(self, SETTLEMENT_BEFORE_STOP);
             self.store.stop(&reason).await?;
+            failpoint!(self, SETTLEMENT_AFTER_STOP);
             return Ok(());
         }
         let mut accounts: HashMap<MembershipId, Option<BankAccount>> = HashMap::new();
@@ -546,7 +562,10 @@ where
             let account = match accounts.get(merchant) {
                 Some(account) => account.clone(),
                 None => {
-                    let account = self.bank.registered_account(merchant).await?;
+                    failpoint!(self, SETTLEMENT_BEFORE_ACCOUNT);
+                    let account = self.bank.registered_account(merchant).await;
+                    failpoint!(self, SETTLEMENT_AFTER_ACCOUNT);
+                    let account = account?;
                     accounts.insert(merchant.clone(), account.clone());
                     account
                 }
@@ -569,7 +588,10 @@ where
     }
 
     async fn settle(&self, payment: &Payment, account: &BankAccount) -> Result<(), StoreFailed> {
-        if !self.wallet.record_payout(payment).await {
+        failpoint!(self, SETTLEMENT_BEFORE_RECORD);
+        let recorded = self.wallet.record_payout(payment).await;
+        failpoint!(self, SETTLEMENT_AFTER_RECORD);
+        if !recorded {
             warn!(
                 payment_id = payment.id,
                 "The ledger did not record the payout of payment {} as sent, so nothing is sent and the next run asks again",
@@ -597,10 +619,16 @@ where
         self.flow.paid_out(payment, payout);
         match payout {
             PayoutStatus::Paid => {
-                if self.wallet.confirm_payout(payment).await
-                    && self.store.settle(payment.id).await?
-                {
-                    self.flow.settled(payment);
+                failpoint!(self, SETTLEMENT_BEFORE_CONFIRM);
+                let confirmed = self.wallet.confirm_payout(payment).await;
+                failpoint!(self, SETTLEMENT_AFTER_CONFIRM);
+                if confirmed {
+                    failpoint!(self, SETTLEMENT_BEFORE_SETTLE);
+                    let settled = self.store.settle(payment.id).await?;
+                    failpoint!(self, SETTLEMENT_AFTER_SETTLE);
+                    if settled {
+                        self.flow.settled(payment);
+                    }
                 }
             }
             PayoutStatus::Refused => error!(
@@ -624,9 +652,13 @@ where
         attempt: &PayoutAttempt,
         payment: &Payment,
     ) -> Result<PayoutAttempt, StoreFailed> {
-        self.store
+        failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
+        let stored = self
+            .store
             .attempt(attempt, &payment.request.merchant, payment.charge.payout)
-            .await
+            .await?;
+        failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
+        Ok(stored)
     }
 
     async fn pay(
@@ -634,6 +666,7 @@ where
         attempt: &PayoutAttempt,
         payment: &Payment,
     ) -> Result<PayoutStatus, StoreFailed> {
+        failpoint!(self, SETTLEMENT_BEFORE_TRANSFER);
         let answer = self
             .bank
             .pay(
@@ -642,17 +675,25 @@ where
                 payment.charge.payout,
             )
             .await;
+        failpoint!(self, SETTLEMENT_AFTER_TRANSFER);
         if answer != PayoutStatus::Unconfirmed {
+            failpoint!(self, SETTLEMENT_BEFORE_ANSWER);
             self.store.answered(attempt, answer).await?;
+            failpoint!(self, SETTLEMENT_AFTER_ANSWER);
         }
         Ok(answer)
     }
 
     async fn resume(&self, payment: &Payment) -> Result<Option<Payment>, StoreFailed> {
-        let Some(outcome) = self.wallet.debit(payment).await.concludes() else {
+        failpoint!(self, PAYMENT_BEFORE_DEBIT);
+        let debit = self.wallet.debit(payment).await;
+        failpoint!(self, PAYMENT_AFTER_DEBIT);
+        let Some(outcome) = debit.concludes() else {
             return Ok(None);
         };
+        failpoint!(self, PAYMENT_BEFORE_CONCLUDE);
         let moved = self.store.conclude(payment.id, outcome).await?;
+        failpoint!(self, PAYMENT_AFTER_CONCLUDE);
         let concluded = self.store.find(payment.id).await?.ok_or(StoreFailed)?;
         if moved {
             self.flow.concluded(&concluded);
@@ -669,10 +710,12 @@ where
             }
         };
         let charge = merchant.fee_rate.charge(requested.price);
+        failpoint!(self, PAYMENT_BEFORE_CLAIM);
         let claimed = self
             .store
             .claim(requested, merchant.fee_rate, charge)
             .await?;
+        failpoint!(self, PAYMENT_AFTER_CLAIM);
         if claimed.same_request_as(requested) {
             self.flow.requested(&claimed);
         }
@@ -746,11 +789,13 @@ where
     }
 
     async fn retry_review(&self, id: i64, reason: Reason) -> Result<Payment, ReviewRefused> {
-        let payment = self
+        failpoint!(self, REVIEW_BEFORE_NOTE);
+        let noted = self
             .store
             .note_retry(id, self.sweep.attempts, &reason)
-            .await?
-            .ok_or(ReviewRefused::NotInReview)?;
+            .await?;
+        failpoint!(self, REVIEW_AFTER_NOTE);
+        let payment = noted.ok_or(ReviewRefused::NotInReview)?;
         info!(
             payment_id = id,
             staff = reason.staff,
