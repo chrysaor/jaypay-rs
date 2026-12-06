@@ -278,7 +278,7 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         assert_eq!(rust_status, java_status, "{body}: {java_answer}");
         assert_eq!(
             without_timestamp(&rust_answer),
-            without_timestamp(&java_answer),
+            without_timestamp(&java_answer.replace(HIGHEST_FEE_RATE_OF_JAVA, HIGHEST_FEE_RATE)),
             "{body}"
         );
     }
@@ -399,6 +399,9 @@ fn refused_posts(payer: &str, merchant: &str, failed: i64) -> Vec<(&'static str,
         finish(&format!(r#"{{"paymentId":{failed}}}"#)),
     ]
 }
+
+const HIGHEST_FEE_RATE_OF_JAVA: &str = "from 0 to 10000.";
+const HIGHEST_FEE_RATE: &str = "from 0 to 1000.";
 
 fn refused_merchant_changes() -> Vec<String> {
     [

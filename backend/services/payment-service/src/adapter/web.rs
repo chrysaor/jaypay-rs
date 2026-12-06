@@ -38,7 +38,7 @@ use crate::{
 const LONGEST_LIFT_REASON: usize = 1000;
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
-const FEE_RATE_MAX: i64 = 10_000;
+const FEE_RATE_MAX: i64 = 1_000;
 const LONGEST_ORDER_NAME: usize = 100;
 const BEARER: &str = "Bearer ";
 
@@ -1342,7 +1342,7 @@ async fn change_merchant<S: PaymentUseCases>(
             .ok_or_else(|| {
                 rejected(
                     "INVALID_FEE_RATE",
-                    "Send a feeRateBasisPoints that is a whole number from 0 to 10000.",
+                    "Send a feeRateBasisPoints that is a whole number from 0 to 1000.",
                 )
             })?;
         let status = status
@@ -1897,16 +1897,17 @@ mod tests {
     }
 
     #[test]
-    fn takes_a_fee_rate_from_zero_to_ten_thousand_basis_points() {
+    fn takes_a_fee_rate_from_zero_to_one_thousand_basis_points() {
         for (text, expected) in [
             ("0", Some(0)),
             ("-0", Some(0)),
             ("0.000", Some(0)),
             ("100", Some(100)),
-            ("10000", Some(10000)),
-            ("1E+4", Some(10000)),
-            ("1e4", Some(10000)),
-            ("10001", None),
+            ("1000", Some(1000)),
+            ("1E+3", Some(1000)),
+            ("1e3", Some(1000)),
+            ("1001", None),
+            ("10000", None),
             ("-1", None),
             ("99.5", None),
         ] {
