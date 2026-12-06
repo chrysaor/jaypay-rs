@@ -47,6 +47,8 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
 | money-service | `POST /money/reviews/{requestId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | money-service | `POST /money/reviews/{requestId}/resolve` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| money-service | `POST /money/late-work/deadlines/{deadlineId}/run-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| money-service | `POST /money/late-work/messages/{messageId}/cancel` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
