@@ -32,3 +32,33 @@ groups:
         expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING"}) > 3600
         annotations:
           summary: A payout or a bank transfer has waited {{ $value | humanizeDuration }} for the bank to confirm it, so nobody knows whether the money left
+  - name: recovery
+    rules:
+      - alert: RechargeRollbackUnconfirmed
+        expr: max by (namespace) (jaypay_recharge_rollbacks_unconfirmed) > 0
+        annotations:
+          summary: '{{ $value }} top-ups ended with a rollback the bank never confirmed, so nobody knows whether their charge was refunded'
+      - alert: OutboxMessageWaits
+        expr: max by (namespace, service) (jaypay_outbox_oldest_message_age_seconds) > 300
+        annotations:
+          summary: A message of {{ $labels.service }} has waited {{ $value | humanizeDuration }} in durably_outbox, so a step of a saga or an event is not delivered
+      - alert: DeadlineOverdue
+        expr: max by (namespace, service) (jaypay_deadline_oldest_overdue_seconds) > 300
+        annotations:
+          summary: A deadline of {{ $labels.service }} has been due for {{ $value | humanizeDuration }} and did not run
+      - alert: DeadlineFailed
+        expr: max by (namespace, service) (jaypay_deadlines_failed) > 0
+        annotations:
+          summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and never run again'
+      - alert: RemittanceSweepGaveUp
+        expr: max by (namespace) (jaypay_remittance_sweeps_given_up) > 0
+        annotations:
+          summary: '{{ $value }} remittances are unfinished and the sweep no longer tries them'
+      - alert: PaymentSweepGaveUp
+        expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0
+        annotations:
+          summary: '{{ $value }} payments are unfinished and the sweep no longer tries them'
+      - alert: FlowStepsDropped
+        expr: sum by (namespace, service, reason) (increase(flow_steps_dropped_total[10m])) > 0
+        annotations:
+          summary: '{{ $labels.service }} dropped flow steps in the last 10 minutes, reason {{ $labels.reason }}, so the Event flow page misses them'

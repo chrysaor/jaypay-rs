@@ -83,6 +83,8 @@ pub trait Remittances {
         retry_after: Duration,
         attempts: i32,
     ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+
+    fn given_up(&self, attempts: i32) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 }
 
 pub trait Members {
@@ -212,6 +214,10 @@ where
             return Err(RemittanceRefused::NotConfirmed);
         }
         Ok(reached)
+    }
+
+    pub async fn given_up(&self) -> Result<i64, StoreFailed> {
+        self.remittances.given_up(self.sweep.attempts).await
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {

@@ -10,7 +10,7 @@ use jaypay_common::{
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
-    metrics::Metrics,
+    metrics::{Gauge, Metrics},
     server::App,
 };
 use tokio::time::sleep;
@@ -32,6 +32,9 @@ use crate::{
 pub const NAME: &str = "payment-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const FEE_RATE_BASIS_POINTS: i64 = 300;
+pub const SWEEPS_GIVEN_UP: &str = "jaypay_payment_sweeps_given_up";
+pub const SWEEPS_GIVEN_UP_HELP: &str =
+    "Unfinished payments that the sweep tried as often as it may and no longer tries";
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
 pub const SWEEP: SweepPolicy = SweepPolicy {
@@ -87,7 +90,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         metrics.clone(),
         Policy::default(),
     )?);
-    tokio::spawn(sweep_every(payments.clone(), SWEEP_EVERY));
+    tokio::spawn(sweep_every(
+        payments.clone(),
+        metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
+        SWEEP_EVERY,
+    ));
     tokio::spawn(settle_every(payments.clone(), SETTLE_EVERY));
     Ok(App::with_database(
         router(payments, AMOUNT_MAX),
@@ -120,9 +127,16 @@ pub fn router(payments: Arc<Payments>, amount_max: i64) -> Router {
     web::routes(payments, amount_max)
 }
 
-async fn sweep_every(payments: Arc<Payments>, every: Duration) {
+pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
+    let _ = payments.sweep().await;
+    if let Ok(count) = payments.given_up().await {
+        given_up.set(count);
+    }
+}
+
+async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) {
     loop {
-        let _ = payments.sweep().await;
+        sweep_once(&payments, &given_up).await;
         sleep(every).await;
     }
 }

@@ -10,6 +10,8 @@ use std::{
     },
 };
 
+use jaypay_common::metrics::Metrics;
+use remittance_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{CONCURRENT_REQUESTS, Remittance, error, id, request_id, status, to_bank, to_member};
@@ -1497,12 +1499,33 @@ async fn the_sweep_gives_up_after_its_attempts_with_one_error_and_a_repeat_still
         "{logged}"
     );
 
+    let metrics = Metrics::default();
+    let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
+    sweep_once(&remittance.remittances, &given_up).await;
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_remittance_sweeps_given_up 1"),
+        "{}",
+        metrics.encode()
+    );
+
     remittance
         .jaypay
         .with(|ledger| ledger.money_silent.remove(&sender));
     assert_eq!(status(&remittance.remit(&body).await), "COMPLETED");
     assert_eq!(remittance.jaypay.balance(&sender), 7500);
     assert_eq!(remittance.jaypay.balance(&receiver), 2500);
+    sweep_once(&remittance.remittances, &given_up).await;
+    assert!(
+        metrics
+            .encode()
+            .lines()
+            .any(|line| line == "jaypay_remittance_sweeps_given_up 0"),
+        "{}",
+        metrics.encode()
+    );
 }
 
 #[tokio::test]

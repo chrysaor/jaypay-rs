@@ -12,6 +12,7 @@ Deadlines stored in PostgreSQL. You schedule and cancel a deadline in your own t
 - A deadline cancelled while its handler runs does not complete. The handler's transaction rolls back.
 - A handler that returns an error is retried after a delay that starts at `Backoff::first` and doubles up to `Backoff::max`. The table counts the attempts, so the count holds across restarts. A worker that dies during an attempt uses that attempt.
 - After `WorkerConfig::max_attempts`, the deadline is marked failed and never runs again. `failed` lists it with its last error.
+- `overdue` counts the failed deadlines and measures how long the oldest deadline that can still run has been due, by the clock of the database. A deadline that waits for its next attempt is not due.
 - A worker takes only the kinds that its handler names. During a rolling deployment, an old worker leaves a deadline of a new kind for a new worker.
 - A handler that meets data it cannot read, such as data that a newer version wrote, returns `Leave`. The worker rolls the handler back, gives the attempt back, and makes the deadline due again after `Backoff::first`, so a rolling deployment does not use up its attempts. `run_once` returns `Outcome::Left`.
 

@@ -24,7 +24,7 @@ use crate::{
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
-        metrics::LedgerGauges,
+        metrics::{GaveUpGauges, LedgerGauges},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
@@ -35,6 +35,7 @@ use crate::{
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
@@ -93,6 +94,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         money.clone(),
         LedgerGauges::new(&metrics),
         RECONCILE_EVERY,
+    ));
+    tokio::spawn(watch_what_gave_up_every(
+        database.pool().clone(),
+        GaveUpGauges::new(&metrics),
+        WATCH_EVERY,
     ));
     tokio::spawn(forget_ended_recharges_every(
         database.pool().clone(),
@@ -168,6 +174,15 @@ pub fn wallet_recharges(
 
 pub fn router(money: Arc<Money>) -> Router {
     web::routes(money)
+}
+
+pub async fn watch_what_gave_up_every(pool: PgPool, gauges: GaveUpGauges, every: Duration) {
+    loop {
+        if let Err(failure) = gauges.read(&pool).await {
+            tracing::warn!(error = %failure, "Could not read what the automatic recovery gave up");
+        }
+        sleep(every).await;
+    }
 }
 
 pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Duration) {

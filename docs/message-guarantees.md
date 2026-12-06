@@ -25,8 +25,20 @@ Each service that sends flow steps counts the steps it dropped in `flow_steps_dr
 | `kafka` | Kafka did not take the record |
 | `sender_stopped` | The task that sends the steps has ended |
 
-Each drop also logs a `WARN` with the reason, the step and the flow id. A step that was in the queue when the process stopped is not counted, because the counter stops with the process.
+The alert `FlowStepsDropped` fires for 10 minutes after a drop. Each drop also logs a `WARN` with the reason, the step and the flow id. A step that was in the queue when the process stopped is not counted, because the counter stops with the process.
 
 ## Choosing a guarantee for a new message
 
 A message goes through `durably_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
+
+## When a guaranteed message does not get through
+
+At least once means that a message is tried until it is delivered, not that it is delivered soon. The alerts below say when one waits or when the recovery stopped.
+
+| Alert | Fires while |
+| --- | --- |
+| `OutboxMessageWaits` | The oldest message in `durably_outbox` was published more than 5 minutes ago |
+| `DeadlineOverdue` | A deadline that can still run has been due for more than 5 minutes |
+| `DeadlineFailed` | A deadline used all its attempts and never runs again |
+| `RechargeRollbackUnconfirmed` | A top-up ended with a rollback the bank never confirmed |
+| `RemittanceSweepGaveUp`, `PaymentSweepGaveUp` | An unfinished remittance or payment used the 5 attempts of the sweep |
