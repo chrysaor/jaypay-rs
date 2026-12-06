@@ -48,6 +48,16 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
     pub const ASK_BEFORE_NOTE: &str = "ask-before-note";
     pub const ASK_AFTER_NOTE: &str = "ask-after-note";
+    pub const REFUND_BEFORE_ASK: &str = "refund-before-ask";
+    pub const REFUND_AFTER_ASK: &str = "refund-after-ask";
+    pub const REFUND_BEFORE_LEDGER: &str = "refund-before-ledger";
+    pub const REFUND_AFTER_LEDGER: &str = "refund-after-ledger";
+    pub const REFUND_BEFORE_CONCLUDE: &str = "refund-before-conclude";
+    pub const REFUND_AFTER_CONCLUDE: &str = "refund-after-conclude";
+    pub const REFUND_SWEEP_BEFORE_PICK: &str = "refund-sweep-before-pick";
+    pub const REFUND_SWEEP_AFTER_PICK: &str = "refund-sweep-after-pick";
+    pub const REFUND_BEFORE_STAFF: &str = "refund-before-staff";
+    pub const REFUND_AFTER_STAFF: &str = "refund-after-staff";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -72,6 +82,22 @@ pub mod failpoints {
         PAYMENT_AFTER_DEBIT,
         PAYMENT_BEFORE_CONCLUDE,
         PAYMENT_AFTER_CONCLUDE,
+    ];
+    pub const OF_A_REFUND: &[&str] = &[
+        REFUND_BEFORE_ASK,
+        REFUND_AFTER_ASK,
+        REFUND_BEFORE_LEDGER,
+        REFUND_AFTER_LEDGER,
+        REFUND_BEFORE_CONCLUDE,
+        REFUND_AFTER_CONCLUDE,
+    ];
+    pub const OF_A_REFUND_SWEEP: &[&str] = &[
+        REFUND_SWEEP_BEFORE_PICK,
+        REFUND_SWEEP_AFTER_PICK,
+        REFUND_BEFORE_LEDGER,
+        REFUND_AFTER_LEDGER,
+        REFUND_BEFORE_CONCLUDE,
+        REFUND_AFTER_CONCLUDE,
     ];
     pub const OF_A_PAYOUT_STOP: &[&str] = &[SETTLEMENT_BEFORE_STOP, SETTLEMENT_AFTER_STOP];
     pub const OF_AN_ASK: &[&str] = &[
@@ -133,7 +159,7 @@ use crate::{
         web,
     },
     application::{PaymentService, PaymentUseCases, RunStopped, SweepPolicy},
-    domain::FeeRate,
+    domain::{FeeRate, REFUND_LIMIT, REFUND_WINDOW_DAYS, RefundPolicy},
 };
 
 pub const NAME: &str = "payment-service";
@@ -146,6 +172,20 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const SETTLE_EVERY: Duration = Duration::from_secs(30);
 pub const MERCHANT_RECONCILE_EVERY: &str = "PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS";
 pub const MERCHANT_RECONCILE_EVERY_LIMITS: std::ops::RangeInclusive<u64> = 10..=86_400;
+pub const REFUND_WINDOW: &str = "PAYMENT_REFUND_WINDOW_DAYS";
+pub const REFUND_LIMIT_PER_PAYMENT: &str = "PAYMENT_REFUND_LIMIT_PER_PAYMENT";
+pub const REFUNDS_REQUESTED: &str = "jaypay_refunds_requested";
+pub const REFUNDS_REQUESTED_HELP: &str =
+    "Refunds that money-service has not answered yet, so the sweep asks it again";
+pub const REFUNDS_REQUESTED_OLDEST: &str = "jaypay_refunds_requested_oldest_age_seconds";
+pub const REFUNDS_REQUESTED_OLDEST_HELP: &str =
+    "How long the oldest refund that money-service has not answered has waited, in seconds";
+pub const REFUNDS_NO_WALLET: &str = "jaypay_refunds_no_wallet_to_receive";
+pub const REFUNDS_NO_WALLET_HELP: &str =
+    "Refunds that wait for staff, because the payer has no wallet to receive them";
+pub const REFUNDS_NO_WALLET_OLDEST: &str = "jaypay_refunds_no_wallet_to_receive_oldest_age_seconds";
+pub const REFUNDS_NO_WALLET_OLDEST_HELP: &str =
+    "How long the oldest refund that waits for a wallet to receive it has waited, in seconds";
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
@@ -174,6 +214,7 @@ impl Neighbours {
 pub struct Policy {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
+    pub refund: RefundPolicy,
     pub request_timeout: Duration,
 }
 
@@ -182,9 +223,25 @@ impl Default for Policy {
         Self {
             fee_rate: FeeRate::new(FEE_RATE_BASIS_POINTS).expect("300 basis points is a fee rate"),
             sweep: SWEEP,
+            refund: RefundPolicy::default(),
             request_timeout: REQUEST_TIMEOUT,
         }
     }
+}
+
+pub fn refund_policy(window_days: &str, limit: &str) -> Option<RefundPolicy> {
+    RefundPolicy::of(window_days.parse().ok()?, limit.parse().ok()?)
+}
+
+fn refund_policy_from_env() -> Result<RefundPolicy, Box<dyn Error>> {
+    let window = config::required(REFUND_WINDOW)?;
+    let limit = config::required(REFUND_LIMIT_PER_PAYMENT)?;
+    refund_policy(&window, &limit).ok_or_else(|| {
+        format!(
+            "{REFUND_WINDOW} must be a whole number of days from 1 to 3650 and {REFUND_LIMIT_PER_PAYMENT} a whole number from 1 to 1000, such as {REFUND_WINDOW_DAYS} and {REFUND_LIMIT}"
+        )
+        .into()
+    })
 }
 
 pub fn merchant_reconcile_every(value: &str) -> Option<Duration> {
@@ -205,6 +262,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
                 MERCHANT_RECONCILE_EVERY_LIMITS.end()
             )
         })?;
+    let refund = refund_policy_from_env()?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
@@ -213,7 +271,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         neighbours,
         flow,
         metrics.clone(),
-        Policy::default(),
+        Policy {
+            refund,
+            ..Policy::default()
+        },
     )?);
     tokio::spawn(sweep_every(
         payments.clone(),
@@ -221,6 +282,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         SWEEP_EVERY,
     ));
     tokio::spawn(settle_every(payments.clone(), SETTLE_EVERY));
+    tokio::spawn(sweep_refunds_every(
+        payments.clone(),
+        RefundGauges::new(&metrics),
+        SWEEP_EVERY,
+    ));
     tokio::spawn(reconcile_merchants_every(payments.clone(), reconcile_every));
     Ok(App::with_database(
         router(payments, AMOUNT_MAX),
@@ -248,7 +314,8 @@ pub fn payments(
         Flow::new(flow, NAME),
         policy.fee_rate,
         policy.sweep,
-    ))
+    )
+    .with_refund_policy(policy.refund))
 }
 
 pub fn router(payments: Arc<Payments>, amount_max: i64) -> Router {
@@ -265,6 +332,47 @@ pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
 async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) {
     loop {
         sweep_once(&payments, &given_up).await;
+        sleep(every).await;
+    }
+}
+
+pub struct RefundGauges {
+    requested: Gauge,
+    requested_oldest: Gauge,
+    no_wallet: Gauge,
+    no_wallet_oldest: Gauge,
+}
+
+impl RefundGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        Self {
+            requested: metrics.gauge(REFUNDS_REQUESTED, REFUNDS_REQUESTED_HELP),
+            requested_oldest: metrics
+                .gauge(REFUNDS_REQUESTED_OLDEST, REFUNDS_REQUESTED_OLDEST_HELP),
+            no_wallet: metrics.gauge(REFUNDS_NO_WALLET, REFUNDS_NO_WALLET_HELP),
+            no_wallet_oldest: metrics
+                .gauge(REFUNDS_NO_WALLET_OLDEST, REFUNDS_NO_WALLET_OLDEST_HELP),
+        }
+    }
+}
+
+pub async fn sweep_refunds_once(payments: &Payments, gauges: &RefundGauges) {
+    let _ = payments.sweep_refunds().await;
+    if let Ok(open) = payments.open_refunds().await {
+        gauges.requested.set(open.requested);
+        gauges
+            .requested_oldest
+            .set(open.oldest_requested_age_seconds);
+        gauges.no_wallet.set(open.no_wallet_to_receive);
+        gauges
+            .no_wallet_oldest
+            .set(open.oldest_no_wallet_age_seconds);
+    }
+}
+
+async fn sweep_refunds_every(payments: Arc<Payments>, gauges: RefundGauges, every: Duration) {
+    loop {
+        sweep_refunds_once(&payments, &gauges).await;
         sleep(every).await;
     }
 }

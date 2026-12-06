@@ -4,12 +4,14 @@ use time::format_description::well_known::Rfc3339;
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    API_KEY_RANDOM_BYTES, ApiKey, BankAccount, Charge, Checkout, CheckoutSession, Debit, FeeRate,
-    IssuedKey, KeyDigest, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
-    MerchantLedger, MerchantPayout, MerchantReconciliation, Mismatch, NewPayment, NewSession, Page,
-    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, Period,
-    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, Reconciliation, Refusal,
-    RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold, UnpaidPayment, mismatches,
+    API_KEY_RANDOM_BYTES, ApiKey, AskedRefund, BankAccount, Charge, Checkout, CheckoutSession,
+    Debit, FeeRate, IssuedKey, KeyDigest, LedgerAnswer, LedgerBooks, Listed, Membership,
+    MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation, Mismatch,
+    NewPayment, NewSession, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout,
+    PayoutAttempt, PayoutStatus, PayoutStop, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, Reconciliation, Refund, RefundAsked, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, SessionId, SettlementHold,
+    UnpaidPayment, mismatches,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -93,7 +95,36 @@ pub enum SettlementRefused {
     PaymentNotFound,
     PaymentNotPaid,
     PayoutNotRecorded,
+    RefundInProgress,
     StoreFailed,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefundRefused {
+    NotFound,
+    NotWaiting,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for RefundRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StaffRefundAction {
+    AskAgain,
+    Close,
+}
+
+impl StaffRefundAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AskAgain => "REFUND_ASK_AGAIN",
+            Self::Close => "REFUND_CLOSE",
+        }
+    }
 }
 
 impl From<StoreFailed> for SettlementRefused {
@@ -359,6 +390,60 @@ pub trait MerchantReconciliations {
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
 
+pub trait Refunds {
+    fn ask_refund(
+        &self,
+        asked: &AskedRefund,
+        merchant: Option<&MembershipId>,
+        policy: RefundPolicy,
+    ) -> impl Future<Output = Result<RefundAsked, StoreFailed>> + Send;
+
+    fn conclude_refund(
+        &self,
+        id: i64,
+        answer: &RefundLedgerAnswer,
+    ) -> impl Future<Output = Result<Option<(Refund, bool)>, StoreFailed>> + Send;
+
+    fn refund_sweep_next(
+        &self,
+        retry_after: Duration,
+        swept: &[i64],
+    ) -> impl Future<Output = Result<Option<Refund>, StoreFailed>> + Send;
+
+    fn refunds_of_payment(
+        &self,
+        payment_id: i64,
+        merchant: Option<&MembershipId>,
+    ) -> impl Future<Output = Result<Option<Vec<Refund>>, StoreFailed>> + Send;
+
+    fn refunds_of_merchant(
+        &self,
+        merchant: &MembershipId,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
+
+    fn refunds_in(
+        &self,
+        status: RefundStatus,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
+
+    fn open_refunds(&self) -> impl Future<Output = Result<OpenRefunds, StoreFailed>> + Send;
+
+    fn note_refund_action(
+        &self,
+        id: i64,
+        action: StaffRefundAction,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<Refund>, StoreFailed>> + Send;
+
+    fn start_payout(
+        &self,
+        payment_id: i64,
+    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+}
+
 pub trait PayoutStops {
     fn latest(&self) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 
@@ -424,6 +509,8 @@ pub trait Wallet {
 
     fn confirm_payout(&self, payment: &Payment) -> impl Future<Output = bool> + Send;
 
+    fn record_refund(&self, refund: &Refund) -> impl Future<Output = RefundLedgerAnswer> + Send;
+
     fn reconcile(&self) -> impl Future<Output = Option<Reconciliation>> + Send;
 
     fn merchant_ledgers(
@@ -461,6 +548,10 @@ pub trait FlowSteps {
     fn paid_out(&self, payment: &Payment, payout: PayoutStatus);
 
     fn settled(&self, payment: &Payment);
+
+    fn refund_asked(&self, refund: &Refund);
+
+    fn refund_concluded(&self, refund: &Refund);
 }
 
 pub trait PaymentUseCases: Send + Sync + 'static {
@@ -570,6 +661,36 @@ pub trait PaymentUseCases: Send + Sync + 'static {
 
     fn payout_stop(&self) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 
+    fn ask_refund(
+        &self,
+        asked: AskedRefund,
+        merchant: Option<MembershipId>,
+    ) -> impl Future<Output = Result<RefundAsked, StoreFailed>> + Send;
+
+    fn refunds_of_payment(
+        &self,
+        payment_id: i64,
+        merchant: Option<&MembershipId>,
+    ) -> impl Future<Output = Result<Option<Vec<Refund>>, StoreFailed>> + Send;
+
+    fn refunds_of_merchant(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> impl Future<Output = Result<Listed<Refund>, StoreFailed>> + Send;
+
+    fn refunds_in(
+        &self,
+        status: RefundStatus,
+    ) -> impl Future<Output = Result<Vec<Refund>, StoreFailed>> + Send;
+
+    fn act_on_refund(
+        &self,
+        id: i64,
+        action: StaffRefundAction,
+        reason: Reason,
+    ) -> impl Future<Output = Result<Refund, RefundRefused>> + Send;
+
     fn merchant_mismatches(
         &self,
     ) -> impl Future<Output = Result<MerchantReconciliation, StoreFailed>> + Send;
@@ -599,12 +720,27 @@ pub struct SweepPolicy {
 }
 
 pub trait Store:
-    Payments + Merchants + Payouts + PayoutStops + MerchantReconciliations + ApiKeys + Sessions
+    Payments
+    + Merchants
+    + Payouts
+    + PayoutStops
+    + MerchantReconciliations
+    + ApiKeys
+    + Sessions
+    + Refunds
 {
 }
 
-impl<T: Payments + Merchants + Payouts + PayoutStops + MerchantReconciliations + ApiKeys + Sessions>
-    Store for T
+impl<
+    T: Payments
+        + Merchants
+        + Payouts
+        + PayoutStops
+        + MerchantReconciliations
+        + ApiKeys
+        + Sessions
+        + Refunds,
+> Store for T
 {
 }
 
@@ -622,6 +758,7 @@ pub struct PaymentService<S, M, W, B, F> {
     flow: F,
     fee_rate: FeeRate,
     sweep: SweepPolicy,
+    refund_policy: RefundPolicy,
     #[cfg(feature = "failpoints")]
     failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
@@ -651,8 +788,16 @@ where
             flow,
             fee_rate,
             sweep,
+            refund_policy: RefundPolicy::default(),
             #[cfg(feature = "failpoints")]
             failpoints: Default::default(),
+        }
+    }
+
+    pub fn with_refund_policy(self, refund_policy: RefundPolicy) -> Self {
+        Self {
+            refund_policy,
+            ..self
         }
     }
 
@@ -724,6 +869,84 @@ where
         } else {
             Err(StoreFailed)
         }
+    }
+
+    pub async fn sweep_refunds(&self) -> Result<(), StoreFailed> {
+        let mut swept = Vec::new();
+        let mut every_refund_resumed = true;
+        loop {
+            failpoint!(self, REFUND_SWEEP_BEFORE_PICK);
+            let next = self
+                .store
+                .refund_sweep_next(self.sweep.retry_after, &swept)
+                .await?;
+            failpoint!(self, REFUND_SWEEP_AFTER_PICK);
+            let Some(refund) = next else {
+                break;
+            };
+            swept.push(refund.id);
+            match self.send_refund(refund).await {
+                Ok(sent) if sent.status == RefundStatus::Requested => warn!(
+                    refund_id = sent.id,
+                    payment_id = sent.payment_id,
+                    "Refund {} of payment {} stays REQUESTED after {} sweeps: money-service did not answer, so the next sweep asks again",
+                    sent.id,
+                    sent.payment_id,
+                    sent.sweep_attempts
+                ),
+                Ok(sent) => info!(
+                    refund_id = sent.id,
+                    payment_id = sent.payment_id,
+                    status = sent.status.as_str(),
+                    "The sweep finished refund {} of payment {} as {}",
+                    sent.id,
+                    sent.payment_id,
+                    sent.status.as_str()
+                ),
+                Err(StoreFailed) => {
+                    every_refund_resumed = false;
+                    error!(
+                        "The sweep could not conclude a refund: the store failed after the ledger answered, so the next sweep asks again"
+                    );
+                }
+            }
+        }
+        if every_refund_resumed {
+            Ok(())
+        } else {
+            Err(StoreFailed)
+        }
+    }
+
+    pub async fn open_refunds(&self) -> Result<OpenRefunds, StoreFailed> {
+        self.store.open_refunds().await
+    }
+
+    async fn send_refund(&self, refund: Refund) -> Result<Refund, StoreFailed> {
+        failpoint!(self, REFUND_BEFORE_LEDGER);
+        let answer = self.wallet.record_refund(&refund).await;
+        failpoint!(self, REFUND_AFTER_LEDGER);
+        failpoint!(self, REFUND_BEFORE_CONCLUDE);
+        let concluded = self.store.conclude_refund(refund.id, &answer).await?;
+        failpoint!(self, REFUND_AFTER_CONCLUDE);
+        let Some((concluded, moved)) = concluded else {
+            return Err(StoreFailed);
+        };
+        if moved {
+            self.flow.refund_concluded(&concluded);
+            if concluded.status == RefundStatus::NoWalletToReceive {
+                error!(
+                    refund_id = concluded.id,
+                    payment_id = concluded.payment_id,
+                    payer_id = concluded.payer.as_str(),
+                    "Refund {} of payment {} waits for staff: the payer {} has no wallet to receive it, so the ledger is unchanged",
+                    concluded.id,
+                    concluded.payment_id,
+                    concluded.payer.as_str()
+                );
+            }
+        }
+        Ok(concluded)
     }
 
     pub async fn settle_paid_payments(&self) -> Result<(), RunStopped> {
@@ -855,7 +1078,15 @@ where
         Ok(Some(false))
     }
 
-    async fn settle(&self, payment: &Payment, account: &BankAccount) -> Result<(), StoreFailed> {
+    async fn settle(&self, payable: &Payment, account: &BankAccount) -> Result<(), StoreFailed> {
+        let Some(payment) = &self.store.start_payout(payable.id).await? else {
+            info!(
+                payment_id = payable.id,
+                "Payment {} is not paid out in this run, because a refund of it is open or it is refunded in full",
+                payable.id
+            );
+            return Ok(());
+        };
         failpoint!(self, SETTLEMENT_BEFORE_RECORD);
         let recorded = self.wallet.record_payout(payment).await;
         failpoint!(self, SETTLEMENT_AFTER_RECORD);
@@ -951,7 +1182,7 @@ where
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
         let stored = self
             .store
-            .attempt(attempt, &payment.request.merchant, payment.charge.payout)
+            .attempt(attempt, &payment.request.merchant, payment.payout_due())
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
         Ok(stored)
@@ -968,7 +1199,7 @@ where
             .pay(
                 &attempt.request_id(),
                 &attempt.account,
-                payment.charge.payout,
+                payment.payout_due(),
             )
             .await;
         failpoint!(self, SETTLEMENT_AFTER_TRANSFER);
@@ -1107,11 +1338,25 @@ where
             .find(payment_id)
             .await?
             .ok_or(SettlementRefused::PaymentNotFound)?;
-        if paid.status == PaymentStatus::Paid
-            && !(self.wallet.record_payout(&paid).await == LedgerAnswer::Recorded
-                && self.wallet.confirm_payout(&paid).await)
-        {
-            return Err(SettlementRefused::PayoutNotRecorded);
+        if paid.status == PaymentStatus::Paid {
+            match self.store.start_payout(payment_id).await? {
+                Some(paid) => {
+                    if !(self.wallet.record_payout(&paid).await == LedgerAnswer::Recorded
+                        && self.wallet.confirm_payout(&paid).await)
+                    {
+                        return Err(SettlementRefused::PayoutNotRecorded);
+                    }
+                }
+                None if self
+                    .store
+                    .find(payment_id)
+                    .await?
+                    .is_some_and(|now| now.status == PaymentStatus::Paid) =>
+                {
+                    return Err(SettlementRefused::RefundInProgress);
+                }
+                None => {}
+            }
         }
         let settled_now = self.store.settle(payment_id).await?;
         let payment = self
@@ -1312,6 +1557,108 @@ where
 
     async fn payout_stop(&self) -> Result<Option<PayoutStop>, StoreFailed> {
         self.store.latest().await
+    }
+
+    async fn ask_refund(
+        &self,
+        asked: AskedRefund,
+        merchant: Option<MembershipId>,
+    ) -> Result<RefundAsked, StoreFailed> {
+        failpoint!(self, REFUND_BEFORE_ASK);
+        let answer = self
+            .store
+            .ask_refund(&asked, merchant.as_ref(), self.refund_policy)
+            .await?;
+        failpoint!(self, REFUND_AFTER_ASK);
+        Ok(match answer {
+            RefundAsked::Taken(refund) => {
+                info!(
+                    refund_id = refund.id,
+                    payment_id = refund.payment_id,
+                    requester_kind = refund.requester.kind(),
+                    requester = refund.requester.name(),
+                    amount = refund.split.amount,
+                    "{} {} asked refund {} of {} from payment {}",
+                    refund.requester.kind(),
+                    refund.requester.name(),
+                    refund.id,
+                    refund.split.amount,
+                    refund.payment_id
+                );
+                self.flow.refund_asked(&refund);
+                RefundAsked::Taken(self.send_refund(refund).await?)
+            }
+            RefundAsked::Refused(refund) => {
+                info!(
+                    refund_id = refund.id,
+                    payment_id = refund.payment_id,
+                    reason = refund.refusal.map(|refusal| refusal.as_str()),
+                    "Refund {} of payment {} is refused",
+                    refund.id,
+                    refund.payment_id
+                );
+                self.flow.refund_concluded(&refund);
+                RefundAsked::Refused(refund)
+            }
+            RefundAsked::Repeated(refund) if refund.status == RefundStatus::Requested => {
+                RefundAsked::Repeated(self.send_refund(refund).await?)
+            }
+            other => other,
+        })
+    }
+
+    async fn refunds_of_payment(
+        &self,
+        payment_id: i64,
+        merchant: Option<&MembershipId>,
+    ) -> Result<Option<Vec<Refund>>, StoreFailed> {
+        self.store.refunds_of_payment(payment_id, merchant).await
+    }
+
+    async fn refunds_of_merchant(
+        &self,
+        merchant: &MembershipId,
+        page: Page,
+    ) -> Result<Listed<Refund>, StoreFailed> {
+        let found = self
+            .store
+            .refunds_of_merchant(merchant, page.before, page.one_more())
+            .await?;
+        Ok(page.cut(found, |refund| refund.id))
+    }
+
+    async fn refunds_in(&self, status: RefundStatus) -> Result<Vec<Refund>, StoreFailed> {
+        self.store.refunds_in(status, PAYOUT_LIST_SIZE).await
+    }
+
+    async fn act_on_refund(
+        &self,
+        id: i64,
+        action: StaffRefundAction,
+        reason: Reason,
+    ) -> Result<Refund, RefundRefused> {
+        failpoint!(self, REFUND_BEFORE_STAFF);
+        let noted = self.store.note_refund_action(id, action, &reason).await?;
+        failpoint!(self, REFUND_AFTER_STAFF);
+        let refund = noted.ok_or(RefundRefused::NotWaiting)?;
+        info!(
+            refund_id = id,
+            payment_id = refund.payment_id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            action = action.as_str(),
+            "A staff member took the action {} on refund {} of payment {}",
+            action.as_str(),
+            id,
+            refund.payment_id
+        );
+        match action {
+            StaffRefundAction::AskAgain => Ok(self.send_refund(refund).await?),
+            StaffRefundAction::Close => {
+                self.flow.refund_concluded(&refund);
+                Ok(refund)
+            }
+        }
     }
 
     async fn merchant_mismatches(&self) -> Result<MerchantReconciliation, StoreFailed> {

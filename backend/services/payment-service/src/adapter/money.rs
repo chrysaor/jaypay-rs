@@ -5,7 +5,10 @@ use tracing::warn;
 
 use crate::{
     application::{LedgerPage, Wallet},
-    domain::{Debit, LedgerAnswer, MerchantLedger, Payment, Reconciliation, SettlementHold},
+    domain::{
+        Debit, LedgerAnswer, MerchantLedger, Payment, Reconciliation, Refund, RefundLedgerAnswer,
+        RefundRefusal, SettlementHold,
+    },
 };
 
 const SUCCEEDED: i64 = 1;
@@ -51,14 +54,36 @@ struct PayoutConfirmation<'a> {
     payment_id: &'a str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundRecord<'a> {
+    payment_id: &'a str,
+    refund_id: &'a str,
+    debit_request_id: &'a str,
+    payer_id: &'a str,
+    merchant_id: &'a str,
+    amount: i64,
+    fee: i64,
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct PayoutAnswer {
     #[serde(default)]
     payment_id: Option<String>,
     #[serde(default)]
+    entry_key: Option<String>,
+    #[serde(default)]
     error: Option<String>,
 }
+
+impl PayoutAnswer {
+    fn of_payment(&self, payment_id: &str) -> bool {
+        self.payment_id.as_deref() == Some(payment_id)
+    }
+}
+
+const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -78,6 +103,8 @@ struct MerchantLedgerAnswer {
     payables: i64,
     open_payouts: i64,
     confirmed_payouts: i64,
+    #[serde(default)]
+    refunds: i64,
 }
 
 #[derive(Deserialize)]
@@ -102,6 +129,7 @@ impl MerchantLedgersAnswer {
                             payables: merchant.payables,
                             open_payouts: merchant.open_payouts,
                             confirmed_payouts: merchant.confirmed_payouts,
+                            refunds: merchant.refunds,
                         },
                     ))
                 })
@@ -116,12 +144,12 @@ impl MoneyService {
         Self { client, base }
     }
 
-    async fn ledger(
+    async fn ledger_reply(
         &self,
         route: &'static str,
         payment_id: &str,
         request: &impl Serialize,
-    ) -> LedgerAnswer {
+    ) -> Option<(StatusCode, Option<PayoutAnswer>)> {
         match self
             .client
             .exchange(Method::POST, &self.base, route, &[], |builder| {
@@ -129,30 +157,43 @@ impl MoneyService {
             })
             .await
         {
-            Ok(reply) => {
-                let answer = serde_json::from_slice::<PayoutAnswer>(&reply.body).ok();
-                if reply.status.is_success()
-                    && answer
-                        .as_ref()
-                        .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
-                {
-                    return LedgerAnswer::Recorded;
-                }
-                warn!(
-                    payment_id,
-                    route,
-                    status = reply.status.as_u16(),
-                    "money-service did not record the payout of a payment in the ledger"
-                );
-                if matches!(reply.status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-                    return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(
-                        answer.and_then(|answer| answer.error).as_deref(),
-                    ));
-                }
-            }
+            Ok(reply) => Some((
+                reply.status,
+                serde_json::from_slice::<PayoutAnswer>(&reply.body).ok(),
+            )),
             Err(unanswered) => {
-                warn!(payment_id, route, error = %unanswered, "money-service did not answer about the payout of a payment");
+                warn!(payment_id, route, error = %unanswered, "money-service did not answer about a payment");
+                None
             }
+        }
+    }
+
+    async fn ledger(
+        &self,
+        route: &'static str,
+        payment_id: &str,
+        request: &impl Serialize,
+    ) -> LedgerAnswer {
+        let Some((status, answer)) = self.ledger_reply(route, payment_id, request).await else {
+            return LedgerAnswer::NotAnswered;
+        };
+        if status.is_success()
+            && answer
+                .as_ref()
+                .is_some_and(|answer| answer.of_payment(payment_id))
+        {
+            return LedgerAnswer::Recorded;
+        }
+        warn!(
+            payment_id,
+            route,
+            status = status.as_u16(),
+            "money-service did not record the payout of a payment in the ledger"
+        );
+        if matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
+            return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(
+                answer.and_then(|answer| answer.error).as_deref(),
+            ));
         }
         LedgerAnswer::NotAnswered
     }
@@ -202,10 +243,55 @@ impl Wallet for MoneyService {
             payment_id: &payment_id,
             debit_request_id: &payment.debit_request_id(),
             merchant_id: payment.request.merchant.as_str(),
-            amount: payment.charge.payout,
-            fee: payment.charge.fee,
+            amount: payment.payout_due(),
+            fee: payment.fee_kept(),
         };
         self.ledger("/ledger/payouts", &payment_id, &request).await
+    }
+
+    async fn record_refund(&self, refund: &Refund) -> RefundLedgerAnswer {
+        let payment_id = refund.payment_id.to_string();
+        let refund_id = refund.id.to_string();
+        let request = RefundRecord {
+            payment_id: &payment_id,
+            refund_id: &refund_id,
+            debit_request_id: &refund.debit_request_id(),
+            payer_id: refund.payer.as_str(),
+            merchant_id: refund.merchant.as_str(),
+            amount: refund.split.amount,
+            fee: refund.split.fee_back,
+        };
+        let Some((status, answer)) = self
+            .ledger_reply("/ledger/refunds", &payment_id, &request)
+            .await
+        else {
+            return RefundLedgerAnswer::NotAnswered;
+        };
+        if status.is_success()
+            && let Some(PayoutAnswer {
+                entry_key: Some(entry_key),
+                ..
+            }) = answer
+        {
+            return RefundLedgerAnswer::Recorded(entry_key);
+        }
+        let error = answer.and_then(|answer| answer.error);
+        warn!(
+            refund_id = refund.id,
+            payment_id = refund.payment_id,
+            status = status.as_u16(),
+            error = error.as_deref(),
+            "money-service did not record the refund of a payment in the ledger"
+        );
+        match status {
+            StatusCode::CONFLICT if error.as_deref() == Some(NO_WALLET_TO_RECEIVE) => {
+                RefundLedgerAnswer::NoWalletToReceive
+            }
+            StatusCode::BAD_REQUEST | StatusCode::CONFLICT => {
+                RefundLedgerAnswer::Refused(RefundRefusal::of_the_ledger(error.as_deref()))
+            }
+            _ => RefundLedgerAnswer::NotAnswered,
+        }
     }
 
     async fn confirm_payout(&self, payment: &Payment) -> bool {

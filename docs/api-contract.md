@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, see decision 0068. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -43,6 +43,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/refunds` |
 | money-service | POST | `/ledger/transfers/confirm` |
 | money-service | POST | `/money/create-member-money` |
 | money-service | POST | `/money/decrease` |
@@ -58,13 +59,16 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/merchants/{merchantId}/payments/summary` |
 | payment-service | GET | `/merchants/{merchantId}/payouts` |
 | payment-service | GET | `/merchants/{merchantId}/reconciliation` |
+| payment-service | GET | `/merchants/{merchantId}/refunds` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
+| payment-service | GET | `/payments/{paymentId}/refunds` |
 | payment-service | GET | `/settlement/merchant-reconciliation` |
 | payment-service | GET | `/settlement/payout-stop` |
 | payment-service | GET | `/settlement/payouts` |
+| payment-service | GET | `/settlement/refunds` |
 | payment-service | GET | `/settlement/unpaid-payments` |
 | payment-service | POST | `/checkout/sessions` |
 | payment-service | POST | `/merchants/{merchantId}/api-keys` |
@@ -72,9 +76,12 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
+| payment-service | POST | `/payments/{paymentId}/refunds` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/ask-again` |
+| payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
+| payment-service | POST | `/settlement/refunds/{refundId}/close` |
 | payment-service | PUT | `/merchants/{merchantId}` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
@@ -82,7 +89,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-61 endpoints.
+68 endpoints.
 
 ## banking-service
 
@@ -437,6 +444,7 @@ Response body: `object`
 | `merchants[].merchantId` | `string` |
 | `merchants[].openPayouts` | `int64` |
 | `merchants[].payables` | `int64` |
+| `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
 ### GET `/ledger/reconciliation`
@@ -535,6 +543,30 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `paymentId` | `string` |
+
+### POST `/ledger/refunds`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `debitRequestId` | `string` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `entryKey` | `string` |
+| `fee` | `int64` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
 
 ### POST `/ledger/transfers/confirm`
 
@@ -783,9 +815,11 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payments[].payout` | `int64` |
+| `payments[].refundableAmount` | `int64` |
+| `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -808,6 +842,7 @@ Response body: `object`
 | `merchantId` | `string` |
 | `notPaidOut` | `int64` |
 | `paidOut` | `int64` |
+| `refunds` | `int64` |
 | `sales` | `int64` |
 | `to` | `instant` |
 
@@ -856,6 +891,40 @@ Response body: `object`
 | `merchantId` | `string` |
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
+
+### GET `/merchants/{merchantId}/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].amount` | `int64` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
 
 ### GET `/payment/checkout/{sessionId}`
 
@@ -935,6 +1004,33 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].state` | `one of REQUESTED` |
 
+### GET `/payments/{paymentId}/refunds`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].amount` | `int64` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
 ### GET `/settlement/merchant-reconciliation`
 
 Request body: none
@@ -999,6 +1095,39 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].waitingSeconds` | `int64` |
 
+### GET `/settlement/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].amount` | `int64` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
 ### GET `/settlement/unpaid-payments`
 
 Request body: none
@@ -1013,7 +1142,7 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PAID, REFUSED` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, NO_BANK_ACCOUNT, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_REFUSED, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
@@ -1148,6 +1277,38 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/payments/{paymentId}/refunds`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `expectedRefundableAmount` | `decimal` |
+| `memo` | `string` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
 ### POST `/settlement/merchant-reconciliation/{merchantId}/reconcile-again`
 
 Request body: `object`
@@ -1224,6 +1385,68 @@ Response body: `object`
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
 | `waitingSeconds` | `int64` |
+
+### POST `/settlement/refunds/{refundId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/close`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
 
 ### PUT `/merchants/{merchantId}`
 

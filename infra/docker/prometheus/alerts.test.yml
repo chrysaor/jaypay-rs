@@ -530,6 +530,36 @@ tests:
           - exp_annotations:
               summary: A mismatch between the payments and the ledger has stayed open for 1h 1m 0s, and GET /settlement/merchant-reconciliation lists it
 
+  - name: a refund the ledger has not recorded for more than 15 minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refunds_requested_oldest_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '600+60x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundNotRecorded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RefundNotRecorded
+        exp_alerts:
+          - exp_annotations:
+              summary: A refund has waited 16m 0s for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
+
+  - name: a refund to a payer without a wallet raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refunds_no_wallet_to_receive{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RefundHasNoWalletToReceiveIt
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RefundHasNoWalletToReceiveIt
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
+
   - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its last success
     interval: 1m
     input_series:

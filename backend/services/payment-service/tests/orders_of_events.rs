@@ -26,8 +26,8 @@ use jaypay_common::{
 use payment_service::{
     AMOUNT_MAX, Neighbours, Payments,
     failpoints::{
-        FailPointRegistry, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT,
-        OF_A_SWEEP, OF_AN_ASK,
+        FailPointRegistry, OF_A_PAYOUT_STOP, OF_A_REFUND, OF_A_REFUND_SWEEP, OF_A_REQUEST,
+        OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK,
     },
 };
 use proptest::{
@@ -70,6 +70,7 @@ const MONEY_IS_CONSERVED: &str = "money is conserved: what the payers were debit
 const ANSWERS_STAY_TRUE: &str = "an answer about a payment stays true";
 const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
+const REFUNDED_WITHIN_THE_PAYMENT: &str = "the refunds of a payment add up to at most its price and its fee, each reaches the payer once and only through the ledger, a payment is refunded or paid out and never both, and a refund the ledger recorded is never refused";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 const EVERY_MERCHANT_RECONCILES: &str = "once every payment ended, the payments of every merchant reconcile with the ledger and the payouts, and no mismatch stays open";
@@ -129,6 +130,16 @@ struct Recorded {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct Refunded {
+    payment: String,
+    debit: String,
+    payer: String,
+    merchant: String,
+    amount: i64,
+    fee: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Transfer {
     account: String,
     amount: i64,
@@ -154,6 +165,7 @@ struct Books {
     debiting: Answering,
     recording: Answering,
     confirming: Answering,
+    refunding: Answering,
     transferring: Transferring,
     reconciling: Reconciling,
     balances: BTreeMap<String, i64>,
@@ -161,11 +173,13 @@ struct Books {
     debits: BTreeMap<String, Debit>,
     recorded: BTreeMap<String, Recorded>,
     confirmed: BTreeSet<String>,
+    refunds: BTreeMap<String, Refunded>,
     transfers: BTreeMap<String, Transfer>,
     landings: Vec<Landing>,
     asked: Vec<String>,
     wallet_complaints: Vec<String>,
     ledger_complaints: Vec<String>,
+    refund_complaints: Vec<String>,
     bank_complaints: Vec<String>,
 }
 
@@ -219,6 +233,69 @@ impl Books {
                 true
             }
         }
+    }
+
+    fn refund(&mut self, key: &str, asked: Refunded) -> Result<(), &'static str> {
+        if let Some(first) = self.refunds.get(key) {
+            if *first == asked {
+                return Ok(());
+            }
+            self.refund_complaints
+                .push(format!("{key} was asked as {asked:?} after {first:?}"));
+            return Err("REFUND_RECORDED_OTHERWISE");
+        }
+        if self.recorded.contains_key(&asked.payment) {
+            self.refund_complaints.push(format!(
+                "{key} was asked after the payout of payment {} was recorded",
+                asked.payment
+            ));
+            return Err("PAYOUT_RECORDED");
+        }
+        let Some(debit) = self
+            .debits
+            .get(&asked.debit)
+            .filter(|debit| debit.applied)
+            .cloned()
+        else {
+            self.refund_complaints.push(format!(
+                "{key} names the debit {}, which took no money",
+                asked.debit
+            ));
+            return Err("PAYMENT_DEBIT_NOT_IN_LEDGER");
+        };
+        let (amount, fee) = self
+            .refunds
+            .values()
+            .filter(|refund| refund.payment == asked.payment)
+            .fold((asked.amount, asked.fee), |(amount, fee), refund| {
+                (amount + refund.amount, fee + refund.fee)
+            });
+        if debit.payer != asked.payer
+            || debit.merchant != asked.merchant
+            || asked.amount < 1
+            || asked.fee < 0
+            || asked.fee > asked.amount
+            || amount > debit.amount
+            || fee > debit.fee
+        {
+            self.refund_complaints.push(format!(
+                "{key} was asked as {asked:?}, which the debit {debit:?} does not cover"
+            ));
+            return Err("REFUND_OVER_THE_PAYMENT");
+        }
+        *self.balances.entry(asked.payer.clone()).or_default() += asked.amount;
+        self.refunds.insert(key.to_owned(), asked);
+        Ok(())
+    }
+
+    fn refunded_to(&self, payment: i64) -> (i64, i64) {
+        let payment = payment.to_string();
+        self.refunds
+            .values()
+            .filter(|refund| refund.payment == payment)
+            .fold((0, 0), |(amount, fee), refund| {
+                (amount + refund.amount, fee + refund.fee)
+            })
     }
 
     fn transfer(&mut self, id: &str, account: &str, amount: i64) -> Transferred {
@@ -297,6 +374,7 @@ impl World {
                 .route("/money/decrease", post(decrease))
                 .route("/ledger/payouts", post(record_payout))
                 .route("/ledger/payouts/confirm", post(confirm_payout))
+                .route("/ledger/refunds", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
@@ -329,6 +407,7 @@ impl World {
             books.debiting = Answering::Answers;
             books.recording = Answering::Answers;
             books.confirming = Answering::Answers;
+            books.refunding = Answering::Answers;
             books.transferring = Transferring::Confirms;
             books.reconciling = Reconciling::Balanced;
         });
@@ -487,6 +566,40 @@ async fn confirm_payout(State(world): State<World>, Json(request): Json<Value>) 
     })
 }
 
+async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let payment = text(&request["paymentId"]);
+    let refund = text(&request["refundId"]);
+    let key = format!("refund:{payment}:{refund}");
+    let asked = Refunded {
+        payment: payment.clone(),
+        debit: text(&request["debitRequestId"]),
+        payer: text(&request["payerId"]),
+        merchant: text(&request["merchantId"]),
+        amount: request["amount"].as_i64().unwrap_or_default(),
+        fee: request["fee"].as_i64().unwrap_or_default(),
+    };
+    world.with(|books| {
+        if books.refunding == Answering::DoesNotAnswer {
+            return unavailable();
+        }
+        let recorded = books.refund(&key, asked.clone());
+        if books.refunding == Answering::LosesTheAnswer {
+            return unavailable();
+        }
+        match recorded {
+            Ok(()) => Json(json!({
+                "paymentId": payment,
+                "refundId": refund,
+                "entryKey": key,
+                "amount": asked.amount,
+                "fee": asked.fee,
+            }))
+            .into_response(),
+            Err(error) => refused(StatusCode::CONFLICT, error),
+        }
+    })
+}
+
 async fn reconciliation(State(world): State<World>) -> Response {
     let difference = match world.with(|books| books.reconciling) {
         Reconciling::Balanced => 0,
@@ -524,7 +637,7 @@ async fn merchant_ledgers(
             return unavailable();
         }
         let mut fee_revenue = 0;
-        let mut merchants: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+        let mut merchants: BTreeMap<String, [i64; 4]> = BTreeMap::new();
         for (key, debit) in &books.debits {
             if debit.applied && counted(key) {
                 fee_revenue += debit.fee;
@@ -542,15 +655,26 @@ async fn merchant_ledgers(
                 }
             }
         }
+        for refund in books.refunds.values() {
+            if counted(&refund.payment) {
+                fee_revenue -= refund.fee;
+                let held = merchants.entry(refund.merchant.clone()).or_default();
+                held[0] -= refund.amount - refund.fee;
+                if refund.amount > refund.fee {
+                    held[3] += 1;
+                }
+            }
+        }
         Json(json!({
             "feeRevenue": fee_revenue,
             "merchants": merchants
                 .iter()
-                .map(|(merchant, [payables, open, confirmed])| json!({
+                .map(|(merchant, [payables, open, confirmed, refunds])| json!({
                     "merchantId": merchant,
                     "payables": payables,
                     "openPayouts": open,
                     "confirmedPayouts": confirmed,
+                    "refunds": refunds,
                 }))
                 .collect::<Vec<_>>(),
             "nextAfter": null,
@@ -660,6 +784,16 @@ enum Event {
         on: bool,
         fee_rate: i64,
     },
+    StaffRefund {
+        payment: usize,
+        amount: Option<i64>,
+        copies: usize,
+        dies_at: Option<&'static str>,
+    },
+    LedgerRefunds(Answering),
+    RefundsAreSwept {
+        dies_at: Option<&'static str>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -700,6 +834,8 @@ fn every_point() -> impl Iterator<Item = &'static str> {
         .chain(OF_A_SWEEP.iter().copied())
         .chain(OF_A_REVIEW_RETRY.iter().copied())
         .chain(OF_AN_ASK.iter().copied())
+        .chain(OF_A_REFUND.iter().copied())
+        .chain(OF_A_REFUND_SWEEP.iter().copied())
 }
 
 impl ReferenceStateMachine for Orders {
@@ -808,6 +944,13 @@ impl ReferenceStateMachine for Orders {
             ),
             (1, answering().prop_map(Event::LedgerRecords).boxed()),
             (1, answering().prop_map(Event::LedgerConfirms).boxed()),
+            (1, answering().prop_map(Event::LedgerRefunds).boxed()),
+            (
+                2,
+                death_at(OF_A_REFUND_SWEEP)
+                    .prop_map(|dies_at| Event::RefundsAreSwept { dies_at })
+                    .boxed(),
+            ),
             (
                 1,
                 select(vec![
@@ -863,6 +1006,22 @@ impl ReferenceStateMachine for Orders {
                     })
                     .boxed(),
             ));
+            events.push((
+                4,
+                (
+                    0..drawn.payments,
+                    proptest::option::of(1..=600_i64),
+                    1..=2_usize,
+                    death_at(OF_A_REFUND),
+                )
+                    .prop_map(|(payment, amount, copies, dies_at)| Event::StaffRefund {
+                        payment,
+                        amount,
+                        copies,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
         }
         Union::new_weighted(events).boxed()
     }
@@ -880,7 +1039,8 @@ impl ReferenceStateMachine for Orders {
         match event {
             Event::PayAgain { payment }
             | Event::OperatorRetries { payment, .. }
-            | Event::OperatorAsksTheBankAgain { payment, .. } => *payment < drawn.payments,
+            | Event::OperatorAsksTheBankAgain { payment, .. }
+            | Event::StaffRefund { payment, .. } => *payment < drawn.payments,
             _ => true,
         }
     }
@@ -984,6 +1144,24 @@ struct Stored {
     payout: i64,
     status: String,
     sweeps: i32,
+    refunded: i64,
+    refunded_fee: i64,
+}
+
+impl Stored {
+    fn due(&self) -> i64 {
+        self.payout - (self.refunded - self.refunded_fee)
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RefundRow {
+    id: i64,
+    payment: i64,
+    amount: i64,
+    fee_back: i64,
+    status: String,
+    entry_key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1018,6 +1196,8 @@ struct Run<'a> {
     opening: Vec<i64>,
     topped_up: Vec<i64>,
     asked: Vec<Asked>,
+    refunds_asked: usize,
+    refunds_answered_succeeded: BTreeSet<i64>,
 }
 
 async fn at_once<T, F>(copies: usize, work: impl Fn() -> F) -> Vec<Result<T, JoinError>>
@@ -1101,7 +1281,7 @@ impl Stack {
 
     async fn starts_empty(&self, opening: &[i64]) {
         sqlx::query(
-            "TRUNCATE payment, merchant, payout, payout_payment, payout_stop, review_action, \
+            "TRUNCATE refund, payment, merchant, payout, payout_payment, payout_stop, review_action, \
              merchant_reconciliation_mismatch, merchant_reconciliation_run RESTART IDENTITY CASCADE",
         )
         .execute(self.pool())
@@ -1371,7 +1551,8 @@ impl Stack {
         let rows: Vec<Stored> = sqlx::query_as(
             "SELECT payment_id AS id, request_id, request_membership_id AS payer, \
              franchise_id AS merchant, request_price AS price, fee, payout, \
-             payment_status AS status, sweep_attempts AS sweeps FROM payment ORDER BY payment_id",
+             payment_status AS status, sweep_attempts AS sweeps, refunded_amount AS refunded, \
+             refunded_fee FROM payment ORDER BY payment_id",
         )
         .fetch_all(self.pool())
         .await
@@ -1379,6 +1560,31 @@ impl Stack {
         rows.into_iter()
             .map(|payment| (payment.id, payment))
             .collect()
+    }
+
+    async fn refunds(&self) -> Vec<RefundRow> {
+        sqlx::query_as(
+            "SELECT refund_id AS id, payment_id AS payment, amount, fee_back, \
+             refund_status AS status, ledger_entry_key AS entry_key FROM refund ORDER BY refund_id",
+        )
+        .fetch_all(self.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn refunds_sweep(&self) -> Result<(), Broken> {
+        let payments = self.payments.clone();
+        no_panic(tokio::spawn(async move { payments.sweep_refunds().await.is_ok() }).await)
+    }
+
+    async fn a_refund_sweep_dies(&self, at: &'static str) {
+        let payments = self.payments.clone();
+        let _ = self
+            .dying_at(
+                Some((at, 0)),
+                tokio::spawn(async move { payments.sweep_refunds().await.is_ok() }),
+            )
+            .await;
     }
 
     async fn attempts(&self) -> BTreeMap<i64, Vec<Attempt>> {
@@ -1410,6 +1616,10 @@ impl Stack {
         for payment in self.stored().await.values() {
             let _ = writeln!(text, "  {payment:?}");
         }
+        let _ = writeln!(text, "refunds:");
+        for refund in self.refunds().await {
+            let _ = writeln!(text, "  {refund:?}");
+        }
         let _ = writeln!(text, "payout attempts:");
         for (payment, attempts) in self.attempts().await {
             for attempt in attempts {
@@ -1430,6 +1640,7 @@ impl Stack {
             }
             let _ = writeln!(text, "the ledger recorded: {:?}", books.recorded);
             let _ = writeln!(text, "the ledger confirmed: {:?}", books.confirmed);
+            let _ = writeln!(text, "the ledger refunded: {:?}", books.refunds);
             let _ = writeln!(text, "the bank:");
             for (id, transfer) in &books.transfers {
                 let _ = writeln!(text, "  {id}: {transfer:?}");
@@ -1439,8 +1650,11 @@ impl Stack {
             let _ = writeln!(text, "  accounts {:?}", books.accounts);
             let _ = writeln!(
                 text,
-                "complaints: {:?} {:?} {:?}",
-                books.wallet_complaints, books.ledger_complaints, books.bank_complaints
+                "complaints: {:?} {:?} {:?} {:?}",
+                books.wallet_complaints,
+                books.ledger_complaints,
+                books.refund_complaints,
+                books.bank_complaints
             );
         });
         text
@@ -1458,6 +1672,8 @@ impl Stack {
             opening: drawn.opening.clone(),
             topped_up: vec![0; drawn.opening.len()],
             asked: Vec::new(),
+            refunds_asked: 0,
+            refunds_answered_succeeded: BTreeSet::new(),
         };
         let checked = async {
             run.holds_after_every_event().await?;
@@ -1600,6 +1816,78 @@ impl Run<'_> {
         )
     }
 
+    async fn staff_refund(
+        &mut self,
+        payment: usize,
+        amount: Option<i64>,
+        copies: usize,
+        dies_at: Option<&'static str>,
+    ) -> Result<(), Broken> {
+        let stack = self.stack;
+        let Some(id) = self.payment_id_of(payment).await else {
+            return Ok(());
+        };
+        self.refunds_asked += 1;
+        let key = format!("refund-{}", self.refunds_asked);
+        let mut body = json!({"reason": "REQUESTED_BY_CUSTOMER", "memo": "the customer asked"});
+        if let Some(amount) = amount {
+            body["amount"] = json!(amount);
+        }
+        let copies = if dies_at.is_some() { 1 } else { copies };
+        let answers = stack
+            .dying_at(
+                dies_at.map(|point| (point, 0)),
+                at_once(copies, || {
+                    let sent = stack
+                        .client
+                        .post(format!("{}/payments/{id}/refunds", stack.service))
+                        .header("x-jaypay-staff", STAFF)
+                        .header("Idempotency-Key", &key)
+                        .json(&body)
+                        .send();
+                    async move {
+                        let answer = sent.await.ok()?;
+                        let status = answer.status();
+                        let body: Value = answer.json().await.unwrap_or(Value::Null);
+                        Some((status, body))
+                    }
+                }),
+            )
+            .await;
+        let mut taken = BTreeSet::new();
+        for answer in answers {
+            let Ok(Some((status, body))) = answer else {
+                continue;
+            };
+            let refund_status = body["refundStatus"].as_str().unwrap_or_default();
+            let error = body["error"].as_str().unwrap_or_default();
+            let expected = match status {
+                StatusCode::CREATED => matches!(refund_status, "SUCCEEDED" | "REQUESTED"),
+                StatusCode::CONFLICT => matches!(
+                    error,
+                    "PAYMENT_NOT_PAID"
+                        | "PAYOUT_STARTED"
+                        | "REFUND_OVER_THE_PAYMENT"
+                        | "REFUND_LIMIT_REACHED"
+                ),
+                _ => false,
+            };
+            holds(ANSWERS_STAY_TRUE, expected, || {
+                format!("the refund {key} of payment {id} was answered {status} {body}")
+            })?;
+            if status == StatusCode::CREATED {
+                let refund = body["refundId"].as_i64().unwrap_or_default();
+                taken.insert(refund);
+                if refund_status == "SUCCEEDED" {
+                    self.refunds_answered_succeeded.insert(refund);
+                }
+            }
+        }
+        holds(REFUNDED_WITHIN_THE_PAYMENT, taken.len() <= 1, || {
+            format!("the refund {key} of payment {id} was taken as {taken:?}")
+        })
+    }
+
     async fn applies(&mut self, event: &Event) -> Result<(), Broken> {
         let stack = self.stack;
         match *event {
@@ -1679,6 +1967,19 @@ impl Run<'_> {
                 on,
                 fee_rate,
             } => stack.switches(merchant, on, Some(fee_rate)).await,
+            Event::StaffRefund {
+                payment,
+                amount,
+                copies,
+                dies_at,
+            } => self.staff_refund(payment, amount, copies, dies_at).await?,
+            Event::LedgerRefunds(refunding) => {
+                stack.world.with(|books| books.refunding = refunding);
+            }
+            Event::RefundsAreSwept { dies_at } => match dies_at {
+                Some(at) => stack.a_refund_sweep_dies(at).await,
+                None => stack.refunds_sweep().await?,
+            },
         }
         Ok(())
     }
@@ -1693,6 +1994,7 @@ impl Run<'_> {
         for _ in 0..TEST_SWEEP.attempts {
             stack.sweeps(1).await?;
         }
+        stack.refunds_sweep().await?;
         for _ in 0..RUNS_TO_SETTLE {
             stack.settles(1).await?;
         }
@@ -1776,9 +2078,15 @@ impl Run<'_> {
                 .filter(|payment| payment.payer == member && debited(payment))
                 .map(|payment| payment.price)
                 .sum();
-            holds(DEBITED_AT_MOST_ONCE, taken == priced, || {
+            let refunded: i64 = books
+                .refunds
+                .values()
+                .filter(|refund| refund.payer == member.to_string())
+                .map(|refund| refund.amount)
+                .sum();
+            holds(DEBITED_AT_MOST_ONCE, taken == priced - refunded, || {
                 format!(
-                    "member {member} lost {taken}, and the payments that debited it are priced {priced}"
+                    "member {member} lost {taken}, the payments that debited it are priced {priced} and the ledger refunded it {refunded}"
                 )
             })?;
         }
@@ -1791,7 +2099,7 @@ impl Run<'_> {
         let mut landed: BTreeMap<i64, Vec<&Landing>> = BTreeMap::new();
         for landing in &books.landings {
             let stored_as = attempt_of(&landing.id).and_then(|(payment, attempt)| {
-                let payout = stored.get(&payment)?.payout;
+                let payout = stored.get(&payment)?.due();
                 let attempt = attempts
                     .get(&payment)?
                     .iter()
@@ -1843,7 +2151,7 @@ impl Run<'_> {
                     STATUS_AND_MONEY_AGREE,
                     stored
                         .get(payment)
-                        .is_some_and(|stored| stored.payout == attempt.amount)
+                        .is_some_and(|stored| stored.due() == attempt.amount)
                         && match attempt.status.as_str() {
                             "PAID" => at_the_bank == Some(true),
                             "REFUSED" => at_the_bank == Some(false),
@@ -1893,7 +2201,7 @@ impl Run<'_> {
                     && (landings == 0 || recorded.is_some())
                     && (!confirmed || landings == 1)
                     && recorded.is_none_or(|recorded| {
-                        recorded.amount == payment.payout
+                        recorded.amount == payment.due()
                             && recorded.merchant == payment.merchant.to_string()
                             && recorded.debit == format!("payment-{id}-decrease")
                     }),
@@ -1913,18 +2221,81 @@ impl Run<'_> {
             .map(|debit| debit.amount)
             .sum();
         let paid_out: i64 = books.landings.iter().map(|landing| landing.amount).sum();
+        let refunded: i64 = books.refunds.values().map(|refund| refund.amount).sum();
         let (mut fees, mut owed) = (0, 0);
         for payment in stored.values().filter(|payment| debited(payment)) {
-            fees += payment.fee;
+            let (back, fee_back) = books.refunded_to(payment.id);
+            fees += payment.fee - fee_back;
             if !landed.contains_key(&payment.id) {
-                owed += payment.payout;
+                owed += payment.payout - (back - fee_back);
             }
         }
-        holds(MONEY_IS_CONSERVED, taken == paid_out + fees + owed, || {
-            format!(
-                "the payers were debited {taken}, {paid_out} landed at the bank, {fees} are fees and {owed} are still owed to the merchants"
-            )
-        })?;
+        holds(
+            MONEY_IS_CONSERVED,
+            taken - refunded == paid_out + fees + owed,
+            || {
+                format!(
+                    "the payers were debited {taken} and refunded {refunded}, {paid_out} landed at the bank, {fees} are fees and {owed} are still owed to the merchants"
+                )
+            },
+        )?;
+
+        holds(
+            REFUNDED_WITHIN_THE_PAYMENT,
+            books.refund_complaints.is_empty(),
+            || books.refund_complaints.join("\n"),
+        )?;
+        let refunds = stack.refunds().await;
+        for payment in stored.values() {
+            let (amount, fee) = refunds
+                .iter()
+                .filter(|refund| refund.payment == payment.id && refund.status != "REFUSED")
+                .fold((0, 0), |(amount, fee), refund| {
+                    (amount + refund.amount, fee + refund.fee_back)
+                });
+            let (in_ledger, fee_in_ledger) = books.refunded_to(payment.id);
+            holds(
+                REFUNDED_WITHIN_THE_PAYMENT,
+                payment.refunded == amount
+                    && payment.refunded_fee == fee
+                    && amount <= payment.price
+                    && fee <= payment.fee
+                    && in_ledger <= amount
+                    && fee_in_ledger <= fee
+                    && (amount == 0 || matches!(payment.status.as_str(), "PAID" | "SETTLED")),
+                || {
+                    format!(
+                        "{payment:?} holds refunds of {amount} with a fee of {fee}, and the ledger refunded {in_ledger} with a fee of {fee_in_ledger}"
+                    )
+                },
+            )?;
+        }
+        for refund in &refunds {
+            let key = format!("refund:{}:{}", refund.payment, refund.id);
+            let in_ledger = books.refunds.get(&key);
+            let agrees = in_ledger.is_none_or(|recorded| {
+                recorded.amount == refund.amount && recorded.fee == refund.fee_back
+            }) && match refund.status.as_str() {
+                "SUCCEEDED" => {
+                    in_ledger.is_some() && refund.entry_key.as_deref() == Some(key.as_str())
+                }
+                "REQUESTED" => true,
+                _ => in_ledger.is_none(),
+            } && (!self.refunds_answered_succeeded.contains(&refund.id)
+                || refund.status == "SUCCEEDED");
+            holds(REFUNDED_WITHIN_THE_PAYMENT, agrees, || {
+                format!("{refund:?} and the ledger holds {in_ledger:?}")
+            })?;
+        }
+        for key in books.refunds.keys() {
+            holds(
+                REFUNDED_WITHIN_THE_PAYMENT,
+                refunds
+                    .iter()
+                    .any(|refund| format!("refund:{}:{}", refund.payment, refund.id) == *key),
+                || format!("the ledger holds the refund {key}, which is no refund"),
+            )?;
+        }
 
         for asked in &self.asked {
             let status = stored
@@ -1986,6 +2357,7 @@ impl Run<'_> {
             let last = attempts.get(&payment.id).and_then(|all| all.last());
             let found = match payment.status.as_str() {
                 "FAILED" | "SETTLED" => listed.is_none(),
+                "PAID" if payment.due() == 0 => listed.is_none(),
                 "REQUESTED" => {
                     listed.is_none()
                         && payment.sweeps >= TEST_SWEEP.attempts
@@ -2038,7 +2410,8 @@ impl Run<'_> {
         for payment in stored.values() {
             holds(
                 EVERY_PAYMENT_ENDS,
-                matches!(payment.status.as_str(), "FAILED" | "SETTLED"),
+                matches!(payment.status.as_str(), "FAILED" | "SETTLED")
+                    || payment.status == "PAID" && payment.due() == 0,
                 || {
                     format!(
                         "{payment:?} did not end after an admin lifted the payout stop, every merchant was switched on and registered another account and the settlement ran"
@@ -2046,10 +2419,17 @@ impl Run<'_> {
                 },
             )?;
         }
+        for refund in stack.refunds().await {
+            holds(
+                EVERY_PAYMENT_ENDS,
+                matches!(refund.status.as_str(), "SUCCEEDED" | "REFUSED"),
+                || format!("{refund:?} did not end once the ledger answered and the sweep ran"),
+            )?;
+        }
         let settled: i64 = stored
             .values()
             .filter(|payment| payment.status == "SETTLED")
-            .map(|payment| payment.payout)
+            .map(Stored::due)
             .sum();
         let (paid_out, confirmed) = stack.world.with(|books| {
             (

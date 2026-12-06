@@ -21,8 +21,10 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments, Policy, adapter::persistence::migrations,
-    application::SweepPolicy, domain::FeeRate,
+    AMOUNT_MAX, Neighbours, Payments, Policy,
+    adapter::persistence::migrations,
+    application::SweepPolicy,
+    domain::{FeeRate, RefundPolicy},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -52,6 +54,7 @@ pub fn test_policy() -> Policy {
     Policy {
         fee_rate: FeeRate::new(250).unwrap(),
         sweep: TEST_SWEEP,
+        refund: RefundPolicy::default(),
         request_timeout: Duration::from_secs(2),
     }
 }

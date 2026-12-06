@@ -195,12 +195,14 @@ pub enum UnpaidReason {
     PayoutNotSettled,
     NotTried,
     MerchantNotReconciled,
+    RefundInProgress,
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 12] = [
+    pub const ALL: [UnpaidReason; 13] = [
         UnpaidReason::MerchantSwitchedOff,
         UnpaidReason::MerchantNotReconciled,
+        UnpaidReason::RefundInProgress,
         UnpaidReason::NoBankAccount,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
@@ -227,6 +229,7 @@ impl UnpaidReason {
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
             Self::NotTried => "NOT_TRIED",
             Self::MerchantNotReconciled => "MERCHANT_NOT_RECONCILED",
+            Self::RefundInProgress => "REFUND_IN_PROGRESS",
         }
     }
 
@@ -448,6 +451,7 @@ pub struct ReceivedPayment {
 pub struct Sales {
     pub count: i64,
     pub sales: i64,
+    pub refunds: i64,
     pub fees: i64,
     pub paid_out: i64,
     pub not_paid_out: i64,
@@ -522,9 +526,48 @@ pub struct Payment {
     pub status: PaymentStatus,
     pub requested_at: OffsetDateTime,
     pub approved_at: Option<OffsetDateTime>,
+    pub refunded: Refunded,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Refunded {
+    pub amount: i64,
+    pub fee: i64,
+    pub count: i32,
 }
 
 impl Payment {
+    pub fn refundable(&self) -> i64 {
+        self.request.price.amount() - self.refunded.amount
+    }
+
+    pub fn payout_due(&self) -> i64 {
+        self.charge.payout - (self.refunded.amount - self.refunded.fee)
+    }
+
+    pub fn owes_a_payout(&self) -> bool {
+        self.payout_due() > 0
+    }
+
+    pub fn fee_kept(&self) -> i64 {
+        self.charge.fee - self.refunded.fee
+    }
+
+    pub fn split_refund(&self, amount: i64) -> RefundSplit {
+        let price = i128::from(self.request.price.amount());
+        let refunded = i128::from(self.refunded.amount + amount);
+        let proportional =
+            i64::try_from(refunded * i128::from(self.charge.fee) / price).unwrap_or(i64::MAX);
+        let least = (amount - self.payout_due()).max(0);
+        let most = amount.min(self.fee_kept());
+        let fee_back = (proportional - self.refunded.fee).clamp(least, most.max(least));
+        RefundSplit {
+            amount,
+            fee_back,
+            merchant_share: amount - fee_back,
+        }
+    }
+
     pub fn same_request_as(&self, request: &NewPayment) -> bool {
         self.request == *request
     }
@@ -544,6 +587,328 @@ impl Payment {
     pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
         (now - self.paid_at()).whole_seconds().max(0)
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefundSplit {
+    pub amount: i64,
+    pub fee_back: i64,
+    pub merchant_share: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundStatus {
+    Requested,
+    AwaitingApproval,
+    Succeeded,
+    Refused,
+    NoWalletToReceive,
+}
+
+impl RefundStatus {
+    pub const ALL: [RefundStatus; 5] = [
+        RefundStatus::Requested,
+        RefundStatus::AwaitingApproval,
+        RefundStatus::Succeeded,
+        RefundStatus::Refused,
+        RefundStatus::NoWalletToReceive,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Requested => "REQUESTED",
+            Self::AwaitingApproval => "AWAITING_APPROVAL",
+            Self::Succeeded => "SUCCEEDED",
+            Self::Refused => "REFUSED",
+            Self::NoWalletToReceive => "NO_WALLET_TO_RECEIVE",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|status| status.as_str() == value)
+    }
+
+    pub fn holds_money(self) -> bool {
+        !matches!(self, Self::Refused)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundReason {
+    RequestedByCustomer,
+    Duplicate,
+    Fraudulent,
+    MerchantRequest,
+}
+
+impl RefundReason {
+    pub const ALL: [RefundReason; 4] = [
+        RefundReason::RequestedByCustomer,
+        RefundReason::Duplicate,
+        RefundReason::Fraudulent,
+        RefundReason::MerchantRequest,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::RequestedByCustomer => "REQUESTED_BY_CUSTOMER",
+            Self::Duplicate => "DUPLICATE",
+            Self::Fraudulent => "FRAUDULENT",
+            Self::MerchantRequest => "MERCHANT_REQUEST",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|reason| reason.as_str() == value)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundRefusal {
+    PaymentNotPaid,
+    PayoutStarted,
+    RefundWindowExpired,
+    RefundLimitReached,
+    OverThePayment,
+    RefundableAmountChanged,
+    DebitNotInLedger,
+    DebitForAnotherMerchant,
+    DebitOfAnotherPayer,
+    RefundedOtherwise,
+    LedgerRefused,
+    ClosedByStaff,
+}
+
+impl RefundRefusal {
+    pub const ALL: [RefundRefusal; 12] = [
+        RefundRefusal::PaymentNotPaid,
+        RefundRefusal::PayoutStarted,
+        RefundRefusal::RefundWindowExpired,
+        RefundRefusal::RefundLimitReached,
+        RefundRefusal::OverThePayment,
+        RefundRefusal::RefundableAmountChanged,
+        RefundRefusal::DebitNotInLedger,
+        RefundRefusal::DebitForAnotherMerchant,
+        RefundRefusal::DebitOfAnotherPayer,
+        RefundRefusal::RefundedOtherwise,
+        RefundRefusal::LedgerRefused,
+        RefundRefusal::ClosedByStaff,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PaymentNotPaid => "PAYMENT_NOT_PAID",
+            Self::PayoutStarted => "PAYOUT_STARTED",
+            Self::RefundWindowExpired => "REFUND_WINDOW_EXPIRED",
+            Self::RefundLimitReached => "REFUND_LIMIT_REACHED",
+            Self::OverThePayment => "REFUND_OVER_THE_PAYMENT",
+            Self::RefundableAmountChanged => "REFUNDABLE_AMOUNT_CHANGED",
+            Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
+            Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+            Self::DebitOfAnotherPayer => "PAYMENT_DEBIT_OF_ANOTHER_PAYER",
+            Self::RefundedOtherwise => "PAYMENT_REFUNDED_OTHERWISE",
+            Self::LedgerRefused => "LEDGER_REFUSED",
+            Self::ClosedByStaff => "CLOSED_BY_STAFF",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|refusal| refusal.as_str() == value)
+    }
+
+    pub fn of_the_ledger(error: Option<&str>) -> Self {
+        match error {
+            Some("PAYOUT_RECORDED") => Self::PayoutStarted,
+            Some("PAYMENT_DEBIT_NOT_IN_LEDGER") => Self::DebitNotInLedger,
+            Some("PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT") => Self::DebitForAnotherMerchant,
+            Some("PAYMENT_DEBIT_OF_ANOTHER_PAYER") => Self::DebitOfAnotherPayer,
+            Some("REFUND_OVER_THE_PAYMENT" | "REFUND_OVER_THE_FEE") => Self::OverThePayment,
+            Some("PAYMENT_REFUNDED_OTHERWISE") => Self::RefundedOtherwise,
+            _ => Self::LedgerRefused,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Requester {
+    MerchantKey(String),
+    Staff(String),
+}
+
+impl Requester {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::MerchantKey(_) => "MERCHANT_KEY",
+            Self::Staff(_) => "STAFF",
+        }
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Self::MerchantKey(name) | Self::Staff(name) => name,
+        }
+    }
+
+    pub fn of(kind: &str, name: String) -> Option<Self> {
+        match kind {
+            "MERCHANT_KEY" => Some(Self::MerchantKey(name)),
+            "STAFF" => Some(Self::Staff(name)),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RefundPolicy {
+    pub window: Duration,
+    pub limit: i32,
+}
+
+pub const REFUND_WINDOW_DAYS: u64 = 180;
+pub const REFUND_LIMIT: i32 = 20;
+const SECONDS_A_DAY: u64 = 86_400;
+
+impl RefundPolicy {
+    pub fn of(window_days: u64, limit: i32) -> Option<Self> {
+        ((1..=3650).contains(&window_days) && (1..=1000).contains(&limit)).then_some(Self {
+            window: Duration::from_secs(window_days * SECONDS_A_DAY),
+            limit,
+        })
+    }
+}
+
+impl Default for RefundPolicy {
+    fn default() -> Self {
+        Self::of(REFUND_WINDOW_DAYS, REFUND_LIMIT).expect("180 days and 20 refunds are a policy")
+    }
+}
+
+pub const LONGEST_REFUND_MEMO: usize = 500;
+pub const LONGEST_IDEMPOTENCY_KEY: usize = 255;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AskedRefund {
+    pub payment_id: i64,
+    pub idempotency_key: String,
+    pub amount: Option<i64>,
+    pub reason: RefundReason,
+    pub memo: Option<String>,
+    pub expected_refundable: Option<i64>,
+    pub requester: Requester,
+}
+
+impl AskedRefund {
+    pub fn same_request_as(&self, refund: &Refund) -> bool {
+        self.payment_id == refund.payment_id
+            && self.amount == refund.asked_amount
+            && self.reason == refund.reason
+            && self.memo == refund.memo
+            && self.expected_refundable == refund.expected_refundable
+    }
+
+    pub fn decide(
+        &self,
+        payment: &Payment,
+        payout_started: bool,
+        policy: RefundPolicy,
+        now: OffsetDateTime,
+    ) -> Result<RefundSplit, RefundRefusal> {
+        match payment.status {
+            PaymentStatus::Paid => {}
+            PaymentStatus::Settled => return Err(RefundRefusal::PayoutStarted),
+            PaymentStatus::Requested | PaymentStatus::Failed => {
+                return Err(RefundRefusal::PaymentNotPaid);
+            }
+        }
+        if payout_started {
+            return Err(RefundRefusal::PayoutStarted);
+        }
+        if matches!(self.requester, Requester::MerchantKey(_))
+            && now - payment.paid_at() > policy.window
+        {
+            return Err(RefundRefusal::RefundWindowExpired);
+        }
+        if payment.refunded.count >= policy.limit {
+            return Err(RefundRefusal::RefundLimitReached);
+        }
+        if self
+            .expected_refundable
+            .is_some_and(|expected| expected != payment.refundable())
+        {
+            return Err(RefundRefusal::RefundableAmountChanged);
+        }
+        let amount = self.amount.unwrap_or(payment.refundable());
+        if amount < 1 || amount > payment.refundable() {
+            return Err(RefundRefusal::OverThePayment);
+        }
+        Ok(payment.split_refund(amount))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Refund {
+    pub id: i64,
+    pub payment_id: i64,
+    pub merchant: MembershipId,
+    pub payer: MembershipId,
+    pub idempotency_key: String,
+    pub asked_amount: Option<i64>,
+    pub expected_refundable: Option<i64>,
+    pub split: RefundSplit,
+    pub reason: RefundReason,
+    pub memo: Option<String>,
+    pub requester: Requester,
+    pub status: RefundStatus,
+    pub refusal: Option<RefundRefusal>,
+    pub ledger_entry_key: Option<String>,
+    pub requested_at: OffsetDateTime,
+    pub concluded_at: Option<OffsetDateTime>,
+    pub sweep_attempts: i32,
+}
+
+impl Refund {
+    pub fn debit_request_id(&self) -> String {
+        format!("payment-{}-decrease", self.payment_id)
+    }
+
+    pub fn flow_id(&self) -> String {
+        format!("refund-{}", self.id)
+    }
+
+    pub fn waiting_seconds(&self, now: OffsetDateTime) -> i64 {
+        (now - self.requested_at).whole_seconds().max(0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundAsked {
+    Taken(Refund),
+    Refused(Refund),
+    Repeated(Refund),
+    KeyReused,
+    PaymentNotFound,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RefundLedgerAnswer {
+    Recorded(String),
+    Refused(RefundRefusal),
+    NoWalletToReceive,
+    NotAnswered,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OpenRefunds {
+    pub requested: i64,
+    pub oldest_requested_age_seconds: i64,
+    pub no_wallet_to_receive: i64,
+    pub oldest_no_wallet_age_seconds: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -884,16 +1249,18 @@ pub enum Equation {
     ConfirmedPayouts,
     SettledPayouts,
     Fees,
+    Refunds,
 }
 
 impl Equation {
-    pub const ALL: [Equation; 6] = [
+    pub const ALL: [Equation; 7] = [
         Equation::Sales,
         Equation::Payables,
         Equation::OpenPayouts,
         Equation::ConfirmedPayouts,
         Equation::SettledPayouts,
         Equation::Fees,
+        Equation::Refunds,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -904,6 +1271,7 @@ impl Equation {
             Self::ConfirmedPayouts => "CONFIRMED_PAYOUTS",
             Self::SettledPayouts => "SETTLED_PAYOUTS",
             Self::Fees => "FEES",
+            Self::Refunds => "REFUNDS",
         }
     }
 
@@ -923,6 +1291,11 @@ pub struct MerchantPayments {
     pub tried_payouts: i64,
     pub requested_payouts: i64,
     pub payouts_out_of_step: i64,
+    pub refunds: i64,
+    pub refunded_shares_in_flight: i64,
+    pub refunded_shares_unrecorded: i64,
+    pub refund_entries: i64,
+    pub refund_entries_in_flight: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -931,6 +1304,8 @@ pub struct PaymentBooks {
     pub merchants: BTreeMap<i64, MerchantPayments>,
     pub fees: i64,
     pub requested_fees: i64,
+    pub fees_back_in_flight: i64,
+    pub fees_back_unrecorded: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -938,6 +1313,7 @@ pub struct MerchantLedger {
     pub payables: i64,
     pub open_payouts: i64,
     pub confirmed_payouts: i64,
+    pub refunds: i64,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -991,15 +1367,15 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                 Mismatch::of(
                     Some(merchant),
                     Equation::Sales,
-                    paid.sales,
+                    paid.sales - paid.refunds,
                     0,
                     paid.paid_out + paid.fees + paid.not_paid_out,
                 ),
                 Mismatch::of(
                     Some(merchant),
                     Equation::Payables,
-                    paid.paid_out + paid.not_paid_out,
-                    paid.requested_payouts,
+                    paid.paid_out + paid.not_paid_out + paid.refunded_shares_unrecorded,
+                    paid.requested_payouts + paid.refunded_shares_in_flight,
                     held.payables + held.open_payouts + held.confirmed_payouts,
                 ),
                 Mismatch::of(
@@ -1023,6 +1399,13 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                     0,
                     paid.payouts_out_of_step,
                 ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::Refunds,
+                    paid.refund_entries,
+                    paid.refund_entries_in_flight,
+                    held.refunds,
+                ),
             ]
             .into_iter()
             .flatten(),
@@ -1031,8 +1414,8 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
     found.extend(Mismatch::of(
         None,
         Equation::Fees,
-        payments.fees,
-        payments.requested_fees,
+        payments.fees + payments.fees_back_unrecorded,
+        payments.requested_fees + payments.fees_back_in_flight,
         ledger.fee_revenue,
     ));
     found
@@ -1370,6 +1753,7 @@ mod tests {
             status,
             requested_at: OffsetDateTime::UNIX_EPOCH,
             approved_at: None,
+            refunded: Refunded::default(),
         }
     }
 
@@ -1583,10 +1967,13 @@ mod tests {
                     tried_payouts: 1940,
                     requested_payouts: 0,
                     payouts_out_of_step: 0,
+                    ..MerchantPayments::default()
                 },
             )]),
             fees: 180,
             requested_fees: 0,
+            fees_back_in_flight: 0,
+            fees_back_unrecorded: 0,
         };
         let ledger = LedgerBooks {
             fee_revenue: 180,
@@ -1596,6 +1983,7 @@ mod tests {
                     payables: 2910,
                     open_payouts: 1940,
                     confirmed_payouts: 970,
+                    refunds: 0,
                 },
             )]),
         };
@@ -1703,6 +2091,197 @@ mod tests {
         assert_eq!(
             broken(|_, ledger| ledger.fee_revenue += 3),
             [(None, "FEES", 180, 0, 183)]
+        );
+    }
+
+    #[test]
+    fn a_refund_lowers_the_sales_the_payables_and_the_fees_and_is_one_entry_of_the_ledger() {
+        let refunded = |ledger_refunds: i64| {
+            broken(|payments, ledger| {
+                let merchant = payments.merchants.get_mut(&7).unwrap();
+                merchant.refunds = 1000;
+                merchant.not_paid_out -= 970;
+                merchant.fees -= 30;
+                merchant.refund_entries = 1;
+                payments.fees -= 30;
+                let held = ledger.merchants.get_mut(&7).unwrap();
+                held.payables -= 970;
+                held.refunds = ledger_refunds;
+                ledger.fee_revenue -= 30;
+            })
+        };
+        assert_eq!(refunded(1), []);
+        assert_eq!(refunded(2), [(Some(7), "REFUNDS", 1, 0, 2)]);
+        assert_eq!(
+            broken(|payments, _| payments.merchants.get_mut(&7).unwrap().refunds = 1),
+            [(Some(7), "SALES", 5999, 0, 6000)]
+        );
+    }
+
+    #[test]
+    fn a_refund_that_waits_for_a_wallet_is_not_in_the_ledger() {
+        assert_eq!(
+            broken(|payments, _| {
+                let merchant = payments.merchants.get_mut(&7).unwrap();
+                merchant.refunds = 1000;
+                merchant.not_paid_out -= 970;
+                merchant.fees -= 30;
+                merchant.refunded_shares_unrecorded = 970;
+                payments.fees -= 30;
+                payments.fees_back_unrecorded = 30;
+            }),
+            []
+        );
+    }
+
+    #[test]
+    fn a_refund_in_flight_may_already_be_in_the_ledger_or_not_yet() {
+        let in_flight = |ledger_moved_on: bool| {
+            broken(|payments, ledger| {
+                let merchant = payments.merchants.get_mut(&7).unwrap();
+                merchant.refunds = 1000;
+                merchant.not_paid_out -= 970;
+                merchant.fees -= 30;
+                merchant.refunded_shares_in_flight = 970;
+                merchant.refund_entries_in_flight = 1;
+                payments.fees -= 30;
+                payments.fees_back_in_flight = 30;
+                if ledger_moved_on {
+                    ledger.merchants.get_mut(&7).unwrap().payables -= 970;
+                    ledger.merchants.get_mut(&7).unwrap().refunds = 1;
+                    ledger.fee_revenue -= 30;
+                }
+            })
+        };
+        assert_eq!(in_flight(false), []);
+        assert_eq!(in_flight(true), []);
+    }
+
+    fn paid_for(price: i64, fee: i64, refunded: Refunded) -> Payment {
+        Payment {
+            id: 1,
+            request: NewPayment {
+                request_id: RequestId::parse("r").unwrap(),
+                payer: MembershipId::parse("7").unwrap(),
+                merchant: MembershipId::parse("8").unwrap(),
+                price: Price::new(price).unwrap(),
+            },
+            fee_rate: FeeRate::new(300).unwrap(),
+            charge: Charge {
+                fee,
+                payout: price - fee,
+            },
+            status: PaymentStatus::Paid,
+            requested_at: OffsetDateTime::UNIX_EPOCH,
+            approved_at: None,
+            refunded,
+        }
+    }
+
+    #[test]
+    fn a_refund_gives_back_the_fee_in_proportion_and_the_last_gives_back_what_is_left() {
+        let mut payment = paid_for(100, 50, Refunded::default());
+        let mut fees_back = Vec::new();
+        for _ in 0..100 {
+            let split = payment.split_refund(1);
+            assert_eq!(split.fee_back + split.merchant_share, 1);
+            assert!(split.merchant_share <= payment.payout_due());
+            assert!(split.fee_back <= payment.fee_kept());
+            fees_back.push(split.fee_back);
+            payment.refunded.amount += 1;
+            payment.refunded.fee += split.fee_back;
+        }
+        assert_eq!(fees_back.iter().sum::<i64>(), 50);
+        assert_eq!(payment.fee_kept(), 0);
+        assert_eq!(payment.payout_due(), 0);
+        assert_eq!(
+            paid_for(10000, 300, Refunded::default()).split_refund(4000),
+            RefundSplit {
+                amount: 4000,
+                fee_back: 120,
+                merchant_share: 3880,
+            }
+        );
+        let partly = paid_for(
+            10000,
+            333,
+            Refunded {
+                amount: 3000,
+                fee: 99,
+                count: 1,
+            },
+        );
+        assert_eq!(partly.split_refund(7000).fee_back, 234);
+        assert_eq!(partly.payout_due(), 6766);
+    }
+
+    #[test]
+    fn a_refund_is_refused_for_a_named_reason() {
+        let asked = |amount: Option<i64>, requester: Requester| AskedRefund {
+            payment_id: 1,
+            idempotency_key: "k".to_owned(),
+            amount,
+            reason: RefundReason::RequestedByCustomer,
+            memo: None,
+            expected_refundable: None,
+            requester,
+        };
+        let merchant = Requester::MerchantKey("1".to_owned());
+        let staff = Requester::Staff("ops".to_owned());
+        let policy = RefundPolicy::default();
+        let payment = paid_for(10000, 300, Refunded::default());
+        let paid_at = payment.paid_at();
+        let late = paid_at + time::Duration::days(181);
+        assert_eq!(
+            asked(None, merchant.clone()).decide(&payment, false, policy, paid_at),
+            Ok(payment.split_refund(10000))
+        );
+        assert_eq!(
+            asked(Some(10001), merchant.clone()).decide(&payment, false, policy, paid_at),
+            Err(RefundRefusal::OverThePayment)
+        );
+        assert_eq!(
+            asked(Some(1), merchant.clone()).decide(&payment, true, policy, paid_at),
+            Err(RefundRefusal::PayoutStarted)
+        );
+        assert_eq!(
+            asked(Some(1), merchant.clone()).decide(&payment, false, policy, late),
+            Err(RefundRefusal::RefundWindowExpired)
+        );
+        assert!(
+            asked(Some(1), staff)
+                .decide(&payment, false, policy, late)
+                .is_ok()
+        );
+        let limited = paid_for(
+            10000,
+            300,
+            Refunded {
+                amount: 20,
+                fee: 0,
+                count: 20,
+            },
+        );
+        assert_eq!(
+            asked(Some(1), merchant.clone()).decide(&limited, false, policy, paid_at),
+            Err(RefundRefusal::RefundLimitReached)
+        );
+        let mut expected = asked(Some(1), merchant.clone());
+        expected.expected_refundable = Some(9999);
+        assert_eq!(
+            expected.decide(&payment, false, policy, paid_at),
+            Err(RefundRefusal::RefundableAmountChanged)
+        );
+        let mut settled = payment.clone();
+        settled.status = PaymentStatus::Settled;
+        assert_eq!(
+            asked(Some(1), merchant.clone()).decide(&settled, false, policy, paid_at),
+            Err(RefundRefusal::PayoutStarted)
+        );
+        settled.status = PaymentStatus::Failed;
+        assert_eq!(
+            asked(Some(1), merchant).decide(&settled, false, policy, paid_at),
+            Err(RefundRefusal::PaymentNotPaid)
         );
     }
 

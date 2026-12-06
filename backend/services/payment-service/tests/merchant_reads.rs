@@ -230,6 +230,8 @@ async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_a
     assert_eq!(oldest["payout"], 9750);
     assert_eq!(oldest["paymentStatus"], "SETTLED");
     assert_eq!(oldest["unpaidReason"], Value::Null);
+    assert_eq!(oldest["refundedAmount"], 0);
+    assert_eq!(oldest["refundableAmount"], 0);
     let mut fields = oldest.as_object().unwrap().keys().collect::<Vec<_>>();
     fields.sort();
     assert_eq!(
@@ -243,6 +245,8 @@ async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_a
             "paymentId",
             "paymentStatus",
             "payout",
+            "refundableAmount",
+            "refundedAmount",
             "requestId",
             "requestedAt",
             "unpaidReason"

@@ -61,6 +61,17 @@ payment-service settles `PAID` payments every 30 seconds. The truth is `payment`
 | The fee revenue of the ledger does not reconcile with the fees of the payments | A row of `merchant_reconciliation_mismatch` with `merchant_id` null and `equation = FEES` | The next reconciliation that no longer sees it | `MerchantMismatchUnresolved` after an hour | Reconcile again with a reason | It holds no payout, because it names no merchant |
 | Payouts stopped | A row of `payout_stop` without `lifted_at` | An admin lifts it | `SettlementPayoutsStopped` | Lift with a reason. The row keeps who lifted it, why and when, and no row is deleted | The lift is a route without a screen. Gap 8 |
 
+## Refund
+
+payment-service. The truth is the `refund` row, the running totals `refunded_amount`, `refunded_fee` and `refund_count` of its payment, and the entry `refund:<paymentId>:<refundId>` of the ledger. A refund the request refuses is stored as `REFUSED` with its reason, so no state is unknown. See [0070](decisions/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md).
+
+| State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
+| --- | --- | --- | --- | --- | --- |
+| `REQUESTED` | `refund.refund_status`, committed with the totals of the payment before the ledger is asked, with `sweep_attempts` and `last_tried_at`. The payment is not paid out while it stays | A repeat of the request with the same `Idempotency-Key`, and the sweep every 30 seconds, which asks the ledger again with the same entry key | Never gives up. `RefundNotRecorded` after 15 minutes | Ask again from `GET /settlement/refunds?status=REQUESTED`, with a reason that `review_action` keeps | No screen yet |
+| `NO_WALLET_TO_RECEIVE` | `refund.refund_status`, the ledger did not move. The payment is not paid out while it stays | An operator | `RefundHasNoWalletToReceiveIt` at once | Ask again once the payer has a wallet, or close it with a reason. Closing makes it `REFUSED` with `CLOSED_BY_STAFF` and gives the amount back to what is refundable. `review_action` keeps the row with `refund_id` | No screen yet |
+| `AWAITING_APPROVAL` | Kept for the approval of [#295](https://github.com/chrysaor/jaypay-rs/issues/295). Nothing writes it yet | | | | |
+| `SUCCEEDED`, `REFUSED` | Final, with `ledger_entry_key` or `refusal_reason` and `concluded_at` | Nothing | | | |
+
 ## Bank transfer
 
 banking-service. The truth is `bank_transfer`.

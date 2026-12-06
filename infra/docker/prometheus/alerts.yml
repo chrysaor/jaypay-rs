@@ -34,6 +34,14 @@ groups:
         for: 5m
         annotations:
           summary: No payment-service has reconciled the payments of each merchant for 15 minutes, so a mismatch would hold no payout and raise no alert
+      - alert: RefundNotRecorded
+        expr: max by (namespace) (jaypay_refunds_requested_oldest_age_seconds) > 900
+        annotations:
+          summary: A refund has waited {{ $value | humanizeDuration }} for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
+      - alert: RefundHasNoWalletToReceiveIt
+        expr: max by (namespace) (jaypay_refunds_no_wallet_to_receive) > 0
+        annotations:
+          summary: '{{ $value }} refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE'
   - name: ledger
     rules:
       - alert: LedgerDoesNotReconcile
