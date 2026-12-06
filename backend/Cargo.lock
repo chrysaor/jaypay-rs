@@ -2600,7 +2600,11 @@ name = "remittance-service"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "fail-parallel",
  "jaypay-common",
+ "proptest",
+ "proptest-state-machine",
+ "remittance-service",
  "reqwest",
  "serde",
  "serde_json",
