@@ -17,14 +17,37 @@ import * as settlement from './settlement'
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findMembership: () => membershipShared.findMembership('12'),
   findMemberships: () => membership.findMemberships('Kim', 1),
-  modifyMembership: () => membership.modifyMembership({ membershipId: '12', name: 'Kim', email: 'kim@example.com', address: 'Seoul', valid: true, corp: false }),
+  modifyMembership: () =>
+    membership.modifyMembership({
+      membershipId: '12',
+      name: 'Kim',
+      email: 'kim@example.com',
+      address: 'Seoul',
+      valid: true,
+      corp: false,
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: '',
+    }),
+  findMembershipChanges: () => membership.findMembershipChanges('12'),
   findWallet: () => member.findWallet('12'),
   findBankAccount: () => member.findBankAccount('12'),
+  findBankAccountChanges: () => member.findBankAccountChanges('12'),
   findTopUps: () => member.findTopUps('12'),
   findRemittances: () => member.findRemittances('12'),
   findPayments: () => member.findPayments('12'),
   findMerchant: () => merchant.findMerchant('12'),
-  changeMerchant: () => merchant.changeMerchant({ merchantId: '12', feeRateBasisPoints: 300, merchantStatus: 'SUSPENDED' }),
+  findMerchantChanges: () => merchant.findMerchantChanges('12'),
+  findApiKeyChanges: () => merchant.findApiKeyChanges('12'),
+  changeMerchant: () =>
+    merchant.changeMerchant({
+      merchantId: '12',
+      feeRateBasisPoints: 300,
+      merchantStatus: 'SUSPENDED',
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: '',
+    }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
@@ -51,13 +74,26 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     }
   },
   settleAgain: () => payout.settleAgain({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findReconcileSchedule: () => payout.findReconcileSchedule(),
+  findReconcileScheduleChanges: () => payout.findReconcileScheduleChanges(),
+  changeReconcileSchedule: () =>
+    payout.changeReconcileSchedule({ everySeconds: 600, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
 
 const labels = ['flowTypeLabel', 'formatGap', 'stepLabel']
 
-const routesWithoutAScreenYet = ['GET /settlement/payout-stop', 'POST /settlement/payout-stop/lift']
+const routesWithoutAScreenYet = [
+  'GET /merchants/[0-9]+/payments',
+  'GET /merchants/[0-9]+/payments/summary',
+  'GET /merchants/[0-9]+/payouts',
+  'GET /merchants/[0-9]+/reconciliation',
+  'GET /settlement/payout-stop',
+  'GET /settlement/merchant-reconciliation',
+  'POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
+  'POST /settlement/payout-stop/lift',
+]
 
 type Route = { key: string; role: string; pattern: RegExp }
 
@@ -105,7 +141,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant or act on a review, and only an admin lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member, a merchant or the reconciliation schedule, act on a review or reconcile a merchant again, and only an admin lift the payout stop', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
@@ -122,6 +158,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /settlement/payouts/[0-9]+/close-as-paid',
       'operator POST /settlement/payouts/[0-9]+/close-as-not-paid',
       'operator POST /settlement/unpaid-payments/[0-9]+/settle-again',
+      'operator POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
+      'operator PUT /settlement/merchant-reconciliation/schedule',
       'admin POST /settlement/payout-stop/lift',
     ])
   })

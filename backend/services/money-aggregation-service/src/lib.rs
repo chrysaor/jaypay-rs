@@ -27,7 +27,7 @@ pub fn routes(metrics: Metrics) -> Result<Router, Box<dyn Error>> {
 }
 
 pub fn router(membership: Url, money: Url, metrics: Metrics) -> Result<Router, reqwest::Error> {
-    let client = HttpClient::new(metrics, REQUEST_TIMEOUT)?;
+    let client = HttpClient::new(NAME, metrics, REQUEST_TIMEOUT)?;
     let sum = GetMoneySum::new(
         MembershipService::new(client.clone(), membership),
         MoneyService::new(client, money),

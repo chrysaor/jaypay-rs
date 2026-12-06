@@ -78,7 +78,7 @@ pub async fn memberships(
     metrics: Metrics,
     request_timeout: Duration,
 ) -> Result<Memberships, Box<dyn Error>> {
-    let client = HttpClient::new(metrics, request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, request_timeout)?;
     let key = read_key_within(&client, &vault, START_WAIT).await?;
     Ok(MembershipService::new(
         PgMembers::new(database),

@@ -7,7 +7,7 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -53,6 +53,7 @@ pub struct Ledger {
     pub account_failing: HashSet<String>,
     pub account_unreadable: HashSet<String>,
     pub account_lookups: Vec<String>,
+    pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
     pub failing_accounts: HashSet<String>,
@@ -65,6 +66,11 @@ pub struct Ledger {
     pub transfers: HashMap<String, (Value, String)>,
     pub sent: Vec<String>,
     pub asked: Vec<Value>,
+    pub merchant_ledgers_unanswered: bool,
+    pub merchant_ledger_frozen: Option<Value>,
+    pub merchant_ledger_shifts: HashMap<String, [i64; 3]>,
+    pub fee_revenue_shift: i64,
+    pub merchant_ledger_reads: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -125,6 +131,23 @@ impl JayPay {
 
     pub fn confirmed_payouts(&self) -> Vec<String> {
         self.with(|ledger| ledger.confirmed_payouts.clone())
+    }
+
+    pub async fn freezes_the_merchant_ledger(&self) {
+        let frozen = agreeing_ledger(&self.pool(), i64::MAX).await;
+        self.with(|ledger| ledger.merchant_ledger_frozen = Some(frozen));
+    }
+
+    pub fn shifts_the_ledger_of(&self, merchant: &str, shift: [i64; 3]) {
+        self.with(|ledger| {
+            ledger
+                .merchant_ledger_shifts
+                .insert(merchant.to_owned(), shift)
+        });
+    }
+
+    fn pool(&self) -> PgPool {
+        self.database.lock().unwrap().clone().unwrap()
     }
 
     pub fn reconciliation_answers(&self, status: u16, body: &str) {
@@ -202,6 +225,7 @@ impl JayPay {
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
             .route("/ledger/reconciliation", get(reconciliation))
+            .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/inquire", post(inquire))
@@ -400,10 +424,11 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
         if ledger.account_unreadable.contains(&member) {
             return respond(200, "not json");
         }
+        let valid = !ledger.invalid_accounts.contains(&member);
         match ledger.accounts.get(&member) {
             Some((bank, number)) => respond(
                 200,
-                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": true}).to_string(),
+                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": valid}).to_string(),
             ),
             None => respond(404, ""),
         }
@@ -491,4 +516,85 @@ async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         answer["outcome"] = json!(outcome);
         respond(200, answer.to_string())
     })
+}
+
+async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
+    let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT franchise_id, \
+                coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
+                coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
+                coalesce(sum(payout) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
+                coalesce(sum(fee), 0)::bigint \
+         FROM (SELECT payment.*, EXISTS (SELECT 1 FROM payout_payment \
+                                         WHERE payout_payment.payment_id = payment.payment_id) AS tried \
+               FROM payment WHERE payment_status IN ('PAID', 'SETTLED') AND payment_id <= $1) paid \
+         GROUP BY franchise_id ORDER BY franchise_id::text",
+    )
+    .bind(up_to)
+    .fetch_all(database)
+    .await
+    .unwrap();
+    json!({
+        "feeRevenue": rows.iter().map(|row| row.4).sum::<i64>(),
+        "merchants": rows
+            .iter()
+            .map(|(merchant, payables, open, confirmed, _)| json!({
+                "merchantId": merchant.to_string(),
+                "payables": payables,
+                "openPayouts": open,
+                "confirmedPayouts": confirmed,
+            }))
+            .collect::<Vec<_>>(),
+        "nextAfter": null,
+    })
+}
+
+async fn merchant_ledgers(
+    State(jaypay): State<JayPay>,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let up_to = asked
+        .iter()
+        .find(|(name, _)| name == "upTo")
+        .map_or(i64::MAX, |(_, value)| value.parse().unwrap());
+    let (unanswered, frozen) = jaypay.with(|ledger| {
+        ledger.merchant_ledger_reads.push(up_to.to_string());
+        (
+            ledger.merchant_ledgers_unanswered,
+            ledger.merchant_ledger_frozen.clone(),
+        )
+    });
+    if unanswered {
+        return respond(503, r#"{"status":503}"#);
+    }
+    let mut answer = match frozen {
+        Some(frozen) => frozen,
+        None => agreeing_ledger(&jaypay.pool(), up_to).await,
+    };
+    jaypay.with(|ledger| {
+        answer["feeRevenue"] =
+            json!(answer["feeRevenue"].as_i64().unwrap() + ledger.fee_revenue_shift);
+        let merchants = answer["merchants"].as_array_mut().unwrap();
+        for (merchant, shift) in &ledger.merchant_ledger_shifts {
+            if !merchants.iter().any(|held| held["merchantId"] == *merchant) {
+                merchants.push(json!({
+                    "merchantId": merchant,
+                    "payables": 0,
+                    "openPayouts": 0,
+                    "confirmedPayouts": 0,
+                }));
+            }
+            let held = merchants
+                .iter_mut()
+                .find(|held| held["merchantId"] == *merchant)
+                .unwrap();
+            for (field, by) in ["payables", "openPayouts", "confirmedPayouts"]
+                .into_iter()
+                .zip(shift)
+            {
+                held[field] = json!(held[field].as_i64().unwrap() + by);
+            }
+        }
+    });
+    respond(200, answer.to_string())
 }

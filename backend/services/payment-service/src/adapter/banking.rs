@@ -5,7 +5,7 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankNotAnswered},
-    domain::{BankAccount, BankAnswer, BankRefusal, MembershipId},
+    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId},
 };
 
 pub struct BankingService {
@@ -20,6 +20,8 @@ struct RegisteredAccount {
     bank_name: Option<String>,
     #[serde(default)]
     bank_account_number: Option<String>,
+    #[serde(default)]
+    linked_status_is_valid: Option<bool>,
 }
 
 #[derive(Serialize)]
@@ -90,7 +92,7 @@ impl Bank for BankingService {
     async fn registered_account(
         &self,
         merchant: &MembershipId,
-    ) -> Result<Option<BankAccount>, BankNotAnswered> {
+    ) -> Result<AccountOnFile, BankNotAnswered> {
         let reply = self
             .client
             .get::<RegisteredAccount>(&self.base, "/banking/account/{membershipId}", &[merchant.as_str()])
@@ -99,15 +101,24 @@ impl Bank for BankingService {
                 warn!(merchant_id = merchant.as_str(), error = %unanswered, "banking-service did not answer about the account of a merchant");
                 BankNotAnswered
             })?;
-        Ok(reply.body.and_then(|account| {
-            let account_number = account
-                .bank_account_number
-                .filter(|number| !java_blank(number))?;
-            Some(BankAccount {
-                bank_name: account.bank_name.unwrap_or_default(),
-                account_number,
-            })
-        }))
+        let Some(registered) = reply.body else {
+            return Ok(AccountOnFile::Missing);
+        };
+        let Some(account_number) = registered
+            .bank_account_number
+            .filter(|number| !java_blank(number))
+        else {
+            return Ok(AccountOnFile::Missing);
+        };
+        let account = BankAccount {
+            bank_name: registered.bank_name.unwrap_or_default(),
+            account_number,
+        };
+        Ok(if registered.linked_status_is_valid == Some(true) {
+            AccountOnFile::Valid(account)
+        } else {
+            AccountOnFile::NotValid(account)
+        })
     }
 
     async fn pay(&self, request_id: &str, account: &BankAccount, amount: i64) -> BankAnswer {

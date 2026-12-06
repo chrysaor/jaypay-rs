@@ -92,6 +92,18 @@ async fn reason_of(service: &Payment, payment: i64) -> Option<String> {
         .map(|waiting| waiting["reason"].as_str().unwrap().to_owned())
 }
 
+async fn reconciles(service: &Payment) {
+    service
+        .payments
+        .reconcile_merchants()
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, listed) = service.get("/settlement/merchant-reconciliation").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["mismatches"], json!([]), "{listed}");
+}
+
 async fn shift(service: &Payment, column: &str, payment: i64) {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         "UPDATE payout SET {column} = {column} - interval '2 hours' WHERE payout_id = \
@@ -137,6 +149,7 @@ async fn a_payout_the_bank_still_processes_is_inquired_about_by_each_run_until_i
         reason_of(&service, one).await.as_deref(),
         Some("PAYOUT_PROCESSING")
     );
+    reconciles(&service).await;
     assert_eq!(
         to_handle(&service, "PROCESSING_OVERDUE").await.as_deref(),
         Some("0")
@@ -185,6 +198,7 @@ async fn a_payout_the_bank_never_received_is_closed_and_a_new_attempt_lands_once
     );
     assert_eq!(service.jaypay.landed(), 1);
     assert_eq!(service.status_of(one).await, "SETTLED");
+    reconciles(&service).await;
 }
 
 #[tokio::test]
@@ -220,6 +234,7 @@ async fn a_refused_payout_keeps_the_refusal_of_the_bank_and_is_listed_with_it() 
         reason_of(&service, one).await.as_deref(),
         Some("PAYOUT_REFUSED")
     );
+    reconciles(&service).await;
 }
 
 #[tokio::test]
@@ -280,6 +295,7 @@ async fn a_new_attempt_after_a_refusal_is_recorded_with_its_reason_and_lands_onc
     );
     assert_eq!(service.jaypay.landed(), 1);
     assert_eq!(service.status_of(one).await, "SETTLED");
+    reconciles(&service).await;
     assert_eq!(
         actions(&service).await,
         [format!(
@@ -313,6 +329,7 @@ async fn a_refusal_whose_money_moved_is_settled_once_and_raises_its_flag_until_a
         to_handle(&service, "PAID_DESPITE_REFUSAL").await.as_deref(),
         Some("1")
     );
+    reconciles(&service).await;
     let (status, listed) = service
         .get("/settlement/payouts?status=PAID_DESPITE_REFUSAL")
         .await;
@@ -411,6 +428,7 @@ async fn a_payout_whose_inquiries_do_not_reach_the_bank_for_too_long_needs_revie
         reason_of(&service, one).await.as_deref(),
         Some("PAYOUT_NEEDS_REVIEW")
     );
+    reconciles(&service).await;
     assert_eq!(
         to_handle(&service, "NEEDS_REVIEW").await.as_deref(),
         Some("1")
@@ -438,6 +456,7 @@ async fn a_person_closes_a_payout_that_needs_review_as_paid_with_evidence_and_th
     assert_eq!(status, StatusCode::OK, "{closed}");
     assert_eq!(closed["payoutStatus"], "CLOSED_AS_PAID");
     assert_eq!(service.status_of(one).await, "SETTLED");
+    reconciles(&service).await;
     assert_eq!(service.jaypay.confirmed_payouts(), [one.to_string()]);
     let payout = payout_of(&service, one).await["payout_id"]
         .as_i64()
@@ -468,6 +487,7 @@ async fn a_person_closes_a_payout_that_needs_review_as_not_paid_and_the_next_run
         reason_of(&service, one).await.as_deref(),
         Some("PAYOUT_NOT_SENT")
     );
+    reconciles(&service).await;
     service.jaypay.with(|ledger| {
         ledger.silent_accounts.clear();
         ledger.inquiries_unanswered = false;
@@ -484,6 +504,7 @@ async fn a_person_closes_a_payout_that_needs_review_as_not_paid_and_the_next_run
     );
     assert_eq!(service.jaypay.landed(), 1);
     assert_eq!(service.status_of(one).await, "SETTLED");
+    reconciles(&service).await;
 }
 
 #[tokio::test]
@@ -551,4 +572,70 @@ async fn the_payouts_of_every_state_can_be_listed() {
             .await;
         assert_eq!(answered, StatusCode::OK, "{status} {body}");
     }
+}
+
+async fn held_by_the_reconciliation(service: &Payment, merchant: &str) {
+    service.jaypay.shifts_the_ledger_of(merchant, [-1, 0, 0]);
+    service
+        .payments
+        .reconcile_merchants()
+        .await
+        .unwrap()
+        .unwrap();
+    let (status, listed) = service.get("/settlement/merchant-reconciliation").await;
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["mismatches"][0]["merchantId"], merchant, "{listed}");
+}
+
+#[tokio::test]
+async fn a_merchant_the_reconciliation_holds_gets_no_new_attempt() {
+    let service = Payment::start().await;
+    let merchant = merchant_with(&service, ACCOUNT);
+    let one = service.paid(&merchant, 9700).await;
+    on(&service, ACCOUNT, |ledger, account| {
+        ledger.refused_accounts.insert(account);
+    });
+    service.settle().await;
+    assert_eq!(status_of_payout(&service, one).await, "REFUSED");
+    service
+        .jaypay
+        .with(|ledger| ledger.refused_accounts.clear());
+    held_by_the_reconciliation(&service, &merchant).await;
+
+    let (status, body) = act_on_payout(&service, one, "new-attempt").await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error(&body), "PAYOUT_NOT_WAITING");
+    assert_eq!(service.jaypay.asked_ids().len(), 1);
+    assert_eq!(service.status_of(one).await, "PAID");
+    assert_eq!(actions(&service).await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_merchant_the_reconciliation_holds_is_not_settled_again() {
+    let service = Payment::start().await;
+    let merchant = merchant_with(&service, ACCOUNT);
+    let one = service.paid(&merchant, 9700).await;
+    service.jaypay.with(|ledger| {
+        ledger
+            .ledger_refusing_with
+            .insert(merchant.clone(), "PAYMENT_DEBIT_NOT_IN_LEDGER".to_owned())
+    });
+    service.settle().await;
+    service
+        .jaypay
+        .with(|ledger| ledger.ledger_refusing_with.clear());
+    held_by_the_reconciliation(&service, &merchant).await;
+
+    let (status, body) = act(
+        &service,
+        &format!("/settlement/unpaid-payments/{one}/settle-again"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(error(&body), "PAYMENT_NOT_HELD_BY_THE_LEDGER");
+    assert_eq!(service.jaypay.landed_on(ACCOUNT.1), Vec::<String>::new());
+    assert_eq!(service.status_of(one).await, "PAID");
+    assert_eq!(actions(&service).await, Vec::<String>::new());
 }

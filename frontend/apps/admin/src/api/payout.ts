@@ -39,6 +39,27 @@ const settledAgainSchema = z.object({
   paymentStatus: z.string(),
 })
 
+const reconcileScheduleSchema = z.object({
+  everySeconds: z.number(),
+  changedAt: z.string().nullable(),
+  checkedAt: z.string().nullable(),
+  dueAt: z.string().nullable(),
+})
+
+const reconcileScheduleChangeSchema = z.object({
+  everySecondsBefore: z.number(),
+  everySecondsAfter: z.number(),
+  reasonCode: z.string(),
+  reason: z.string(),
+  reference: z.string().nullable(),
+  staff: z.string(),
+  changedAt: z.string(),
+})
+
+const reconcileSchedulePath = '/settlement/merchant-reconciliation/schedule'
+
+export const reconcileEveryLimits = { shortest: 60, longest: 86400 } as const
+
 export const payoutStatuses = [
   'UNCONFIRMED',
   'PROCESSING',
@@ -60,6 +81,9 @@ export type PayoutAction = (typeof payoutActions)[number]
 export type Evidence = { reasonCode: ReasonCode; reason: string; reference: string }
 export type PayoutAct = Evidence & { payoutId: number; action: PayoutAction }
 export type SettleAgain = Evidence & { paymentId: number }
+export type ReconcileSchedule = z.output<typeof reconcileScheduleSchema>
+export type ReconcileScheduleChange = z.output<typeof reconcileScheduleChangeSchema>
+export type ReconcileScheduleRequest = Evidence & { everySeconds: number }
 
 function bodyOf({ reasonCode, reason, reference }: Evidence) {
   return reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
@@ -84,4 +108,17 @@ export function settleAgain({ paymentId, ...evidence }: SettleAgain) {
     settledAgainSchema,
     postJson(bodyOf(evidence)),
   )
+}
+
+export function findReconcileSchedule() {
+  return call('payment', reconcileSchedulePath, reconcileScheduleSchema)
+}
+
+export function findReconcileScheduleChanges() {
+  return call('payment', `${reconcileSchedulePath}/changes`, z.array(reconcileScheduleChangeSchema))
+}
+
+export function changeReconcileSchedule({ everySeconds, ...evidence }: ReconcileScheduleRequest) {
+  const body = { everySeconds, ...bodyOf(evidence) }
+  return call('payment', reconcileSchedulePath, reconcileScheduleSchema, { ...postJson(body), method: 'PUT' })
 }

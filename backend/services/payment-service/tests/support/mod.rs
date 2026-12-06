@@ -24,7 +24,7 @@ use payment_service::{
     AMOUNT_MAX, Neighbours, Payments, Policy,
     adapter::persistence::migrations,
     application::{PayoutPolicy, SweepPolicy},
-    domain::FeeRate,
+    domain::{FeeRate, ReconcileEvery},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -56,10 +56,12 @@ pub fn test_policy() -> Policy {
         sweep: TEST_SWEEP,
         payouts: PayoutPolicy::default(),
         request_timeout: Duration::from_secs(2),
+        merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
     }
 }
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
+pub const MERCHANT_STAFF: &str = "operator-lee";
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -169,6 +171,7 @@ pub struct Payment {
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
+    neighbours: Neighbours,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -196,7 +199,7 @@ impl Payment {
         let payments = Arc::new(
             payment_service::payments(
                 database.clone(),
-                neighbours,
+                neighbours.clone(),
                 flow,
                 metrics.clone(),
                 test_policy(),
@@ -215,9 +218,22 @@ impl Payment {
             database,
             jaypay,
             postgres,
+            neighbours,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
+    }
+
+    pub fn instance(&self, policy: Policy) -> Payments {
+        let metrics = Metrics::default();
+        payment_service::payments(
+            self.database.clone(),
+            self.neighbours.clone(),
+            FlowEvents::waiting().0,
+            metrics,
+            policy,
+        )
+        .unwrap()
     }
 
     pub fn client(&self) -> &reqwest::Client {
@@ -246,14 +262,34 @@ impl Payment {
             .await
     }
 
-    pub async fn put_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
+    pub async fn change_merchant(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        let body = match serde_json::from_str::<Value>(body) {
+            Ok(Value::Object(mut fields)) => {
+                fields
+                    .entry("reasonCode")
+                    .or_insert_with(|| "CUSTOMER_REQUEST".into());
+                fields
+                    .entry("reason")
+                    .or_insert_with(|| "The merchant asked for it".into());
+                Value::Object(fields).to_string()
+            }
+            _ => body.to_owned(),
+        };
         self.send(
             self.client
                 .put(format!("{}{path}", self.service))
                 .header("content-type", "application/json")
-                .body(body.to_owned()),
+                .header("x-jaypay-staff", MERCHANT_STAFF)
+                .body(body),
         )
         .await
+    }
+
+    pub fn by_staff(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("content-type", "application/json")
+            .header("x-jaypay-staff", MERCHANT_STAFF)
+            .body(r#"{"reasonCode":"CUSTOMER_REQUEST","reason":"The merchant asked for it"}"#)
     }
 
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {

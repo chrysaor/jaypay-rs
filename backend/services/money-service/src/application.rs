@@ -1,9 +1,10 @@
 use tracing::info;
 
 use crate::domain::{
-    ChangeStatus, ChangeType, DebitMismatch, Entry, Payee, Reason, RechargeFailure, Reconciliation,
-    RefundAsked, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
-    Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    ChangeStatus, ChangeType, DebitMismatch, Entry, MerchantLedgerPage, MerchantLedgers, Payee,
+    Reason, RechargeFailure, Reconciliation, RefundAsked, RegisteredAccount, Resolution, Review,
+    ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
+    debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -152,6 +153,11 @@ pub trait Store: Send + Sync {
     ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
 
     fn wallets_not_matching_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn merchant_ledgers(
+        &self,
+        page: &MerchantLedgerPage,
+    ) -> impl Future<Output = Result<MerchantLedgers, StoreFailed>> + Send;
 }
 
 pub trait Work: Send {
@@ -635,6 +641,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
 
     pub async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
         self.store.wallets_not_matching_events().await
+    }
+
+    pub async fn merchant_ledgers(
+        &self,
+        page: &MerchantLedgerPage,
+    ) -> Result<MerchantLedgers, StoreFailed> {
+        self.store.merchant_ledgers(page).await
     }
 }
 

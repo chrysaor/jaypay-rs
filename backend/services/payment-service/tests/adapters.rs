@@ -20,7 +20,7 @@ use jaypay_common::{
 use payment_service::{
     adapter::{banking::BankingService, membership::MembershipService},
     application::{Bank, Members},
-    domain::{BankAccount, BankAnswer, BankRefusal, Membership, MembershipId},
+    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, Membership, MembershipId},
 };
 use support::{serve, url};
 
@@ -45,7 +45,18 @@ async fn account(Path(member): Path<String>) -> Response {
             200,
             r#"{"membershipId":"11","bankName":"jaybank","bankAccountNumber":" "}"#,
         ),
-        "12" => json(200, r#"{"membershipId":"12","bankAccountNumber":"777"}"#),
+        "12" => json(
+            200,
+            r#"{"membershipId":"12","bankAccountNumber":"777","linkedStatusIsValid":true}"#,
+        ),
+        "14" => json(
+            200,
+            r#"{"membershipId":"14","bankName":"jaybank","bankAccountNumber":"555","linkedStatusIsValid":false}"#,
+        ),
+        "15" => json(
+            200,
+            r#"{"membershipId":"15","bankName":"jaybank","bankAccountNumber":"556"}"#,
+        ),
         "13" => json(200, "not json"),
         _ => json(404, r#"{"status":404}"#),
     }
@@ -118,7 +129,7 @@ async fn banking() -> (BankingService, Requests) {
 }
 
 fn client() -> HttpClient {
-    HttpClient::new(Metrics::default(), Duration::from_secs(2)).unwrap()
+    HttpClient::new("test-caller", Metrics::default(), Duration::from_secs(2)).unwrap()
 }
 
 fn member(id: &str) -> MembershipId {
@@ -138,11 +149,25 @@ async fn reads_the_registered_account_from_the_banking_service() {
 
     assert_eq!(
         banking.registered_account(&member("9")).await.unwrap(),
-        Some(account_at("jaybank", "123-456-789"))
+        AccountOnFile::Valid(account_at("jaybank", "123-456-789"))
     );
     assert_eq!(
         banking.registered_account(&member("12")).await.unwrap(),
-        Some(account_at("", "777"))
+        AccountOnFile::Valid(account_at("", "777"))
+    );
+}
+
+#[tokio::test]
+async fn an_account_that_banking_service_does_not_call_valid_is_not_valid() {
+    let (banking, _) = banking().await;
+
+    assert_eq!(
+        banking.registered_account(&member("14")).await.unwrap(),
+        AccountOnFile::NotValid(account_at("jaybank", "555"))
+    );
+    assert_eq!(
+        banking.registered_account(&member("15")).await.unwrap(),
+        AccountOnFile::NotValid(account_at("jaybank", "556"))
     );
 }
 
@@ -152,11 +177,11 @@ async fn finds_no_account_for_a_member_without_one() {
 
     assert_eq!(
         banking.registered_account(&member("10")).await.unwrap(),
-        None
+        AccountOnFile::Missing
     );
     assert_eq!(
         banking.registered_account(&member("11")).await.unwrap(),
-        None
+        AccountOnFile::Missing
     );
 }
 

@@ -301,7 +301,7 @@ impl MoneyQuery {
         database.migrate(postgres.migrations()).await.unwrap();
         let totals = Arc::new(money_query_service::totals(
             database.clone(),
-            HttpClient::new(metrics.clone(), REQUEST_TIMEOUT).unwrap(),
+            HttpClient::new("test-caller", metrics.clone(), REQUEST_TIMEOUT).unwrap(),
             url,
             QUICK,
         ));
@@ -338,7 +338,7 @@ impl MoneyQuery {
             .unwrap();
         WalletRechargedRecords::new(Arc::new(money_query_service::totals(
             database,
-            HttpClient::new(metrics, REQUEST_TIMEOUT).unwrap(),
+            HttpClient::new("test-caller", metrics, REQUEST_TIMEOUT).unwrap(),
             self.membership_url.clone(),
             QUICK,
         )))

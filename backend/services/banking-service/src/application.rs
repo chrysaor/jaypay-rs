@@ -4,9 +4,9 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    BankLookup, BankTransfer, ChargeStatus, CompanyAccount, ExternalBankingInfo, Inquiry,
-    RecordedTransfer, Refusal, RegisteredBankAccount, Registration, RollbackOutcome, Settlement,
-    TransferStatus, Voiding, charge_request_id, refund_request_id,
+    AccountChange, BankLookup, BankTransfer, ChangedBy, ChargeStatus, CompanyAccount,
+    ExternalBankingInfo, Inquiry, RecordedTransfer, Refusal, RegisteredBankAccount, Registration,
+    RollbackOutcome, Settlement, TransferStatus, Voiding, charge_request_id, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -75,7 +75,15 @@ pub trait Accounts: Send + Sync {
     fn add(
         &self,
         registration: &Registration,
+        by: &ChangedBy,
     ) -> impl Future<Output = Result<RegisteredBankAccount, StoreFailed>> + Send;
+
+    fn changes_of(
+        &self,
+        membership_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<AccountChange>, StoreFailed>> + Send;
 
     fn latest_of(
         &self,
@@ -233,6 +241,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
     pub async fn register(
         &self,
         registration: &Registration,
+        by: &ChangedBy,
     ) -> Result<Option<RegisteredBankAccount>, RegisterFailed> {
         if !self
             .members
@@ -248,19 +257,29 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         if !account.valid {
             return Ok(None);
         }
-        Ok(Some(self.store.add(registration).await?))
+        Ok(Some(self.store.add(registration, by).await?))
     }
 
     pub async fn register_unchecked(
         &self,
         registration: &Registration,
+        by: &ChangedBy,
     ) -> Result<RegisteredBankAccount, StoreFailed> {
-        self.store.add(registration).await.inspect_err(|_| {
+        self.store.add(registration, by).await.inspect_err(|_| {
             error!(
                 membership_id = registration.membership_id.as_deref(),
                 "The bank account of a member was not registered"
             )
         })
+    }
+
+    pub async fn account_changes(
+        &self,
+        membership_id: &str,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<AccountChange>, StoreFailed> {
+        self.store.changes_of(membership_id, before, limit).await
     }
 
     pub async fn account_of(

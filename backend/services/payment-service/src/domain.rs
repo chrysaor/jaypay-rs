@@ -1,4 +1,8 @@
-use std::{fmt, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+    time::Duration,
+};
 
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
@@ -286,10 +290,18 @@ pub enum LedgerAnswer {
     NotAnswered,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountOnFile {
+    Missing,
+    NotValid(BankAccount),
+    Valid(BankAccount),
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum UnpaidReason {
     MerchantSwitchedOff,
     NoBankAccount,
+    BankAccountNotValid,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -302,12 +314,15 @@ pub enum UnpaidReason {
     PayoutRefused,
     PayoutNotSettled,
     NotTried,
+    MerchantNotReconciled,
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 14] = [
+    pub const ALL: [UnpaidReason; 16] = [
         UnpaidReason::MerchantSwitchedOff,
+        UnpaidReason::MerchantNotReconciled,
         UnpaidReason::NoBankAccount,
+        UnpaidReason::BankAccountNotValid,
         UnpaidReason::LedgerRefused,
         UnpaidReason::DebitNotInLedger,
         UnpaidReason::DebitForAnotherMerchant,
@@ -326,6 +341,7 @@ impl UnpaidReason {
         match self {
             Self::MerchantSwitchedOff => "MERCHANT_SWITCHED_OFF",
             Self::NoBankAccount => "NO_BANK_ACCOUNT",
+            Self::BankAccountNotValid => "BANK_ACCOUNT_NOT_VALID",
             Self::LedgerRefused => "LEDGER_REFUSED",
             Self::DebitNotInLedger => "PAYMENT_DEBIT_NOT_IN_LEDGER",
             Self::DebitForAnotherMerchant => "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
@@ -338,6 +354,7 @@ impl UnpaidReason {
             Self::PayoutRefused => "PAYOUT_REFUSED",
             Self::PayoutNotSettled => "PAYOUT_NOT_SETTLED",
             Self::NotTried => "NOT_TRIED",
+            Self::MerchantNotReconciled => "MERCHANT_NOT_RECONCILED",
         }
     }
 
@@ -352,8 +369,20 @@ impl UnpaidReason {
         last_payout: Option<PayoutStatus>,
         hold: Option<SettlementHold>,
     ) -> Self {
+        Self::of_merchant(merchant_switched_on, true, last_payout, hold)
+    }
+
+    pub fn of_merchant(
+        merchant_switched_on: bool,
+        merchant_reconciled: bool,
+        last_payout: Option<PayoutStatus>,
+        hold: Option<SettlementHold>,
+    ) -> Self {
         if !merchant_switched_on {
             return Self::MerchantSwitchedOff;
+        }
+        if !merchant_reconciled {
+            return Self::MerchantNotReconciled;
         }
         match (last_payout, hold) {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
@@ -371,6 +400,7 @@ impl UnpaidReason {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SettlementHold {
     NoBankAccount,
+    BankAccountNotValid,
     LedgerRefused,
     DebitNotInLedger,
     DebitForAnotherMerchant,
@@ -379,8 +409,9 @@ pub enum SettlementHold {
 }
 
 impl SettlementHold {
-    pub const ALL: [SettlementHold; 6] = [
+    pub const ALL: [SettlementHold; 7] = [
         SettlementHold::NoBankAccount,
+        SettlementHold::BankAccountNotValid,
         SettlementHold::LedgerRefused,
         SettlementHold::DebitNotInLedger,
         SettlementHold::DebitForAnotherMerchant,
@@ -388,9 +419,15 @@ impl SettlementHold {
         SettlementHold::DebitOfAnotherFee,
     ];
 
+    pub const OF_THE_ACCOUNT: [SettlementHold; 2] = [
+        SettlementHold::NoBankAccount,
+        SettlementHold::BankAccountNotValid,
+    ];
+
     pub fn reason(self) -> UnpaidReason {
         match self {
             Self::NoBankAccount => UnpaidReason::NoBankAccount,
+            Self::BankAccountNotValid => UnpaidReason::BankAccountNotValid,
             Self::LedgerRefused => UnpaidReason::LedgerRefused,
             Self::DebitNotInLedger => UnpaidReason::DebitNotInLedger,
             Self::DebitForAnotherMerchant => UnpaidReason::DebitForAnotherMerchant,
@@ -415,7 +452,7 @@ impl SettlementHold {
     }
 
     pub fn from_the_ledger(self) -> bool {
-        self != Self::NoBankAccount
+        !Self::OF_THE_ACCOUNT.contains(&self)
     }
 
     fn names_the_debit(self) -> bool {
@@ -473,6 +510,112 @@ pub struct Payout {
     pub acknowledged_at: Option<OffsetDateTime>,
     pub payment_status: PaymentStatus,
     pub last_attempt: bool,
+}
+
+impl PayoutStatus {
+    pub fn unpaid_reason(self) -> Option<UnpaidReason> {
+        match self {
+            PayoutStatus::Paid | PayoutStatus::PaidDespiteRefusal | PayoutStatus::ClosedAsPaid => {
+                None
+            }
+            PayoutStatus::Unconfirmed => Some(UnpaidReason::PayoutUnconfirmed),
+            PayoutStatus::Processing => Some(UnpaidReason::PayoutProcessing),
+            PayoutStatus::NeedsReview => Some(UnpaidReason::PayoutNeedsReview),
+            PayoutStatus::Refused => Some(UnpaidReason::PayoutRefused),
+            PayoutStatus::NotSent | PayoutStatus::ClosedAsNotPaid => {
+                Some(UnpaidReason::PayoutNotSent)
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Period {
+    pub from: Option<OffsetDateTime>,
+    pub to: Option<OffsetDateTime>,
+}
+
+impl Period {
+    pub fn new(from: Option<OffsetDateTime>, to: Option<OffsetDateTime>) -> Option<Self> {
+        match (from, to) {
+            (Some(from), Some(to)) if from >= to => None,
+            _ => Some(Self { from, to }),
+        }
+    }
+}
+
+pub const PAGE_SIZE: i64 = 50;
+pub const LARGEST_PAGE: i64 = 200;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Page {
+    pub before: Option<i64>,
+    pub size: i64,
+}
+
+impl Page {
+    pub fn new(before: Option<i64>, size: Option<i64>) -> Option<Self> {
+        let size = size.unwrap_or(PAGE_SIZE);
+        ((1..=LARGEST_PAGE).contains(&size) && before.is_none_or(|before| before > 0))
+            .then_some(Self { before, size })
+    }
+
+    pub fn one_more(&self) -> i64 {
+        self.size + 1
+    }
+
+    pub fn cut<T>(&self, mut found: Vec<T>, id: impl Fn(&T) -> i64) -> Listed<T> {
+        let more = found.len() > usize::try_from(self.size).unwrap_or(usize::MAX);
+        found.truncate(usize::try_from(self.size).unwrap_or(usize::MAX));
+        let next_before = more.then(|| found.last().map(&id)).flatten();
+        Listed {
+            items: found,
+            next_before,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Listed<T> {
+    pub items: Vec<T>,
+    pub next_before: Option<i64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedFilter {
+    pub merchant: MembershipId,
+    pub period: Period,
+    pub status: Option<PaymentStatus>,
+    pub order_id: Option<OrderId>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReceivedPayment {
+    pub payment: Payment,
+    pub order_id: Option<OrderId>,
+    pub unpaid: Option<UnpaidReason>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Sales {
+    pub count: i64,
+    pub sales: i64,
+    pub fees: i64,
+    pub paid_out: i64,
+    pub not_paid_out: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantPayout {
+    pub id: i64,
+    pub request_id: String,
+    pub amount: i64,
+    pub account: BankAccount,
+    pub status: PayoutStatus,
+    pub refusal_code: Option<String>,
+    pub requested_at: OffsetDateTime,
+    pub answered_at: Option<OffsetDateTime>,
+    pub payments: Vec<(i64, i32)>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -590,6 +733,78 @@ impl Merchant {
     pub fn switched_on(&self) -> bool {
         self.status == MerchantStatus::Active
     }
+
+    fn terms(&self) -> [(Term, String); 2] {
+        [
+            (Term::FeeRate, self.fee_rate.basis_points().to_string()),
+            (Term::Status, self.status.as_str().to_owned()),
+        ]
+    }
+
+    pub fn changes_from(&self, before: Option<&Merchant>) -> Vec<TermChange> {
+        let before = before.map(Merchant::terms);
+        self.terms()
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, (term, after))| {
+                let before = before.as_ref().map(|terms| terms[index].1.clone());
+                (before.as_ref() != Some(&after)).then_some(TermChange {
+                    term,
+                    before,
+                    after,
+                })
+            })
+            .collect()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Term {
+    FeeRate,
+    Status,
+}
+
+impl Term {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::FeeRate => "FEE_RATE",
+            Self::Status => "STATUS",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::FeeRate, Self::Status]
+            .into_iter()
+            .find(|term| term.as_str() == value)
+    }
+}
+
+pub const ENROLLED: &str = "ENROLLED";
+pub const ENROLLED_REASON: &str =
+    "Enrolled by its first payment or checkout session at the default fee rate of payment-service";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TermChange {
+    pub term: Term,
+    pub before: Option<String>,
+    pub after: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RecordedChange {
+    pub id: i64,
+    pub change: TermChange,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantStanding {
+    pub merchant: Merchant,
+    pub suspension: Option<RecordedChange>,
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -654,6 +869,64 @@ impl fmt::Debug for KeyDigest {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str("KeyDigest")
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyAction {
+    Issued,
+    Revoked,
+}
+
+impl KeyAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Issued => "ISSUED",
+            Self::Revoked => "REVOKED",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Issued, Self::Revoked]
+            .into_iter()
+            .find(|action| action.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedBy {
+    Staff(Reason),
+    Member,
+}
+
+impl ChangedBy {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Staff(_) => "STAFF",
+            Self::Member => "MEMBER",
+        }
+    }
+
+    pub fn reason(&self) -> Option<&Reason> {
+        match self {
+            Self::Staff(reason) => Some(reason),
+            Self::Member => None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    pub id: i64,
+    pub key_id: i64,
+    pub prefix: String,
+    pub action: KeyAction,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+    pub service: Option<String>,
+    pub changed_at: OffsetDateTime,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -886,6 +1159,297 @@ impl Reconciliation {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Equation {
+    Sales,
+    Payables,
+    OpenPayouts,
+    ConfirmedPayouts,
+    SettledPayouts,
+    Fees,
+}
+
+impl Equation {
+    pub const ALL: [Equation; 6] = [
+        Equation::Sales,
+        Equation::Payables,
+        Equation::OpenPayouts,
+        Equation::ConfirmedPayouts,
+        Equation::SettledPayouts,
+        Equation::Fees,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sales => "SALES",
+            Self::Payables => "PAYABLES",
+            Self::OpenPayouts => "OPEN_PAYOUTS",
+            Self::ConfirmedPayouts => "CONFIRMED_PAYOUTS",
+            Self::SettledPayouts => "SETTLED_PAYOUTS",
+            Self::Fees => "FEES",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|equation| equation.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MerchantPayments {
+    pub sales: i64,
+    pub fees: i64,
+    pub paid_out: i64,
+    pub not_paid_out: i64,
+    pub tried_payouts: i64,
+    pub requested_payouts: i64,
+    pub payouts_out_of_step: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PaymentBooks {
+    pub up_to: i64,
+    pub merchants: BTreeMap<i64, MerchantPayments>,
+    pub fees: i64,
+    pub requested_fees: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MerchantLedger {
+    pub payables: i64,
+    pub open_payouts: i64,
+    pub confirmed_payouts: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LedgerBooks {
+    pub fee_revenue: i64,
+    pub merchants: BTreeMap<i64, MerchantLedger>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Mismatch {
+    pub merchant: Option<i64>,
+    pub equation: Equation,
+    pub expected: i64,
+    pub in_flight: i64,
+    pub found: i64,
+}
+
+impl Mismatch {
+    fn of(
+        merchant: Option<i64>,
+        equation: Equation,
+        expected: i64,
+        in_flight: i64,
+        found: i64,
+    ) -> Option<Self> {
+        (found < expected || found > expected + in_flight).then_some(Self {
+            merchant,
+            equation,
+            expected,
+            in_flight,
+            found,
+        })
+    }
+}
+
+pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch> {
+    let none = MerchantPayments::default();
+    let merchants: BTreeSet<i64> = payments
+        .merchants
+        .keys()
+        .chain(ledger.merchants.keys())
+        .copied()
+        .collect();
+    let mut found = Vec::new();
+    for merchant in merchants {
+        let paid = payments.merchants.get(&merchant).unwrap_or(&none);
+        let held = ledger.merchants.get(&merchant).copied().unwrap_or_default();
+        let untried = paid.not_paid_out - paid.tried_payouts;
+        found.extend(
+            [
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::Sales,
+                    paid.sales,
+                    0,
+                    paid.paid_out + paid.fees + paid.not_paid_out,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::Payables,
+                    paid.paid_out + paid.not_paid_out,
+                    paid.requested_payouts,
+                    held.payables + held.open_payouts + held.confirmed_payouts,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::OpenPayouts,
+                    paid.paid_out + paid.tried_payouts,
+                    untried + paid.requested_payouts,
+                    held.open_payouts + held.confirmed_payouts,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::ConfirmedPayouts,
+                    paid.paid_out,
+                    paid.not_paid_out + paid.requested_payouts,
+                    held.confirmed_payouts,
+                ),
+                Mismatch::of(
+                    Some(merchant),
+                    Equation::SettledPayouts,
+                    0,
+                    0,
+                    paid.payouts_out_of_step,
+                ),
+            ]
+            .into_iter()
+            .flatten(),
+        );
+    }
+    found.extend(Mismatch::of(
+        None,
+        Equation::Fees,
+        payments.fees,
+        payments.requested_fees,
+        ledger.fee_revenue,
+    ));
+    found
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoredMismatch {
+    pub id: i64,
+    pub mismatch: Mismatch,
+    pub first_seen_at: OffsetDateTime,
+    pub last_checked_at: OffsetDateTime,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+impl StoredMismatch {
+    pub fn holds_payouts(&self) -> bool {
+        self.open() && self.mismatch.merchant.is_some()
+    }
+
+    pub fn open(&self) -> bool {
+        self.resolved_at.is_none()
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantReconciliation {
+    pub checked_at: Option<OffsetDateTime>,
+    pub mismatches: Vec<StoredMismatch>,
+}
+
+impl MerchantReconciliation {
+    pub fn state(&self) -> ReconciliationState {
+        if self.checked_at.is_none() {
+            ReconciliationState::NotChecked
+        } else if self.mismatches.iter().any(StoredMismatch::open) {
+            ReconciliationState::NotReconciled
+        } else {
+            ReconciliationState::Reconciled
+        }
+    }
+
+    pub fn since(&self) -> Option<OffsetDateTime> {
+        self.mismatches
+            .iter()
+            .filter(|mismatch| mismatch.open())
+            .map(|mismatch| mismatch.first_seen_at)
+            .min()
+    }
+
+    pub fn gauges(&self, now: OffsetDateTime) -> ReconciliationGauges {
+        let open = self.mismatches.iter().filter(|mismatch| mismatch.open());
+        ReconciliationGauges {
+            mismatched_merchants: open
+                .clone()
+                .filter_map(|mismatch| mismatch.mismatch.merchant)
+                .collect::<BTreeSet<_>>()
+                .len() as i64,
+            oldest_mismatch_age_seconds: open
+                .map(|mismatch| (now - mismatch.first_seen_at).whole_seconds().max(0))
+                .max()
+                .unwrap_or_default(),
+            reconciled_at: self.checked_at,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconciliationGauges {
+    pub mismatched_merchants: i64,
+    pub oldest_mismatch_age_seconds: i64,
+    pub reconciled_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReconciliationState {
+    NotChecked,
+    Reconciled,
+    NotReconciled,
+}
+
+impl ReconciliationState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NotChecked => "NOT_CHECKED",
+            Self::Reconciled => "RECONCILED",
+            Self::NotReconciled => "NOT_RECONCILED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ReconcileEvery(i64);
+
+impl ReconcileEvery {
+    pub const SHORTEST_SECONDS: i64 = 60;
+    pub const LONGEST_SECONDS: i64 = 86_400;
+
+    pub fn of_seconds(seconds: i64) -> Option<Self> {
+        (Self::SHORTEST_SECONDS..=Self::LONGEST_SECONDS)
+            .contains(&seconds)
+            .then_some(Self(seconds))
+    }
+
+    pub fn seconds(self) -> i64 {
+        self.0
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReconcileSchedule {
+    pub every: ReconcileEvery,
+    pub changed_at: Option<OffsetDateTime>,
+    pub checked_at: Option<OffsetDateTime>,
+    pub due: bool,
+}
+
+impl ReconcileSchedule {
+    pub fn due_at(&self) -> Option<OffsetDateTime> {
+        self.checked_at
+            .map(|checked_at| checked_at + time::Duration::seconds(self.every.seconds()))
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ScheduleChange {
+    pub every_before: i64,
+    pub every_after: i64,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub staff: String,
+    pub changed_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,6 +1458,26 @@ mod tests {
         FeeRate::new(basis_points)
             .unwrap()
             .charge(Price::new(amount).unwrap())
+    }
+
+    #[test]
+    fn only_a_hold_the_ledger_gave_is_settled_again_and_never_one_of_the_bank_account() {
+        let from_the_ledger: Vec<&str> = SettlementHold::ALL
+            .into_iter()
+            .filter(|hold| hold.from_the_ledger())
+            .map(SettlementHold::as_str)
+            .collect();
+
+        assert_eq!(
+            from_the_ledger,
+            [
+                "LEDGER_REFUSED",
+                "PAYMENT_DEBIT_NOT_IN_LEDGER",
+                "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+                "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+                "PAYMENT_DEBIT_OF_ANOTHER_FEE"
+            ]
+        );
     }
 
     #[test]
@@ -936,7 +1520,7 @@ mod tests {
             ClosedAsNotPaid, ClosedAsPaid, NeedsReview, NotSent, Paid, PaidDespiteRefusal,
             Processing, Refused, Unconfirmed,
         };
-        use SettlementHold::{LedgerRefused, NoBankAccount};
+        use SettlementHold::{BankAccountNotValid, LedgerRefused, NoBankAccount};
         for (switched_on, last_payout, hold, reason) in [
             (
                 false,
@@ -972,6 +1556,18 @@ mod tests {
             (true, Some(Refused), Some(NoBankAccount), "NO_BANK_ACCOUNT"),
             (true, Some(Refused), Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, None, Some(NoBankAccount), "NO_BANK_ACCOUNT"),
+            (
+                true,
+                None,
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
+            (
+                true,
+                Some(Refused),
+                Some(BankAccountNotValid),
+                "BANK_ACCOUNT_NOT_VALID",
+            ),
             (true, None, Some(LedgerRefused), "LEDGER_REFUSED"),
             (true, Some(Refused), None, "PAYOUT_REFUSED"),
             (true, None, None, "NOT_TRIED"),
@@ -1007,6 +1603,44 @@ mod tests {
     }
 
     #[test]
+    fn a_page_holds_1_to_200_rows_before_a_positive_id_and_names_the_next_only_when_more_were_found()
+     {
+        assert_eq!(
+            Page::new(None, None),
+            Some(Page {
+                before: None,
+                size: 50
+            })
+        );
+        for (before, size) in [(None, Some(0)), (None, Some(201)), (Some(0), None)] {
+            assert_eq!(Page::new(before, size), None, "{before:?} {size:?}");
+        }
+        let page = Page::new(Some(9), Some(2)).unwrap();
+        assert_eq!(page.one_more(), 3);
+        assert_eq!(
+            page.cut(vec![8, 7, 6], |id| *id),
+            Listed {
+                items: vec![8, 7],
+                next_before: Some(7)
+            }
+        );
+        assert_eq!(
+            page.cut(vec![8, 7], |id| *id),
+            Listed {
+                items: vec![8, 7],
+                next_before: None
+            }
+        );
+        assert_eq!(
+            page.cut(Vec::<i64>::new(), |id| *id),
+            Listed {
+                items: vec![],
+                next_before: None
+            }
+        );
+    }
+
+    #[test]
     fn each_answer_of_the_bank_names_the_state_of_the_payout_or_leaves_it() {
         let refusal = BankRefusal {
             code: "HOLDER_MISMATCH".to_owned(),
@@ -1028,6 +1662,38 @@ mod tests {
                 answer.status().map(PayoutStatus::as_str),
                 status,
                 "{answer:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_period_starts_before_it_ends_and_may_be_open_at_either_end() {
+        let at = OffsetDateTime::UNIX_EPOCH;
+        let later = at + Duration::from_secs(1);
+        assert!(Period::new(Some(at), Some(later)).is_some());
+        assert!(Period::new(None, Some(at)).is_some());
+        assert!(Period::new(Some(at), None).is_some());
+        assert!(Period::new(Some(at), Some(at)).is_none());
+        assert!(Period::new(Some(later), Some(at)).is_none());
+    }
+
+    #[test]
+    fn a_payout_that_did_not_pay_names_the_reason_of_its_payment() {
+        for (status, reason) in [
+            (PayoutStatus::Paid, None),
+            (PayoutStatus::PaidDespiteRefusal, None),
+            (PayoutStatus::ClosedAsPaid, None),
+            (PayoutStatus::Unconfirmed, Some("PAYOUT_UNCONFIRMED")),
+            (PayoutStatus::Processing, Some("PAYOUT_PROCESSING")),
+            (PayoutStatus::NeedsReview, Some("PAYOUT_NEEDS_REVIEW")),
+            (PayoutStatus::Refused, Some("PAYOUT_REFUSED")),
+            (PayoutStatus::NotSent, Some("PAYOUT_NOT_SENT")),
+            (PayoutStatus::ClosedAsNotPaid, Some("PAYOUT_NOT_SENT")),
+        ] {
+            assert_eq!(
+                status.unpaid_reason().map(UnpaidReason::as_str),
+                reason,
+                "{status:?}"
             );
         }
     }
@@ -1273,6 +1939,44 @@ mod tests {
     }
 
     #[test]
+    fn a_change_of_a_merchant_names_each_term_whose_value_differs_and_every_term_of_a_new_one() {
+        let merchant = |basis_points, status| Merchant {
+            id: MembershipId::parse("9").unwrap(),
+            fee_rate: FeeRate::new(basis_points).unwrap(),
+            status,
+        };
+        let change = |term, before: Option<&str>, after: &str| TermChange {
+            term,
+            before: before.map(str::to_owned),
+            after: after.to_owned(),
+        };
+        let active = merchant(300, MerchantStatus::Active);
+
+        assert_eq!(
+            active.changes_from(None),
+            [
+                change(Term::FeeRate, None, "300"),
+                change(Term::Status, None, "ACTIVE")
+            ]
+        );
+        assert_eq!(active.changes_from(Some(&active)), []);
+        assert_eq!(
+            merchant(250, MerchantStatus::Active).changes_from(Some(&active)),
+            [change(Term::FeeRate, Some("300"), "250")]
+        );
+        assert_eq!(
+            merchant(250, MerchantStatus::Suspended).changes_from(Some(&active)),
+            [
+                change(Term::FeeRate, Some("300"), "250"),
+                change(Term::Status, Some("ACTIVE"), "SUSPENDED")
+            ]
+        );
+        for term in [Term::FeeRate, Term::Status] {
+            assert_eq!(Term::parse(term.as_str()), Some(term));
+        }
+    }
+
+    #[test]
     fn a_membership_id_is_1_to_18_digits() {
         assert_eq!(MembershipId::parse("007").unwrap().number(), 7);
         for not_a_number in ["", "-1", "1.0", "not-a-number", "1234567890123456789", "١"] {
@@ -1333,6 +2037,244 @@ mod tests {
         assert_eq!(
             reconciliation(-500, 0, 0).problem(),
             "the ledger does not reconcile: difference -500, unbalancedEntries 0, mismatchedWalletCount 0"
+        );
+    }
+
+    fn settled_books() -> (PaymentBooks, LedgerBooks) {
+        let payments = PaymentBooks {
+            up_to: 9,
+            merchants: BTreeMap::from([(
+                7,
+                MerchantPayments {
+                    sales: 6000,
+                    fees: 180,
+                    paid_out: 970,
+                    not_paid_out: 4850,
+                    tried_payouts: 1940,
+                    requested_payouts: 0,
+                    payouts_out_of_step: 0,
+                },
+            )]),
+            fees: 180,
+            requested_fees: 0,
+        };
+        let ledger = LedgerBooks {
+            fee_revenue: 180,
+            merchants: BTreeMap::from([(
+                7,
+                MerchantLedger {
+                    payables: 2910,
+                    open_payouts: 1940,
+                    confirmed_payouts: 970,
+                },
+            )]),
+        };
+        (payments, ledger)
+    }
+
+    fn broken(
+        change: impl FnOnce(&mut PaymentBooks, &mut LedgerBooks),
+    ) -> Vec<(Option<i64>, &'static str, i64, i64, i64)> {
+        let (mut payments, mut ledger) = settled_books();
+        change(&mut payments, &mut ledger);
+        mismatches(&payments, &ledger)
+            .into_iter()
+            .map(|found| {
+                (
+                    found.merchant,
+                    found.equation.as_str(),
+                    found.expected,
+                    found.in_flight,
+                    found.found,
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn books_that_agree_have_no_mismatch() {
+        assert_eq!(broken(|_, _| {}), []);
+    }
+
+    #[test]
+    fn sales_that_are_not_the_payouts_and_the_fees_are_a_mismatch_of_sales() {
+        assert_eq!(
+            broken(|payments, _| payments.merchants.get_mut(&7).unwrap().sales += 1),
+            [(Some(7), "SALES", 6001, 0, 6000)]
+        );
+    }
+
+    #[test]
+    fn payables_the_paid_payments_do_not_explain_are_a_mismatch_of_payables() {
+        assert_eq!(
+            broken(|_, ledger| ledger.merchants.get_mut(&7).unwrap().payables -= 5),
+            [(Some(7), "PAYABLES", 5820, 0, 5815)]
+        );
+        assert_eq!(
+            broken(|_, ledger| {
+                ledger.merchants.insert(
+                    8,
+                    MerchantLedger {
+                        payables: 10,
+                        ..MerchantLedger::default()
+                    },
+                );
+            }),
+            [(Some(8), "PAYABLES", 0, 0, 10)]
+        );
+    }
+
+    #[test]
+    fn a_payout_in_the_clearing_that_no_attempt_explains_is_a_mismatch_of_open_payouts() {
+        assert_eq!(
+            broken(|_, ledger| {
+                let merchant = ledger.merchants.get_mut(&7).unwrap();
+                merchant.payables -= 2910;
+                merchant.open_payouts += 2910;
+                merchant.open_payouts += 1;
+                merchant.payables -= 1;
+            }),
+            [(Some(7), "OPEN_PAYOUTS", 2910, 2910, 5821)]
+        );
+        assert_eq!(
+            broken(|_, ledger| {
+                let merchant = ledger.merchants.get_mut(&7).unwrap();
+                merchant.open_payouts -= 1940;
+                merchant.payables += 1940;
+            }),
+            [(Some(7), "OPEN_PAYOUTS", 2910, 2910, 970)]
+        );
+    }
+
+    #[test]
+    fn a_confirmed_payout_of_no_settled_payment_is_a_mismatch_of_confirmed_payouts() {
+        assert_eq!(
+            broken(|_, ledger| {
+                let merchant = ledger.merchants.get_mut(&7).unwrap();
+                merchant.confirmed_payouts -= 970;
+                merchant.open_payouts += 970;
+            }),
+            [(Some(7), "CONFIRMED_PAYOUTS", 970, 4850, 0)]
+        );
+    }
+
+    #[test]
+    fn a_settled_payment_without_one_paid_payout_is_a_mismatch_of_settled_payouts() {
+        assert_eq!(
+            broken(|payments, _| {
+                payments.merchants.get_mut(&7).unwrap().payouts_out_of_step = 2;
+            }),
+            [(Some(7), "SETTLED_PAYOUTS", 0, 0, 2)]
+        );
+    }
+
+    #[test]
+    fn a_fee_revenue_that_is_not_the_fees_of_the_paid_payments_is_a_mismatch_of_fees() {
+        assert_eq!(
+            broken(|_, ledger| ledger.fee_revenue += 3),
+            [(None, "FEES", 180, 0, 183)]
+        );
+    }
+
+    #[test]
+    fn a_payment_in_flight_may_already_be_in_the_ledger_or_not_yet() {
+        let in_flight = |ledger_moved_on: bool| {
+            broken(|payments, ledger| {
+                payments.merchants.get_mut(&7).unwrap().requested_payouts = 485;
+                payments.requested_fees = 15;
+                if ledger_moved_on {
+                    let merchant = ledger.merchants.get_mut(&7).unwrap();
+                    merchant.payables -= 2910;
+                    merchant.confirmed_payouts += 2910 + 485;
+                    merchant.open_payouts -= 1940;
+                    merchant.confirmed_payouts += 1940;
+                    ledger.fee_revenue += 15;
+                }
+            })
+        };
+        assert_eq!(in_flight(false), []);
+        assert_eq!(in_flight(true), []);
+    }
+
+    #[test]
+    fn a_mismatch_holds_the_payouts_of_its_merchant_from_the_run_that_first_saw_it_until_it_is_resolved()
+     {
+        let seen = OffsetDateTime::UNIX_EPOCH;
+        let stored = |merchant, checked: u64, resolved| StoredMismatch {
+            id: 1,
+            mismatch: Mismatch {
+                merchant,
+                equation: Equation::Payables,
+                expected: 1,
+                in_flight: 0,
+                found: 0,
+            },
+            first_seen_at: seen,
+            last_checked_at: seen + Duration::from_secs(checked),
+            resolved_at: resolved,
+        };
+        assert!(stored(Some(7), 0, None).holds_payouts());
+        assert!(stored(Some(7), 30, None).holds_payouts());
+        assert!(!stored(Some(7), 0, Some(seen)).holds_payouts());
+        assert!(!stored(None, 0, None).holds_payouts());
+        let first_run = MerchantReconciliation {
+            checked_at: Some(seen),
+            mismatches: vec![stored(Some(7), 0, None), stored(None, 0, None)],
+        };
+        assert_eq!(first_run.state(), ReconciliationState::NotReconciled);
+        assert_eq!(first_run.since(), Some(seen));
+        assert_eq!(
+            first_run.gauges(seen + Duration::from_secs(90)),
+            ReconciliationGauges {
+                mismatched_merchants: 1,
+                oldest_mismatch_age_seconds: 90,
+                reconciled_at: Some(seen),
+            }
+        );
+    }
+
+    #[test]
+    fn a_merchant_not_reconciled_waits_for_that_after_being_switched_off() {
+        assert_eq!(
+            UnpaidReason::of_merchant(false, false, None, None).as_str(),
+            "MERCHANT_SWITCHED_OFF"
+        );
+        assert_eq!(
+            UnpaidReason::of_merchant(true, false, Some(PayoutStatus::Paid), None).as_str(),
+            "MERCHANT_NOT_RECONCILED"
+        );
+    }
+
+    #[test]
+    fn a_reconciliation_schedule_is_a_minute_to_a_day_and_is_due_its_length_after_the_last_check() {
+        assert_eq!(ReconcileEvery::of_seconds(59), None);
+        assert_eq!(
+            ReconcileEvery::of_seconds(60).map(ReconcileEvery::seconds),
+            Some(60)
+        );
+        assert_eq!(
+            ReconcileEvery::of_seconds(86_400).map(ReconcileEvery::seconds),
+            Some(86_400)
+        );
+        assert_eq!(ReconcileEvery::of_seconds(86_401), None);
+        let checked_at = OffsetDateTime::UNIX_EPOCH;
+        let schedule = ReconcileSchedule {
+            every: ReconcileEvery::of_seconds(3600).unwrap(),
+            changed_at: None,
+            checked_at: Some(checked_at),
+            due: false,
+        };
+        assert_eq!(
+            schedule.due_at(),
+            Some(checked_at + time::Duration::hours(1))
+        );
+        assert_eq!(
+            ReconcileSchedule {
+                checked_at: None,
+                ..schedule
+            }
+            .due_at(),
+            None
         );
     }
 }

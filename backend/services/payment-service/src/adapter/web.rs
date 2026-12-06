@@ -4,7 +4,7 @@ use time::OffsetDateTime;
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{
         HeaderMap, StatusCode, Uri,
         header::{AUTHORIZATION, CONTENT_TYPE},
@@ -13,9 +13,10 @@ use axum::{
     routing::{delete, get, post},
 };
 use jaypay_common::{
-    customer::{NotYourMembership, may_act_for},
+    customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
     java,
+    staff::{self, Requester, STAFF_HEADER},
 };
 use serde::Serialize;
 use serde_json::value::RawValue;
@@ -23,16 +24,19 @@ use serde_json::value::RawValue;
 use crate::{
     application::{
         ActionRefused, ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
-        PaymentUseCases, ReviewRefused, SessionRefused, SettlementRefused, Swept,
+        PaymentUseCases, ReconcileRefused, ReviewRefused, ScheduleRefused, SessionRefused,
+        SettlementRefused, Swept,
     },
     domain::{
-        ApiKey, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, MembershipId, Merchant,
-        MerchantStatus, NewPayment, NewSession, OrderId, Payment, Payout, PayoutStatus, PayoutStop,
-        Price, Reason, ReasonCode, Refusal, RequestId, ReturnUrl, SessionId, UnpaidPayment,
+        ApiKey, ChangedBy, Checkout, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey, KeyChange, Listed,
+        MembershipId, Merchant, MerchantPayout, MerchantReconciliation, MerchantStanding,
+        MerchantStatus, NewPayment, NewSession, OrderId, Page, Payment, PaymentStatus, Payout,
+        PayoutStatus, PayoutStop, Period, Price, Reason, ReasonCode, ReceivedFilter,
+        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, Refusal, RequestId,
+        ReturnUrl, Sales, ScheduleChange, SessionId, StoredMismatch, UnpaidPayment,
     },
 };
 
-pub const STAFF_HEADER: &str = "x-jaypay-staff";
 const LONGEST_LIFT_REASON: usize = 1000;
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
@@ -48,6 +52,11 @@ const INVALID_API_KEY: Answer = Answer {
 const SESSION_NOT_FOUND: Answer = Answer {
     error: "SESSION_NOT_FOUND",
     message: "No checkout session has this id.",
+};
+
+const NOT_YOUR_MERCHANT: Answer = Answer {
+    error: "NOT_YOUR_MERCHANT",
+    message: "The API key belongs to another merchant.",
 };
 
 const INVALID_REQUEST: Answer = Answer {
@@ -75,6 +84,17 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
             "/merchants/{merchantId}",
             get(merchant::<S>).put(change_merchant::<S>),
         )
+        .route("/merchants/{merchantId}/payments", get(received::<S>))
+        .route("/merchants/{merchantId}/payments/summary", get(sales::<S>))
+        .route("/merchants/{merchantId}/payouts", get(payouts_of::<S>))
+        .route(
+            "/merchants/{merchantId}/reconciliation",
+            get(reconciliation_of::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/changes",
+            get(merchant_changes::<S>),
+        )
         .route(
             "/merchants/{merchantId}/api-keys",
             get(keys::<S>).post(issue_key::<S>),
@@ -82,6 +102,10 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/merchants/{merchantId}/api-keys/{keyId}",
             delete(revoke_key::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/api-key-changes",
+            get(key_changes::<S>),
         )
         .route("/checkout/sessions", post(open_session::<S>))
         .route(
@@ -120,6 +144,22 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64) -> Router {
         .route(
             "/settlement/unpaid-payments/{paymentId}/settle-again",
             post(settle_again::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation",
+            get(merchant_mismatches::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/{merchantId}/reconcile-again",
+            post(reconcile_again::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule",
+            get(reconcile_schedule::<S>).put(change_reconcile_schedule::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule/changes",
+            get(reconcile_schedule_changes::<S>),
         )
         .with_state(Arc::new(Web {
             payments,
@@ -202,16 +242,67 @@ struct MerchantDetail<'a> {
     merchant_id: &'a str,
     fee_rate_basis_points: i32,
     merchant_status: &'static str,
+    suspended_at: Option<String>,
+    suspension_reason_code: Option<&'a str>,
+    suspension_reason: Option<&'a str>,
 }
 
-impl<'a> From<&'a Merchant> for MerchantDetail<'a> {
-    fn from(merchant: &'a Merchant) -> Self {
+impl<'a> From<&'a MerchantStanding> for MerchantDetail<'a> {
+    fn from(standing: &'a MerchantStanding) -> Self {
+        let merchant = &standing.merchant;
+        let suspension = standing.suspension.as_ref();
         Self {
             merchant_id: merchant.id.as_str(),
             fee_rate_basis_points: merchant.fee_rate.basis_points(),
             merchant_status: merchant.status.as_str(),
+            suspended_at: suspension.map(|change| instant(&change.changed_at)),
+            suspension_reason_code: suspension.map(|change| change.reason_code.as_str()),
+            suspension_reason: suspension.map(|change| change.reason.as_str()),
         }
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeDetail<'a> {
+    change_id: i64,
+    term: &'static str,
+    value_before: Option<&'a str>,
+    value_after: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    changed_by: &'static str,
+    staff: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> ChangeDetail<'a> {
+    fn of(recorded: &'a RecordedChange, names_staff: bool) -> Self {
+        Self {
+            change_id: recorded.id,
+            term: recorded.change.term.as_str(),
+            value_before: recorded.change.before.as_deref(),
+            value_after: &recorded.change.after,
+            reason_code: &recorded.reason_code,
+            reason: &recorded.reason,
+            reference: recorded.reference.as_deref(),
+            changed_by: if recorded.staff.is_some() {
+                "STAFF"
+            } else {
+                "SYSTEM"
+            },
+            staff: recorded.staff.as_deref().filter(|_| names_staff),
+            changed_at: instant(&recorded.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeList<'a> {
+    changes: Vec<ChangeDetail<'a>>,
+    next_before: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -320,17 +411,38 @@ fn of_merchant(headers: &HeaderMap, merchant: &str) -> Result<MembershipId, NotT
     merchant_id(merchant).map_err(NotTheMerchant::NoMerchant)
 }
 
+fn key_changed_by(
+    headers: &HeaderMap,
+    body: &[u8],
+    path: &str,
+) -> Result<ChangedBy, Box<Response>> {
+    if staff::requester(headers) == Requester::CustomerSite {
+        return Ok(ChangedBy::Member);
+    }
+    let fields = if body.is_empty() {
+        Fields::default()
+    } else {
+        Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))?
+    };
+    Ok(ChangedBy::Staff(review_reason(&fields, headers)?))
+}
+
 async fn issue_key<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(merchant): Path<String>,
     uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let merchant = match of_merchant(&headers, &merchant) {
         Ok(merchant) => merchant,
         Err(refused) => return refused.into_response(),
     };
-    match web.payments.issue_key(&merchant).await {
+    let by = match key_changed_by(&headers, &body, uri.path()) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
+    match web.payments.issue_key(&merchant, &by).await {
         Ok((key, issued)) => Json(ShownKey {
             key_id: issued.id,
             key: key.reveal(),
@@ -363,13 +475,18 @@ async fn revoke_key<S: PaymentUseCases>(
     Path((merchant, key_id)): Path<(String, String)>,
     uri: Uri,
     headers: HeaderMap,
+    body: Bytes,
 ) -> Response {
     let merchant = match of_merchant(&headers, &merchant) {
         Ok(merchant) => merchant,
         Err(refused) => return refused.into_response(),
     };
+    let by = match key_changed_by(&headers, &body, uri.path()) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
     let revoked = match member_number(&key_id) {
-        Some(key_id) => web.payments.revoke_key(&merchant, key_id).await,
+        Some(key_id) => web.payments.revoke_key(&merchant, key_id, &by).await,
         None => Err(KeyRefused::NotFound),
     };
     match revoked {
@@ -680,18 +797,9 @@ fn review_reason(fields: &Fields, headers: &HeaderMap) -> Result<Reason, Box<Res
         )
         .into_response()));
     };
-    let Some(staff) = headers
-        .get(STAFF_HEADER)
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::trim)
-        .filter(|staff| !staff.is_empty())
-    else {
+    let Some(staff) = staff::staff_named(headers) else {
         return Err(Box::new(
-            Answer {
-                error: "STAFF_NOT_NAMED",
-                message: "Act through the admin console, which names the staff member who acts.",
-            }
-            .answer(StatusCode::FORBIDDEN),
+            staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ));
     };
     Ok(Reason {
@@ -1005,6 +1113,272 @@ async fn settle_again<S: PaymentUseCases>(
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MismatchDetail {
+    mismatch_id: i64,
+    merchant_id: Option<String>,
+    equation: &'static str,
+    expected: i64,
+    in_flight: i64,
+    found: i64,
+    first_seen_at: String,
+    last_checked_at: String,
+    holds_payouts: bool,
+}
+
+impl From<&StoredMismatch> for MismatchDetail {
+    fn from(stored: &StoredMismatch) -> Self {
+        Self {
+            mismatch_id: stored.id,
+            merchant_id: stored
+                .mismatch
+                .merchant
+                .map(|merchant| merchant.to_string()),
+            equation: stored.mismatch.equation.as_str(),
+            expected: stored.mismatch.expected,
+            in_flight: stored.mismatch.in_flight,
+            found: stored.mismatch.found,
+            first_seen_at: instant(&stored.first_seen_at),
+            last_checked_at: instant(&stored.last_checked_at),
+            holds_payouts: stored.holds_payouts(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MismatchList {
+    checked_at: Option<String>,
+    mismatches: Vec<MismatchDetail>,
+}
+
+impl From<&MerchantReconciliation> for MismatchList {
+    fn from(reconciliation: &MerchantReconciliation) -> Self {
+        Self {
+            checked_at: reconciliation.checked_at.as_ref().map(instant),
+            mismatches: reconciliation
+                .mismatches
+                .iter()
+                .map(MismatchDetail::from)
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReconciliationDetail {
+    merchant_id: String,
+    status: &'static str,
+    checked_at: Option<String>,
+    since: Option<String>,
+}
+
+impl ReconciliationDetail {
+    fn of(merchant: &MembershipId, reconciliation: &MerchantReconciliation) -> Self {
+        Self {
+            merchant_id: merchant.as_str().to_owned(),
+            status: reconciliation.state().as_str(),
+            checked_at: reconciliation.checked_at.as_ref().map(instant),
+            since: reconciliation.since().as_ref().map(instant),
+        }
+    }
+}
+
+async fn merchant_mismatches<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.merchant_mismatches().await {
+        Ok(reconciliation) => Json(MismatchList::from(&reconciliation)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn reconciliation_of<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    match web.payments.merchant_reconciliation(&merchant).await {
+        Ok(reconciliation) => {
+            Json(ReconciliationDetail::of(&merchant, &reconciliation)).into_response()
+        }
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn reconcile_again<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let merchant = match merchant_id(&merchant) {
+        Ok(merchant) => merchant,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.reconcile_merchant_again(&merchant, reason).await {
+        Ok(reconciliation) => Json(MerchantReconciledAgain {
+            reconciliation: ReconciliationDetail::of(&merchant, &reconciliation),
+            mismatches: MismatchList::from(&reconciliation).mismatches,
+        })
+        .into_response(),
+        Err(ReconcileRefused::LedgerNotRead) => Answer {
+            error: "LEDGER_NOT_READ",
+            message: "The ledger of each merchant could not be read, so the payments were not reconciled. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(ReconcileRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleDetail {
+    every_seconds: i64,
+    changed_at: Option<String>,
+    checked_at: Option<String>,
+    due_at: Option<String>,
+}
+
+impl From<&ReconcileSchedule> for ScheduleDetail {
+    fn from(schedule: &ReconcileSchedule) -> Self {
+        Self {
+            every_seconds: schedule.every.seconds(),
+            changed_at: schedule.changed_at.as_ref().map(instant),
+            checked_at: schedule.checked_at.as_ref().map(instant),
+            due_at: schedule.due_at().as_ref().map(instant),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ScheduleChangeDetail<'a> {
+    every_seconds_before: i64,
+    every_seconds_after: i64,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    staff: &'a str,
+    changed_at: String,
+}
+
+impl<'a> From<&'a ScheduleChange> for ScheduleChangeDetail<'a> {
+    fn from(change: &'a ScheduleChange) -> Self {
+        Self {
+            every_seconds_before: change.every_before,
+            every_seconds_after: change.every_after,
+            reason_code: &change.reason_code,
+            reason: &change.reason,
+            reference: change.reference.as_deref(),
+            staff: &change.staff,
+            changed_at: instant(&change.changed_at),
+        }
+    }
+}
+
+async fn reconcile_schedule<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.reconcile_schedule().await {
+        Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn change_reconcile_schedule<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let Some(every) = fields
+        .decimal("everySeconds")
+        .ok()
+        .flatten()
+        .and_then(|seconds| {
+            seconds.whole_within(
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS,
+            )
+        })
+        .and_then(ReconcileEvery::of_seconds)
+    else {
+        return rejected(
+            "RECONCILE_EVERY_OUT_OF_RANGE",
+            format!(
+                "Send everySeconds as a whole number of seconds from {} to {}.",
+                ReconcileEvery::SHORTEST_SECONDS,
+                ReconcileEvery::LONGEST_SECONDS
+            ),
+        )
+        .into_response();
+    };
+    match web.payments.change_reconcile_schedule(every, reason).await {
+        Ok(schedule) => Json(ScheduleDetail::from(&schedule)).into_response(),
+        Err(ScheduleRefused::Unchanged) => Answer {
+            error: "RECONCILE_EVERY_UNCHANGED",
+            message: "The reconciliation of each merchant already runs on this schedule, so nothing changed.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(ScheduleRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+async fn reconcile_schedule_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.reconcile_schedule_changes().await {
+        Ok(changes) => Json(
+            changes
+                .iter()
+                .map(ScheduleChangeDetail::from)
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantReconciledAgain {
+    #[serde(flatten)]
+    reconciliation: ReconciliationDetail,
+    mismatches: Vec<MismatchDetail>,
+}
+
 async fn finish_settlement<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
@@ -1089,14 +1463,323 @@ async fn merchant<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     Path(merchant): Path<String>,
     uri: Uri,
+    headers: HeaderMap,
 ) -> Response {
-    let merchant = match merchant_id(&merchant) {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
         Ok(merchant) => merchant,
-        Err(rejection) => return rejection.into_response(),
+        Err(refused) => return *refused,
     };
     match web.payments.merchant(&merchant).await {
         Ok(merchant) => Json(MerchantDetail::from(&merchant)).into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
+    }
+}
+
+async fn reader<S: PaymentUseCases>(
+    web: &Web<S>,
+    headers: &HeaderMap,
+    merchant: &str,
+    path: &str,
+) -> Result<MembershipId, Box<Response>> {
+    let refused = |answer: Response| Box::new(answer);
+    may_act_for(headers, Some(merchant)).map_err(|not_yours| refused(not_yours.into_response()))?;
+    let merchant = merchant_id(merchant).map_err(|rejection| refused(rejection.into_response()))?;
+    if headers.contains_key(SITE_HEADER)
+        || headers.contains_key(STAFF_HEADER)
+        || !headers.contains_key(AUTHORIZATION)
+    {
+        return Ok(merchant);
+    }
+    match key_holder(web, headers).await {
+        Ok(holder) if holder == merchant => Ok(merchant),
+        Ok(_) => Err(refused(NOT_YOUR_MERCHANT.answer(StatusCode::FORBIDDEN))),
+        Err(not_taken) => Err(refused(not_taken.answer(path))),
+    }
+}
+
+struct Asked(Vec<(String, String)>);
+
+struct Repeated;
+
+impl Asked {
+    fn one(&self, name: &str) -> Result<Option<&str>, Repeated> {
+        let mut values = self
+            .0
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str());
+        match (values.next(), values.next()) {
+            (value, None) => Ok(value),
+            _ => Err(Repeated),
+        }
+    }
+
+    fn period(&self) -> Result<Period, Rejected> {
+        let at = |name: &str| -> Result<Option<OffsetDateTime>, Repeated> {
+            self.one(name)?
+                .map(|text| jaypay_common::instant::parse(text).ok_or(Repeated))
+                .transpose()
+        };
+        let invalid = || {
+            rejected(
+                "INVALID_PERIOD",
+                "Send from and to as RFC 3339 instants, from before to.",
+            )
+        };
+        let (Ok(from), Ok(to)) = (at("from"), at("to")) else {
+            return Err(invalid());
+        };
+        Period::new(from, to).ok_or_else(invalid)
+    }
+
+    fn page(&self) -> Result<Page, Rejected> {
+        let whole = |name: &str| -> Result<Option<i64>, Repeated> {
+            self.one(name)?
+                .map(|text| text.parse::<i64>().map_err(|_| Repeated))
+                .transpose()
+        };
+        let invalid = || {
+            rejected(
+                "INVALID_PAGE",
+                "Send size as a whole number from 1 to 200 and before as the nextBefore of the page before.",
+            )
+        };
+        let (Ok(before), Ok(size)) = (whole("before"), whole("size")) else {
+            return Err(invalid());
+        };
+        Page::new(before, size).ok_or_else(invalid)
+    }
+
+    fn received(&self, merchant: MembershipId) -> Result<ReceivedFilter, Rejected> {
+        let status = match self.one("status") {
+            Ok(None) => None,
+            Ok(Some(status)) => Some(PaymentStatus::parse(status).ok_or(Repeated)),
+            Err(repeated) => Some(Err(repeated)),
+        }
+        .transpose()
+        .map_err(|_| {
+            rejected(
+                "PAYMENT_STATUS_UNKNOWN",
+                "Send the status REQUESTED, PAID, FAILED or SETTLED.",
+            )
+        })?;
+        let order_id = match self.one("orderId") {
+            Ok(None) => None,
+            Ok(Some(order_id)) => Some(OrderId::parse(order_id).ok_or(Repeated)),
+            Err(repeated) => Some(Err(repeated)),
+        }
+        .transpose()
+        .map_err(|_| {
+            rejected(
+                "INVALID_ORDER_ID",
+                "Send an orderId of 1 to 64 letters, digits, '-' or '_'.",
+            )
+        })?;
+        Ok(ReceivedFilter {
+            merchant,
+            period: self.period()?,
+            status,
+            order_id,
+        })
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceivedDetail<'a> {
+    payment_id: i64,
+    request_id: &'a str,
+    order_id: Option<&'a str>,
+    amount: i64,
+    fee_rate_basis_points: i32,
+    fee: i64,
+    payout: i64,
+    payment_status: &'static str,
+    unpaid_reason: Option<&'static str>,
+    requested_at: String,
+    approved_at: Option<String>,
+}
+
+impl<'a> From<&'a ReceivedPayment> for ReceivedDetail<'a> {
+    fn from(received: &'a ReceivedPayment) -> Self {
+        let payment = &received.payment;
+        Self {
+            payment_id: payment.id,
+            request_id: payment.request.request_id.as_str(),
+            order_id: received.order_id.as_ref().map(OrderId::as_str),
+            amount: payment.request.price.amount(),
+            fee_rate_basis_points: payment.fee_rate.basis_points(),
+            fee: payment.charge.fee,
+            payout: payment.charge.payout,
+            payment_status: payment.status.as_str(),
+            unpaid_reason: received.unpaid.map(|reason| reason.as_str()),
+            requested_at: instant(&payment.requested_at),
+            approved_at: payment.approved_at.as_ref().map(instant),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceivedList<'a> {
+    payments: Vec<ReceivedDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SalesDetail<'a> {
+    merchant_id: &'a str,
+    from: Option<String>,
+    to: Option<String>,
+    count: i64,
+    sales: i64,
+    fees: i64,
+    paid_out: i64,
+    not_paid_out: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CoveredPayment {
+    payment_id: i64,
+    attempt: i32,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidOutDetail<'a> {
+    payout_id: i64,
+    request_id: &'a str,
+    amount: i64,
+    bank_name: &'a str,
+    bank_account_number: &'a str,
+    payout_status: &'static str,
+    not_paid_reason: Option<&'static str>,
+    refusal_code: Option<&'a str>,
+    requested_at: String,
+    answered_at: Option<String>,
+    payments: Vec<CoveredPayment>,
+}
+
+impl<'a> From<&'a MerchantPayout> for PaidOutDetail<'a> {
+    fn from(payout: &'a MerchantPayout) -> Self {
+        Self {
+            payout_id: payout.id,
+            request_id: &payout.request_id,
+            amount: payout.amount,
+            bank_name: &payout.account.bank_name,
+            bank_account_number: &payout.account.account_number,
+            payout_status: payout.status.as_str(),
+            not_paid_reason: payout.status.unpaid_reason().map(|reason| reason.as_str()),
+            refusal_code: payout.refusal_code.as_deref(),
+            requested_at: instant(&payout.requested_at),
+            answered_at: payout.answered_at.as_ref().map(instant),
+            payments: payout
+                .payments
+                .iter()
+                .map(|&(payment_id, attempt)| CoveredPayment {
+                    payment_id,
+                    attempt,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidOutList<'a> {
+    payouts: Vec<PaidOutDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn received<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let asked = Asked(asked);
+    let (filter, page) = match (asked.received(merchant), asked.page()) {
+        (Ok(filter), Ok(page)) => (filter, page),
+        (Err(rejection), _) | (_, Err(rejection)) => return rejection.into_response(),
+    };
+    match web.payments.received(&filter, page).await {
+        Ok(Listed { items, next_before }) => Json(ReceivedList {
+            payments: items.iter().map(ReceivedDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn sales<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let period = match Asked(asked).period() {
+        Ok(period) => period,
+        Err(rejection) => return rejection.into_response(),
+    };
+    match web.payments.sales(&merchant, period).await {
+        Ok(Sales {
+            count,
+            sales,
+            fees,
+            paid_out,
+            not_paid_out,
+        }) => Json(SalesDetail {
+            merchant_id: merchant.as_str(),
+            from: period.from.as_ref().map(instant),
+            to: period.to.as_ref().map(instant),
+            count,
+            sales,
+            fees,
+            paid_out,
+            not_paid_out,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn payouts_of<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let asked = Asked(asked);
+    let (period, page) = match (asked.period(), asked.page()) {
+        (Ok(period), Ok(page)) => (period, page),
+        (Err(rejection), _) | (_, Err(rejection)) => return rejection.into_response(),
+    };
+    match web.payments.payouts_of(&merchant, period, page).await {
+        Ok(Listed { items, next_before }) => Json(PaidOutList {
+            payouts: items.iter().map(PaidOutDetail::from).collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
 }
 
@@ -1145,8 +1828,111 @@ async fn change_merchant<S: PaymentUseCases>(
         Ok(changed) => changed,
         Err(rejection) => return rejection.into_response(),
     };
-    match web.payments.change_merchant(changed).await {
-        Ok(merchant) => Json(MerchantDetail::from(&merchant)).into_response(),
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    match web.payments.change_merchant(changed, reason).await {
+        Ok(standing) => Json(MerchantDetail::from(&standing)).into_response(),
+        Err(refused) => merchant_refused(refused, uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyChangeDetail<'a> {
+    change_id: i64,
+    key_id: i64,
+    prefix: &'a str,
+    action: &'static str,
+    changed_by: &'a str,
+    staff: Option<&'a str>,
+    reason_code: Option<&'a str>,
+    reason: Option<&'a str>,
+    reference: Option<&'a str>,
+    service: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> KeyChangeDetail<'a> {
+    fn of(change: &'a KeyChange, names_staff: bool) -> Self {
+        Self {
+            change_id: change.id,
+            key_id: change.key_id,
+            prefix: &change.prefix,
+            action: change.action.as_str(),
+            changed_by: &change.changed_by,
+            staff: change.staff.as_deref().filter(|_| names_staff),
+            reason_code: change.reason_code.as_deref(),
+            reason: change.reason.as_deref(),
+            reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
+            changed_at: instant(&change.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct KeyChangeList<'a> {
+    changes: Vec<KeyChangeDetail<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn key_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let names_staff = staff::names_staff(&headers);
+    match web.payments.key_changes(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(KeyChangeList {
+            changes: items
+                .iter()
+                .map(|change| KeyChangeDetail::of(change, names_staff))
+                .collect(),
+            next_before,
+        })
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn merchant_changes<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(merchant): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let merchant = match reader(&web, &headers, &merchant, uri.path()).await {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    let page = match Asked(asked).page() {
+        Ok(page) => page,
+        Err(rejection) => return rejection.into_response(),
+    };
+    let names_staff = staff::names_staff(&headers);
+    match web.payments.merchant_changes(&merchant, page).await {
+        Ok(Listed { items, next_before }) => Json(ChangeList {
+            changes: items
+                .iter()
+                .map(|change| ChangeDetail::of(change, names_staff))
+                .collect(),
+            next_before,
+        })
+        .into_response(),
         Err(refused) => merchant_refused(refused, uri.path()),
     }
 }
@@ -1271,6 +2057,7 @@ fn member_number(value: &str) -> Option<i64> {
     MembershipId::parse(value).map(|number| number.number())
 }
 
+#[derive(Default)]
 struct Fields(HashMap<String, Box<RawValue>>);
 
 struct Unreadable;
