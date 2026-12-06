@@ -6,13 +6,16 @@ use std::{
 
 use opentelemetry::global;
 use opentelemetry_http::HeaderInjector;
-use reqwest::{Client, StatusCode, header::HeaderMap};
+use reqwest::{
+    Client, StatusCode,
+    header::{HeaderMap, HeaderValue},
+};
 pub use reqwest::{Method, RequestBuilder, Url};
 use serde::{Serialize, de::DeserializeOwned};
 use tracing::{Instrument, Span, field::Empty, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::metrics::Metrics;
+use crate::{metrics::Metrics, staff::SERVICE_HEADER};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -70,10 +73,17 @@ pub struct HttpClient {
 }
 
 impl HttpClient {
-    pub fn new(metrics: Metrics, request_timeout: Duration) -> Result<Self, reqwest::Error> {
+    pub fn new(
+        service: &'static str,
+        metrics: Metrics,
+        request_timeout: Duration,
+    ) -> Result<Self, reqwest::Error> {
+        let mut caller = HeaderMap::new();
+        caller.insert(SERVICE_HEADER, HeaderValue::from_static(service));
         let client = Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(request_timeout)
+            .default_headers(caller)
             .build()?;
         Ok(Self { client, metrics })
     }

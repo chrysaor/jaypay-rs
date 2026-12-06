@@ -10,8 +10,8 @@ use payment_service::{SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP, sweep_once};
 use reqwest::StatusCode;
 use serde_json::Value;
 use support::{
-    CONCURRENT_REQUESTS, Payment, assert_default_error, error, id, logged, payment, request_id,
-    status,
+    CONCURRENT_REQUESTS, Payment, TEST_SWEEP, assert_default_error, error, id, logged, payment,
+    request_id, status,
 };
 use tokio::sync::Barrier;
 
@@ -707,6 +707,46 @@ async fn the_sweep_gives_up_after_its_attempts_with_an_error_and_a_repeat_still_
 }
 
 #[tokio::test]
+async fn a_last_sweep_whose_store_fails_logs_an_error_that_the_payment_may_stay_requested() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let request_id = request_id();
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(payer.clone()));
+    assert_eq!(
+        service
+            .post(&payment(&request_id, &payer, &merchant, "3000"))
+            .await
+            .0,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
+    for _ in 1..TEST_SWEEP.attempts {
+        service.sweep().await;
+    }
+    service
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&payer));
+    service.the_store_fails_the_next_status_change().await;
+    let payment_id = stored_id(&service, &request_id).await;
+
+    let (swept, output) = logged(service.payments.sweep()).await;
+
+    assert!(swept.is_err());
+    assert_eq!(stored_status(&service, &request_id).await, "REQUESTED");
+    assert_eq!(service.jaypay.balance(&payer), 7000);
+    assert!(
+        output.lines().iter().any(|line| line.contains("ERROR")
+            && line.contains(&format!("Payment {payment_id} may stay REQUESTED"))
+            && line.contains(&format!("payment-{payment_id}-decrease"))),
+        "{:?}",
+        output.lines()
+    );
+    assert_eq!(service.payments.given_up().await.ok(), Some(1));
+}
+
+#[tokio::test]
 async fn sweeps_and_repeats_of_a_lost_payment_at_once_debit_it_once() {
     for _ in 0..5 {
         let service = Arc::new(Payment::start().await);
@@ -932,7 +972,14 @@ async fn a_merchant_is_recorded_at_its_first_payment_with_the_server_fee_rate_an
     assert_eq!(found, StatusCode::OK);
     assert_eq!(
         recorded,
-        serde_json::json!({"merchantId": merchant, "feeRateBasisPoints": 250, "merchantStatus": "ACTIVE"})
+        serde_json::json!({
+            "merchantId": merchant,
+            "feeRateBasisPoints": 250,
+            "merchantStatus": "ACTIVE",
+            "suspendedAt": null,
+            "suspensionReasonCode": null,
+            "suspensionReason": null
+        })
     );
 }
 
@@ -946,7 +993,7 @@ async fn a_payment_charges_the_fee_rate_of_its_merchant_and_keeps_the_rate_it_wa
         .await;
 
     let (changed, _) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE"}"#,
         )
@@ -992,7 +1039,7 @@ async fn a_switched_off_merchant_gets_no_payout_until_it_is_switched_on_again() 
         .await);
 
     let (switched_off, answer) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":250,"merchantStatus":"SUSPENDED"}"#,
         )
@@ -1004,7 +1051,7 @@ async fn a_switched_off_merchant_gets_no_payout_until_it_is_switched_on_again() 
     assert_eq!(service.status_of(payment_id).await, "PAID");
 
     service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
         )
@@ -1023,7 +1070,7 @@ async fn refuses_a_payment_to_a_switched_off_merchant_and_takes_nothing() {
     let merchant = service.jaypay.merchant();
     assert_eq!(
         service
-            .put_json(
+            .change_merchant(
                 &format!("/merchants/{merchant}"),
                 r#"{"feeRateBasisPoints":250,"merchantStatus":"SUSPENDED"}"#,
             )
@@ -1063,7 +1110,7 @@ async fn records_only_a_corporate_member_as_a_merchant() {
         .with(|ledger| ledger.invalid.insert(closed_corporate.clone()));
 
     let (refused, answer) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{personal}"),
             r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
         )
@@ -1078,7 +1125,7 @@ async fn records_only_a_corporate_member_as_a_merchant() {
     );
     assert_eq!(
         service
-            .put_json(
+            .change_merchant(
                 &format!("/merchants/{closed_corporate}"),
                 r#"{"feeRateBasisPoints":250,"merchantStatus":"SUSPENDED"}"#,
             )
@@ -1094,7 +1141,7 @@ async fn takes_a_fee_rate_of_ten_percent_as_the_highest() {
     let merchant = service.jaypay.merchant();
 
     let (status, answer) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":1000,"merchantStatus":"ACTIVE"}"#,
         )
@@ -1138,7 +1185,7 @@ async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
         ),
     ] {
         let (refused, answer) = service
-            .put_json(&format!("/merchants/{merchant}"), body)
+            .change_merchant(&format!("/merchants/{merchant}"), body)
             .await;
 
         assert_eq!(refused, StatusCode::BAD_REQUEST, "{body}");
@@ -1149,7 +1196,7 @@ async fn refuses_a_fee_rate_or_a_status_that_a_merchant_cannot_have() {
         StatusCode::NOT_FOUND
     );
     let (refused, answer) = service
-        .put_json(
+        .change_merchant(
             "/merchants/not-a-number",
             r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
         )
@@ -1171,7 +1218,7 @@ async fn a_merchant_change_membership_service_does_not_confirm_changes_nothing()
         .with(|ledger| ledger.membership_failing.insert(merchant.clone()));
 
     let (unconfirmed, answer) = service
-        .put_json(
+        .change_merchant(
             &format!("/merchants/{merchant}"),
             r#"{"feeRateBasisPoints":250,"merchantStatus":"ACTIVE"}"#,
         )

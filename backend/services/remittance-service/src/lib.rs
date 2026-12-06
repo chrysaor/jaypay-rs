@@ -275,7 +275,7 @@ pub fn remittances(
     metrics: Metrics,
     sweep: SweepPolicy,
 ) -> Result<Remittances, reqwest::Error> {
-    let client = HttpClient::new(metrics, REQUEST_TIMEOUT)?;
+    let client = HttpClient::new(NAME, metrics, REQUEST_TIMEOUT)?;
     Ok(RemittanceService::new(
         PgRemittances::new(database),
         MembershipService::new(client.clone(), neighbours.membership),

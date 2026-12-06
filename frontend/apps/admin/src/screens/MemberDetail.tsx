@@ -2,14 +2,41 @@ import { findMembership, type Membership } from '@jaypay/api/membership'
 import { Card } from '@jaypay/ui/Card'
 import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
-import { formatWon } from '@jaypay/ui/format'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useParams } from 'react-router'
-import { findBankAccount, findWallet } from '../api/member'
-import { modifyMembership } from '../api/membership'
-import { changeMerchant, findMerchant } from '../api/merchant'
+import { findBankAccount, findBankAccountChanges, findWallet } from '../api/member'
+import { findMembershipChanges, modifyMembership } from '../api/membership'
+import { changeMerchant, findApiKeyChanges, findMerchant, findMerchantChanges } from '../api/merchant'
+import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
+import { ChangeHistory } from './ChangeHistory'
 import { MemberHistory } from './MemberHistory'
+
+function ReasonFields() {
+  return (
+    <>
+      <label>
+        Reason code
+        <select name="reasonCode" defaultValue="CUSTOMER_REQUEST">
+          {Object.entries(reasonCodes).map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Reason
+        <input name="reason" maxLength={1000} required />
+      </label>
+      <label>
+        Reference
+        <input name="reference" maxLength={200} />
+      </label>
+    </>
+  )
+}
 
 function ProfileForm({ member }: { member: Membership }) {
   const { editMembers } = useAccess()
@@ -18,6 +45,7 @@ function ProfileForm({ member }: { member: Membership }) {
     mutationFn: modifyMembership,
     onSuccess: (saved) => {
       queryClient.setQueryData(['membership', saved.membershipId], saved)
+      void queryClient.invalidateQueries({ queryKey: ['membership-changes', saved.membershipId] })
     },
   })
   return (
@@ -33,6 +61,9 @@ function ProfileForm({ member }: { member: Membership }) {
             address: form.text('address'),
             valid: form.checked('valid'),
             corp: form.checked('corp'),
+            reasonCode: form.text('reasonCode') as ReasonCode,
+            reason: form.text('reason'),
+            reference: form.text('reference'),
           })
         }}
       >
@@ -57,6 +88,7 @@ function ProfileForm({ member }: { member: Membership }) {
             <input name="corp" type="checkbox" defaultChecked={member.corp} />
             Corporate account
           </label>
+          {editMembers ? <ReasonFields /> : null}
         </fieldset>
         {editMembers ? (
           <button className="primary" disabled={save.isPending}>
@@ -111,6 +143,101 @@ function BankAccount({ membershipId }: { membershipId: string }) {
   )
 }
 
+const fields: Record<string, string> = {
+  NAME: 'Name',
+  EMAIL: 'Email',
+  ADDRESS: 'Address',
+  VALID: 'Active',
+  CORP: 'Corporate account',
+}
+
+function ProfileChanges({ membershipId }: { membershipId: string }) {
+  const changes = useQuery({ queryKey: ['membership-changes', membershipId], queryFn: () => findMembershipChanges(membershipId) })
+  return (
+    <ChangeHistory
+      title="History of the profile"
+      what="Field"
+      error={changes.error}
+      rows={changes.data?.changes.map((change) => ({
+        ...change,
+        what: fields[change.field] ?? change.field,
+        from: change.valueBefore ?? '-',
+        to: change.valueAfter ?? '-',
+      }))}
+    />
+  )
+}
+
+function accountText(account: { bankName?: string | null; bankAccountNumber?: string | null } | null) {
+  return account ? `${account.bankName ?? ''} ${account.bankAccountNumber ?? ''}`.trim() : '-'
+}
+
+function BankAccountChanges({ membershipId }: { membershipId: string }) {
+  const changes = useQuery({ queryKey: ['bank-account-changes', membershipId], queryFn: () => findBankAccountChanges(membershipId) })
+  return (
+    <ChangeHistory
+      title="History of the bank account"
+      what="Account"
+      error={changes.error}
+      rows={changes.data?.changes.map((change) => ({
+        ...change,
+        what: 'Registered',
+        from: accountText(change.accountBefore),
+        to: accountText(change.accountAfter),
+      }))}
+    />
+  )
+}
+
+function ApiKeyChanges({ membershipId }: { membershipId: string }) {
+  const changes = useQuery({ queryKey: ['api-key-changes', membershipId], queryFn: () => findApiKeyChanges(membershipId) })
+  return (
+    <ChangeHistory
+      title="History of the API keys"
+      what="Key"
+      error={changes.error}
+      rows={changes.data?.changes.map((change) => ({
+        ...change,
+        what: `${change.prefix} (#${String(change.keyId)})`,
+        from: change.action === 'ISSUED' ? '-' : 'Active',
+        to: change.action === 'ISSUED' ? 'Active' : 'Revoked',
+      }))}
+    />
+  )
+}
+
+function Changes({ membershipId, corp }: { membershipId: string; corp: boolean }) {
+  return (
+    <Card title="Change history">
+      <ProfileChanges membershipId={membershipId} />
+      <BankAccountChanges membershipId={membershipId} />
+      {corp ? <ApiKeyChanges membershipId={membershipId} /> : null}
+    </Card>
+  )
+}
+
+const terms: Record<string, string> = {
+  FEE_RATE: 'Fee rate',
+  STATUS: 'Status',
+}
+
+function MerchantChanges({ membershipId }: { membershipId: string }) {
+  const changes = useQuery({ queryKey: ['merchant-changes', membershipId], queryFn: () => findMerchantChanges(membershipId) })
+  return (
+    <ChangeHistory
+      title="History of the terms"
+      what="Term"
+      error={changes.error}
+      rows={changes.data?.changes.map((change) => ({
+        ...change,
+        what: terms[change.term] ?? change.term,
+        from: change.valueBefore ?? '-',
+        to: change.valueAfter,
+      }))}
+    />
+  )
+}
+
 function MerchantTerms({ membershipId }: { membershipId: string }) {
   const { editMembers } = useAccess()
   const queryClient = useQueryClient()
@@ -119,6 +246,7 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
     mutationFn: changeMerchant,
     onSuccess: (saved) => {
       queryClient.setQueryData(['merchant', saved.merchantId], saved)
+      void queryClient.invalidateQueries({ queryKey: ['merchant-changes', saved.merchantId] })
     },
   })
   return (
@@ -126,6 +254,11 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
       {merchant.isPending ? <p className="muted">Loading...</p> : null}
       <ErrorNotice error={merchant.error} />
       {merchant.data === null ? <p className="muted">No merchant record yet. The first payment makes one at the server's fee rate.</p> : null}
+      {merchant.data?.suspendedAt ? (
+        <p className="notice" role="note">
+          Switched off since {formatDateTime(merchant.data.suspendedAt)}: {merchant.data.suspensionReason}
+        </p>
+      ) : null}
       {merchant.data || (merchant.data === null && editMembers) ? (
         <form
           className="stack"
@@ -135,6 +268,9 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
               merchantId: membershipId,
               feeRateBasisPoints: form.number('feeRateBasisPoints'),
               merchantStatus: form.checked('active') ? 'ACTIVE' : 'SUSPENDED',
+              reasonCode: form.text('reasonCode') as ReasonCode,
+              reason: form.text('reason'),
+              reference: form.text('reference'),
             })
           }}
         >
@@ -155,6 +291,7 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
               <input name="active" type="checkbox" defaultChecked={merchant.data?.merchantStatus !== 'SUSPENDED'} />
               Takes payments and gets payouts
             </label>
+            {editMembers ? <ReasonFields /> : null}
           </fieldset>
           {editMembers ? (
             <button className="primary" disabled={save.isPending}>
@@ -169,6 +306,7 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
         </p>
       ) : null}
       <ErrorNotice error={save.error} />
+      {merchant.data ? <MerchantChanges membershipId={membershipId} /> : null}
     </Card>
   )
 }
@@ -191,6 +329,7 @@ export function MemberDetail() {
             <Wallet membershipId={membershipId} />
             <BankAccount membershipId={membershipId} />
             {member.data.corp ? <MerchantTerms membershipId={membershipId} /> : null}
+            <Changes membershipId={membershipId} corp={member.data.corp} />
           </div>
           <div className="member-history">
             <MemberHistory membershipId={membershipId} />

@@ -3,7 +3,7 @@ use std::{future::pending, panic::resume_unwind, sync::Arc};
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -11,8 +11,11 @@ use axum::{
 use jaypay_common::{
     customer::may_act_for,
     error::{JsonBody, default_error},
+    instant,
     jackson::{BodyRefused, Fields, Unreadable},
     java,
+    paging::Page,
+    staff::{self, Requester},
 };
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
@@ -23,9 +26,10 @@ use crate::{
         Bank, BankingService, Inquired, Recharge, RegisterFailed, StoreFailed, TransferFailed,
     },
     domain::{
-        BankDecision, BankTransfer, CompanyAccount, ExternalBankingInfo, LONGEST_REQUEST_ID,
-        RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer, RegisteredBankAccount, Registration,
-        Settlement, TransferStatus, well_formed_request_id,
+        AccountChange, BankDecision, BankTransfer, ChangedBy, CompanyAccount, ExternalBankingInfo,
+        LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
+        RegisteredBankAccount, Registration, Settlement, StaffReason, TransferStatus, masked,
+        well_formed_request_id,
     },
 };
 
@@ -39,6 +43,10 @@ type Service<B> = State<Arc<Banking<B>>>;
 pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
     Router::new()
         .route("/banking/account/{membershipId}", get(account::<B>))
+        .route(
+            "/banking/account/{membershipId}/changes",
+            get(account_changes::<B>),
+        )
         .route("/banking/account/register", post(register::<B>))
         .route(
             "/banking/account/register-eda",
@@ -207,7 +215,7 @@ async fn account<B: Bank + 'static>(
     }
 }
 
-fn registration(headers: &HeaderMap, body: &[u8]) -> Result<Registration, BodyRefused> {
+fn registration(headers: &HeaderMap, body: &[u8]) -> Result<(Registration, Fields), BodyRefused> {
     let fields = Fields::json(headers, body)?;
     let read = || -> Result<Registration, Unreadable> {
         Ok(Registration {
@@ -217,7 +225,120 @@ fn registration(headers: &HeaderMap, body: &[u8]) -> Result<Registration, BodyRe
             valid: fields.flag("valid")?,
         })
     };
-    read().map_err(|Unreadable| BodyRefused::Unreadable)
+    let registration = read().map_err(|Unreadable| BodyRefused::Unreadable)?;
+    Ok((registration, fields))
+}
+
+fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+    match staff::requester(headers) {
+        Requester::CustomerSite => Ok(ChangedBy::Member),
+        Requester::Network => staff::service_named(headers)
+            .map(ChangedBy::inside)
+            .ok_or_else(|| Box::new(staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN))),
+        Requester::AdminConsole => {
+            let reason = staff::staff_reason(fields, headers)?;
+            Ok(ChangedBy::Staff(StaffReason {
+                code: reason.code.to_owned(),
+                note: reason.note,
+                reference: reason.reference,
+                staff: reason.staff,
+            }))
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountView<'a> {
+    registered_bank_account_id: String,
+    bank_name: Option<&'a str>,
+    bank_account_number: Option<String>,
+    linked_status_is_valid: bool,
+}
+
+impl<'a> From<&'a RegisteredBankAccount> for AccountView<'a> {
+    fn from(account: &'a RegisteredBankAccount) -> Self {
+        Self {
+            registered_bank_account_id: account.registered_bank_account_id.to_string(),
+            bank_name: account.bank_name.as_deref(),
+            bank_account_number: account.bank_account_number.as_deref().map(masked),
+            linked_status_is_valid: account.linked_status_is_valid,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeView<'a> {
+    change_id: i64,
+    account_before: Option<AccountView<'a>>,
+    account_after: AccountView<'a>,
+    changed_by: &'a str,
+    staff: Option<&'a str>,
+    reason_code: Option<&'a str>,
+    reason: Option<&'a str>,
+    reference: Option<&'a str>,
+    service: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> ChangeView<'a> {
+    fn of(change: &'a AccountChange, names_staff: bool) -> Self {
+        Self {
+            change_id: change.id,
+            account_before: change.before.as_ref().map(AccountView::from),
+            account_after: AccountView::from(&change.after),
+            changed_by: &change.changed_by,
+            staff: change.staff.as_deref().filter(|_| names_staff),
+            reason_code: change.reason_code.as_deref(),
+            reason: change.reason.as_deref(),
+            reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
+            changed_at: instant::text(change.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ChangeList<'a> {
+    changes: Vec<ChangeView<'a>>,
+    next_before: Option<i64>,
+}
+
+async fn account_changes<B: Bank + 'static>(
+    State(banking): Service<B>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(membership_id): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if let Err(refused) = may_act_for(&headers, Some(&membership_id)) {
+        return refused.into_response();
+    }
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let names_staff = staff::names_staff(&headers);
+    match banking
+        .account_changes(&membership_id, page.before, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let listed = page.cut(found, |change| change.id);
+            Json(ChangeList {
+                changes: listed
+                    .items
+                    .iter()
+                    .map(|change| ChangeView::of(change, names_staff))
+                    .collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
 }
 
 async fn register<B: Bank + 'static>(
@@ -227,14 +348,18 @@ async fn register<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let registration = match registration(&headers, &body) {
-        Ok(registration) => registration,
+    let (registration, fields) = match registration(&headers, &body) {
+        Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
     if let Err(refused) = may_act_for(&headers, registration.membership_id.as_deref()) {
         return refused.into_response();
     }
-    match banking.register(&registration).await {
+    let by = match changed_by(&fields, &headers) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
+    match banking.register(&registration, &by).await {
         Ok(Some(account)) => Json(AccountResponse::from(&account)).into_response(),
         Ok(None) => StatusCode::OK.into_response(),
         Err(RegisterFailed::MembershipNotConfirmed) => Rejection::new(
@@ -253,11 +378,15 @@ async fn register_unchecked<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let registration = match registration(&headers, &body) {
-        Ok(registration) => registration,
+    let (registration, fields) = match registration(&headers, &body) {
+        Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
-    match banking.register_unchecked(&registration).await {
+    let by = match changed_by(&fields, &headers) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
+    match banking.register_unchecked(&registration, &by).await {
         Ok(_) => StatusCode::OK.into_response(),
         Err(StoreFailed) => store_failed(path),
     }

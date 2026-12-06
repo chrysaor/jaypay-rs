@@ -1,11 +1,11 @@
 mod support;
 
 use remittance_service::failpoints::{
-    CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, OF_A_CLOSING_BY_HAND,
-    OF_A_REVIEW, OF_A_VOID, OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT,
-    OF_THE_DEBIT, OF_THE_RECEIVER_CHECK, OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP,
-    OF_THE_TRANSFER, REVIEW_AFTER_COMMIT, TRANSFER_AFTER_COMMIT, TRANSFER_BEFORE_COMMIT,
-    VOID_AFTER_CALL, all,
+    CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, CREDIT_BEFORE_CALL,
+    OF_A_CLOSING_BY_HAND, OF_A_REVIEW, OF_A_VOID, OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK,
+    OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_RECEIVER_CHECK, OF_THE_REFUND,
+    OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER, REVIEW_AFTER_COMMIT, SWEEP_AFTER_COMMIT,
+    TRANSFER_AFTER_COMMIT, TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -320,6 +320,134 @@ async fn a_sweep_whose_process_dies_around_its_count_is_carried_on_by_the_next_s
             remittance.jaypay.balance(&waiting.asked.receiver),
             AMOUNT,
             "{point}"
+        );
+    }
+}
+
+async fn sweeps_counted(remittance: &Remittance, waiting: &[Waiting]) -> Vec<i32> {
+    let mut counted = Vec::new();
+    for one in waiting {
+        counted.push(
+            sqlx::query_scalar("SELECT sweep_attempts FROM remittance WHERE request_id = $1")
+                .bind(&one.asked.request_id)
+                .fetch_one(remittance.database.pool())
+                .await
+                .unwrap(),
+        );
+    }
+    counted.sort();
+    counted
+}
+
+async fn statuses(remittance: &Remittance, waiting: &[Waiting]) -> Vec<String> {
+    let mut statuses = Vec::new();
+    for one in waiting {
+        statuses.push(remittance.stored_status(&one.asked.request_id).await);
+    }
+    statuses.sort();
+    statuses
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_whose_process_dies_counts_no_attempt_for_a_remittance_it_did_not_drive() {
+    let remittance = std::sync::Arc::new(Remittance::start().await);
+    for (turn, point) in [SWEEP_AFTER_COMMIT, CREDIT_BEFORE_CALL].iter().enumerate() {
+        let waiting = [
+            waits_for_its_credit(&remittance, 2 * turn).await,
+            waits_for_its_credit(&remittance, 2 * turn + 1).await,
+        ];
+        for one in &waiting {
+            the_credit_answers_again(&remittance, one);
+        }
+
+        fail_parallel::cfg(remittance.failpoints.clone(), *point, "panic").unwrap();
+        let sweeping = remittance.clone();
+        let died = tokio::spawn(async move { sweeping.sweep().await }).await;
+        fail_parallel::remove(remittance.failpoints.clone(), *point);
+        let counted_by_the_dead = sweeps_counted(&remittance, &waiting).await;
+        let left_by_the_dead = statuses(&remittance, &waiting).await;
+        remittance.sweep().await;
+
+        assert!(
+            died.is_err_and(|death| death.is_panic()),
+            "the process did not die at {point}"
+        );
+        assert_eq!(left_by_the_dead, ["DEBITED", "DEBITED"], "{point}");
+        assert_eq!(counted_by_the_dead, [0, 1], "{point}");
+        assert_eq!(
+            statuses(&remittance, &waiting).await,
+            ["COMPLETED", "COMPLETED"],
+            "{point}"
+        );
+        assert_eq!(
+            sweeps_counted(&remittance, &waiting).await,
+            [1, 2],
+            "{point}"
+        );
+        for one in &waiting {
+            assert_eq!(
+                moves_of(&remittance, &one.id),
+                ["decrease", "increase"],
+                "{point}"
+            );
+            assert_eq!(
+                remittance.jaypay.balance(&one.asked.receiver),
+                AMOUNT,
+                "{point}"
+            );
+        }
+    }
+}
+
+async fn the_store_fails_the_next_status_change(remittance: &Remittance) {
+    for statement in [
+        "CREATE SEQUENCE status_changes",
+        "CREATE FUNCTION fail_the_first_status_change() RETURNS trigger LANGUAGE plpgsql AS $$ \
+         BEGIN \
+             IF nextval('status_changes') = 1 THEN RAISE EXCEPTION 'the store fails'; END IF; \
+             RETURN NEW; \
+         END $$",
+        "CREATE TRIGGER fails_the_first_status_change BEFORE UPDATE OF remittance_status \
+         ON remittance FOR EACH ROW EXECUTE FUNCTION fail_the_first_status_change()",
+    ] {
+        sqlx::query(statement)
+            .execute(remittance.database.pool())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_whose_store_fails_for_one_remittance_still_drives_the_others() {
+    let remittance = Remittance::start().await;
+    let waiting = [
+        waits_for_its_credit(&remittance, 0).await,
+        waits_for_its_credit(&remittance, 1).await,
+    ];
+    for one in &waiting {
+        the_credit_answers_again(&remittance, one);
+    }
+    the_store_fails_the_next_status_change(&remittance).await;
+
+    let swept = remittance.remittances.sweep().await;
+    let left_by_the_failure = statuses(&remittance, &waiting).await;
+    let counted = sweeps_counted(&remittance, &waiting).await;
+    remittance.sweep().await;
+
+    assert!(swept.is_err());
+    assert_eq!(left_by_the_failure, ["COMPLETED", "DEBITED"]);
+    assert_eq!(counted, [1, 1]);
+    assert_eq!(
+        statuses(&remittance, &waiting).await,
+        ["COMPLETED", "COMPLETED"]
+    );
+    assert_eq!(sweeps_counted(&remittance, &waiting).await, [1, 2]);
+    for one in &waiting {
+        assert_eq!(moves_of(&remittance, &one.id), ["decrease", "increase"]);
+        assert_eq!(remittance.jaypay.balance(&one.asked.receiver), AMOUNT);
+        assert_eq!(
+            remittance.jaypay.balance(&one.asked.sender),
+            OPENING - AMOUNT
         );
     }
 }

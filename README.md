@@ -118,6 +118,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
 | [docs/limitations.md](docs/limitations.md) | What JayPay does not do or protect |
 | [docs/project-context.md](docs/project-context.md) | The context for AI reviewers: the known setup, the review rules, the proposed roadmap and the decision principles |
+| [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
 | [docs/flow-states.md](docs/flow-states.md) | Every state of every money flow: which row holds it, what moves it on, which alert and page show it, and what is missing |
 | [docs/decisions/](docs/decisions/README.md), [docs/retrospectives/](docs/retrospectives/README.md) | Why things are the way they are, and what went wrong |
 | [infra/docker/README.md](infra/docker/README.md) | The Compose stack: addresses, staff accounts, environment keys |

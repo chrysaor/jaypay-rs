@@ -31,3 +31,6 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-06 | [banking-service kept no row of a transfer whose request stopped after the bank was asked](2026-12-06-banking-service-kept-no-row-of-a-transfer-it-had-sent.md) | [#244](https://github.com/chrysaor/jaypay-rs/issues/244) |
 | 2026-12-06 | [A refund by hand paid twice when the money had arrived](2026-12-06-a-refund-by-hand-paid-twice-when-the-money-had-arrived.md) | [#256](https://github.com/chrysaor/jaypay-rs/issues/256) |
 | 2026-12-07 | [A fail point test spawned its sweep before the fail point was armed](2026-12-07-a-fail-point-test-spawned-its-sweep-before-the-fail-point-was-armed.md) | [#301](https://github.com/chrysaor/jaypay-rs/issues/301) |
+| 2026-12-07 | [The java_schema tests called nginx before it listened](2026-12-07-the-java-schema-tests-called-nginx-before-it-listened.md) | [#310](https://github.com/chrysaor/jaypay-rs/issues/310) |
+| 2026-12-06 | [The sweep of remittances counted an attempt for a remittance it did not drive](2026-12-06-sweep-counted-an-attempt-for-a-remittance-it-did-not-drive.md) | [#255](https://github.com/chrysaor/jaypay-rs/issues/255) |
+| 2026-12-07 | [The image build could not find the example of durably-saga](2026-12-07-the-image-build-could-not-find-an-example.md) | [#302](https://github.com/chrysaor/jaypay-rs/issues/302) |

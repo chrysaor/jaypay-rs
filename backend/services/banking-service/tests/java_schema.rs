@@ -42,7 +42,7 @@ impl Stack {
             .await
             .beside_java();
         let membership = GenericImage::new(NGINX, NGINX_TAG)
-            .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
+            .with_wait_for(WaitFor::message_on_stderr("start worker processes"))
             .with_mapped_port(support::free_port(), 80.tcp())
             .with_network(&network)
             .with_container_name(&membership_name)
@@ -235,7 +235,7 @@ const SITE: &[(&str, &str)] = &[("x-jaypay-customer-site", "true")];
 async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoint_as_java_does() {
     let (stack, postgres) = Stack::start().await;
     let java = stack.java().await;
-    let client = reqwest::Client::new();
+    let client = support::named_client();
     let first = answered(
         &client,
         &java.url,
@@ -273,8 +273,12 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
     let rust = stack.rust(postgres).await;
 
     assert_eq!(
-        texts(&rust, "select version::text from _sqlx_migrations").await,
-        ["1", "3", "4", "5", "6"]
+        texts(
+            &rust,
+            "select version::text from _sqlx_migrations order by version"
+        )
+        .await,
+        ["1", "3", "4", "5", "6", "7"]
     );
     assert_eq!(
         texts(
@@ -508,7 +512,7 @@ fn registration_bodies() -> Vec<String> {
 async fn the_java_service_starts_on_the_schema_rust_0_10_0_left_and_reads_what_rust_wrote() {
     let (stack, postgres) = Stack::start().await;
     let rust = stack.rust(postgres).await;
-    let client = reqwest::Client::new();
+    let client = support::named_client();
     let by_rust = answered(
         &client,
         &rust.service,

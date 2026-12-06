@@ -4,9 +4,10 @@ use std::sync::Arc;
 
 use payment_service::failpoints::{
     FailPointRegistry, OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT,
-    OF_A_SWEEP, PAYMENT_BEFORE_CLAIM, REVIEW_BEFORE_NOTE, SETTLEMENT_AFTER_ANSWER,
-    SETTLEMENT_AFTER_ATTEMPT, SETTLEMENT_AFTER_TRANSFER, SETTLEMENT_BEFORE_ANSWER,
-    SETTLEMENT_BEFORE_ATTEMPT, SETTLEMENT_BEFORE_TRANSFER, SWEEP_BEFORE_PICK,
+    OF_A_SWEEP, PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE,
+    SETTLEMENT_AFTER_ANSWER, SETTLEMENT_AFTER_ATTEMPT, SETTLEMENT_AFTER_TRANSFER,
+    SETTLEMENT_BEFORE_ANSWER, SETTLEMENT_BEFORE_ATTEMPT, SETTLEMENT_BEFORE_TRANSFER,
+    SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
 };
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -173,6 +174,45 @@ impl Stack {
                 .count(),
             retries_noted,
         })
+    }
+
+    async fn waits_for_its_debit(&self) -> Asked {
+        let asked = self.asked_with_balance(PRICE + 500);
+        self.payment
+            .jaypay
+            .with(|ledger| ledger.money_silent.insert(asked.payer.clone()));
+        let (status, _) = self.ask(&asked).await.unwrap();
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        self.payment
+            .jaypay
+            .with(|ledger| ledger.money_silent.remove(&asked.payer));
+        asked
+    }
+
+    async fn statuses(&self, waiting: &[Asked]) -> Vec<String> {
+        let mut statuses = Vec::new();
+        for asked in waiting {
+            statuses.push(self.left(asked).await.status.unwrap());
+        }
+        statuses.sort();
+        statuses
+    }
+
+    async fn sweeps_counted(&self, waiting: &[Asked]) -> Vec<i32> {
+        let mut counted = Vec::new();
+        for asked in waiting {
+            counted.push(self.left(asked).await.sweeps.unwrap());
+        }
+        counted.sort();
+        counted
+    }
+
+    async fn debits_applied(&self, waiting: &[Asked]) -> Vec<usize> {
+        let mut applied = Vec::new();
+        for asked in waiting {
+            applied.push(self.left(asked).await.debits_applied);
+        }
+        applied
     }
 
     async fn waits_in_review(&self, asked: &Asked) -> i64 {
@@ -342,6 +382,58 @@ async fn a_sweep_that_dies_at_any_of_its_points_leaves_the_payment_to_the_next_s
         assert_eq!(left.debits_applied, 1, "{point}");
         assert_eq!(left.balance, 500, "{point}");
         assert!(left.sweeps <= Some(TEST_SWEEP.attempts), "{point}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_whose_process_dies_counts_no_attempt_for_a_payment_it_did_not_resume() {
+    let stack = Stack::start().await;
+    for point in [SWEEP_AFTER_PICK, PAYMENT_BEFORE_DEBIT] {
+        let waiting = [
+            stack.waits_for_its_debit().await,
+            stack.waits_for_its_debit().await,
+        ];
+
+        stack.the_sweep_dies_at(point).await;
+        let counted_by_the_dead = stack.sweeps_counted(&waiting).await;
+        let left_by_the_dead = stack.statuses(&waiting).await;
+        let debited_by_the_dead = stack.debits_applied(&waiting).await;
+        stack.payment.sweep().await;
+
+        assert_eq!(left_by_the_dead, ["REQUESTED", "REQUESTED"], "{point}");
+        assert_eq!(debited_by_the_dead, [0, 0], "{point}");
+        assert_eq!(counted_by_the_dead, [0, 1], "{point}");
+        assert_eq!(stack.statuses(&waiting).await, ["PAID", "PAID"], "{point}");
+        assert_eq!(stack.sweeps_counted(&waiting).await, [1, 2], "{point}");
+        assert_eq!(stack.debits_applied(&waiting).await, [1, 1], "{point}");
+        for asked in &waiting {
+            assert_eq!(stack.left(asked).await.balance, 500, "{point}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_whose_store_fails_for_one_payment_still_resumes_the_others() {
+    let stack = Stack::start().await;
+    let waiting = [
+        stack.waits_for_its_debit().await,
+        stack.waits_for_its_debit().await,
+    ];
+    stack.payment.the_store_fails_the_next_status_change().await;
+
+    let swept = stack.payment.payments.sweep().await;
+    let left_by_the_failure = stack.statuses(&waiting).await;
+    let counted = stack.sweeps_counted(&waiting).await;
+    stack.payment.sweep().await;
+
+    assert!(swept.is_err());
+    assert_eq!(left_by_the_failure, ["PAID", "REQUESTED"]);
+    assert_eq!(counted, [1, 1]);
+    assert_eq!(stack.statuses(&waiting).await, ["PAID", "PAID"]);
+    assert_eq!(stack.sweeps_counted(&waiting).await, [1, 2]);
+    assert_eq!(stack.debits_applied(&waiting).await, [1, 1]);
+    for asked in &waiting {
+        assert_eq!(stack.left(asked).await.balance, 500);
     }
 }
 

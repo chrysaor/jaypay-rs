@@ -73,17 +73,18 @@ async fn requested_seconds_ago(database: &Database, remittance_id: Uuid, seconds
 }
 
 async fn swept(remittances: &PgRemittances) -> Vec<String> {
-    remittances
-        .sweep(SweepPolicy {
-            retry_after: RETRY_AFTER,
-            attempts: 2,
-            bank_processing_review_after: RETRY_AFTER,
-        })
-        .await
-        .unwrap()
-        .into_iter()
-        .map(|swept| swept.remittance.request.request_id.as_str().to_owned())
-        .collect()
+    let mut ids = Vec::new();
+    let mut request_ids = Vec::new();
+    let sweep = SweepPolicy {
+        retry_after: RETRY_AFTER,
+        attempts: 2,
+        bank_processing_review_after: RETRY_AFTER,
+    };
+    while let Some(swept) = remittances.sweep_next(sweep, &ids).await.unwrap() {
+        ids.push(swept.remittance.id);
+        request_ids.push(swept.remittance.request.request_id.as_str().to_owned());
+    }
+    request_ids
 }
 
 #[tokio::test]
@@ -220,6 +221,36 @@ async fn sweeps_an_unfinished_remittance_once_for_each_retry_after_it_waited_up_
             .await
             .unwrap();
     assert_eq!(attempts, 2);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sweeps_at_once_pick_each_remittance_once_in_one_wait() {
+    let postgres = Postgres::start().await;
+    let (database, remittances) = store(&postgres).await;
+    let mut due = Vec::new();
+    for number in 0..8 {
+        let request_id = format!("sweep-at-once-{number}");
+        let id = remittances.claim(&to_member(&request_id)).await.unwrap().id;
+        requested_seconds_ago(&database, id, 90.0).await;
+        due.push(request_id);
+    }
+
+    let (first, second, third, fourth) = tokio::join!(
+        swept(&remittances),
+        swept(&remittances),
+        swept(&remittances),
+        swept(&remittances)
+    );
+    let mut picked = [first, second, third, fourth].concat();
+    picked.sort();
+
+    assert_eq!(picked, due);
+    let counted: Vec<i32> =
+        sqlx::query_scalar("SELECT sweep_attempts FROM remittance ORDER BY request_id")
+            .fetch_all(database.pool())
+            .await
+            .unwrap();
+    assert_eq!(counted, [1; 8]);
 }
 
 #[tokio::test]

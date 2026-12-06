@@ -15,6 +15,7 @@ nodePorts: {}
 backendPort: 8080
 connectTimeout: 5s
 dns: {}
+serviceHeader: X-JayPay-Service
 staff:
   issuer: ""
   jwksUri: ""
@@ -43,7 +44,9 @@ adminConsole:
     - { role: viewer, service: membership, method: GET, path: /memberships }
     - { role: viewer, service: membership, method: GET, path: "/memberships/[^/]+" }
     - { role: operator, service: membership, method: PUT, path: "/memberships/[^/]+" }
+    - { role: viewer, service: membership, method: GET, path: "/memberships/[0-9]+/changes" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+" }
+    - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: viewer, service: money, method: GET, path: /money/reviews }
@@ -65,7 +68,15 @@ adminConsole:
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
     - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
+    - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
+    - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
+    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
     - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }
@@ -90,8 +101,10 @@ customerSite:
     - { service: membership, method: POST, path: /memberships, limit: signIn, open: true }
     - { service: membership, method: GET, path: "/memberships/[0-9]+" }
     - { service: membership, method: GET, path: "/memberships/[0-9]+/name" }
+    - { service: membership, method: GET, path: "/memberships/[0-9]+/changes" }
     - { service: membership, method: GET, path: /memberships/merchants }
     - { service: banking, method: GET, path: "/banking/account/[0-9]+" }
+    - { service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
     - { service: banking, method: POST, path: /banking/account/register }
     - { service: money, method: POST, path: /money/member-money }
     - { service: money, method: POST, path: /money/increase-eda }
@@ -100,6 +113,12 @@ customerSite:
     - { service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { service: payment, method: POST, path: /payment/request }
     - { service: payment, method: GET, path: "/payment/history/[0-9]+" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/payments/summary" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/payouts" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }

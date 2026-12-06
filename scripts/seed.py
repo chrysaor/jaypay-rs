@@ -161,6 +161,7 @@ class Seed:
     def call(self, method, path, body, token=None, base=None):
         base = base or self.site
         request = urllib.request.Request(f"{base}{path}", method=method, data=None if body is None else json.dumps(body).encode())
+        request.add_header("X-JayPay-Service", "seed")
         if body is not None:
             request.add_header("Content-Type", "application/json")
         if token:
@@ -237,7 +238,7 @@ def make_corporate(seed, member):
     if found.get("corp") is True:
         print(f"seed: {member.email} is corporate already")
         return
-    found["corp"] = True
+    found.update(corp=True, reasonCode="CUSTOMER_REQUEST", reason="The seed makes a shop of the demo corporate")
     seed.expect(f"making {member.email} corporate", seed.call("PUT", path, found, seed.staff_bearer(), seed.admin), "corp", True)
     print(f"seed: the staff account {seed.operator} made {member.email} corporate")
 

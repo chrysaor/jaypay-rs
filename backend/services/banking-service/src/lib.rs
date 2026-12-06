@@ -145,7 +145,7 @@ pub fn banking<B: Bank>(
             metrics.gauge(REFUSED_BUT_MOVED, REFUSED_BUT_MOVED_HELP),
         ),
         bank,
-        MembershipService::new(HttpClient::new(metrics, request_timeout)?, membership),
+        MembershipService::new(HttpClient::new(NAME, metrics, request_timeout)?, membership),
         company_account(),
     ))
 }

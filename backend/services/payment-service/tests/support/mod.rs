@@ -57,6 +57,7 @@ pub fn test_policy() -> Policy {
 }
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
+pub const MERCHANT_STAFF: &str = "operator-lee";
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -243,14 +244,34 @@ impl Payment {
             .await
     }
 
-    pub async fn put_json(&self, path: &str, body: &str) -> (StatusCode, Value) {
+    pub async fn change_merchant(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        let body = match serde_json::from_str::<Value>(body) {
+            Ok(Value::Object(mut fields)) => {
+                fields
+                    .entry("reasonCode")
+                    .or_insert_with(|| "CUSTOMER_REQUEST".into());
+                fields
+                    .entry("reason")
+                    .or_insert_with(|| "The merchant asked for it".into());
+                Value::Object(fields).to_string()
+            }
+            _ => body.to_owned(),
+        };
         self.send(
             self.client
                 .put(format!("{}{path}", self.service))
                 .header("content-type", "application/json")
-                .body(body.to_owned()),
+                .header("x-jaypay-staff", MERCHANT_STAFF)
+                .body(body),
         )
         .await
+    }
+
+    pub fn by_staff(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        request
+            .header("content-type", "application/json")
+            .header("x-jaypay-staff", MERCHANT_STAFF)
+            .body(r#"{"reasonCode":"CUSTOMER_REQUEST","reason":"The merchant asked for it"}"#)
     }
 
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {
@@ -323,6 +344,24 @@ impl Payment {
     pub async fn sweep(&self) {
         self.requests_grow_a_second_older().await;
         self.payments.sweep().await.unwrap();
+    }
+
+    pub async fn the_store_fails_the_next_status_change(&self) {
+        for statement in [
+            "CREATE SEQUENCE status_changes",
+            "CREATE FUNCTION fail_the_first_status_change() RETURNS trigger LANGUAGE plpgsql AS $$ \
+             BEGIN \
+                 IF nextval('status_changes') = 1 THEN RAISE EXCEPTION 'the store fails'; END IF; \
+                 RETURN NEW; \
+             END $$",
+            "CREATE TRIGGER fails_the_first_status_change BEFORE UPDATE OF payment_status \
+             ON payment FOR EACH ROW EXECUTE FUNCTION fail_the_first_status_change()",
+        ] {
+            sqlx::query(statement)
+                .execute(self.database.pool())
+                .await
+                .unwrap();
+        }
     }
 
     pub async fn requests_grow_a_second_older(&self) {

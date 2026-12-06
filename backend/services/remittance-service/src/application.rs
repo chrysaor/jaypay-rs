@@ -103,10 +103,11 @@ pub trait Remittances {
         limit: i64,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
 
-    fn sweep(
+    fn sweep_next(
         &self,
         sweep: SweepPolicy,
-    ) -> impl Future<Output = Result<Vec<Swept>, StoreFailed>> + Send;
+        swept: &[Uuid],
+    ) -> impl Future<Output = Result<Option<Swept>, StoreFailed>> + Send;
 
     fn watched(
         &self,
@@ -324,30 +325,41 @@ where
     }
 
     pub async fn sweep(&self) -> Result<(), StoreFailed> {
-        failpoint!(self, SWEEP_BEFORE_COMMIT);
-        let due = self.remittances.sweep(self.sweep).await?;
-        failpoint!(self, SWEEP_AFTER_COMMIT);
-        for swept in due {
-            let reached = self.drive(swept.remittance).await?;
-            if reached.status.finished() {
-                info!(
-                    remittance_id = %reached.id,
-                    status = reached.status.as_str(),
-                    "The sweep finished remittance {} as {}",
-                    reached.id,
-                    reached.status.as_str()
-                );
-            } else if swept.attempt >= self.sweep.attempts {
-                error!(
-                    remittance_id = %reached.id,
-                    status = reached.status.as_str(),
-                    "Remittance {} stays {}: the call that moves it on was not confirmed after {} sweeps",
-                    reached.id,
-                    reached.status.as_str(),
-                    swept.attempt
-                );
+        let mut swept = Vec::new();
+        let mut every_drive_ended = true;
+        loop {
+            failpoint!(self, SWEEP_BEFORE_COMMIT);
+            let next = self.remittances.sweep_next(self.sweep, &swept).await?;
+            failpoint!(self, SWEEP_AFTER_COMMIT);
+            let Some(Swept {
+                remittance,
+                attempt,
+            }) = next
+            else {
+                break;
+            };
+            let id = remittance.id;
+            swept.push(id);
+            match self.drive(remittance).await {
+                Ok(reached) => self.log_swept(&reached, attempt),
+                Err(StoreFailed) => {
+                    every_drive_ended = false;
+                    error!(
+                        remittance_id = %id,
+                        "The sweep could not carry remittance {id} on in its attempt {attempt}: the store failed"
+                    );
+                }
             }
         }
+        self.asks_about_the_closed_without_the_bank().await?;
+        if every_drive_ended {
+            Ok(())
+        } else {
+            Err(StoreFailed)
+        }
+    }
+
+    async fn asks_about_the_closed_without_the_bank(&self) -> Result<(), StoreFailed> {
         for closed in self.remittances.closed_without_the_bank().await? {
             let answer = self.inquire(&closed).await;
             self.remittances
@@ -362,6 +374,27 @@ where
             }
         }
         Ok(())
+    }
+
+    fn log_swept(&self, reached: &Remittance, attempt: i32) {
+        if reached.status.finished() {
+            info!(
+                remittance_id = %reached.id,
+                status = reached.status.as_str(),
+                "The sweep finished remittance {} as {}",
+                reached.id,
+                reached.status.as_str()
+            );
+        } else if attempt >= self.sweep.attempts {
+            error!(
+                remittance_id = %reached.id,
+                status = reached.status.as_str(),
+                "Remittance {} stays {}: the call that moves it on was not confirmed after {} sweeps",
+                reached.id,
+                reached.status.as_str(),
+                attempt
+            );
+        }
     }
 
     async fn claim(&self, requested: &NewRemittance) -> Result<Remittance, RemittanceRefused> {

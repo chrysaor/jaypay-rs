@@ -1,10 +1,11 @@
 use jaypay_common::http_client::{HttpClient, Url};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::{
     application::Wallet,
-    domain::{Debit, Payment, Reconciliation},
+    domain::{Debit, LedgerAnswer, Payment, Reconciliation},
 };
 
 const SUCCEEDED: i64 = 1;
@@ -77,7 +78,7 @@ impl MoneyService {
         route: &'static str,
         payment_id: &str,
         request: &impl Serialize,
-    ) -> bool {
+    ) -> LedgerAnswer {
         match self
             .client
             .post::<_, PayoutAnswer>(&self.base, route, &[], request)
@@ -88,7 +89,7 @@ impl MoneyService {
                     .body
                     .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
                 {
-                    return true;
+                    return LedgerAnswer::Recorded;
                 }
                 warn!(
                     payment_id,
@@ -96,12 +97,15 @@ impl MoneyService {
                     status = reply.status.as_u16(),
                     "money-service did not record the payout of a payment in the ledger"
                 );
+                if matches!(reply.status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
+                    return LedgerAnswer::Refused;
+                }
             }
             Err(unanswered) => {
                 warn!(payment_id, route, error = %unanswered, "money-service did not answer about the payout of a payment");
             }
         }
-        false
+        LedgerAnswer::NotAnswered
     }
 }
 
@@ -143,7 +147,7 @@ impl Wallet for MoneyService {
         Debit::Unconfirmed
     }
 
-    async fn record_payout(&self, payment: &Payment) -> bool {
+    async fn record_payout(&self, payment: &Payment) -> LedgerAnswer {
         let payment_id = payment.id.to_string();
         let request = PayoutRecord {
             payment_id: &payment_id,
@@ -161,6 +165,7 @@ impl Wallet for MoneyService {
         };
         self.ledger("/ledger/payouts/confirm", &payment_id, &request)
             .await
+            == LedgerAnswer::Recorded
     }
 
     async fn reconcile(&self) -> Option<Reconciliation> {

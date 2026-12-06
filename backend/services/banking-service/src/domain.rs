@@ -1,3 +1,5 @@
+use time::OffsetDateTime;
+
 pub const RECHARGE_PREFIX: &str = "recharge-";
 pub const REFUND_SUFFIX: &str = "-refund";
 pub const LONGEST_REQUEST_ID: usize = 64;
@@ -514,9 +516,122 @@ pub struct RegisteredBankAccount {
     pub aggregate_identifier: Option<String>,
 }
 
+pub const INSIDE_THE_NETWORK: &str = "INSIDE_THE_NETWORK";
+pub const REGISTERED_INSIDE: &str =
+    "Registered by a request from inside the network, which names no person";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StaffReason {
+    pub code: String,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ChangedBy {
+    Staff(StaffReason),
+    Member,
+    System {
+        code: &'static str,
+        reason: &'static str,
+        service: String,
+    },
+}
+
+impl ChangedBy {
+    pub fn inside(service: &str) -> Self {
+        Self::System {
+            code: INSIDE_THE_NETWORK,
+            reason: REGISTERED_INSIDE,
+            service: service.to_owned(),
+        }
+    }
+
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Staff(_) => "STAFF",
+            Self::Member => "MEMBER",
+            Self::System { .. } => "SYSTEM",
+        }
+    }
+
+    pub fn staff(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.staff),
+            _ => None,
+        }
+    }
+
+    pub fn reason_code(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.code),
+            Self::Member => None,
+            Self::System { code, .. } => Some(code),
+        }
+    }
+
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => Some(&reason.note),
+            Self::Member => None,
+            Self::System { reason, .. } => Some(reason),
+        }
+    }
+
+    pub fn reference(&self) -> Option<&str> {
+        match self {
+            Self::Staff(reason) => reason.reference.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn service(&self) -> Option<&str> {
+        match self {
+            Self::System { service, .. } => Some(service),
+            _ => None,
+        }
+    }
+}
+
+const SHOWN_DIGITS: usize = 4;
+
+pub fn masked(account_number: &str) -> String {
+    let characters: Vec<char> = account_number.chars().collect();
+    let shown = if characters.len() > SHOWN_DIGITS {
+        &characters[characters.len() - SHOWN_DIGITS..]
+    } else {
+        &[]
+    };
+    format!("****{}", shown.iter().collect::<String>())
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountChange {
+    pub id: i64,
+    pub before: Option<RegisteredBankAccount>,
+    pub after: RegisteredBankAccount,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: Option<String>,
+    pub reason: Option<String>,
+    pub reference: Option<String>,
+    pub service: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_masked_account_number_shows_only_its_last_four_characters() {
+        assert_eq!(masked("1002-12345678"), "****5678");
+        assert_eq!(masked("12345"), "****2345");
+        assert_eq!(masked("1234"), "****");
+        assert_eq!(masked("123"), "****");
+        assert_eq!(masked(""), "****");
+    }
 
     fn company() -> CompanyAccount {
         CompanyAccount {
