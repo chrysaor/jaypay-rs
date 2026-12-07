@@ -41,3 +41,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-07 | [A reconciliation wrote nothing after the clock of the database went back](2026-12-07-a-reconciliation-wrote-nothing-after-the-clock-of-the-database-went-back.md) | [#325](https://github.com/chrysaor/jaypay-rs/issues/325) |
 | 2026-12-07 | [The Kafka tests asked for one send that Kafka answered too late](2026-12-07-the-kafka-tests-asked-for-one-send-that-kafka-answered-too-late.md) | [#277](https://github.com/chrysaor/jaypay-rs/issues/277) |
 | 2026-12-07 | [make smoke failed on a ledger with a held top-up](2026-12-07-smoke-failed-on-a-ledger-with-a-held-top-up.md) | [#352](https://github.com/chrysaor/jaypay-rs/issues/352) |
+| 2026-12-08 | [Thirteen alerts reached Alertmanager without a severity](2026-12-08-thirteen-alerts-reached-alertmanager-without-a-severity.md) | [#364](https://github.com/chrysaor/jaypay-rs/issues/364) |

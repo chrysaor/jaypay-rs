@@ -126,6 +126,7 @@ step_charts() {
     python3 scripts/check-deploy.py . "$out" &&
     python3 scripts/check-collector-logs.py . "$out" &&
     prometheus_rules &&
+    python3 scripts/alert_rules.py . &&
     bash scripts/check-alert-delivery.sh
 }
 
