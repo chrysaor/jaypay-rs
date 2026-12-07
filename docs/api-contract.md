@@ -1895,6 +1895,7 @@ Response body: `object`
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
 | `mismatches[].holdsPayouts` | `boolean` |
+| `mismatches[].givenUp` | `int64` |
 | `mismatches[].inFlight` | `int64` |
 | `mismatches[].lastCheckedAt` | `instant` |
 | `mismatches[].merchantId` | `string` |
@@ -2548,6 +2549,7 @@ Response body: `object`
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
 | `mismatches[].holdsPayouts` | `boolean` |
+| `mismatches[].givenUp` | `int64` |
 | `mismatches[].inFlight` | `int64` |
 | `mismatches[].lastCheckedAt` | `instant` |
 | `mismatches[].merchantId` | `string` |

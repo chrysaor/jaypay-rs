@@ -411,6 +411,44 @@ async fn payments_in_flight_raise_no_mismatch() {
 }
 
 #[tokio::test]
+async fn a_payment_the_sweep_gave_up_on_is_not_in_flight_and_its_amount_is_shown_on_its_own() {
+    let merchants = Merchants::paid().await;
+    sqlx::query(
+        "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+         fee_rate_basis_points, fee, payout, payment_status, requested_at, sweep_attempts) \
+         VALUES ('given-up', 7, $1, 3000, 300, 90, 2910, 'REQUESTED', now(), 3)",
+    )
+    .bind(merchants.off.parse::<i64>().unwrap())
+    .execute(merchants.service.database.pool())
+    .await
+    .unwrap();
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [2910 - 9700, 9700, 0]);
+    merchants
+        .service
+        .jaypay
+        .with(|ledger| ledger.fee_revenue_shift = 90);
+
+    let listed = merchants.reconciled().await;
+
+    let payables = listed["mismatches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mismatch| mismatch["equation"] == "PAYABLES")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(payables["merchantId"], merchants.off.as_str(), "{listed}");
+    assert_eq!(payables["inFlight"], 0, "{listed}");
+    assert_eq!(payables["givenUp"], 2910, "{listed}");
+    assert_eq!(
+        merchants.status_of(&merchants.off).await["status"],
+        "NOT_RECONCILED"
+    );
+}
+
+#[tokio::test]
 async fn reads_the_ledger_only_up_to_the_last_payment_it_read() {
     let merchants = Merchants::paid().await;
 
@@ -577,7 +615,7 @@ async fn a_run_that_read_an_older_snapshot_and_commits_later_leaves_the_newer_ru
         UnpaidGauges::default(),
         MerchantReconciliationGauges::default(),
     );
-    let older = store.payment_books().await.unwrap();
+    let older = store.payment_books(3).await.unwrap();
     merchants
         .service
         .jaypay

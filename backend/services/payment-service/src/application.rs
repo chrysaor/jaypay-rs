@@ -534,7 +534,10 @@ pub trait Payouts {
 }
 
 pub trait MerchantReconciliations {
-    fn payment_books(&self) -> impl Future<Output = Result<PaymentBooks, StoreFailed>> + Send;
+    fn payment_books(
+        &self,
+        given_up_after: i32,
+    ) -> impl Future<Output = Result<PaymentBooks, StoreFailed>> + Send;
 
     fn note_reconciliation(
         &self,
@@ -1463,7 +1466,7 @@ where
     }
 
     pub async fn reconcile_merchants(&self) -> Result<Option<MerchantReconciliation>, StoreFailed> {
-        let payments = self.store.payment_books().await?;
+        let payments = self.store.payment_books(self.sweep.attempts).await?;
         let mut ledger = LedgerBooks::default();
         let mut after: Option<String> = None;
         loop {
@@ -1492,13 +1495,15 @@ where
                 equation = mismatch.equation.as_str(),
                 expected = mismatch.expected,
                 in_flight = mismatch.in_flight,
+                given_up = mismatch.given_up,
                 found = mismatch.found,
-                "The payments of {} do not reconcile in {}: payment-service expects {} and up to {} more in flight, and finds {}",
+                "The payments of {} do not reconcile in {}: payment-service expects {} and up to {} more in flight, and finds {}, while payments of {} the sweep gave up on are not in flight",
                 merchant,
                 mismatch.equation.as_str(),
                 mismatch.expected,
                 mismatch.in_flight,
-                mismatch.found
+                mismatch.found,
+                mismatch.given_up
             );
         }
         if !self.store.note_reconciliation(&payments, &found).await? {

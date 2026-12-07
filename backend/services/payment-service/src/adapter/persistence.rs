@@ -2199,6 +2199,7 @@ fn stored_mismatch(row: &PgRow) -> Result<StoredMismatch, StoredMismatchUnread> 
             expected: row.try_get("expected")?,
             in_flight: row.try_get("in_flight")?,
             found: row.try_get("found")?,
+            given_up: row.try_get("given_up")?,
         },
         first_seen_at: row.try_get("first_seen_at")?,
         last_checked_at: row.try_get("last_checked_at")?,
@@ -2229,7 +2230,7 @@ impl From<StoredMismatchUnread> for StoreFailed {
 const MERCHANT_RECONCILIATION_LOCK: i64 = 283;
 
 impl MerchantReconciliations for PgStore {
-    async fn payment_books(&self) -> Result<PaymentBooks, StoreFailed> {
+    async fn payment_books(&self, given_up_after: i32) -> Result<PaymentBooks, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *transaction)
@@ -2259,8 +2260,10 @@ impl MerchantReconciliations for PgStore {
                     coalesce(sum(coalesce(after_shares_recorded, 0) - kept) FILTER (WHERE paid), 0)::bigint AS receivable_recorded, \
                     coalesce(sum(after_shares_in_flight) FILTER (WHERE paid), 0)::bigint AS after_shares_in_flight, \
                     coalesce(sum(kept) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint AS offsets_in_flight, \
-                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED'), 0)::bigint AS requested_payouts, \
-                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED'), 0)::bigint AS requested_fees, \
+                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED' AND NOT given_up), 0)::bigint AS requested_payouts, \
+                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED' AND NOT given_up), 0)::bigint AS requested_fees, \
+                    coalesce(sum(payout) FILTER (WHERE payment_status = 'REQUESTED' AND given_up), 0)::bigint AS given_up_payouts, \
+                    coalesce(sum(fee) FILTER (WHERE payment_status = 'REQUESTED' AND given_up), 0)::bigint AS given_up_fees, \
                     count(*) FILTER (WHERE (payment_status = 'SETTLED' AND paid_payouts \
                                               - CASE WHEN paid_payouts > 1 THEN acknowledged_closed_but_paid ELSE 0 END \
                                               <> CASE WHEN sent > 0 THEN 1 ELSE 0 END) \
@@ -2268,6 +2271,7 @@ impl MerchantReconciliations for PgStore {
              FROM (SELECT payment.franchise_id, payment.payment_status, payment.request_price, payment.fee, payment.payout, \
                           payment.refunded_amount, payment.refunded_fee, \
                           payment.payment_status IN ('PAID', 'SETTLED') AS paid, \
+                          payment.sweep_attempts >= $2 AS given_up, \
                           coalesce(payment.payout_owed - payment.payout_offset, \
                                    payment.payout - payment.refunded_amount + payment.refunded_fee) AS sent, \
                           coalesce(payment.payout_offset, 0) AS kept, \
@@ -2306,6 +2310,7 @@ impl MerchantReconciliations for PgStore {
                 .map(PayoutStatus::as_str)
                 .collect::<Vec<_>>(),
         )
+        .bind(given_up_after)
         .fetch_all(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -2319,6 +2324,7 @@ impl MerchantReconciliations for PgStore {
             let whole = |column: &str| row.try_get::<i64, _>(column).map_err(failed);
             books.fees += whole("fees")?;
             books.requested_fees += whole("requested_fees")?;
+            books.given_up_fees += whole("given_up_fees")?;
             books.fees_back_in_flight += whole("fees_back_in_flight")?;
             books.fees_back_unrecorded += whole("fees_back_unrecorded")?;
             books.merchants.insert(
@@ -2330,6 +2336,7 @@ impl MerchantReconciliations for PgStore {
                     not_paid_out: whole("not_paid_out")?,
                     tried_payouts: whole("tried_payouts")?,
                     requested_payouts: whole("requested_payouts")?,
+                    given_up_payouts: whole("given_up_payouts")?,
                     payouts_out_of_step: whole("out_of_step")?,
                     refunds: whole("refunds")?,
                     refunded_shares_in_flight: whole("shares_in_flight")?,
@@ -2370,17 +2377,19 @@ impl MerchantReconciliations for PgStore {
         for mismatch in found {
             sqlx::query(
                 "INSERT INTO merchant_reconciliation_mismatch \
-                 (merchant_id, equation, expected, in_flight, found, first_seen_at, last_checked_at) \
-                 VALUES ($1, $2, $3, $4, $5, now(), now()) \
+                 (merchant_id, equation, expected, in_flight, found, given_up, first_seen_at, last_checked_at) \
+                 VALUES ($1, $2, $3, $4, $5, $6, now(), now()) \
                  ON CONFLICT (merchant_id, equation) WHERE resolved_at IS NULL DO UPDATE \
                  SET expected = EXCLUDED.expected, in_flight = EXCLUDED.in_flight, \
-                     found = EXCLUDED.found, last_checked_at = EXCLUDED.last_checked_at",
+                     found = EXCLUDED.found, given_up = EXCLUDED.given_up, \
+                     last_checked_at = EXCLUDED.last_checked_at",
             )
             .bind(mismatch.merchant)
             .bind(mismatch.equation.as_str())
             .bind(mismatch.expected)
             .bind(mismatch.in_flight)
             .bind(mismatch.found)
+            .bind(mismatch.given_up)
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
@@ -2436,7 +2445,7 @@ impl MerchantReconciliations for PgStore {
         let mismatches = self
             .rows(
                 sqlx::query(
-                    "SELECT mismatch_id, merchant_id, equation, expected, in_flight, found, \
+                    "SELECT mismatch_id, merchant_id, equation, expected, in_flight, found, given_up, \
                      first_seen_at, last_checked_at, resolved_at FROM merchant_reconciliation_mismatch \
                      WHERE resolved_at IS NULL AND ($1::bigint IS NULL OR merchant_id = $1) \
                      ORDER BY mismatch_id",

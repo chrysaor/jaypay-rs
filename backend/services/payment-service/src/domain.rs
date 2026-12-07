@@ -2004,6 +2004,7 @@ pub struct MerchantPayments {
     pub not_paid_out: i64,
     pub tried_payouts: i64,
     pub requested_payouts: i64,
+    pub given_up_payouts: i64,
     pub payouts_out_of_step: i64,
     pub refunds: i64,
     pub refunded_shares_in_flight: i64,
@@ -2023,6 +2024,7 @@ pub struct PaymentBooks {
     pub merchants: BTreeMap<i64, MerchantPayments>,
     pub fees: i64,
     pub requested_fees: i64,
+    pub given_up_fees: i64,
     pub fees_back_in_flight: i64,
     pub fees_back_unrecorded: i64,
 }
@@ -2049,6 +2051,7 @@ pub struct Mismatch {
     pub expected: i64,
     pub in_flight: i64,
     pub found: i64,
+    pub given_up: i64,
 }
 
 impl Mismatch {
@@ -2065,7 +2068,15 @@ impl Mismatch {
             expected,
             in_flight,
             found,
+            given_up: 0,
         })
+    }
+
+    fn given_up(self, amount: i64) -> Self {
+        Self {
+            given_up: amount,
+            ..self
+        }
     }
 }
 
@@ -2137,16 +2148,25 @@ pub fn mismatches(payments: &PaymentBooks, ledger: &LedgerBooks) -> Vec<Mismatch
                 ),
             ]
             .into_iter()
-            .flatten(),
+            .flatten()
+            .map(|mismatch| match mismatch.equation {
+                Equation::Payables | Equation::OpenPayouts | Equation::ConfirmedPayouts => {
+                    mismatch.given_up(paid.given_up_payouts)
+                }
+                _ => mismatch,
+            }),
         );
     }
-    found.extend(Mismatch::of(
-        None,
-        Equation::Fees,
-        payments.fees + payments.fees_back_unrecorded,
-        payments.requested_fees + payments.fees_back_in_flight,
-        ledger.fee_revenue,
-    ));
+    found.extend(
+        Mismatch::of(
+            None,
+            Equation::Fees,
+            payments.fees + payments.fees_back_unrecorded,
+            payments.requested_fees + payments.fees_back_in_flight,
+            ledger.fee_revenue,
+        )
+        .map(|mismatch| mismatch.given_up(payments.given_up_fees)),
+    );
     found
 }
 
@@ -2898,6 +2918,7 @@ mod tests {
             )]),
             fees: 180,
             requested_fees: 0,
+            given_up_fees: 0,
             fees_back_in_flight: 0,
             fees_back_unrecorded: 0,
         };
@@ -3382,6 +3403,7 @@ mod tests {
                 expected: 1,
                 in_flight: 0,
                 found: 0,
+                given_up: 0,
             },
             first_seen_at: seen,
             last_checked_at: seen + Duration::from_secs(checked),
