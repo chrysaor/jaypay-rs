@@ -185,5 +185,22 @@ class EvaluateTest(unittest.TestCase):
         self.assertTrue(image_scan.fails([result]))
 
 
+class TrivyCommandTest(unittest.TestCase):
+    def arguments(self, source, platform=None):
+        return image_scan.argparse.Namespace(trivy="trivy@" + DIGEST, cache="cache", source=source, platform=platform)
+
+    def test_a_registry_scan_reads_the_platform_ci_runs_and_mounts_no_docker_socket(self):
+        command = image_scan.trivy_command(self.arguments("remote", "linux/amd64"), f"postgres:18@{DIGEST}")
+        self.assertIn("--platform", command)
+        self.assertEqual(command[command.index("--platform") + 1], "linux/amd64")
+        self.assertNotIn("/var/run/docker.sock:/var/run/docker.sock", command)
+        self.assertEqual(command[-1], f"postgres:18@{DIGEST}")
+
+    def test_a_docker_scan_reads_the_image_as_it_was_built(self):
+        command = image_scan.trivy_command(self.arguments("docker"), "jaypay/grafana")
+        self.assertNotIn("--platform", command)
+        self.assertIn("/var/run/docker.sock:/var/run/docker.sock", command)
+
+
 if __name__ == "__main__":
     unittest.main()

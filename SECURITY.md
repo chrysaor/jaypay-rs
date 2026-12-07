@@ -25,7 +25,7 @@ The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST. GitH
 
 ## Image findings
 
-`scripts/image_scan.py` runs Trivy on each image and decides. The images this repository builds come from the local Docker. The third-party images come straight from their registries, so the scan pulls none of them into Docker. `make third-party-images` lists them: every image that `infra/docker/compose.yaml` runs and does not build as `jaypay/<name>`, the image of the last `FROM` of a Compose build that is not one of ours, such as the Collector, and every image in the rendered charts and installs of `build/charts` that is not `ghcr.io/chrysaor/jaypay-rs-*` or `localhost/jaypay-rs-*`. Nobody writes the list by hand.
+`scripts/image_scan.py` runs Trivy on each image and decides. The images this repository builds come from the local Docker. The third-party images come straight from their registries, as `linux/amd64` unless `THIRD_PARTY_PLATFORM` names another platform, so the scan pulls none of them into Docker and gives the same result on every machine. `make third-party-images` lists them: every image that `infra/docker/compose.yaml` runs and does not build as `jaypay/<name>`, the image of the last `FROM` of a Compose build that is not one of ours, such as the Collector, and every image in the rendered charts and installs of `build/charts` that is not `ghcr.io/chrysaor/jaypay-rs-*` or `localhost/jaypay-rs-*`. Nobody writes the list by hand.
 
 - A CRITICAL or HIGH finding fails the scan, with a fixed version or without one, unless `image-exceptions.json` accepts it.
 - MEDIUM, LOW and UNKNOWN findings are counted in the output and do not fail it.

@@ -2,6 +2,7 @@ SERVICES := $(shell python3 scripts/service_images.py built)
 FRONTEND_APPS := web admin partner
 IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) grafana gateway)
 THIRD_PARTY_IMAGES ?=
+THIRD_PARTY_PLATFORM ?= linux/amd64
 REGISTRY ?= ghcr.io/chrysaor
 TAG ?=
 GITHUB_REPOSITORY ?= chrysaor/jaypay-rs
@@ -102,7 +103,7 @@ scan-third-party-images:
 	if [ -z "$$images" ]; then \
 	  scripts/verify.sh render >/dev/null && images=$$(python3 scripts/image_scan.py list . build/charts $(REGISTRY)) || exit 1; \
 	fi; \
-	$(IMAGE_SCAN) --source remote $$images
+	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $$images
 
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }

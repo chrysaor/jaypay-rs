@@ -162,12 +162,18 @@ def summary_markdown(results):
     return "\n".join(lines) + "\n"
 
 
-def trivy_report(args, image):
+def trivy_command(args, image):
     command = ["docker", "run", "--rm", "-v", f"{args.cache}:/root/.cache/trivy"]
     if args.source == "docker":
         command += ["-v", "/var/run/docker.sock:/var/run/docker.sock"]
-    command += [args.trivy, "image", "--format", "json", "--quiet", "--scanners", "vuln", "--image-src", args.source, image]
-    result = subprocess.run(command, capture_output=True, text=True)
+    command += [args.trivy, "image", "--format", "json", "--quiet", "--scanners", "vuln", "--image-src", args.source]
+    if args.source == "remote" and args.platform:
+        command += ["--platform", args.platform]
+    return command + [image]
+
+
+def trivy_report(args, image):
+    result = subprocess.run(trivy_command(args, image), capture_output=True, text=True)
     if result.returncode != 0:
         sys.stderr.write(result.stderr)
         return None
@@ -257,6 +263,7 @@ def main(argv):
     scan.add_argument("--cache", required=True)
     scan.add_argument("--source", choices=("docker", "remote"), required=True)
     scan.add_argument("--exceptions", required=True)
+    scan.add_argument("--platform")
     scan.add_argument("images", nargs="*")
     check = commands.add_parser("check")
     check.add_argument("exceptions")
