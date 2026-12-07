@@ -76,6 +76,10 @@ export function Sdk() {
         </li>
         <li>It goes only to an https checkout address, or to one of this machine.</li>
         <li>It ignores a field of a session it does not know, so a later release of JayPay breaks no shop.</li>
+        <li>
+          A session carries <code>paymentStatus</code>, which turns <code>SETTLED</code> once JayPay paid the merchant out, while <code>status</code> stays{' '}
+          <code>PAID</code>. <code>paidFor</code> does not read it.
+        </li>
       </ul>
     </article>
   )
