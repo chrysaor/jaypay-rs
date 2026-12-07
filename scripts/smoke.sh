@@ -1243,8 +1243,11 @@ request "the ledger reconciliation" GET "$money/ledger/reconciliation" "$(hex 16
 python3 - "$work/body" <<'PY' || fail "the ledger does not reconcile the wallets with the bank: $(response)"
 import json, sys
 ledger = json.load(open(sys.argv[1]))
-held = ledger["bank"] + ledger["directTopUpClearing"]["balance"] - ledger["bankTransferClearing"]["balance"]
-assert held == ledger["walletBalances"] + ledger["merchantPayables"] + ledger["feeRevenue"], ledger
+held = (ledger["bank"] + ledger["directTopUpClearing"]["balance"] + ledger["paidAheadOfBank"]
+        + ledger["merchantReceivables"] + ledger["adjustments"])
+owed = (ledger["walletBalances"] + ledger["merchantPayables"] + ledger["feeRevenue"]
+        + ledger["bankTransferClearing"]["balance"] + ledger["rechargeSuspense"]["balance"])
+assert held == owed, ledger
 assert ledger["directTopUpClearing"]["balance"] >= 0, ledger
 assert ledger["wallets"] == ledger["walletBalances"] and ledger["difference"] == 0, ledger
 assert ledger["unbalancedEntries"] == 0 and ledger["mismatchedWalletCount"] == 0, ledger
