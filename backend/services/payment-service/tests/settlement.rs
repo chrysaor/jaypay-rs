@@ -228,7 +228,6 @@ async fn reports_a_payout_without_an_answer_only_once_the_bank_answers() {
         reports(&service),
         [
             format!("started {one}"),
-            format!("started {one}"),
             format!("paid out {one} PAID"),
             format!("settled {one}")
         ]
@@ -247,7 +246,7 @@ async fn does_not_report_a_settlement_that_another_run_finished() {
 
     assert_eq!(
         reports(&service),
-        [format!("started {one}"), format!("paid out {one} PAID")]
+        [format!("started {one}")]
     );
     assert_eq!(service.status_of(one).await, "SETTLED");
     assert_eq!(service.jaypay.confirmed_payouts(), ids(&[one]));
@@ -417,8 +416,6 @@ async fn a_payout_the_ledger_did_not_confirm_stays_paid_and_the_next_run_confirm
         [
             format!("started {one}"),
             format!("paid out {one} PAID"),
-            format!("started {one}"),
-            format!("paid out {one} PAID"),
             format!("settled {one}")
         ]
     );
@@ -502,7 +499,6 @@ async fn a_refused_payout_lands_once_on_the_account_the_merchant_registers_next(
         [
             format!("started {one}"),
             format!("paid out {one} REFUSED"),
-            format!("started {one}"),
             format!("paid out {one} PAID"),
             format!("settled {one}")
         ]

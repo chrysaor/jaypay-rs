@@ -1163,8 +1163,9 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> Result<(PayoutAttempt, PayoutStatus), StoreFailed> {
-        self.changed(
+    ) -> Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed> {
+        let claimed = self
+            .changed(
             sqlx::query(
                 "WITH previous AS ( \
                      SELECT payout_payment.attempt, payout.payout_status \
@@ -1194,9 +1195,11 @@ impl Payouts for PgStore {
             .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT)),
         )
         .await?;
-        self.last_attempt(attempt.payment_id)
+        let (last, status) = self
+            .last_attempt(attempt.payment_id)
             .await?
-            .ok_or_else(|| unreadable("payout_payment"))
+            .ok_or_else(|| unreadable("payout_payment"))?;
+        Ok((last, status, claimed))
     }
 
     async fn last_attempt(

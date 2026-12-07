@@ -1238,7 +1238,7 @@ struct Run<'a> {
 fn is_published_once(step: &str, outcome: &str) -> bool {
     match step {
         "PAYER_DEBITED" => true,
-        "PAYMENT_REQUESTED" => outcome == "SUCCEEDED",
+        "PAYMENT_REQUESTED" | "SETTLEMENT_STARTED" | "MERCHANT_PAID_OUT" => outcome == "SUCCEEDED",
         _ => false,
     }
 }

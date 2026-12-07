@@ -338,7 +338,7 @@ pub trait Payouts {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> impl Future<Output = Result<(PayoutAttempt, PayoutStatus), StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed>> + Send;
 
     fn last_attempt(
         &self,
@@ -1150,7 +1150,6 @@ where
                 return Ok(());
             }
         }
-        self.flow.settlement_started(payment);
         let status = match self.store.last_attempt(payment.id).await? {
             None => self.send_attempt(payment, 1, account).await?,
             Some((attempt, status)) => self.carry_on(payment, attempt, status, account).await?,
@@ -1199,11 +1198,14 @@ where
             account: account.clone(),
         };
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
-        let (attempt, status) = self
+        let (attempt, status, claimed) = self
             .store
             .attempt(&wanted, &payment.request.merchant, payment.charge.payout)
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
+        if claimed && number == 1 {
+            self.flow.settlement_started(payment);
+        }
         if status == PayoutStatus::Unconfirmed {
             return self.pay(&attempt, payment).await;
         }
@@ -1256,7 +1258,9 @@ where
         payment: &Payment,
         payout: PayoutStatus,
     ) -> Result<(), StoreFailed> {
-        self.flow.paid_out(payment, payout);
+        if !payout.moved_money() {
+            self.flow.paid_out(payment, payout);
+        }
         match payout {
             status if status.moved_money() => {
                 if status == PayoutStatus::PaidDespiteRefusal {
@@ -1276,6 +1280,7 @@ where
                     let settled = self.store.settle(payment.id).await?;
                     failpoint!(self, SETTLEMENT_AFTER_SETTLE);
                     if settled {
+                        self.flow.paid_out(payment, payout);
                         self.flow.settled(payment);
                     }
                 }
@@ -1477,13 +1482,13 @@ where
             .find(payment_id)
             .await?
             .ok_or(SettlementRefused::PaymentNotFound)?;
+        let last_payout = self
+            .store
+            .last_attempt(payment_id)
+            .await?
+            .map(|(_, status)| status);
         if paid.status == PaymentStatus::Paid {
-            let paid_out = self
-                .store
-                .last_attempt(payment_id)
-                .await?
-                .is_some_and(|(_, status)| status.moved_money());
-            if !paid_out {
+            if !last_payout.is_some_and(PayoutStatus::moved_money) {
                 return Err(SettlementRefused::PayoutNotPaid);
             }
             if !self.wallet.confirm_payout(&paid).await {
@@ -1498,6 +1503,12 @@ where
             .ok_or(SettlementRefused::PaymentNotFound)?;
         if payment.status != PaymentStatus::Settled {
             return Err(SettlementRefused::PaymentNotPaid);
+        }
+        if settled_now {
+            if let Some(payout) = last_payout {
+                self.flow.paid_out(&payment, payout);
+            }
+            self.flow.settled(&payment);
         }
         Ok(Settled {
             payment,
