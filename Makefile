@@ -16,7 +16,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down
+.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-admission-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -41,6 +41,7 @@ help:
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
 	@echo "make k8s-policy-check          prove that NetworkPolicy lets through the allowed calls and refuses the rest"
+	@echo "make k8s-admission-check       prove that the API server warns about or refuses a pod that breaks a pod rule, as k8s-smoke does at its end"
 	@echo "make cluster-up                hand the cluster in K8S_CONTEXT to Argo CD and the environment repository, see deploy/README.md"
 	@echo "make cluster-down              delete what JayPay runs in the cluster in K8S_CONTEXT, its load balancers and volumes"
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
@@ -161,6 +162,9 @@ k8s-gitops-check:
 
 k8s-policy-check:
 	scripts/k8s.sh policy-check
+
+k8s-admission-check:
+	scripts/k8s.sh admission-check
 
 k8s-down:
 	scripts/k8s.sh down

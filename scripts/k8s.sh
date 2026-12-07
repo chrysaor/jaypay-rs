@@ -324,6 +324,7 @@ smoke() {
     fi
     (namespace=$(env_namespace "$env"); smoke_environment)
   done
+  admission_check
   report_restarts
 }
 
@@ -489,6 +490,17 @@ policy_check() {
   done
 }
 
+admission_check() {
+  local env
+  for env in "${envs[@]}"; do
+    if is_repository_env "$env" && [ "$(env_files "$env" admission-policy)" -eq 0 ]; then
+      log "admission-check: $env reads an environment repository without admission-policy/, so it has no pod rules, skipped"
+      continue
+    fi
+    python3 scripts/admission-check.py "$root" "$(env_namespace "$env")" "$context"
+  done
+}
+
 down() {
   kind delete cluster --name "$profile"
   rm -rf "$KUBECONFIG" "$host_git"
@@ -500,9 +512,10 @@ case "${1:-}" in
   restarts) report_restarts ;;
   gitops-check) gitops_check ;;
   policy-check) policy_check ;;
+  admission-check) read_environment_repository; admission_check ;;
   gateway-certificates) gateway_certificates ;;
   docker-disk) require_docker_disk ;;
   environment-repository) read_environment_repository; render_repository_gitops; connect_environment_repository ;;
   down) down ;;
-  *) echo "usage: $0 up|smoke|restarts|gitops-check|policy-check|gateway-certificates|docker-disk|environment-repository|down" >&2; exit 2 ;;
+  *) echo "usage: $0 up|smoke|restarts|gitops-check|policy-check|admission-check|gateway-certificates|docker-disk|environment-repository|down" >&2; exit 2 ;;
 esac
