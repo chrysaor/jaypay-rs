@@ -106,6 +106,27 @@ describe('findSession', () => {
   })
 })
 
+describe('a field the package does not know', () => {
+  const paymentStatuses = [null, 'REQUESTED', 'PAID', 'SETTLED', 'FAILED', 'A_STATUS_OF_A_LATER_RELEASE']
+
+  test('does not break createSession or findSession, whatever it holds', async () => {
+    const created = await createSession(jaypay, order)
+    for (const paymentStatus of paymentStatuses) {
+      server.answers(200, JSON.stringify({ ...created, paymentStatus, refunds: [{ refundId: 1 }], links: { self: '/x' } }))
+
+      expect(await createSession(jaypay, order)).toEqual(created)
+      expect(await findSession(jaypay, created.sessionId)).toEqual(created)
+    }
+  })
+
+  test('does not change whether the order is paid', async () => {
+    const created = await createSession(jaypay, order)
+    server.answers(200, JSON.stringify({ ...created, status: 'PAID', paymentId: 5, paymentStatus: 'SETTLED' }))
+
+    expect(paidFor(await findSession(jaypay, created.sessionId), order)).toBe(true)
+  })
+})
+
 describe('what goes wrong', () => {
   test('throws INVALID_API_KEY when JayPay does not know the key', async () => {
     const error = await refusal(createSession({ ...jaypay, apiKey: generatedCredential() }, order))

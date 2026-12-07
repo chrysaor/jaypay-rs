@@ -99,3 +99,5 @@ export async function findSession(jaypay: JayPay, sessionId: string): Promise<Ch
 export function paidFor(session: CheckoutSession, order: { orderId: string; amount: number }): boolean {
   return session.status === 'PAID' && session.orderId === order.orderId && session.amount === order.amount
 }
+
+export { webhookIsGenuine, type ReceivedWebhook } from './webhook'

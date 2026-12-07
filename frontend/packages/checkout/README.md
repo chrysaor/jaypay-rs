@@ -7,7 +7,7 @@ The package has two entries, so that the code that holds the API key never reach
 | Entry | Runs in | Exports |
 | --- | --- | --- |
 | `@jaypay/checkout` | the browser, and anywhere else | `redirectToCheckout`, `checkoutUrl`, `returnedSessionId`, `CheckoutError` |
-| `@jaypay/checkout/server` | the server of the merchant, Node 24 or newer | `createSession`, `findSession`, `paidFor`, `sessionSchema`, `JayPayError` |
+| `@jaypay/checkout/server` | the server of the merchant, Node 24 or newer | `createSession`, `findSession`, `paidFor`, `webhookIsGenuine`, `sessionSchema`, `JayPayError` |
 
 ## Install
 
@@ -108,6 +108,36 @@ export async function orderIsPaid(jaypay: JayPay, order: ShopOrder & { sessionId
 ```
 
 `paidFor` is true only when the session is `PAID` and its `orderId` and `amount` are those of the order.
+
+## Check a webhook before acting on it
+
+JayPay tells the endpoints a merchant registered about its refunds with a signed `POST`. Nothing is sent yet when a checkout session is paid, so the order is still completed by step 4. `webhookIsGenuine` takes the signing secret of the endpoint, the header `JayPay-Signature` and the body as it arrived, before any parsing, and is true only when one `v1` of the header is the HMAC-SHA256 of the time, a `.` and the body under that secret, and the time is at most 5 minutes from now.
+
+```ts
+import { webhookIsGenuine } from '@jaypay/checkout/server'
+
+export type WebhookEvent = { id: string; type: string; createdAt: string; data: unknown }
+
+const seen = new Set<string>()
+
+export function takeWebhook(headers: Record<string, string | undefined>, rawBody: string, handle: (event: WebhookEvent) => void): number {
+  const signingSecret = process.env.JAYPAY_WEBHOOK_SIGNING_SECRET
+  if (!signingSecret) throw new Error('Set JAYPAY_WEBHOOK_SIGNING_SECRET.')
+  if (!webhookIsGenuine({ signingSecret, signature: headers['jaypay-signature'], body: rawBody })) return 400
+  const eventId = headers['jaypay-event-id']
+  if (!eventId) return 400
+  if (seen.has(eventId)) return 200
+  handle(JSON.parse(rawBody) as WebhookEvent)
+  seen.add(eventId)
+  return 200
+}
+```
+
+An event can arrive more than once, so the receiver keeps `JayPay-Event-Id` and answers 200 without acting for an id it has handled. The `Set` above forgets at a restart: a real receiver keeps the ids in its database. Right after the signing secret was rotated the header holds two `v1`, one for each secret, for 24 hours, so a receiver that holds either one keeps working while it takes the new one.
+
+## Fields the package does not know
+
+`createSession` and `findSession` ignore a field of the answer that the package does not know, so a release of JayPay that adds a field, such as the status of the payment of a session, breaks no shop. They answer only the fields of `sessionSchema`. A `status` the package does not know is refused as `INVALID_RESPONSE`, because the package cannot say whether such a session is paid.
 
 ## Do not trust the return address
 

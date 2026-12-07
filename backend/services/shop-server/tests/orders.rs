@@ -210,3 +210,26 @@ async fn lists_the_orders_newest_first() {
     assert_eq!(status, StatusCode::OK);
     assert_eq!(orders, json!([second["order"], first["order"]]));
 }
+
+#[tokio::test]
+async fn a_field_the_shop_does_not_know_changes_nothing() {
+    for value in [
+        json!(null),
+        json!("REQUESTED"),
+        json!("SETTLED"),
+        json!({"later": true}),
+    ] {
+        let shop = Shop::start().await;
+        shop.jaypay.opens_with("paymentStatus", value.clone());
+
+        let (status, answer) = shop
+            .post(
+                "/api/orders",
+                json!({"items": [{"productId": "cone-dripper", "quantity": 1}]}),
+            )
+            .await;
+
+        assert_eq!(status, StatusCode::OK, "{value} {answer}");
+        assert_eq!(answer["order"]["status"], "PENDING", "{value}");
+    }
+}

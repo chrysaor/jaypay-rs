@@ -69,6 +69,16 @@ describe('checkout', () => {
     expect(card.getByRole('link', { name: 'Cancel and return to the shop' })).toHaveAttribute('href', shop)
   })
 
+  test('a field of the session that the screen does not know changes nothing', async () => {
+    fakeRoutes({ ...checkoutRoutes, [sessionRoute]: { body: { ...session, paymentStatus: null, later: { any: 'thing' } } } })
+
+    renderApp(page, { signedIn: true })
+
+    const card = await order()
+    expect(card.getByText('Two bags of coffee beans')).toBeInTheDocument()
+    expect(card.getByRole('button', { name: 'Pay ₩12,000' })).toBeEnabled()
+  })
+
   test('a visitor who is not signed in comes back to the checkout after signing in, and nothing is called before', async () => {
     const requests = fakeRoutes(checkoutRoutes)
     const user = renderApp(page)

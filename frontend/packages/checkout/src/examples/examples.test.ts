@@ -1,8 +1,10 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import { fakeJayPay, generatedCredential, type FakeJayPay } from '../testing/fakeJayPay'
 import { jaypayFromEnvironment, openCheckout, orderIsPaid } from './merchantServer'
 import { confirmReturn, pay } from './shopPage'
+import { takeWebhook, type WebhookEvent } from './webhookReceiver'
 
 const order = { orderId: 'order-2001', amount: 26000, orderName: 'A kettle' }
 const shopUrl = 'https://shop.example'
@@ -91,8 +93,38 @@ describe('the page of a shop', () => {
   })
 })
 
+describe('the webhook receiver of a shop', () => {
+  const rawBody = '{"id":"evt_7","type":"refund.succeeded","createdAt":"2026-12-07T01:00:00Z","data":{"refund":{"refundId":3}}}'
+
+  function headersBy(signingSecret: string, eventId: string) {
+    const time = String(Math.floor(Date.now() / 1000))
+    const signature = createHmac('sha256', signingSecret).update(`${time}.${rawBody}`).digest('hex')
+    return { 'jaypay-signature': `t=${time},v1=${signature}`, 'jaypay-event-id': eventId }
+  }
+
+  test('handles a signed event once and answers 200 when it arrives again', () => {
+    const signingSecret = `whsec_${randomBytes(32).toString('hex')}`
+    vi.stubEnv('JAYPAY_WEBHOOK_SIGNING_SECRET', signingSecret)
+    const handled: WebhookEvent[] = []
+    const handle = (event: WebhookEvent) => handled.push(event)
+
+    expect(takeWebhook(headersBy(signingSecret, 'evt_7'), rawBody, handle)).toBe(200)
+    expect(takeWebhook(headersBy(signingSecret, 'evt_7'), rawBody, handle)).toBe(200)
+
+    expect(handled.map((event) => event.type)).toEqual(['refund.succeeded'])
+  })
+
+  test('answers 400 and handles nothing when the signature is of another secret', () => {
+    vi.stubEnv('JAYPAY_WEBHOOK_SIGNING_SECRET', `whsec_${randomBytes(32).toString('hex')}`)
+    const handle = vi.fn()
+
+    expect(takeWebhook(headersBy(`whsec_${randomBytes(32).toString('hex')}`, 'evt_8'), rawBody, handle)).toBe(400)
+    expect(handle).not.toHaveBeenCalled()
+  })
+})
+
 describe('README.md', () => {
-  const examples = ['merchantServer.ts', 'shopPage.ts']
+  const examples = ['merchantServer.ts', 'shopPage.ts', 'webhookReceiver.ts']
     .map((file) => readFileSync(new URL(file, import.meta.url), 'utf8'))
     .join('\n')
     .replaceAll("'../index'", "'@jaypay/checkout'")
@@ -100,13 +132,13 @@ describe('README.md', () => {
   const blocks = [...readFileSync(new URL('../../README.md', import.meta.url), 'utf8').matchAll(/```ts\n([\s\S]*?)```/g)].map((match) => match[1] ?? '')
 
   test('shows only code of the examples these tests run', () => {
-    expect(blocks.length).toBeGreaterThanOrEqual(4)
+    expect(blocks.length).toBeGreaterThanOrEqual(5)
     for (const block of blocks) {
       for (const part of block.split('\n\n')) expect(examples, part).toContain(part.trim())
     }
   })
 
   test('names no key', () => {
-    expect(readFileSync(new URL('../../README.md', import.meta.url), 'utf8')).not.toMatch(/jp_[0-9a-zA-Z]/)
+    expect(readFileSync(new URL('../../README.md', import.meta.url), 'utf8')).not.toMatch(/(jp|whsec)_[0-9a-zA-Z]/)
   })
 })
