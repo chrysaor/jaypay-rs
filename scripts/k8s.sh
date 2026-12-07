@@ -97,7 +97,7 @@ load_images() {
     targets+=("$image")
     names+=("$name")
     ids+=("$built")
-  done < <(rendered_containers Deployment)
+  done < <(rendered_containers Deployment; rendered_containers StatefulSet)
   [ ${#sources[@]} -gt 0 ] || { log "the node already has every working tree image"; return; }
   log "loading ${#sources[@]} working tree image(s) into the node"
   docker save "${sources[@]}" | in_node ctr --namespace k8s.io images import - >/dev/null
@@ -246,7 +246,7 @@ gateway_service() {
 }
 
 up() {
-  local started=$SECONDS deployed name env
+  local started=$SECONDS deployed name env kind
   scripts/verify.sh charts
   read_environment_repository
   render_repository_gitops
@@ -264,7 +264,7 @@ up() {
   trap stop_pulls EXIT
   pull_images
   publish_working_tree
-  deployed=$(for env in "${app_envs[@]}"; do cluster --namespace "$(env_namespace "$env")" get deployment --output name | sed "s|^|$(env_namespace "$env")/|"; done)
+  deployed=$(for env in "${envs[@]}"; do cluster --namespace "$(env_namespace "$env")" get deployment,statefulset --output name | sed "s|^|$(env_namespace "$env")/|"; done)
   load_images
   wait_for_argocd
   log "Argo CD ready after $((SECONDS - started))s"
@@ -274,11 +274,13 @@ up() {
     cluster apply --server-side --filename "build/charts/$env/gitops.yaml" >/dev/null
   done
   for name in ${changed_images[@]+"${changed_images[@]}"}; do
-    for env in "${app_envs[@]}"; do
+    for env in "${envs[@]}"; do
       is_repository_env "$env" && continue
-      if grep -qx "$(env_namespace "$env")/deployment.apps/$name" <<<"$deployed"; then
-        cluster --namespace "$(env_namespace "$env")" rollout restart deployment "$name"
-      fi
+      for kind in deployment statefulset; do
+        if grep -qx "$(env_namespace "$env")/$kind.apps/$name" <<<"$deployed"; then
+          cluster --namespace "$(env_namespace "$env")" rollout restart "$kind" "$name"
+        fi
+      done
     done
   done
   until_true "the dependencies are synced and healthy" converged dependency "${envs[@]}"

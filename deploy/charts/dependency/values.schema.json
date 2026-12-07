@@ -17,7 +17,13 @@
   "properties": {
     "image": {
       "type": "string",
-      "pattern": "^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$"
+      "pattern": "^([a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}|localhost/jaypay-rs-[a-z0-9-]+:working-tree)$"
+    },
+    "pullPolicy": {
+      "enum": [
+        "IfNotPresent",
+        "Never"
+      ]
     },
     "user": {
       "type": "integer",
@@ -135,6 +141,30 @@
     "authority": {
       "type": "string",
       "pattern": "^([a-z0-9]+(-[a-z0-9]+)*)?$"
+    }
+  },
+  "if": {
+    "properties": {
+      "pullPolicy": {
+        "const": "Never"
+      }
+    },
+    "required": [
+      "pullPolicy"
+    ]
+  },
+  "then": {
+    "properties": {
+      "image": {
+        "pattern": "^localhost/jaypay-rs-[a-z0-9-]+:working-tree$"
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "image": {
+        "pattern": "^[a-z0-9./-]+:[A-Za-z0-9._-]+@sha256:[0-9a-f]{64}$"
+      }
     }
   }
 }

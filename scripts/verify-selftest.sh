@@ -11,7 +11,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || continue
       mkdir -p "$dest/$(dirname "$path")"
@@ -59,7 +59,7 @@ expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS
   <(steps_of '.*make verify STEPS="?([^"]*)"?$' "$root/.github/workflows/ci.yml")
 
 compose_images() { cat "$root/infra/docker/compose.yaml" "$root/infra/docker/service-images.yaml" | sed -n 's/^ *image: jaypay\///p' | sort -u; }
-scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | sed -n 's/.*for name in \([^;]*\);.*/\1/p' | tr ' ' '\n' | sort -u; }
+scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | tr ' ' '\n' | sed -n 's/^jaypay\///p' | sort -u; }
 expect_run "make scan-images scans every jaypay image that compose.yaml runs" pass "" diff <(compose_images) <(scanned_images)
 expect_run "make scan-images without the gateway" fail "< gateway" diff <(compose_images) <(scanned_images IMAGES="$(scanned_images | grep -vx gateway | tr '\n' ' ')")
 
@@ -268,6 +268,10 @@ dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/test_seed.py"
 expect scripts fail "$dir" test_planted
 
+dir=$(copy_repo scripts-image-exception)
+perl -pi -e 's/"expires": "\d{4}-/"expires": "2099-/' "$dir/image-exceptions.json"
+expect scripts fail "$dir" "lasts at most 90 days"
+
 dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
 expect terraform fail "$dir" misaligned
@@ -315,7 +319,7 @@ perl -pi -e 's#^repoURL: .*#repoURL: https://example.invalid/jaypay.git#; s/^env
 expect charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
 
 dir=$(copy_repo charts-dependency)
-perl -pi -e 's/^image: postgres:18\.4/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
+perl -pi -e 's/^image: postgres:18\.7/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
 expect charts fail "$dir" "postgres: image postgres:17.0"
 expect charts fail "$dir" "run make dependency-images"
 expect_run "dependency-images writes the image of compose.yaml" pass "" python3 "$dir/scripts/check-deploy.py" "$dir" "$dir/build/charts" --write-dependency-images

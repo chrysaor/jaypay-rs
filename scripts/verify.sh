@@ -10,8 +10,8 @@ HELM_IMAGE=alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184
 KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
 KUBECTL_IMAGE=registry.k8s.io/kubectl:v1.34.9@sha256:06a7ce6adc8e89486cedf0afe1e818c10e1f4da2d45493bf2ee87336838e3187
 KUBERNETES_VERSION=$(sed -n 's/^kubernetes_version=v//p' scripts/k8s.sh)
-ARGOCD_VERSION=v3.5.9
-ARGOCD_INSTALL_SHA256=6eb366a0a0719a82ea084e382ce09ac67be53da3c3190c2ede8f82e4102e87d6
+ARGOCD_VERSION=v3.6.4
+ARGOCD_INSTALL_SHA256=949354c9682e0cfb4b307ba6bc3d7e6d366fe9b7bdafeceae35328433fed3bfc
 ENVOY_GATEWAY_VERSION=v1.10.0
 ENVOY_GATEWAY_INSTALL_SHA256=f87f4d59b983aa760da52a2a0002c612028106fe69beefdf3d30cfb03905944e
 ESO_VERSION=v2.15.0
@@ -44,7 +44,8 @@ step_env() {
 }
 
 step_scripts() {
-  (cd scripts && python3 -m unittest discover --pattern 'test_*.py')
+  (cd scripts && python3 -m unittest discover --pattern 'test_*.py') &&
+    python3 scripts/image_scan.py check image-exceptions.json
 }
 
 terraform_run() {

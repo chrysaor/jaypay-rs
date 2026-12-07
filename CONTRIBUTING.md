@@ -23,7 +23,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Drives the three sites of the running stack in a browser |
 | `make coverage` | Prints the line coverage of the frontend tests |
-| `make scan`, `make scan-images` | Runs the Trivy and gitleaks scans, or the Trivy image scan of the images this repository builds |
+| `make scan`, `make scan-images`, `make scan-third-party-images` | Runs the Trivy and gitleaks scans, the Trivy image scan of the images this repository builds, or of the third-party images the stacks run, see [SECURITY.md](SECURITY.md#image-findings) |
 | `make lock` | Refreshes `backend/Cargo.lock` and `frontend/package-lock.json` after a version change |
 | `make diagrams` | Regenerates `docs/diagrams/*.svg` after a change to the calls, `compose.yaml` or `service-images.yaml` |
 | `make release-branch VERSION=X.Y.Z` | Cuts `release/X.Y.Z` from `origin/develop` |

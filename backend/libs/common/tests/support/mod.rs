@@ -24,7 +24,7 @@ const KAFKA_TAG: &str =
 const ATTEMPT: Duration = Duration::from_secs(2);
 const POSTGRES: &str = "postgres";
 const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 pub const OFFSETS_TABLE: &str = "CREATE TABLE kafka_consumer_offset (consumer_group varchar(255) NOT NULL, \
      topic varchar(255) NOT NULL, kafka_partition integer NOT NULL, next_offset bigint NOT NULL, \
      PRIMARY KEY (consumer_group, topic, kafka_partition))";

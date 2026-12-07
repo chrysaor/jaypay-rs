@@ -36,7 +36,7 @@ tokyo for 2000: reserving-seat, charging-card, releasing-seat, cancelled
 
 ## Versions
 
-The minimum Rust version is 1.100. The tests run on Rust 1.100.0, sqlx 0.9.1 with tokio 1.54.1, and PostgreSQL 18.4, and on no other version, see [GUARANTEES.md](GUARANTEES.md#versions).
+The minimum Rust version is 1.100. The tests run on Rust 1.100.0, sqlx 0.9.1 with tokio 1.54.1, and PostgreSQL 18.7, and on no other version, see [GUARANTEES.md](GUARANTEES.md#versions).
 
 ## Features
 
