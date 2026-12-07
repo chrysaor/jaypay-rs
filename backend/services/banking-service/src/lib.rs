@@ -47,15 +47,22 @@ use jaypay_common::{
     server::App,
 };
 
+use time::Time;
+use tokio::time::sleep;
+use tracing::warn;
+
 use crate::{
     adapter::{
         bank::PretendBank,
         membership::MembershipService,
         persistence::{PgBanking, migrations},
+        statements::{PgStatements, StatementGauges},
         web,
     },
-    application::{Bank, BankingService, SendTiming},
-    domain::CompanyAccount,
+    application::{
+        Bank, BankingService, SendTiming, StatementReconciliation, StatementSchedule, Statements,
+    },
+    domain::{CompanyAccount, time_of_day_named},
 };
 
 pub const NAME: &str = "banking-service";
@@ -67,7 +74,20 @@ pub const TRANSFER_LEASE_SECONDS: &str = "BANKING_TRANSFER_LEASE_SECONDS";
 pub const REFUSED_BUT_MOVED: &str = "jaypay_bank_transfers_refused_but_moved";
 pub const REFUSED_BUT_MOVED_HELP: &str =
     "Bank transfers the bank refused although their money moved, which are never sent again";
+pub const STATEMENT_RECONCILE_AT: &str = "BANKING_STATEMENT_RECONCILE_AT";
+pub const STATEMENT_TIME_ZONE: &str = "BANKING_STATEMENT_TIME_ZONE";
+pub const STATEMENT_RECONCILE_AT_UNSET: &str = "06:00";
+pub const STATEMENT_TIME_ZONE_UNSET: &str = "Asia/Seoul";
+pub const STATEMENT_DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
+pub const DIFFERENCES_UNRESOLVED: &str = "jaypay_bank_statement_differences_unresolved";
+pub const DIFFERENCES_UNRESOLVED_HELP: &str =
+    "Differences between the statement of the bank and the bank transfers that nobody has resolved";
+pub const DAYS_NOT_RECONCILED: &str = "jaypay_bank_statement_days_not_reconciled";
+pub const DAYS_NOT_RECONCILED_HELP: &str =
+    "Closed days whose statement of the bank has not been reconciled with the bank transfers";
 const LONGEST_SECONDS: u64 = 3600;
+
+pub type Reconciliation = web::Reconciliation<PretendBank>;
 
 pub type Banking = web::Banking<PretendBank>;
 
@@ -108,14 +128,90 @@ pub fn send_timing(bank_answer: Option<&str>, lease: Option<&str>) -> Result<Sen
     })
 }
 
+pub fn reconcile_at(set: Option<&str>) -> Result<Time, String> {
+    let set = set.unwrap_or(STATEMENT_RECONCILE_AT_UNSET);
+    time_of_day_named(set).ok_or_else(|| {
+        format!("{STATEMENT_RECONCILE_AT} is {set}, not a time of day written as HH:MM")
+    })
+}
+
+pub fn reconciliation<T: Statements>(
+    database: Database,
+    bank: T,
+    zone: &str,
+    reconcile_at: Time,
+    metrics: &Metrics,
+) -> web::Reconciliation<T> {
+    StatementReconciliation::new(
+        PgStatements::new(
+            database,
+            zone,
+            StatementGauges {
+                differences_open: metrics
+                    .gauge(DIFFERENCES_UNRESOLVED, DIFFERENCES_UNRESOLVED_HELP),
+                days_not_reconciled: metrics.gauge(DAYS_NOT_RECONCILED, DAYS_NOT_RECONCILED_HELP),
+            },
+        ),
+        bank,
+        COMPANY_BANK_ACCOUNT_NUMBER,
+        StatementSchedule {
+            reconcile_at,
+            bank_answer: SendTiming::default().bank_answer,
+        },
+    )
+}
+
+pub async fn reconcile_statements_once<T: Statements>(reconciliation: &web::Reconciliation<T>) {
+    if reconciliation.reconcile_due_days().await.is_err() {
+        warn!(
+            "The statements of the bank were not reconciled in this check, because the banking store failed"
+        );
+    }
+}
+
+async fn reconcile_statements_on_schedule(reconciliation: Arc<Reconciliation>, every: Duration) {
+    loop {
+        reconcile_statements_once(&reconciliation).await;
+        sleep(every).await;
+    }
+}
+
+async fn time_zone_known(database: &Database, zone: &str) -> Result<(), String> {
+    sqlx::query("SELECT now() AT TIME ZONE $1")
+        .bind(zone)
+        .execute(database.pool())
+        .await
+        .map(|_| ())
+        .map_err(|_| {
+            format!(
+                "{STATEMENT_TIME_ZONE} is {zone}, which PostgreSQL does not know as a time zone"
+            )
+        })
+}
+
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let membership = config::url("SERVICE_MEMBERSHIP_URL")?;
     let timing = send_timing(
         env::var(BANK_ANSWER_SECONDS).ok().as_deref(),
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
     )?;
+    let reconcile_at = reconcile_at(env::var(STATEMENT_RECONCILE_AT).ok().as_deref())?;
+    let zone =
+        env::var(STATEMENT_TIME_ZONE).unwrap_or_else(|_| STATEMENT_TIME_ZONE_UNSET.to_owned());
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
+    time_zone_known(&database, &zone).await?;
+    let statements = Arc::new(reconciliation(
+        database.clone(),
+        PretendBank::new(database.clone()),
+        &zone,
+        reconcile_at,
+        &metrics,
+    ));
+    tokio::spawn(reconcile_statements_on_schedule(
+        statements.clone(),
+        STATEMENT_DUE_CHECK_EVERY,
+    ));
     let banking = banking(
         database.clone(),
         membership,
@@ -126,7 +222,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     .with_timing(timing);
     let _ = banking.recount_refused_but_moved().await;
     Ok(App::with_database(
-        router(Arc::new(banking)),
+        router(Arc::new(banking)).merge(web::statement_routes(statements)),
         metrics,
         database,
     ))
@@ -157,6 +253,22 @@ pub fn router<B: Bank + 'static>(banking: Arc<web::Banking<B>>) -> Router {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_statement_is_reconciled_at_six_unless_another_time_of_day_is_set() {
+        assert_eq!(reconcile_at(None), Ok(Time::from_hms(6, 0, 0).unwrap()));
+        assert_eq!(
+            reconcile_at(Some("23:30")),
+            Ok(Time::from_hms(23, 30, 0).unwrap())
+        );
+        assert_eq!(
+            reconcile_at(Some("6")),
+            Err(
+                "BANKING_STATEMENT_RECONCILE_AT is 6, not a time of day written as HH:MM"
+                    .to_owned()
+            )
+        );
+    }
 
     #[test]
     fn the_bank_gets_30_seconds_and_the_lease_60_when_nothing_is_set() {

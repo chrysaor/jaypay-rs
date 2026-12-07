@@ -21,14 +21,16 @@ use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::{
-    adapter::{membership::MembershipService, persistence::PgBanking},
+    adapter::{membership::MembershipService, persistence::PgBanking, statements::PgStatements},
     application::{
-        Bank, BankingService, Inquired, Recharge, RegisterFailed, StoreFailed, TransferFailed,
+        ActFailed, Bank, BankingService, Inquired, Recharge, RegisterFailed,
+        StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
-        AccountChange, BankDecision, BankTransfer, ChangedBy, ClosedBy, CompanyAccount,
-        ExternalBankingInfo, LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
-        RegisteredBankAccount, Registration, Settlement, StaffReason, TransferStatus, masked,
+        AccountChange, BankDecision, BankTransfer, ChangedBy, ClosedBy, CompanyAccount, Difference,
+        DifferenceAction, DifferenceChange, ExternalBankingInfo, LONGEST_REQUEST_ID,
+        RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer, RegisteredBankAccount, Registration,
+        Settlement, StaffReason, StatementRun, TransferStatus, day_text, masked,
         well_formed_request_id,
     },
 };
@@ -797,4 +799,362 @@ fn transfer_failed(failed: TransferFailed, path: &str) -> Response {
 
 fn store_failed(path: &str) -> Response {
     default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+}
+
+pub type Reconciliation<T> = StatementReconciliation<PgStatements, T>;
+
+type Reconciler<T> = State<Arc<Reconciliation<T>>>;
+
+pub fn statement_routes<T: Statements + 'static>(reconciliation: Arc<Reconciliation<T>>) -> Router {
+    Router::new()
+        .route(
+            "/banking/statement-reconciliation/runs",
+            get(statement_runs::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences",
+            get(statement_differences::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences/{differenceId}/changes",
+            get(difference_changes::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences/{differenceId}/investigate",
+            post(investigate::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences/{differenceId}/resolve",
+            post(resolve::<T>),
+        )
+        .with_state(reconciliation)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunView {
+    run_id: i64,
+    day: String,
+    outcome: &'static str,
+    attempts: i32,
+    matched: i32,
+    differences: i32,
+    first_tried_at: String,
+    last_tried_at: String,
+    reconciled_at: Option<String>,
+}
+
+impl From<&StatementRun> for RunView {
+    fn from(run: &StatementRun) -> Self {
+        Self {
+            run_id: run.id,
+            day: day_text(run.day),
+            outcome: run.outcome.name(),
+            attempts: run.attempts,
+            matched: run.matched,
+            differences: run.differences,
+            first_tried_at: instant::text(run.first_tried_at),
+            last_tried_at: instant::text(run.last_tried_at),
+            reconciled_at: run.reconciled_at.map(instant::text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunList {
+    runs: Vec<RunView>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceView<'a> {
+    difference_id: i64,
+    request_id: &'a str,
+    kind: &'static str,
+    state: &'static str,
+    day: String,
+    our_status: Option<&'a str>,
+    our_amount: Option<i64>,
+    bank_amount: Option<i64>,
+    bank_lines: i32,
+    found_at: String,
+    resolution: Option<&'a str>,
+    resolved_at: Option<String>,
+}
+
+impl<'a> From<&'a Difference> for DifferenceView<'a> {
+    fn from(difference: &'a Difference) -> Self {
+        Self {
+            difference_id: difference.id,
+            request_id: &difference.request_id,
+            kind: difference.kind.name(),
+            state: difference.state.name(),
+            day: day_text(difference.day),
+            our_status: difference.our_status.as_deref(),
+            our_amount: difference.our_amount,
+            bank_amount: difference.bank_amount,
+            bank_lines: difference.bank_lines,
+            found_at: instant::text(difference.found_at),
+            resolution: difference.resolution.as_deref(),
+            resolved_at: difference.resolved_at.map(instant::text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceList<'a> {
+    differences: Vec<DifferenceView<'a>>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceChangeView<'a> {
+    change_id: i64,
+    difference_id: i64,
+    action: &'a str,
+    state_before: Option<&'a str>,
+    state_after: &'a str,
+    changed_by: &'a str,
+    staff: Option<&'a str>,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    service: Option<&'a str>,
+    changed_at: String,
+}
+
+impl<'a> DifferenceChangeView<'a> {
+    fn of(change: &'a DifferenceChange, names_staff: bool) -> Self {
+        Self {
+            change_id: change.id,
+            difference_id: change.difference_id,
+            action: &change.action,
+            state_before: change.state_before.as_deref(),
+            state_after: &change.state_after,
+            changed_by: &change.changed_by,
+            staff: change.staff.as_deref().filter(|_| names_staff),
+            reason_code: &change.reason_code,
+            reason: &change.reason,
+            reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
+            changed_at: instant::text(change.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceChangeList<'a> {
+    changes: Vec<DifferenceChangeView<'a>>,
+    next_before: Option<i64>,
+}
+
+const UNRESOLVED: &str = "unresolved";
+const EVERY_STATE: &str = "all";
+
+fn difference_not_found() -> Response {
+    Rejection::new(
+        "DIFFERENCE_NOT_FOUND",
+        "No difference between the statement of the bank and the transfers has this id.",
+    )
+    .answer(StatusCode::NOT_FOUND)
+}
+
+fn difference_id(sent: &str) -> Option<i64> {
+    sent.parse().ok().filter(|id| *id > 0)
+}
+
+async fn statement_runs<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match reconciliation.runs(page.before, page.one_more()).await {
+        Ok(found) => {
+            let listed = page.cut(found, |run| run.id);
+            Json(RunList {
+                runs: listed.items.iter().map(RunView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn statement_differences<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let states: Vec<&str> = pairs
+        .iter()
+        .filter(|(key, _)| key == "state")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    let unresolved_only = match states.as_slice() {
+        [] | [UNRESOLVED] => true,
+        [EVERY_STATE] => false,
+        _ => {
+            return Rejection::new(
+                "INVALID_STATE",
+                "Send state as unresolved, the default, or all.",
+            )
+            .answer(StatusCode::BAD_REQUEST);
+        }
+    };
+    match reconciliation
+        .differences(unresolved_only, page.before, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let listed = page.cut(found, |difference| difference.id);
+            Json(DifferenceList {
+                differences: listed.items.iter().map(DifferenceView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn difference_changes<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let Some(id) = difference_id(&sent) else {
+        return difference_not_found();
+    };
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let names_staff = staff::names_staff(&headers);
+    match reconciliation
+        .difference_changes(id, page.before, page.one_more())
+        .await
+    {
+        Ok(Some(found)) => {
+            let listed = page.cut(found, |change| change.id);
+            Json(DifferenceChangeList {
+                changes: listed
+                    .items
+                    .iter()
+                    .map(|change| DifferenceChangeView::of(change, names_staff))
+                    .collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Ok(None) => difference_not_found(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn investigate<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    act_on_difference(
+        &reconciliation,
+        DifferenceAction::Investigate,
+        &uri,
+        &headers,
+        &sent,
+        &body,
+    )
+    .await
+}
+
+async fn resolve<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    act_on_difference(
+        &reconciliation,
+        DifferenceAction::Resolve,
+        &uri,
+        &headers,
+        &sent,
+        &body,
+    )
+    .await
+}
+
+async fn act_on_difference<T: Statements + 'static>(
+    reconciliation: &Reconciliation<T>,
+    action: DifferenceAction,
+    uri: &Uri,
+    headers: &HeaderMap,
+    sent: &str,
+    body: &Bytes,
+) -> Response {
+    let path = uri.path();
+    let Some(id) = difference_id(sent) else {
+        return difference_not_found();
+    };
+    let fields = match Fields::json(headers, body) {
+        Ok(fields) => fields,
+        Err(BodyRefused::Unreadable) => {
+            return Rejection::new(
+                "INVALID_REQUEST",
+                "Send a JSON body with reasonCode, reason and, to resolve, reference.",
+            )
+            .answer(StatusCode::BAD_REQUEST);
+        }
+        Err(refused) => return refused.answer(path),
+    };
+    let reason = match staff::staff_reason(&fields, headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    if action == DifferenceAction::Resolve && reason.reference.is_none() {
+        return Rejection::new(
+            "EVIDENCE_REQUIRED",
+            "Send in reference where the evidence of this resolution is kept, 1 to 200 characters.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    }
+    let by = StaffReason {
+        code: reason.code.to_owned(),
+        note: reason.note,
+        reference: reason.reference,
+        staff: reason.staff,
+    };
+    match reconciliation.act(id, action, &by).await {
+        Ok(difference) => Json(DifferenceView::from(&difference)).into_response(),
+        Err(ActFailed::NotFound) => difference_not_found(),
+        Err(ActFailed::NotAllowed(state)) => Rejection::new(
+            "DIFFERENCE_STATE_CONFLICT",
+            format!(
+                "The difference is {}, and {} is not allowed from it.",
+                state.name(),
+                action.name()
+            ),
+        )
+        .answer(StatusCode::CONFLICT),
+        Err(ActFailed::StoreFailed) => store_failed(path),
+    }
 }

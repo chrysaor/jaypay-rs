@@ -23,7 +23,7 @@ use axum::{
     routing::get,
 };
 use banking_service::{
-    adapter::{bank::PretendBank, persistence::migrations},
+    adapter::{bank::PretendBank, persistence::migrations, web},
     application::{Bank, BankAnswer, SendTiming},
     domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
     failpoints::FailPointRegistry,
@@ -55,6 +55,7 @@ pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
 pub const CALLER: &str = "money-service";
+pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
 
 pub fn named_client() -> reqwest::Client {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -675,6 +676,7 @@ pub struct Banking {
     pub bank: RecordingBank,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
+    pub statements: Arc<web::Reconciliation<PretendBank>>,
     callers_left: Arc<AtomicUsize>,
     client: reqwest::Client,
 }
@@ -723,12 +725,21 @@ impl Banking {
         .unwrap()
         .with_timing(timing)
         .with_failpoints(failpoints.clone());
+        let statements = Arc::new(banking_service::reconciliation(
+            database.clone(),
+            PretendBank::new(database.clone()),
+            BUSINESS_DAY_ZONE,
+            time::Time::MIDNIGHT,
+            &metrics,
+        ));
         let callers_left = Arc::<AtomicUsize>::default();
         let app = App::with_database(
-            banking_service::router(Arc::new(banking)).layer(middleware::from_fn_with_state(
-                callers_left.clone(),
-                counting_the_callers_that_left,
-            )),
+            banking_service::router(Arc::new(banking))
+                .merge(web::statement_routes(statements.clone()))
+                .layer(middleware::from_fn_with_state(
+                    callers_left.clone(),
+                    counting_the_callers_that_left,
+                )),
             metrics,
             database.clone(),
         );
@@ -740,6 +751,7 @@ impl Banking {
             bank,
             postgres,
             failpoints,
+            statements,
             callers_left,
             client: named_client(),
         }
