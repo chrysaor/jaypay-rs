@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 554" width="880" height="554" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 628" width="880" height="628" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <title id="title">JayPay overview</title>
-<desc id="desc">A browser opens one of the 3 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.</desc>
+<desc id="desc">A browser opens one of the 3 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.</desc>
 <style>
 .bg{fill:#ffffff}
 .box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
@@ -26,7 +26,7 @@
 .green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
 .gray{stroke:#8b949e}.grayf{fill:#9198a1}}
 </style>
-<rect class="bg" x="0" y="0" width="880" height="554" rx="12"/>
+<rect class="bg" x="0" y="0" width="880" height="628" rx="12"/>
 <rect class="box" x="185" y="16" width="220" height="36" rx="8"/>
 <text class="t" x="295" y="38">browser</text>
 <rect class="frame" x="16" y="80" width="558" height="86" rx="10"/>
@@ -87,22 +87,32 @@
 <path class="grayf" d="M747 370 L737 370 L742 378 Z"/>
 <rect class="frame" x="16" y="452" width="848" height="86" rx="10"/>
 <text class="l grayf" text-anchor="start" x="28" y="470" font-weight="600">every service is observed</text>
-<rect class="box" x="28" y="480" width="170" height="46" rx="8"/>
-<text class="t" x="113" y="500">OTel Collector</text>
-<text class="s" x="113" y="516">logs and traces</text>
-<rect class="box" x="246" y="480" width="170" height="46" rx="8"/>
-<text class="t" x="331" y="500">ClickHouse</text>
-<text class="s" x="331" y="516">stores them</text>
-<rect class="box" x="464" y="480" width="170" height="46" rx="8"/>
-<text class="t" x="549" y="500">Grafana</text>
-<text class="s" x="549" y="516">dashboards</text>
-<rect class="box" x="682" y="480" width="170" height="46" rx="8"/>
-<text class="t" x="767" y="500">Prometheus</text>
-<text class="s" x="767" y="516">scrapes the metrics</text>
-<path class="gray" d="M198 503 H246"/>
-<path class="grayf" d="M238 498 L238 508 L246 503 Z"/>
-<path class="gray" d="M416 503 H464"/>
-<path class="grayf" d="M456 498 L456 508 L464 503 Z"/>
-<path class="gray" d="M682 503 H634"/>
-<path class="grayf" d="M642 508 L642 498 L634 503 Z"/>
+<rect class="box" x="28" y="480" width="136" height="46" rx="8"/>
+<text class="t" x="96" y="500">OTel Collector</text>
+<text class="s" x="96" y="516">logs and traces</text>
+<rect class="box" x="200" y="480" width="136" height="46" rx="8"/>
+<text class="t" x="268" y="500">ClickHouse</text>
+<text class="s" x="268" y="516">stores them</text>
+<rect class="box" x="372" y="480" width="136" height="46" rx="8"/>
+<text class="t" x="440" y="500">Grafana</text>
+<text class="s" x="440" y="516">dashboards</text>
+<rect class="box" x="544" y="480" width="136" height="46" rx="8"/>
+<text class="t" x="612" y="500">Prometheus</text>
+<text class="s" x="612" y="516">scrapes metrics</text>
+<rect class="box" x="716" y="480" width="136" height="46" rx="8"/>
+<text class="t" x="784" y="500">Alertmanager</text>
+<text class="s" x="784" y="516">routes the alerts</text>
+<path class="gray" d="M164 503 H200"/>
+<path class="grayf" d="M192 498 L192 508 L200 503 Z"/>
+<path class="gray" d="M336 503 H372"/>
+<path class="grayf" d="M364 498 L364 508 L372 503 Z"/>
+<path class="gray" d="M544 503 H508"/>
+<path class="grayf" d="M516 508 L516 498 L508 503 Z"/>
+<path class="gray" d="M680 503 H716"/>
+<path class="grayf" d="M708 498 L708 508 L716 503 Z"/>
+<rect class="box" x="716" y="566" width="136" height="46" rx="8"/>
+<text class="t" x="784" y="586">Slack, Discord</text>
+<text class="s" x="784" y="602">webhooks</text>
+<path class="gray" d="M784 526 V566"/>
+<path class="grayf" d="M789 558 L779 558 L784 566 Z"/>
 </svg>

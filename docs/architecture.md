@@ -72,7 +72,8 @@ The stack also runs components that this repository does not build. Keycloak hol
 | Vault | Holds the key that seals member emails | membership-service |
 | OpenTelemetry Collector | Receives the traces and reads the logs of the services and of the dependency components | Every service |
 | ClickHouse | Stores logs and traces | The Collector writes, Grafana reads |
-| Prometheus | Scrapes and stores the metrics | Grafana reads |
+| Prometheus | Scrapes and stores the metrics and evaluates the alert rules | Grafana reads |
+| Alertmanager | Groups the alerts of Prometheus and delivers them to Slack and Discord by severity, see [alerts.md](alerts.md) | Prometheus sends, Grafana reads |
 | Grafana | Dashboards for logs, traces and metrics | People |
 | gateway-certificates | Writes the certificates of the gateway at start and exits | The gateway |
 
@@ -93,6 +94,48 @@ Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, wh
 | Metrics | `/metrics` on the management port 9080 | Prometheus, kept 3 days | Grafana dashboard **JayPay service overview**, the Grafana home page |
 
 Each log record carries the trace id and span id of the request that wrote it, so a trace leads to its logs.
+
+## Failure paths between services
+
+Each row is a call that a flow moving money makes to another service, and each column one way the call fails, as in the [failure path table of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md#failure-paths-between-services):
+
+- Lost answer: no answer arrived, because the connection failed, the call ran past its timeout, or the answer was cut off before its end. The other service may have done the work. The caller cannot tell, so the flow asks again under the same id or asks the bank, and the sweeps and alerts of [flow-states.md](flow-states.md) follow it.
+- 5xx: the other service answered 5xx and did nothing.
+- Repeat after a change: a party changed after the first request, and the same request was sent again.
+
+`HttpClient` in `backend/libs/common/src/http_client.rs` counts every call in `http_client_requests_seconds` by route, status and outcome, and Prometheus adds the caller as `service`, so a cell is the rate of the series it names. The dashboard JayPay flows shows both columns by caller and route. `scripts/check-docs.py` fails when a route that the adapters `banking.rs`, `money.rs` and `membership.rs` of these services call is missing here, or a row names a call they no longer make.
+
+| Caller | Call | Lost answer | 5xx | Repeat after a change |
+| --- | --- | --- | --- | --- |
+| `money-service` | `/banking/account/{membershipId}` | `http_client_requests_seconds_count{service="money-service", uri="/banking/account/{membershipId}", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="money-service", uri="/banking/account/{membershipId}", outcome="SERVER_ERROR"}` | not counted |
+| `money-service` | `/banking/firmbanking/recharge` | `http_client_requests_seconds_count{service="money-service", uri="/banking/firmbanking/recharge", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="money-service", uri="/banking/firmbanking/recharge", outcome="SERVER_ERROR"}` | not counted |
+| `money-service` | `/banking/firmbanking/recharge/rollback` | `http_client_requests_seconds_count{service="money-service", uri="/banking/firmbanking/recharge/rollback", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="money-service", uri="/banking/firmbanking/recharge/rollback", outcome="SERVER_ERROR"}` | not counted |
+| `money-service` | `/banking/info` | `http_client_requests_seconds_count{service="money-service", uri="/banking/info", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="money-service", uri="/banking/info", outcome="SERVER_ERROR"}` | not counted |
+| `money-service` | `/memberships/{membershipId}` | `http_client_requests_seconds_count{service="money-service", uri="/memberships/{membershipId}", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="money-service", uri="/memberships/{membershipId}", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/banking/account/{membershipId}` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/account/{membershipId}", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/account/{membershipId}", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/banking/firmbanking/close-as-not-paid` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/close-as-not-paid", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/close-as-not-paid", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/banking/firmbanking/inquire` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/inquire", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/inquire", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/banking/firmbanking/request` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/request", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/request", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/banking/firmbanking/void` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/void", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/banking/firmbanking/void", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/ledger/merchants` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/merchants", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/merchants", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/ledger/payouts` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/payouts", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/payouts", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/ledger/payouts/confirm` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/payouts/confirm", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/payouts/confirm", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/ledger/reconciliation` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/reconciliation", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/reconciliation", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/memberships/{membershipId}` | `http_client_requests_seconds_count{service="payment-service", uri="/memberships/{membershipId}", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/memberships/{membershipId}", outcome="SERVER_ERROR"}` | not counted |
+| `payment-service` | `/money/decrease` | `http_client_requests_seconds_count{service="payment-service", uri="/money/decrease", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/money/decrease", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/banking/firmbanking/close-as-not-paid` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/close-as-not-paid", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/close-as-not-paid", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/banking/firmbanking/inquire` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/inquire", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/inquire", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/banking/firmbanking/request` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/request", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/request", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/banking/firmbanking/void` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/void", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/void", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/banking/info` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/info", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/info", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/ledger/transfers/confirm` | `http_client_requests_seconds_count{service="remittance-service", uri="/ledger/transfers/confirm", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/ledger/transfers/confirm", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/memberships/{membershipId}` | `http_client_requests_seconds_count{service="remittance-service", uri="/memberships/{membershipId}", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/memberships/{membershipId}", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/money/decrease` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/decrease", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/decrease", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/money/increase` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/increase", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/increase", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/money/increase/void` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/increase/void", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/increase/void", outcome="SERVER_ERROR"}` | not counted |
+| `remittance-service` | `/money/refund` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/refund", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/money/refund", outcome="SERVER_ERROR"}` | not counted |
+
+A repeat after a change is not counted. The caller sends the same request id again, and the service that takes it finds its earlier row and answers from it, in the application layer of money-service, payment-service and remittance-service, not in `backend/libs/common`. Counting it needs a counter in each of those places, which this table leaves open.
 
 ## The Rust version
 
