@@ -1423,6 +1423,12 @@ for rule in GatewayRateLimitFailedOpen SettlementPayoutsStopped LedgerDoesNotRec
   grafana_lists_rule "$rule" || fail "Grafana does not list the alert $rule of Prometheus: $(response)"
 done
 
+log "Prometheus sends its alerts to Alertmanager and Grafana reads Alertmanager"
+request "the Alertmanagers of Prometheus" GET "$prometheus/api/v1/alertmanagers" "$(hex 16)"
+python3 -c 'import json, sys; sys.exit(0 if any(":9093/" in a["url"] for a in json.load(open(sys.argv[1]))["data"]["activeAlertmanagers"]) else 1)' "$work/body" ||
+  fail "Prometheus sends its alerts to no Alertmanager: $(response)"
+request "the alerts of Alertmanager in Grafana" GET "$grafana/api/alertmanager/alertmanager/api/v2/status" "$(hex 16)"
+
 log "the ClickHouse user behind Grafana reads the telemetry but cannot change it"
 [ "$(as_grafana_reader "SELECT count() > 0 FROM otel_logs")" = 200 ] && [ "$(cat "$work/body")" = 1 ] ||
   fail "the grafana user could not read otel_logs: $(response)"

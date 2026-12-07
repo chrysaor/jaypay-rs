@@ -72,6 +72,14 @@ env:
         name: {{ $.Values.secretName }}
         key: {{ $key }}
   {{- end }}
+  {{- range $name, $key := .Values.optionalSecretEnv }}
+  - name: {{ $name }}
+    valueFrom:
+      secretKeyRef:
+        name: {{ $.Values.secretName }}
+        key: {{ $key }}
+        optional: true
+  {{- end }}
 resources:
   {{- toYaml .Values.resources | nindent 2 }}
 securityContext:

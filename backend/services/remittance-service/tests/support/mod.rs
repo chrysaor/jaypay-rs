@@ -188,7 +188,7 @@ impl Remittance {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
-        let (flow, steps) = FlowEvents::waiting();
+        let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let failpoints = Arc::<FailPointRegistry>::default();
         let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
@@ -242,6 +242,17 @@ impl Remittance {
 
     pub fn client(&self) -> &reqwest::Client {
         &self.client
+    }
+
+    pub async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.management))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {

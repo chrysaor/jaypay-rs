@@ -329,6 +329,39 @@ services:
       start_period: 10s
       retries: 12
 
+  alertmanager:
+    labels:
+      jaypay.logs: component
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    <<: *hardened
+    user: "65534:65534"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *logging
+    ports:
+      - "127.0.0.1:9093:9093"
+    entrypoint: [/bin/sh, /etc/alertmanager/start.sh]
+    command:
+      - /bin/alertmanager
+      - --config.file=/tmp/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+      - --web.external-url=http://localhost:9093
+    environment:
+      GRAFANA_URL: http://localhost:3030
+      ALERT_SLACK_WEBHOOK_URL: ${ALERT_SLACK_WEBHOOK_URL:-}
+      ALERT_DISCORD_WEBHOOK_URL: ${ALERT_DISCORD_WEBHOOK_URL:-}
+    volumes:
+      - alertmanager-data:/alertmanager
+      - ./alertmanager:/etc/alertmanager:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
   grafana:
     labels:
       jaypay.logs: component
@@ -359,6 +392,8 @@ services:
       clickhouse:
         condition: service_healthy
       prometheus:
+        condition: service_healthy
+      alertmanager:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
@@ -641,4 +676,5 @@ volumes:
   postgres-18-data:
   clickhouse-data:
   prometheus-data:
+  alertmanager-data:
   grafana-data:

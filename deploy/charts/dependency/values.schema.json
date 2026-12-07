@@ -63,6 +63,17 @@
         "pattern": "^[A-Z][A-Z0-9_]*$"
       }
     },
+    "externalUrl": {
+      "type": "string",
+      "pattern": "^https?://"
+    },
+    "optionalSecretEnv": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]*$"
+      }
+    },
     "storage": {
       "type": "string",
       "pattern": "^[0-9]+(Mi|Gi)$"

@@ -359,7 +359,7 @@ impl Money {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
-        let (flow, waiting_steps) = FlowEvents::waiting();
+        let (flow, waiting_steps) = FlowEvents::waiting_on(&metrics);
         let money = Arc::new(
             money_service::money(database.clone(), &settings, flow.clone(), metrics.clone())
                 .unwrap(),

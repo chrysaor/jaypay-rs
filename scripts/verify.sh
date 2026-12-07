@@ -124,7 +124,8 @@ step_charts() {
       -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
     python3 scripts/check-deploy.py . "$out" &&
     python3 scripts/check-collector-logs.py . "$out" &&
-    prometheus_rules
+    prometheus_rules &&
+    bash scripts/check-alert-delivery.sh
 }
 
 prometheus_rules() {

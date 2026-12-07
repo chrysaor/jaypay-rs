@@ -211,7 +211,10 @@ impl HttpClient {
             status = Some(response.status());
             Span::current().record("http.response.status_code", response.status().as_u16());
             let answered = response.status();
-            let body = response.bytes().await.map_err(Unanswered::Transport)?;
+            let body = response.bytes().await.map_err(|failure| {
+                status = None;
+                Unanswered::Transport(failure)
+            })?;
             Ok(RawReply {
                 status: answered,
                 body: body.to_vec(),
@@ -248,6 +251,42 @@ fn resolve(base: &Url, route: &str, variables: &[&str]) -> Url {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn counts_an_answer_cut_off_after_its_status_as_unanswered() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\"")
+                .await
+                .unwrap();
+        });
+        let metrics = Metrics::default();
+        let client = HttpClient::new("test", metrics.clone(), REQUEST_TIMEOUT).unwrap();
+        let base = Url::parse(&format!("http://{address}")).unwrap();
+
+        let reply = client
+            .get::<serde_json::Value>(&base, "/members/{id}", &["7"])
+            .await;
+
+        assert!(matches!(reply, Err(Unanswered::Transport(_))), "{reply:?}");
+        let text = metrics.encode();
+        assert!(
+            text.contains(
+                r#"http_client_requests_seconds_count{method="GET",uri="/members/{id}",status="IO_ERROR",outcome="UNKNOWN"} 1"#
+            ),
+            "{text}"
+        );
+    }
 
     #[test]
     fn puts_each_variable_into_one_encoded_segment() {

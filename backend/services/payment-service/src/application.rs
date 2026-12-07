@@ -790,6 +790,25 @@ pub trait Bank {
     ) -> impl Future<Output = Option<TransferCancel>> + Send;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeatable {
+    Payment,
+}
+
+impl Repeatable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Payment => "PAYMENT",
+        }
+    }
+}
+
+pub trait RepeatedRequests {
+    fn same_request(&self, request: Repeatable);
+
+    fn other_content(&self, request: Repeatable);
+}
+
 pub trait FlowSteps {
     fn requested(&self, payment: &Payment);
 
@@ -1167,7 +1186,7 @@ where
     M: Members + Sync,
     W: Wallet + Sync,
     B: Bank + Sync,
-    F: FlowSteps + Sync,
+    F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
     E: Encryption + Sync,
 {
@@ -1834,7 +1853,7 @@ where
         Ok(Some(concluded))
     }
 
-    async fn claim(&self, requested: &NewPayment) -> Result<Payment, PaymentRefused> {
+    async fn claim(&self, requested: &NewPayment) -> Result<(Payment, bool), PaymentRefused> {
         let merchant = match self.payee(requested).await? {
             Ok(merchant) => merchant,
             Err(refusal) => {
@@ -1852,7 +1871,7 @@ where
         if claimed.stored_by_this_claim {
             self.flow.requested(&claimed.payment);
         }
-        Ok(claimed.payment)
+        Ok((claimed.payment, !claimed.stored_by_this_claim))
     }
 
     async fn payee(
@@ -1891,17 +1910,21 @@ where
     M: Members + Send + Sync + 'static,
     W: Wallet + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
-    F: FlowSteps + Send + Sync + 'static,
+    F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
     H: WebhookSender + Send + Sync + 'static,
     E: Encryption + Send + Sync + 'static,
 {
     async fn request(&self, requested: NewPayment) -> Result<Payment, PaymentRefused> {
-        let payment = match self.store.find_by_request_id(&requested.request_id).await? {
-            Some(payment) => payment,
+        let (payment, earlier) = match self.store.find_by_request_id(&requested.request_id).await? {
+            Some(payment) => (payment, true),
             None => self.claim(&requested).await?,
         };
         if !payment.same_request_as(&requested) {
+            self.flow.other_content(Repeatable::Payment);
             return Err(PaymentRefused::RequestIdReused);
+        }
+        if earlier {
+            self.flow.same_request(Repeatable::Payment);
         }
         if payment.status != PaymentStatus::Requested {
             return Ok(payment);
