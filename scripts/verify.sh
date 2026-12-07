@@ -44,7 +44,8 @@ step_env() {
 }
 
 step_scripts() {
-  (cd scripts && python3 -m unittest discover --pattern 'test_*.py')
+  (cd scripts && python3 -m unittest discover --pattern 'test_*.py') &&
+    python3 scripts/image_scan.py check image-exceptions.json
 }
 
 terraform_run() {

@@ -74,6 +74,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Security
 
+- The third-party images that Compose and the charts run, 15 on this release, from PostgreSQL and Keycloak to Argo CD and Envoy Gateway, are scanned with Trivy: daily and by hand by the workflow `images.yml`, on a pull request that adds or changes one, and with `make scan-third-party-images`, which lists them from `compose.yaml` and the rendered charts. A CRITICAL or HIGH finding fails the scan, with or without a fixed version, unless `image-exceptions.json` accepts it with a reason, an issue and an expiry at most 90 days ahead, and `make scan-images` follows the same rules for the images this repository builds. MEDIUM and LOW findings are counted only. Decision 0084 ([#21](https://github.com/chrysaor/jaypay-rs/issues/21))
 - The customer site listener of the gateway also removes `X-JayPay-Staff` that a client sends, as the admin console listener does, and `scripts/check-deploy.py` fails when a listener lets it or `X-JayPay-Service` through. No route of the customer site read it, because the mark of the site wins, so this adds a second barrier ([#319](https://github.com/chrysaor/jaypay-rs/issues/319))
 
 ## [0.13.0] - 2026-12-05
