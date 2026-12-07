@@ -6,9 +6,8 @@ import { renderApp, signedInAs } from '../test/render'
 
 const moneyList = 'GET /api/money/money/approvals'
 const remittanceList = 'GET /api/remittance/remittance/approvals'
-const paymentList = 'GET /api/payment/settlement/approvals'
 const approveRoute = 'POST /api/remittance/remittance/approvals/7/approve'
-const asAdminRoute = 'POST /api/payment/settlement/approvals/9/approve-as-admin'
+const asAdminRoute = 'POST /api/money/money/approvals/9/approve-as-admin'
 const cancelRoute = 'POST /api/remittance/remittance/approvals/7/cancel'
 
 const waiting = {
@@ -40,8 +39,8 @@ const waiting = {
 const large = {
   ...waiting,
   approvalId: 9,
-  action: 'CLOSE_AS_PAID',
-  subject: 'payment:payout:4',
+  action: 'ADJUST',
+  subject: 'money:adjustment:4',
   amount: 2000000,
   needed: 'SECOND_PERSON_AND_ADMIN',
   decisions: [
@@ -57,16 +56,15 @@ const large = {
   ],
 }
 
-function lists(remittance: unknown[], payment: unknown[] = []) {
+function lists(remittance: unknown[], money: unknown[] = []) {
   return {
-    [moneyList]: { body: [] },
+    [moneyList]: { body: money },
     [remittanceList]: { body: remittance },
-    [paymentList]: { body: payment },
   }
 }
 
 describe('approvals', () => {
-  test('lists the open requests of every service with what they need, and a viewer decides nothing', async () => {
+  test('lists the open requests of the money and remittance services with what they need, leaves payouts to the settlement site, and a viewer decides nothing', async () => {
     fakeRoutes({ ...signedInAs('VIEWER'), ...lists([waiting], [large]) })
     renderApp('/approvals')
 
@@ -74,9 +72,9 @@ describe('approvals', () => {
     const row = within(await remittances.findByRole('row', { name: /remittance:review:id-1/ }))
     expect(row.getByText('₩250,000')).toBeInTheDocument()
     expect(row.getByText(/A second person/)).toBeInTheDocument()
-    const payouts = within(screen.getByRole('region', { name: 'Payouts' }))
-    expect(await payouts.findByText('lee')).toBeInTheDocument()
-    expect(within(screen.getByRole('region', { name: 'Wallets and the ledger' })).getByText('No request waits.')).toBeInTheDocument()
+    const ledger = within(screen.getByRole('region', { name: 'Wallets and the ledger' }))
+    expect(await ledger.findByText('lee')).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'Payouts' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Approve' })).not.toBeInTheDocument()
   })
 
@@ -109,15 +107,15 @@ describe('approvals', () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...lists([], [large]),
-      [asAdminRoute]: { body: { ...large, status: 'CARRIED_OUT', outcome: 'CLOSED_AS_PAID' } },
+      [asAdminRoute]: { body: { ...large, status: 'CARRIED_OUT', outcome: 'ADJUSTED' } },
     })
     renderApp('/approvals')
     const user = userEvent.setup()
 
-    await user.type(await screen.findByLabelText('Reason for approval 9'), 'The statement shows the payout')
+    await user.type(await screen.findByLabelText('Reason for approval 9'), 'The statement shows the difference')
     await user.click(screen.getByRole('button', { name: 'Approve as admin' }))
 
-    expect(await screen.findByRole('status')).toHaveTextContent('Approval 9 is now CARRIED_OUT, CLOSED_AS_PAID.')
+    expect(await screen.findByRole('status')).toHaveTextContent('Approval 9 is now CARRIED_OUT, ADJUSTED.')
     expect(received.some((request) => `${request.method} ${request.url}` === asAdminRoute)).toBe(true)
   })
 

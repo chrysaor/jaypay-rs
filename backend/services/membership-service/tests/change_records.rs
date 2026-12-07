@@ -21,12 +21,13 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 async fn rows(service: &Membership, member: i64) -> Vec<Row> {
     sqlx::query_as(
-        "SELECT field, value_before, value_after, changed_by, staff, reason_code, reason, service \
-         FROM membership_change WHERE membership_id = $1 ORDER BY change_id",
+        "SELECT field, value_before, value_after, changed_by, staff, reason_code, reason, service, \
+         service_proof FROM membership_change WHERE membership_id = $1 ORDER BY change_id",
     )
     .bind(member)
     .fetch_all(service.database.pool())
@@ -67,6 +68,7 @@ fn row(
         code.map(str::to_owned),
         reason.map(str::to_owned),
         (changed_by == "SYSTEM").then(|| CALLER.to_owned()),
+        (changed_by == "SYSTEM").then(|| "DECLARED".to_owned()),
     )
 }
 
@@ -273,6 +275,7 @@ async fn a_sign_up_the_sign_in_service_refuses_leaves_rows_that_say_it_was_undon
                     Some("SIGN_UP_UNDONE".to_owned()),
                     Some(SIGN_UP_UNDONE.to_owned()),
                     Some("membership-service".to_owned()),
+                    Some("SELF".to_owned()),
                 )
             }),
     );
@@ -511,7 +514,7 @@ async fn staff_and_the_member_read_its_history_newest_first_and_only_staff_reads
         .iter()
         .map(|change| {
             format!(
-                "{} {} {} {} {} {} {}",
+                "{} {} {} {} {} {} {} {}",
                 change["field"].as_str().unwrap(),
                 change["valueBefore"].as_str().unwrap_or("-"),
                 change["valueAfter"].as_str().unwrap_or("-"),
@@ -519,18 +522,19 @@ async fn staff_and_the_member_read_its_history_newest_first_and_only_staff_reads
                 change["staff"].as_str().unwrap_or("-"),
                 change["reasonCode"].as_str().unwrap_or("-"),
                 change["service"].as_str().unwrap_or("-"),
+                change["serviceProof"].as_str().unwrap_or("-"),
             )
         })
         .collect();
     assert_eq!(
         summary,
         [
-            format!("NAME Kim Kim Jay STAFF {STAFF} CUSTOMER_REQUEST -"),
-            format!("CORP - false SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
-            format!("VALID - true SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
-            format!("ADDRESS - Seoul SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
-            format!("EMAIL - kim@example.com SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
-            format!("NAME - Kim SYSTEM - INSIDE_THE_NETWORK {CALLER}"),
+            format!("NAME Kim Kim Jay STAFF {STAFF} CUSTOMER_REQUEST - -"),
+            format!("CORP - false SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
+            format!("VALID - true SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
+            format!("ADDRESS - Seoul SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
+            format!("EMAIL - kim@example.com SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
+            format!("NAME - Kim SYSTEM - INSIDE_THE_NETWORK {CALLER} DECLARED"),
         ]
     );
     assert_eq!(changes[0]["reason"], "The member called");
@@ -633,4 +637,26 @@ async fn every_route_that_changes_a_member_writes_a_row_of_its_history() {
         assert_eq!(status, StatusCode::OK, "{method} {path}: {body}");
         assert!(after > before, "{method} {path} wrote no row");
     }
+}
+
+#[tokio::test]
+async fn only_a_change_by_a_service_says_how_its_name_was_known() {
+    let service = Membership::start().await;
+    let insert = |by: &'static str, name: Option<&'static str>, proof: &'static str| {
+        sqlx::query(
+            "INSERT INTO membership_change \
+             (membership_id, field, value_after, changed_by, staff, reason_code, reason, service, service_proof) \
+             VALUES (1, 'NAME', 'Kim', $1, $2, 'OTHER', 'Looked', $3, $4)",
+        )
+        .bind(by)
+        .bind((by == "STAFF").then_some(STAFF))
+        .bind(name)
+        .bind(proof)
+        .execute(service.database.pool())
+    };
+
+    assert!(insert("SYSTEM", Some(CALLER), "PROVEN").await.is_ok());
+    assert!(insert("SYSTEM", Some(CALLER), "SELF").await.is_ok());
+    assert!(insert("SYSTEM", Some(CALLER), "TRUSTED").await.is_err());
+    assert!(insert("STAFF", None, "DECLARED").await.is_err());
 }

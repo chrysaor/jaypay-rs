@@ -1,7 +1,7 @@
 use crate::domain::{
-    ChangedBy, Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage, Membership, MembershipId,
-    PageRequest, Profile, RecordedChange, SIGN_UP_UNDONE, SIGN_UP_UNDONE_REASON, Search, SignUp,
-    StoredMember,
+    BY_THIS_SERVICE, ChangedBy, Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage,
+    Membership, MembershipId, PageRequest, Profile, RecordedChange, SIGN_UP_UNDONE,
+    SIGN_UP_UNDONE_REASON, Search, SignUp, StoredMember,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -121,14 +121,16 @@ fn undone_by_this_service() -> ChangedBy {
         code: SIGN_UP_UNDONE,
         reason: SIGN_UP_UNDONE_REASON,
         service: crate::NAME.to_owned(),
+        proof: BY_THIS_SERVICE,
     }
 }
 
-pub fn signed_up_inside(reason: &'static str, service: &str) -> ChangedBy {
+pub fn signed_up_inside(reason: &'static str, service: &str, proof: &'static str) -> ChangedBy {
     ChangedBy::System {
         code: INSIDE_THE_NETWORK,
         reason,
         service: service.to_owned(),
+        proof,
     }
 }
 

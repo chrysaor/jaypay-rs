@@ -817,25 +817,28 @@ fn decided_by(headers: &HeaderMap, body: &Bytes) -> Result<StaffReason, Box<Resp
     staff_reason(&fields, headers)
 }
 
+pub const ROUTES: [(&str, &str); 5] = [
+    ("GET", "/approvals"),
+    ("POST", "/approvals/{approvalId}/approve"),
+    ("POST", "/approvals/{approvalId}/approve-as-admin"),
+    ("POST", "/approvals/{approvalId}/refuse"),
+    ("POST", "/approvals/{approvalId}/cancel"),
+];
+
 pub fn routes<C: CarryOut>(prefix: &str, approvals: Arc<Approvals<C>>) -> Router {
+    let [
+        list_route,
+        approve_route,
+        admin_route,
+        refuse_route,
+        cancel_route,
+    ] = ROUTES.map(|(_, path)| format!("{prefix}{path}"));
     Router::new()
-        .route(&format!("{prefix}/approvals"), get(list::<C>))
-        .route(
-            &format!("{prefix}/approvals/{{approvalId}}/approve"),
-            post(approve::<C>),
-        )
-        .route(
-            &format!("{prefix}/approvals/{{approvalId}}/approve-as-admin"),
-            post(approve_as_admin::<C>),
-        )
-        .route(
-            &format!("{prefix}/approvals/{{approvalId}}/refuse"),
-            post(refuse::<C>),
-        )
-        .route(
-            &format!("{prefix}/approvals/{{approvalId}}/cancel"),
-            post(cancel::<C>),
-        )
+        .route(&list_route, get(list::<C>))
+        .route(&approve_route, post(approve::<C>))
+        .route(&admin_route, post(approve_as_admin::<C>))
+        .route(&refuse_route, post(refuse::<C>))
+        .route(&cancel_route, post(cancel::<C>))
         .with_state(approvals)
 }
 

@@ -39,7 +39,7 @@ class RequiredCallersTest(unittest.TestCase):
     def test_the_probes_and_every_site_are_required(self):
         required = policy_check.required_callers(ROOT, SITE_NAMESPACE)
 
-        self.assertLessEqual({"frontend-web", "frontend-admin", "frontend-partner"}, required)
+        self.assertLessEqual({"frontend-web", "frontend-admin", "frontend-partner", "frontend-settlement"}, required)
         self.assertLessEqual({policy_check.PROBE, policy_check.STRANGER}, required)
 
     def test_the_gateway_is_required(self):

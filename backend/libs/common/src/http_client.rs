@@ -1,6 +1,7 @@
 use std::{
     error::Error,
     fmt,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -17,6 +18,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
     metrics::Metrics,
+    service_identity::{TOKEN_DIRECTORY, TOKEN_HEADER},
     staff::{SERVICE_HEADER, STAFF_HEADER},
 };
 
@@ -73,6 +75,7 @@ impl Error for Unanswered {
 pub struct HttpClient {
     client: Client,
     metrics: Metrics,
+    tokens: PathBuf,
 }
 
 impl HttpClient {
@@ -88,7 +91,27 @@ impl HttpClient {
             .timeout(request_timeout)
             .default_headers(caller)
             .build()?;
-        Ok(Self { client, metrics })
+        Ok(Self {
+            client,
+            metrics,
+            tokens: PathBuf::from(TOKEN_DIRECTORY),
+        })
+    }
+
+    pub fn with_tokens(self, directory: impl Into<PathBuf>) -> Self {
+        Self {
+            tokens: directory.into(),
+            ..self
+        }
+    }
+
+    async fn token_for(&self, base: &Url) -> Option<String> {
+        let audience = base.host_str()?;
+        let token = tokio::fs::read_to_string(self.tokens.join(audience))
+            .await
+            .ok()?;
+        let token = token.trim();
+        (!token.is_empty()).then(|| token.to_owned())
     }
 
     pub async fn get<T: DeserializeOwned>(
@@ -190,7 +213,11 @@ impl HttpClient {
                     &mut HeaderInjector(&mut headers),
                 )
             });
-            let request = prepare(self.client.request(method.clone(), url).headers(headers));
+            let mut request = self.client.request(method.clone(), url).headers(headers);
+            if let Some(token) = self.token_for(base).await {
+                request = request.header(TOKEN_HEADER, token);
+            }
+            let request = prepare(request);
             let response = request.send().await.map_err(Unanswered::Transport)?;
             status = Some(response.status());
             Span::current().record("http.response.status_code", response.status().as_u16());

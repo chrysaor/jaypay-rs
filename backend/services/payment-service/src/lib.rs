@@ -601,10 +601,10 @@ pub fn router(
     approvals: Arc<PaymentApprovals>,
     gate: web::StaffGate,
 ) -> Router {
-    web::routes(payments, amount_max, gate).merge(jaypay_common::approval_book::routes(
-        "/settlement",
-        approvals,
-    ))
+    web::routes(payments, amount_max, gate).merge(
+        jaypay_common::approval_book::routes("/settlement", approvals)
+            .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),
+    )
 }
 
 async fn approvals_every(approvals: Arc<PaymentApprovals>, every: Duration) {

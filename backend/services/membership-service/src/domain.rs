@@ -235,6 +235,7 @@ pub const SIGNED_UP_INSIDE: &str =
 pub const SIGN_UP_UNDONE: &str = "SIGN_UP_UNDONE";
 pub const SIGN_UP_UNDONE_REASON: &str =
     "The sign-in service did not create the account, so the sign-up was undone";
+pub const BY_THIS_SERVICE: &str = "SELF";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaffReason {
@@ -252,6 +253,7 @@ pub enum ChangedBy {
         code: &'static str,
         reason: &'static str,
         service: String,
+        proof: &'static str,
     },
 }
 
@@ -300,6 +302,12 @@ impl ChangedBy {
             _ => None,
         }
     }
+    pub fn service_proof(&self) -> Option<&'static str> {
+        match self {
+            Self::System { proof, .. } => Some(proof),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,6 +320,7 @@ pub struct RecordedChange {
     pub reason: Option<String>,
     pub reference: Option<String>,
     pub service: Option<String>,
+    pub service_proof: Option<String>,
     pub changed_at: OffsetDateTime,
 }
 

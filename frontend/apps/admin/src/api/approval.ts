@@ -39,7 +39,6 @@ export const approvalPlaces = {
     prefix: '/remittance',
     label: 'Remittances',
   },
-  payment: { service: 'payment', prefix: '/settlement', label: 'Payouts' },
 } as const
 
 export const neededLabels = {

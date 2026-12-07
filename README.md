@@ -9,7 +9,7 @@
 JayPay is a study project that builds a payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
 
 - Eight Rust services, each with its own PostgreSQL database, behind one gateway.
-- Two React sites, the customer site and the admin console, and a partner test site.
+- Three React sites, the customer site, the admin console and the settlement site, and a partner test site.
 - A Docker Compose stack and a local Kubernetes cluster that run the same workloads.
 - Logs, traces and metrics for every service, and one `make` gate that CI runs.
 
@@ -50,10 +50,11 @@ Then open these. Every host port binds to `127.0.0.1`.
 | Customer site | http://localhost:8090 |
 | Admin console | http://localhost:8091 |
 | Partner test site | http://localhost:8094 |
+| Settlement site | http://localhost:8097 |
 | Grafana | http://localhost:3030 |
 | Keycloak admin console | http://localhost:8092 |
 
-Sign in to the customer site with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. The admin console takes a staff account, `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in the same file. [infra/docker/README.md](infra/docker/README.md) lists every address and key, what the seed holds and what the smoke test checks.
+Sign in to the customer site with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. The admin console takes a staff account, `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in the same file, and the settlement site one of the settlement accounts, `STAFF_SETTLEMENT_<ROLE>_USERNAME` and `STAFF_SETTLEMENT_<ROLE>_PASSWORD`. [infra/docker/README.md](infra/docker/README.md) lists every address and key, what the seed holds and what the smoke test checks.
 
 `make k8s-up`, `make k8s-smoke` and `make k8s-down` run the same stack on a local kind cluster, see [deploy/README.md](deploy/README.md#local-cluster).
 
@@ -61,7 +62,7 @@ Sign in to the customer site with an address that `make seed` prints and `SEED_C
 
 The browser calls only its own site, and each site is a port of the gateway. The gateway checks the Keycloak token and forwards `/api/<service>/...` to the service. The services call each other over HTTP, and Kafka carries the steps of each money flow to the admin console.
 
-![A browser opens one of the 3 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.](docs/diagrams/overview.svg)
+![A browser opens one of the 4 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.](docs/diagrams/overview.svg)
 
 [docs/architecture.md](docs/architecture.md) has the request path of each site, the calls between services, messaging, storage and the components the stack runs.
 
@@ -81,7 +82,8 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [frontend-web](docs/services.md#frontend-web) | Customer site | none |
 | [frontend-admin](docs/services.md#frontend-admin) | Admin console | none |
 | [frontend-partner](docs/services.md#frontend-partner) | Partner test site, signs in with a JayPay account over OIDC or SAML | none |
-| [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094 |
+| [frontend-settlement](docs/services.md#frontend-settlement) | Settlement site, payouts, reconciliation and the payout stop by role and group | none |
+| [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097 |
 
 [docs/services.md](docs/services.md) has a section for each with its endpoints, data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
 

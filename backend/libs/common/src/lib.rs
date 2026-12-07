@@ -15,5 +15,6 @@ pub mod observability;
 pub mod paging;
 pub mod producer;
 pub mod server;
+pub mod service_identity;
 pub mod staff;
 pub mod trace_context;

@@ -9,6 +9,7 @@ use axum::{
         HeaderMap, StatusCode, Uri,
         header::{AUTHORIZATION, CONTENT_TYPE},
     },
+    middleware,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
 };
@@ -28,11 +29,12 @@ use serde_json::{json, value::RawValue};
 
 use crate::{
     PaymentApprovals,
-    adapter::approvals,
+    adapter::{approvals, settlement_site},
     application::{
         ActionRefused, ApprovalRefused, KeyRefused, LiftRefused, MerchantRefused, PaymentRefused,
         PaymentUseCases, ReconcileRefused, RefundRefused, ReviewRefused, ScheduleRefused,
-        SessionRefused, SettlementRefused, StaffRefundAction, StatisticsRefused, Swept,
+        SessionRefused, SettlementRefused, StaffRefundAction, StatisticsRefused, StopRefused,
+        Swept,
     },
     domain::{
         ApiKey, ChangedBy, Checkout, CloseOutcome, DEBIT_NOT_CONFIRMED, FeeRate, IssuedKey,
@@ -135,14 +137,6 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             post(webhooks::resend_merchant_delivery::<S>),
         )
         .route(
-            "/settlement/webhook-deliveries",
-            get(webhooks::all_deliveries::<S>),
-        )
-        .route(
-            "/settlement/webhook-deliveries/{deliveryId}/resend",
-            post(webhooks::resend_any_delivery::<S>),
-        )
-        .route(
             "/merchants/{merchantId}/statement",
             get(webhooks::statement::<S>),
         )
@@ -200,6 +194,24 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/merchants/{merchantId}/refunds",
             get(refunds_of_merchant::<S>),
         )
+        .merge(settlement_routes::<S>())
+        .with_state(Arc::new(Web {
+            payments,
+            amount_max,
+            gate,
+        }))
+}
+
+fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
+    Router::new()
+        .route(
+            "/settlement/payout-stop",
+            get(payout_stop::<S>).post(stop_payouts::<S>),
+        )
+        .route(
+            "/settlement/payout-stop/merchants",
+            get(merchant_payout_stops::<S>),
+        )
         .route("/settlement/refunds", get(refunds_in::<S>))
         .route(
             "/settlement/refunds/{refundId}/ask-again",
@@ -225,7 +237,6 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/merchants/{merchantId}/refund-controls/changes",
             get(refund_control_changes::<S>),
         )
-        .route("/settlement/payout-stop", get(payout_stop::<S>))
         .route("/settlement/payout-stop/lift", post(lift::<S>))
         .route("/settlement/unpaid-payments", get(unpaid::<S>))
         .route("/settlement/negative-balances", get(negative_balances::<S>))
@@ -274,11 +285,15 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/settlement/merchant-reconciliation/schedule/changes",
             get(reconcile_schedule_changes::<S>),
         )
-        .with_state(Arc::new(Web {
-            payments,
-            amount_max,
-            gate,
-        }))
+        .route(
+            "/settlement/webhook-deliveries",
+            get(webhooks::all_deliveries::<S>),
+        )
+        .route(
+            "/settlement/webhook-deliveries/{deliveryId}/resend",
+            post(webhooks::resend_any_delivery::<S>),
+        )
+        .route_layer(middleware::from_fn(settlement_site::admit))
 }
 
 #[derive(Serialize)]
@@ -436,11 +451,17 @@ struct PayoutStopDetail<'a> {
     lifted_by: Option<&'a str>,
     lift_reason: Option<&'a str>,
     lifted_at: Option<String>,
+    cause: Option<&'static str>,
+    merchant_id: Option<&'a str>,
+    stopped_by: Option<&'a str>,
+    reason_code: Option<&'static str>,
+    reference: Option<&'a str>,
 }
 
 impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
     fn from(latest: Option<&'a PayoutStop>) -> Self {
         let lift = latest.and_then(|stop| stop.lift.as_ref());
+        let by = latest.and_then(|stop| stop.stopped_by.as_ref());
         Self {
             stopped: latest.is_some_and(PayoutStop::active),
             reason: latest.map(|stop| stop.reason.as_str()),
@@ -448,6 +469,11 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
             lifted_by: lift.map(|lift| lift.lifted_by.as_str()),
             lift_reason: lift.map(|lift| lift.reason.as_str()),
             lifted_at: lift.map(|lift| instant(&lift.lifted_at)),
+            cause: latest.map(|stop| stop.cause().as_str()),
+            merchant_id: latest.and_then(|stop| stop.merchant.as_ref().map(MembershipId::as_str)),
+            stopped_by: by.map(|by| by.staff.as_str()),
+            reason_code: by.map(|by| by.code.as_str()),
+            reference: by.and_then(|by| by.reference.as_deref()),
         }
     }
 }
@@ -1151,7 +1177,7 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
         .answer(StatusCode::CONFLICT),
         ActionRefused::PayoutsStopped => Answer {
             error: "PAYOUTS_STOPPED",
-            message: "Settlement pays nothing out until an admin lifts the payout stop, so the bank was not asked.",
+            message: "Settlement pays nothing out until a settlement manager lifts the payout stop, so the bank was not asked.",
         }
         .answer(StatusCode::CONFLICT),
         ActionRefused::LedgerNotRead => Answer {
@@ -2366,6 +2392,63 @@ async fn payout_stop<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Ur
     }
 }
 
+async fn merchant_payout_stops<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+) -> Response {
+    match web.payments.merchant_payout_stops().await {
+        Ok(stops) => Json(
+            stops
+                .iter()
+                .map(|stop| PayoutStopDetail::from(Some(stop)))
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+fn stopped_merchant(fields: &Fields) -> Result<Option<MembershipId>, Box<Response>> {
+    match fields.text("merchantId") {
+        Ok(None) => Ok(None),
+        Ok(Some(merchant)) => merchant_id(&merchant)
+            .map(Some)
+            .map_err(|rejected| Box::new(rejected.into_response())),
+        Err(_) => Err(Box::new(INVALID_REQUEST.answer(StatusCode::BAD_REQUEST))),
+    }
+}
+
+async fn stop_payouts<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let merchant = match stopped_merchant(&fields) {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
+    };
+    match web.payments.stop_payouts(merchant, reason).await {
+        Ok(stopped) => Json(PayoutStopDetail::from(Some(&stopped))).into_response(),
+        Err(StopRefused::AlreadyStopped) => Answer {
+            error: "PAYOUTS_ALREADY_STOPPED",
+            message: "A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason.",
+        }
+        .answer(StatusCode::CONFLICT),
+        Err(StopRefused::StoreFailed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
 async fn lift<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
@@ -2387,9 +2470,13 @@ async fn lift<S: PaymentUseCases>(
     else {
         return Answer {
             error: "STAFF_NOT_NAMED",
-            message: "Lift the stop through the admin console, which names the staff member who lifts it.",
+            message: "Lift the stop through the settlement site, which names the staff member who lifts it.",
         }
         .answer(StatusCode::FORBIDDEN);
+    };
+    let merchant = match stopped_merchant(&fields) {
+        Ok(merchant) => merchant,
+        Err(refused) => return *refused,
     };
     let reason = java::strip(reason.as_deref().unwrap_or_default());
     if reason.is_empty() || java::length(reason) > LONGEST_LIFT_REASON {
@@ -2399,11 +2486,16 @@ async fn lift<S: PaymentUseCases>(
         )
         .into_response();
     }
-    match web.payments.lift_payout_stop(staff, reason).await {
+    let whole = merchant.is_none();
+    match web.payments.lift_payout_stop(merchant, staff, reason).await {
         Ok(lifted) => Json(PayoutStopDetail::from(Some(&lifted))).into_response(),
         Err(LiftRefused::NotStopped) => Answer {
             error: "PAYOUTS_NOT_STOPPED",
-            message: "Settlement pays out, so there is no stop to lift.",
+            message: if whole {
+                "Settlement pays out, so there is no stop to lift."
+            } else {
+                "No stop of the payouts of this merchant is in force, so there is nothing to lift."
+            },
         }
         .answer(StatusCode::CONFLICT),
         Err(LiftRefused::StoreFailed) => {

@@ -79,6 +79,7 @@ struct ChangeRow {
     reason: Option<String>,
     reference: Option<String>,
     service: Option<String>,
+    service_proof: Option<String>,
     changed_at: OffsetDateTime,
 }
 
@@ -96,8 +97,9 @@ async fn record(
     let after: Vec<Option<String>> = changes.iter().map(|change| change.after.clone()).collect();
     sqlx::query(
         "INSERT INTO membership_change \
-         (membership_id, field, value_before, value_after, changed_by, staff, reason_code, reason, reference, service) \
-         SELECT $1, field, value_before, value_after, $5, $6, $7, $8, $9, $10 \
+         (membership_id, field, value_before, value_after, changed_by, staff, reason_code, reason, reference, service, \
+         service_proof) \
+         SELECT $1, field, value_before, value_after, $5, $6, $7, $8, $9, $10, $11 \
          FROM unnest($2::text[], $3::text[], $4::text[]) WITH ORDINALITY \
          AS change(field, value_before, value_after, position) ORDER BY position",
     )
@@ -111,6 +113,7 @@ async fn record(
     .bind(by.reason())
     .bind(by.reference())
     .bind(by.service())
+    .bind(by.service_proof())
     .execute(connection)
     .await
     .map_err(failed)?;
@@ -224,8 +227,8 @@ impl Members for PgMembers {
     ) -> Result<Vec<RecordedChange>, StoreFailed> {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let rows: Vec<ChangeRow> = sqlx::query_as(
-            "SELECT change_id, field, value_before, value_after, changed_by, staff, reason_code, reason, reference, service, changed_at \
-             FROM membership_change WHERE membership_id = $1 AND ($2::bigint IS NULL OR change_id < $2) \
+            "SELECT change_id, field, value_before, value_after, changed_by, staff, reason_code, reason, reference, service, service_proof, \
+             changed_at FROM membership_change WHERE membership_id = $1 AND ($2::bigint IS NULL OR change_id < $2) \
              ORDER BY change_id DESC LIMIT $3",
         )
         .bind(id.number())
@@ -250,6 +253,7 @@ impl Members for PgMembers {
                     reason: row.reason,
                     reference: row.reference,
                     service: row.service,
+                    service_proof: row.service_proof,
                     changed_at: row.changed_at,
                 })
             })

@@ -11,18 +11,17 @@ import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
 import * as paymentReview from './paymentReview'
-import * as payout from './payout'
 import * as remittanceReview from './remittanceReview'
 import * as review from './review'
 import * as settlement from './settlement'
 
 const screenCalls: Record<string, () => Promise<unknown>> = {
   findApprovals: async () => {
-    for (const place of ['money', 'remittance', 'payment'] as const) await approval.findApprovals(place).catch(() => undefined)
+    for (const place of ['money', 'remittance'] as const) await approval.findApprovals(place).catch(() => undefined)
   },
   decideApproval: async () => {
     const evidence = { approvalId: 3, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
-    for (const place of ['money', 'remittance', 'payment'] as const) {
+    for (const place of ['money', 'remittance'] as const) {
       for (const decision of ['approve', 'approve-as-admin', 'refuse', 'cancel'] as const) {
         await approval.decideApproval({ ...evidence, place, decision }).catch(() => undefined)
       }
@@ -89,18 +88,6 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findUnpaidPayments: () => payout.findUnpaidPayments(),
-  findPayouts: () => payout.findPayouts('UNCONFIRMED'),
-  actOnPayout: async () => {
-    for (const action of payout.payoutActions) {
-      await payout.actOnPayout({ payoutId: 5, action, reasonCode: 'OTHER', reason: 'Checked', reference: '' }).catch(() => undefined)
-    }
-  },
-  settleAgain: () => payout.settleAgain({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
-  findReconcileSchedule: () => payout.findReconcileSchedule(),
-  findReconcileScheduleChanges: () => payout.findReconcileScheduleChanges(),
-  changeReconcileSchedule: () =>
-    payout.changeReconcileSchedule({ everySeconds: 600, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -113,18 +100,9 @@ const routesWithoutAScreenYet = [
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
   'GET /merchants/[0-9]+/reconciliation',
-  'GET /settlement/payout-stop',
-  'GET /settlement/merchant-reconciliation',
-  'GET /settlement/negative-balances',
-  'POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
   'GET /payments/[0-9]+/refunds',
   'POST /payments/[0-9]+/refunds',
   'GET /merchants/[0-9]+/refunds',
-  'GET /settlement/refunds',
-  'POST /settlement/refunds/[0-9]+/ask-again',
-  'POST /settlement/refunds/[0-9]+/close',
-  'POST /settlement/refunds/[0-9]+/approve',
-  'POST /settlement/refunds/[0-9]+/refuse',
   'GET /merchants/[0-9]+/refund-controls',
   'PUT /merchants/[0-9]+/refund-controls',
   'GET /merchants/[0-9]+/refund-controls/changes',
@@ -132,10 +110,7 @@ const routesWithoutAScreenYet = [
   'POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',
   'GET /merchants/[0-9]+/webhook-endpoints/[0-9]+/changes',
   'GET /merchants/[0-9]+/webhook-deliveries',
-  'GET /settlement/webhook-deliveries',
-  'POST /settlement/webhook-deliveries/[0-9]+/resend',
   'GET /merchants/[0-9]+/statement',
-  'POST /settlement/payout-stop/lift',
 ]
 
 type Route = { key: string; role: string; pattern: RegExp }
@@ -164,7 +139,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, payout, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -184,9 +159,10 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member, a merchant or the reconciliation schedule, act on a review or a refund, approve or refuse a refund, control the refunds of a merchant, refund a payment, reconcile a merchant again, disable the webhook endpoint of a merchant, resend a webhook, adjust the ledger or approve, refuse or cancel an action on money, and only an admin approve as admin or lift the payout stop', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, adjust the ledger or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
+    expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
       'operator POST /money/reviews/[^/]+/ask-again',
@@ -210,28 +186,9 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/approvals/[0-9]+/cancel',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
-      'operator POST /settlement/payouts/[0-9]+/ask-again',
-      'operator POST /settlement/payouts/[0-9]+/new-attempt',
-      'operator POST /settlement/payouts/[0-9]+/acknowledge',
-      'operator POST /settlement/payouts/[0-9]+/acknowledge-closed-but-paid',
-      'operator POST /settlement/payouts/[0-9]+/close-as-paid',
-      'operator POST /settlement/payouts/[0-9]+/close-as-not-paid',
-      'operator POST /settlement/approvals/[0-9]+/approve',
-      'admin POST /settlement/approvals/[0-9]+/approve-as-admin',
-      'operator POST /settlement/approvals/[0-9]+/refuse',
-      'operator POST /settlement/approvals/[0-9]+/cancel',
-      'operator POST /settlement/unpaid-payments/[0-9]+/settle-again',
-      'operator POST /settlement/merchant-reconciliation/[0-9]+/reconcile-again',
-      'operator PUT /settlement/merchant-reconciliation/schedule',
       'operator POST /payments/[0-9]+/refunds',
-      'operator POST /settlement/refunds/[0-9]+/ask-again',
-      'operator POST /settlement/refunds/[0-9]+/close',
-      'operator POST /settlement/refunds/[0-9]+/approve',
-      'operator POST /settlement/refunds/[0-9]+/refuse',
       'operator PUT /merchants/[0-9]+/refund-controls',
       'operator POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',
-      'operator POST /settlement/webhook-deliveries/[0-9]+/resend',
-      'admin POST /settlement/payout-stop/lift',
     ])
   })
 })

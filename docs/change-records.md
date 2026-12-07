@@ -12,7 +12,9 @@ Every HTTP route that changes data, by service, and where the change is kept. A 
 | `MEMBER` | The request comes through the customer site, which sets `X-JayPay-Customer-Site` and the member's own `X-JayPay-Member-Id` | Empty | Empty | Empty |
 | `SYSTEM` | A request from inside the network that names no person, or a change JayPay makes on its own | Empty | Required, a fixed code such as `INSIDE_THE_NETWORK` or `SIGN_UP_UNDONE` | Required. The calling service from `X-JayPay-Service`, or the service itself for a change it makes on its own. A request from inside the network that names no service is refused with 403 `SERVICE_NOT_NAMED` and stores nothing |
 
-The HTTP client of `jaypay_common` sends the name of its service, the one the service gives to observability, in `X-JayPay-Service` on every call. `scripts/smoke.sh`, `scripts/seed.py` and traffic-generator, which do not use that client, send `smoke`, `seed` and `traffic-generator`. Both gateways remove `X-JayPay-Service` from what they receive. A database CHECK keeps `service` filled on every `SYSTEM` row and empty on every other row. The admin console shows a `SYSTEM` row as `System (payment-service)`.
+The HTTP client of `jaypay_common` sends the name of its service, the one the service gives to observability, in `X-JayPay-Service` on every call. `scripts/smoke.sh`, `scripts/seed.py` and traffic-generator, which do not use that client, send `smoke`, `seed` and `traffic-generator`. Both gateways remove `X-JayPay-Service` from what they receive. A database CHECK keeps `service` filled on every `SYSTEM` row and empty on every other row.
+
+A `SYSTEM` row of `membership_change` and `bank_account_change` says in `service_proof`, answered as `serviceProof`, how its name was known: `PROVEN` when the service token of the caller proved it, which every service on Kubernetes requires, `DECLARED` when the caller gave it in `X-JayPay-Service` with nothing to prove it, as on Compose, and `SELF` for a change the service made on its own. A CHECK keeps the column empty on every other row, and a row written by the previous release, which does not know the column, leaves it empty. Decision [0076](decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md). The admin console shows a `SYSTEM` row as `System (payment-service)`.
 
 A member who reads its own history through the customer site gets every row without the staff member's name, and with the service's name.
 
@@ -40,7 +42,8 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
-| payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required |
+| payment-service | `POST /settlement/payout-stop` | Exempt | Already recorded in `payout_stop` with the cause `STAFF`, whose `stopped_by`, `reason_code` and `reason` are required, in the transaction of the stop. A trigger refuses to change or delete the row |
+| payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required. A trigger lets a row get its lift once |
 | payment-service | `POST /settlement/payouts/{payoutId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/new-attempt` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/acknowledge` | Exempt | Already recorded in `review_action` with the staff member and the reason |

@@ -391,11 +391,20 @@ pub enum UnpaidReason {
     MerchantNotReconciled,
     RefundInProgress,
     MerchantBalanceNegative,
+    MerchantPayoutsStopped,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MerchantPayouts {
+    Flow,
+    NotReconciled,
+    Stopped,
 }
 
 impl UnpaidReason {
-    pub const ALL: [UnpaidReason; 19] = [
+    pub const ALL: [UnpaidReason; 20] = [
         UnpaidReason::MerchantSwitchedOff,
+        UnpaidReason::MerchantPayoutsStopped,
         UnpaidReason::MerchantNotReconciled,
         UnpaidReason::RefundInProgress,
         UnpaidReason::MerchantBalanceNegative,
@@ -437,6 +446,7 @@ impl UnpaidReason {
             Self::MerchantNotReconciled => "MERCHANT_NOT_RECONCILED",
             Self::RefundInProgress => "REFUND_IN_PROGRESS",
             Self::MerchantBalanceNegative => "MERCHANT_BALANCE_NEGATIVE",
+            Self::MerchantPayoutsStopped => "MERCHANT_PAYOUTS_STOPPED",
         }
     }
 
@@ -451,20 +461,27 @@ impl UnpaidReason {
         last_payout: Option<PayoutStatus>,
         hold: Option<SettlementHold>,
     ) -> Self {
-        Self::of_merchant(merchant_switched_on, true, last_payout, hold)
+        Self::of_merchant(
+            merchant_switched_on,
+            MerchantPayouts::Flow,
+            last_payout,
+            hold,
+        )
     }
 
     pub fn of_merchant(
         merchant_switched_on: bool,
-        merchant_reconciled: bool,
+        merchant: MerchantPayouts,
         last_payout: Option<PayoutStatus>,
         hold: Option<SettlementHold>,
     ) -> Self {
         if !merchant_switched_on {
             return Self::MerchantSwitchedOff;
         }
-        if !merchant_reconciled {
-            return Self::MerchantNotReconciled;
+        match merchant {
+            MerchantPayouts::Stopped => return Self::MerchantPayoutsStopped,
+            MerchantPayouts::NotReconciled => return Self::MerchantNotReconciled,
+            MerchantPayouts::Flow => {}
         }
         match (last_payout, hold) {
             (Some(PayoutStatus::Unconfirmed), _) => Self::PayoutUnconfirmed,
@@ -1861,16 +1878,54 @@ pub struct Lift {
     pub lifted_at: OffsetDateTime,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopCause {
+    LedgerDoesNotReconcile,
+    Staff,
+}
+
+impl StopCause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::LedgerDoesNotReconcile => "LEDGER_DOES_NOT_RECONCILE",
+            Self::Staff => "STAFF",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::LedgerDoesNotReconcile, Self::Staff]
+            .into_iter()
+            .find(|cause| cause.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StoppedBy {
+    pub staff: String,
+    pub code: ReasonCode,
+    pub reference: Option<String>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PayoutStop {
     pub reason: String,
     pub stopped_at: OffsetDateTime,
     pub lift: Option<Lift>,
+    pub merchant: Option<MembershipId>,
+    pub stopped_by: Option<StoppedBy>,
 }
 
 impl PayoutStop {
     pub fn active(&self) -> bool {
         self.lift.is_none()
+    }
+
+    pub fn cause(&self) -> StopCause {
+        if self.stopped_by.is_some() {
+            StopCause::Staff
+        } else {
+            StopCause::LedgerDoesNotReconcile
+        }
     }
 }
 
@@ -3351,15 +3406,47 @@ mod tests {
     }
 
     #[test]
-    fn a_merchant_not_reconciled_waits_for_that_after_being_switched_off() {
+    fn a_merchant_stopped_by_a_person_waits_for_that_after_being_switched_off_and_before_its_reconciliation()
+     {
         assert_eq!(
-            UnpaidReason::of_merchant(false, false, None, None).as_str(),
+            UnpaidReason::of_merchant(false, MerchantPayouts::Stopped, None, None).as_str(),
             "MERCHANT_SWITCHED_OFF"
         );
         assert_eq!(
-            UnpaidReason::of_merchant(true, false, Some(PayoutStatus::Paid), None).as_str(),
+            UnpaidReason::of_merchant(
+                true,
+                MerchantPayouts::Stopped,
+                Some(PayoutStatus::Refused),
+                None
+            )
+            .as_str(),
+            "MERCHANT_PAYOUTS_STOPPED"
+        );
+        assert_eq!(
+            UnpaidReason::of_merchant(
+                true,
+                MerchantPayouts::NotReconciled,
+                Some(PayoutStatus::Paid),
+                None
+            )
+            .as_str(),
             "MERCHANT_NOT_RECONCILED"
         );
+        assert_eq!(
+            UnpaidReason::of_merchant(true, MerchantPayouts::Flow, None, None).as_str(),
+            "NOT_TRIED"
+        );
+    }
+
+    #[test]
+    fn a_stop_by_a_person_names_its_cause_apart_from_the_stop_of_the_reconciliation() {
+        assert_eq!(StopCause::Staff.as_str(), "STAFF");
+        assert_eq!(
+            StopCause::LedgerDoesNotReconcile.as_str(),
+            "LEDGER_DOES_NOT_RECONCILE"
+        );
+        assert_eq!(StopCause::parse("STAFF"), Some(StopCause::Staff));
+        assert_eq!(StopCause::parse("staff"), None);
     }
 
     #[test]

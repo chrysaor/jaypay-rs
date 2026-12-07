@@ -624,7 +624,7 @@ async fn a_ledger_that_does_not_reconcile_pays_nothing_and_stops_the_payouts() {
             &[(
                 "ERROR",
                 &format!(
-                    "Settlement pays nothing out until an admin lifts the payout stop, because {reason}"
+                    "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
                 ),
             )],
         );
@@ -716,7 +716,7 @@ async fn nobody_lifts_payouts_that_are_not_stopped() {
 
     assert_eq!(
         stop,
-        serde_json::json!({"stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null})
+        serde_json::json!({"stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null, "cause": null, "merchantId": null, "stoppedBy": null, "reasonCode": null, "reference": null})
     );
     assert_eq!(refused, StatusCode::CONFLICT);
     assert_eq!(error(&answer), "PAYOUTS_NOT_STOPPED");

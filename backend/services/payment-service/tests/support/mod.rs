@@ -81,6 +81,25 @@ pub fn test_encryption() -> Aes {
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
 pub const MERCHANT_STAFF: &str = "operator-lee";
+pub const TEST_SERVICE: &str = "payment-service-tests";
+pub const SETTLEMENT_ROLES: &str = "settlement-manager";
+pub const SETTLEMENT_GROUPS: &str = "finance,merchant-operations,risk";
+
+pub fn settlement_manager_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-jaypay-staff-roles",
+        reqwest::header::HeaderValue::from_static(SETTLEMENT_ROLES),
+    );
+    headers.insert(
+        "x-jaypay-staff-groups",
+        reqwest::header::HeaderValue::from_static(SETTLEMENT_GROUPS),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -274,7 +293,7 @@ impl Payment {
             jaypay,
             postgres,
             neighbours,
-            client: reqwest::Client::new(),
+            client: settlement_manager_client(),
             steps: Mutex::new((steps, Vec::new())),
         }
     }
@@ -297,7 +316,18 @@ impl Payment {
     }
 
     pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
-        let response = request.send().await.unwrap();
+        let (client, request) = request.build_split();
+        let mut request = request.unwrap();
+        if request.url().path().starts_with("/settlement/")
+            && !request.headers().contains_key("x-jaypay-staff")
+            && !request.headers().contains_key("x-jaypay-service")
+        {
+            request.headers_mut().insert(
+                "x-jaypay-service",
+                reqwest::header::HeaderValue::from_static(TEST_SERVICE),
+            );
+        }
+        let response = client.execute(request).await.unwrap();
         let status = response.status();
         let text = response.text().await.unwrap();
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))

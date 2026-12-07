@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted. [0076](0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) takes over proving the name in `service`.
 
 ## Context
 
@@ -34,7 +34,7 @@ What is recorded and when were set by the issue, the owner's decision and 0066, 
 
 - The change of a field before the migrations has no row. A history starts with the first change after them.
 - The route check reads the source text of `web.rs`, so a route added another way is not seen, and it checks that a recorded route writes a row for one request, not on every branch.
-- The name in `service` is what the caller says about itself, and nothing proves it. A caller that can reach a service inside the cluster can give another name. Service-to-service authentication that proves the caller is the subject of #291.
+- The name in `service` is what the caller says about itself, and nothing proves it. A caller that can reach a service inside the cluster can give another name. [0076](0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) proves it on Kubernetes and records in `service_proof` whether it was proven.
 
 ## When to decide again
 

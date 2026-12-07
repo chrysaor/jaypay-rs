@@ -224,6 +224,18 @@ impl From<MembershipNotConfirmed> for MerchantRefused {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum StopRefused {
+    AlreadyStopped,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for StopRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum LiftRefused {
     NotStopped,
     StoreFailed,
@@ -654,10 +666,19 @@ pub trait Refunds {
 pub trait PayoutStops {
     fn latest(&self) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 
+    fn merchant_stops(&self) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
+
     fn stop(&self, reason: &str) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn stop_by_staff(
+        &self,
+        merchant: Option<&MembershipId>,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 
     fn lift(
         &self,
+        merchant: Option<&MembershipId>,
         lifted_by: &str,
         reason: &str,
     ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
@@ -1010,6 +1031,16 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         page: Page,
     ) -> impl Future<Output = Result<Listed<RefundControlChange>, StoreFailed>> + Send;
 
+    fn merchant_payout_stops(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
+
+    fn stop_payouts(
+        &self,
+        merchant: Option<MembershipId>,
+        reason: Reason,
+    ) -> impl Future<Output = Result<PayoutStop, StopRefused>> + Send;
+
     fn merchant_mismatches(
         &self,
     ) -> impl Future<Output = Result<MerchantReconciliation, StoreFailed>> + Send;
@@ -1041,6 +1072,7 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
 
     fn lift_payout_stop(
         &self,
+        merchant: Option<MembershipId>,
         lifted_by: &str,
         reason: &str,
     ) -> impl Future<Output = Result<PayoutStop, LiftRefused>> + Send;
@@ -1503,7 +1535,7 @@ where
         }
         let reason = reconciliation.problem();
         error!(
-            "Settlement pays nothing out until an admin lifts the payout stop, because {reason}"
+            "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
         );
         failpoint!(self, SETTLEMENT_BEFORE_STOP);
         self.store.stop(&reason).await?;
@@ -2551,6 +2583,35 @@ where
         Ok(page.cut(found, |change| change.id))
     }
 
+    async fn merchant_payout_stops(&self) -> Result<Vec<PayoutStop>, StoreFailed> {
+        self.store.merchant_stops().await
+    }
+
+    async fn stop_payouts(
+        &self,
+        merchant: Option<MembershipId>,
+        reason: Reason,
+    ) -> Result<PayoutStop, StopRefused> {
+        let stopped = self
+            .store
+            .stop_by_staff(merchant.as_ref(), &reason)
+            .await?
+            .ok_or(StopRefused::AlreadyStopped)?;
+        let scope = merchant.as_ref().map_or_else(
+            || "every merchant".to_owned(),
+            |merchant| format!("merchant {}", merchant.as_str()),
+        );
+        warn!(
+            merchant_id = merchant.as_ref().map(MembershipId::as_str),
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            "{} stopped the payouts of {}, so settlement pays nothing of it out until a settlement manager lifts the stop",
+            reason.staff,
+            scope
+        );
+        Ok(stopped)
+    }
+
     async fn merchant_mismatches(&self) -> Result<MerchantReconciliation, StoreFailed> {
         self.store.merchant_reconciliation(None).await
     }
@@ -2614,16 +2675,19 @@ where
 
     async fn lift_payout_stop(
         &self,
+        merchant: Option<MembershipId>,
         lifted_by: &str,
         reason: &str,
     ) -> Result<PayoutStop, LiftRefused> {
         let lifted = self
             .store
-            .lift(lifted_by, reason)
+            .lift(merchant.as_ref(), lifted_by, reason)
             .await?
             .ok_or(LiftRefused::NotStopped)?;
         info!(
             lifted_by,
+            merchant_id = merchant.as_ref().map(MembershipId::as_str),
+            cause = lifted.cause().as_str(),
             "{} lifted the payout stop of {}, so the next settlement run pays out",
             lifted_by,
             lifted.stopped_at.format(&Rfc3339).unwrap_or_default()

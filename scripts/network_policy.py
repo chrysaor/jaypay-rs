@@ -155,6 +155,15 @@ def allowed_calls(manifests):
     return edges, problems
 
 
+def caller_problems(callers, edges, guarded):
+    source = "backend/libs/common/callers.json"
+    listed = {(callee, caller) for callee, routes in callers.items() for allowed in routes.values() for caller in allowed if callee in guarded}
+    called = {(callee, caller) for callee, port, caller in edges if port == "http" and callee in guarded and caller != GATEWAY}
+    problems = [f"{caller} calls {callee}, but {source} lists no route of {callee} for it" for callee, caller in sorted(called - listed)]
+    problems += [f"{source} lets {caller} call {callee}, but nothing in deploy/envs makes that call" for callee, caller in sorted(listed - called)]
+    return problems
+
+
 def values_yaml(edges):
     gateway, calls = {}, {}
     for callee, port, caller in sorted(edges, key=str):

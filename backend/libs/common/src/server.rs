@@ -15,7 +15,13 @@ use tokio::{net::TcpListener, sync::watch};
 use tracing::{Instrument, error, field::Empty, info, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::{database::Database, error::default_error, metrics::Metrics, observability};
+use crate::{
+    database::Database,
+    error::default_error,
+    metrics::Metrics,
+    observability,
+    service_identity::{self, Guard},
+};
 
 pub const SERVICE_PORT: u16 = 8080;
 pub const MANAGEMENT_PORT: u16 = 9080;
@@ -76,8 +82,17 @@ pub fn run(
         }
     };
     let served = runtime.block_on(async {
-        let app = app(Metrics::default()).await?;
-        serve(service, app).await
+        let metrics = Metrics::default();
+        let guard = Guard::from_env(service, &metrics)?;
+        let app = app(metrics).await?;
+        serve(
+            service,
+            App {
+                service: service_identity::guard(app.service, guard),
+                management: app.management,
+            },
+        )
+        .await
     });
     drop(runtime);
     let code = match served {

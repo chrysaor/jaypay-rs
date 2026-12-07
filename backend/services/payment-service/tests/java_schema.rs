@@ -61,9 +61,45 @@ async fn postgres_on_a_network() -> (Postgres, String, String) {
     (postgres, network, name)
 }
 
+const ADDED_TO_THE_PAYOUT_STOP: [&str; 5] = [
+    "cause",
+    "merchantId",
+    "stoppedBy",
+    "reasonCode",
+    "reference",
+];
+
 async fn text(request: reqwest::RequestBuilder) -> (StatusCode, String) {
-    let response = request.send().await.unwrap();
+    let (client, request) = request.build_split();
+    let mut request = request.unwrap();
+    if request.url().path().starts_with("/settlement/") {
+        request.headers_mut().insert(
+            "x-jaypay-service",
+            reqwest::header::HeaderValue::from_static(support::TEST_SERVICE),
+        );
+    }
+    let response = client.execute(request).await.unwrap();
     (response.status(), response.text().await.unwrap())
+}
+
+fn as_java_answers(answer: &str) -> String {
+    let Ok(mut value) = serde_json::from_str::<Value>(answer) else {
+        return answer.replace("the settlement site", "the admin console");
+    };
+    if let Some(fields) = value.as_object_mut() {
+        for field in ADDED_TO_THE_PAYOUT_STOP {
+            fields.remove(field);
+        }
+    }
+    value
+        .to_string()
+        .replace("the settlement site", "the admin console")
+}
+
+fn as_json(answer: &str) -> String {
+    serde_json::from_str::<Value>(answer)
+        .map(|value| value.to_string())
+        .unwrap_or_else(|_| answer.to_owned())
 }
 
 async fn texts(service: &Payment, sql: &'static str) -> Vec<String> {
@@ -110,7 +146,7 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
         .await,
         [
             "1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
-            "19"
+            "18", "19"
         ]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
@@ -232,9 +268,10 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         "/settlement/payout-stop".to_owned(),
     ];
     for path in &get_paths {
-        let from_java = text(client.get(format!("{}{path}", java.url))).await;
-        let from_rust = text(client.get(format!("{}{path}", service.service))).await;
-        assert_eq!(from_rust, from_java, "{path}");
+        let (java_status, from_java) = text(client.get(format!("{}{path}", java.url))).await;
+        let (rust_status, from_rust) = text(client.get(format!("{}{path}", service.service))).await;
+        assert_eq!(rust_status, java_status, "{path}");
+        assert_eq!(as_java_answers(&from_rust), as_json(&from_java), "{path}");
     }
     for path in [
         format!("/merchants/{merchant}"),
@@ -312,7 +349,7 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
         let (rust_status, rust_answer) = text(send(&service.service)).await;
         assert_eq!(rust_status, java_status, "{staff:?} {body}: {java_answer}");
         assert_eq!(
-            without_timestamp(&rust_answer),
+            without_timestamp(&as_java_answers(&rust_answer)),
             without_timestamp(&java_answer),
             "{staff:?} {body}"
         );
@@ -340,9 +377,10 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
     )
     .await;
     assert_eq!(lifted, StatusCode::OK, "{by_java}");
-    let after_the_java_lift =
+    let (after_status, after_the_java_lift) =
         text(client.get(format!("{}/settlement/payout-stop", service.service))).await;
-    assert_eq!(after_the_java_lift, (StatusCode::OK, by_java));
+    assert_eq!(after_status, StatusCode::OK);
+    assert_eq!(as_java_answers(&after_the_java_lift), as_json(&by_java));
     drop(java.container);
 
     service.database.migrate(migrations()).await.unwrap();

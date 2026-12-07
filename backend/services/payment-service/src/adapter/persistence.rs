@@ -24,12 +24,13 @@ use crate::{
         BankAccount, BankAnswer, BankRefusal, Bucket, ChangedBy, Charge, CheckoutSession,
         CloseOutcome, ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction,
         KeyChange, KeyDigest, Lift, MembershipId, Merchant, MerchantPayments, MerchantPayout,
-        MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch, NewPayment, NewSession,
-        OrderId, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutSituation,
-        PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price, Reason, ReceivedFilter,
-        ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange, RequestId, ReturnUrl,
-        Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit, StoredMismatch, Term,
-        TermChange, TimeZoneName, UnpaidPayment, UnpaidReason, unpaid_by_reason,
+        MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
+        NewPayment, NewSession, OrderId, Payment, PaymentBooks, PaymentStatus, Payout,
+        PayoutAttempt, PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price,
+        Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
+        RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
+        StopCause, StoppedBy, StoredMismatch, Term, TermChange, TimeZoneName, UnpaidPayment,
+        UnpaidReason, unpaid_by_reason,
     },
 };
 
@@ -42,8 +43,7 @@ pub fn migrations() -> Migrator {
 }
 
 pub const PAYOUTS_STOPPED: &str = "jaypay_settlement_payouts_stopped";
-pub const PAYOUTS_STOPPED_HELP: &str =
-    "1 while settlement pays nothing out until an admin lifts the payout stop, 0 while it pays out";
+pub const PAYOUTS_STOPPED_HELP: &str = "1 while settlement pays nothing out until a settlement manager lifts the payout stop, 0 while it pays out";
 
 macro_rules! sales_figures {
     () => {
@@ -113,7 +113,7 @@ macro_rules! select_where {
     };
 }
 
-macro_rules! merchant_held {
+macro_rules! merchant_mismatched {
     ($merchant:literal) => {
         concat!(
             "EXISTS (SELECT 1 FROM merchant_reconciliation_mismatch held \
@@ -146,6 +146,17 @@ macro_rules! owed_to_merchant {
     };
 }
 
+macro_rules! merchant_stopped {
+    ($merchant:literal) => {
+        concat!(
+            "EXISTS (SELECT 1 FROM payout_stop stopped \
+             WHERE stopped.merchant_id = ",
+            $merchant,
+            " AND stopped.lifted_at IS NULL)"
+        )
+    };
+}
+
 macro_rules! owed_by_merchant {
     ($merchant:literal, $statuses:literal) => {
         concat!(
@@ -158,6 +169,18 @@ macro_rules! owed_by_merchant {
               WHERE kept.franchise_id = ",
             $merchant,
             " AND kept.payout_offset IS NOT NULL))"
+        )
+    };
+}
+
+macro_rules! merchant_held {
+    ($merchant:literal) => {
+        concat!(
+            "(",
+            merchant_mismatched!($merchant),
+            " OR ",
+            merchant_stopped!($merchant),
+            ")"
         )
     };
 }
@@ -195,6 +218,13 @@ macro_rules! select_refunds_where {
             " FROM refund WHERE ",
             $condition
         )
+    };
+}
+
+macro_rules! stop_columns {
+    () => {
+        "reason, stopped_at, lifted_by, lift_reason, lifted_at, cause, merchant_id::text AS merchant_id, \
+         stopped_by, reason_code, reference"
     };
 }
 
@@ -527,13 +557,21 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, LastPayout), StoreFailed> {
         .map_err(failed)?
         .and_then(|hold| SettlementHold::parse(&hold));
     let held: bool = row.try_get("merchant_held").map_err(failed)?;
+    let stopped: bool = row.try_get("merchant_stopped").map_err(failed)?;
+    let merchant = if stopped {
+        MerchantPayouts::Stopped
+    } else if held {
+        MerchantPayouts::NotReconciled
+    } else {
+        MerchantPayouts::Flow
+    };
     let last_payout_id: Option<i64> = row.try_get("last_payout_id").map_err(failed)?;
     let last_payout = last_payout_id.zip(payout_status(row, "last_payout_status")?);
     let refund_open: bool = row.try_get("refund_open").map_err(failed)?;
     let balance_negative: bool = row.try_get("balance_negative").map_err(failed)?;
     let reason = match UnpaidReason::of_merchant(
         switched_on,
-        !held,
+        merchant,
         last_payout.map(|(_, status)| status),
         hold,
     ) {
@@ -740,10 +778,29 @@ fn payout_stop(row: &PgRow) -> Result<PayoutStop, StoreFailed> {
         }),
         None => None,
     };
+    let cause: String = row.try_get("cause").map_err(failed)?;
+    let stopped_by = match StopCause::parse(&cause).ok_or_else(|| unreadable("cause"))? {
+        StopCause::LedgerDoesNotReconcile => None,
+        StopCause::Staff => {
+            let code: String = row.try_get("reason_code").map_err(failed)?;
+            Some(StoppedBy {
+                staff: row.try_get("stopped_by").map_err(failed)?,
+                code: ReasonCode::parse(&code).ok_or_else(|| unreadable("reason_code"))?,
+                reference: row.try_get("reference").map_err(failed)?,
+            })
+        }
+    };
+    let merchant = row
+        .try_get::<Option<String>, _>("merchant_id")
+        .map_err(failed)?
+        .map(|merchant| MembershipId::parse(&merchant).ok_or_else(|| unreadable("merchant_id")))
+        .transpose()?;
     Ok(PayoutStop {
         reason: row.try_get("reason").map_err(failed)?,
         stopped_at: row.try_get("stopped_at").map_err(failed)?,
         lift,
+        merchant,
+        stopped_by,
     })
 }
 
@@ -1296,8 +1353,10 @@ impl Payments for PgStore {
                 ", settlement_hold, \
                  (SELECT merchant.merchant_status FROM merchant \
                   WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
-                merchant_held!("payment.franchise_id"),
+                merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
+                merchant_stopped!("payment.franchise_id"),
+                " AS merchant_stopped, ",
                 refund_open!(),
                 " AS refund_open, ",
                 balance_negative!(),
@@ -1690,8 +1749,10 @@ impl Payouts for PgStore {
                 ", settlement_hold, \
                  (SELECT merchant.merchant_status FROM merchant \
                   WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
-                merchant_held!("payment.franchise_id"),
+                merchant_mismatched!("payment.franchise_id"),
                 " AS merchant_held, ",
+                merchant_stopped!("payment.franchise_id"),
+                " AS merchant_stopped, ",
                 refund_open!(),
                 " AS refund_open, ",
                 balance_negative!(),
@@ -3246,16 +3307,29 @@ impl Refunds for PgStore {
 impl PayoutStops for PgStore {
     async fn latest(&self) -> Result<Option<PayoutStop>, StoreFailed> {
         let latest = self
-            .row(sqlx::query(
-                "SELECT reason, stopped_at, lifted_by, lift_reason, lifted_at FROM payout_stop \
-                 ORDER BY stop_id DESC LIMIT 1",
-            ))
+            .row(sqlx::query(concat!(
+                "SELECT ",
+                stop_columns!(),
+                " FROM payout_stop WHERE merchant_id IS NULL ORDER BY stop_id DESC LIMIT 1"
+            )))
             .await?
             .as_ref()
             .map(payout_stop)
             .transpose()?;
         self.report(&latest);
         Ok(latest)
+    }
+
+    async fn merchant_stops(&self) -> Result<Vec<PayoutStop>, StoreFailed> {
+        self.rows(sqlx::query(concat!(
+            "SELECT ",
+            stop_columns!(),
+            " FROM payout_stop WHERE merchant_id IS NOT NULL AND lifted_at IS NULL ORDER BY merchant_id"
+        )))
+        .await?
+        .iter()
+        .map(payout_stop)
+        .collect()
     }
 
     async fn stop(&self, reason: &str) -> Result<(), StoreFailed> {
@@ -3270,22 +3344,59 @@ impl PayoutStops for PgStore {
         Ok(())
     }
 
-    async fn lift(&self, lifted_by: &str, reason: &str) -> Result<Option<PayoutStop>, StoreFailed> {
-        let lifted = self
+    async fn stop_by_staff(
+        &self,
+        merchant: Option<&MembershipId>,
+        reason: &Reason,
+    ) -> Result<Option<PayoutStop>, StoreFailed> {
+        let stopped = self
             .row(
-                sqlx::query(
-                    "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now() \
-                     WHERE lifted_at IS NULL \
-                     RETURNING reason, stopped_at, lifted_by, lift_reason, lifted_at",
-                )
-                .bind(lifted_by)
-                .bind(reason),
+                sqlx::query(concat!(
+                    "INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code, reference) \
+                     VALUES ($1, now(), 'STAFF', $2::bigint, $3, $4, $5) ON CONFLICT DO NOTHING RETURNING ",
+                    stop_columns!()
+                ))
+                .bind(&reason.note)
+                .bind(merchant.map(MembershipId::number))
+                .bind(&reason.staff)
+                .bind(reason.code.as_str())
+                .bind(&reason.reference),
             )
             .await?
             .as_ref()
             .map(payout_stop)
             .transpose()?;
-        self.payouts_stopped.set(0);
+        if stopped.is_some() && merchant.is_none() {
+            self.payouts_stopped.set(1);
+        }
+        Ok(stopped)
+    }
+
+    async fn lift(
+        &self,
+        merchant: Option<&MembershipId>,
+        lifted_by: &str,
+        reason: &str,
+    ) -> Result<Option<PayoutStop>, StoreFailed> {
+        let lifted = self
+            .row(
+                sqlx::query(concat!(
+                    "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now() \
+                     WHERE lifted_at IS NULL AND merchant_id IS NOT DISTINCT FROM $3::bigint \
+                     RETURNING ",
+                    stop_columns!()
+                ))
+                .bind(lifted_by)
+                .bind(reason)
+                .bind(merchant.map(MembershipId::number)),
+            )
+            .await?
+            .as_ref()
+            .map(payout_stop)
+            .transpose()?;
+        if merchant.is_none() {
+            self.payouts_stopped.set(0);
+        }
         Ok(lifted)
     }
 }
