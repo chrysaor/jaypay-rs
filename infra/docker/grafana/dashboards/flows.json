@@ -1035,13 +1035,195 @@
       ]
     },
     {
+      "id": 20,
+      "type": "row",
+      "title": "Failure paths between services",
+      "collapsed": false,
+      "gridPos": {
+        "x": 0,
+        "y": 61,
+        "w": 24,
+        "h": 1
+      },
+      "panels": []
+    },
+    {
+      "id": 21,
+      "type": "table",
+      "title": "Calls without an answer, by caller and route",
+      "description": "The calls of money-service, payment-service and remittance-service in the time range that got no answer: a failed connection, a timeout or an answer cut off. The Lost answer column of the failure path table in docs/architecture.md.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 62,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(sum by (service, uri) (increase(http_client_requests_seconds_count{status=\"IO_ERROR\", service=~\"money-service|payment-service|remittance-service\", namespace=~\"$env\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "service": 0,
+              "uri": 1,
+              "Value": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 22,
+      "type": "table",
+      "title": "Calls answered 5xx, by caller and route",
+      "description": "The calls of money-service, payment-service and remittance-service in the time range that the other service answered with 5xx. The 5xx column of the failure path table in docs/architecture.md.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 12,
+        "y": 62,
+        "w": 12,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(sum by (service, uri) (increase(http_client_requests_seconds_count{outcome=\"SERVER_ERROR\", service=~\"money-service|payment-service|remittance-service\", namespace=~\"$env\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "service": 0,
+              "uri": 1,
+              "Value": 2
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": 23,
+      "type": "timeseries",
+      "title": "Failed calls between services per minute",
+      "description": "Calls without an answer and calls answered 5xx, by caller and route.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 70,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "table",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "desc"
+        }
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (service, uri) (rate(http_client_requests_seconds_count{status=\"IO_ERROR\", service=~\"money-service|payment-service|remittance-service\", namespace=~\"$env\"}[5m])) * 60",
+          "legendFormat": "{{service}} no answer {{uri}}"
+        },
+        {
+          "refId": "B",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum by (service, uri) (rate(http_client_requests_seconds_count{outcome=\"SERVER_ERROR\", service=~\"money-service|payment-service|remittance-service\", namespace=~\"$env\"}[5m])) * 60",
+          "legendFormat": "{{service}} 5xx {{uri}}"
+        }
+      ]
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "Alerts",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 61,
+        "y": 78,
         "w": 24,
         "h": 1
       },
@@ -1058,7 +1240,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 62,
+        "y": 79,
         "w": 24,
         "h": 8
       },
