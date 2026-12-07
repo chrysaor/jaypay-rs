@@ -5,6 +5,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
 import { findPayouts, findReceived } from '../api/merchant'
+import { orderText } from './order'
 import { useMerchant } from './useMerchant'
 import { lastDays, periodOf } from './period'
 import { reasonText } from './reasons'
@@ -27,12 +28,13 @@ export function Payments() {
   const [range, setRange] = useState(lastDays(30))
   const [paymentPages, setPaymentPages] = useState<(number | null)[]>([null])
   const [payoutPages, setPayoutPages] = useState<(number | null)[]>([null])
+  const [orderId, setOrderId] = useState<string | null>(null)
   const period = periodOf(range.first, range.last)
   const paymentBefore = paymentPages.at(-1) ?? null
   const payoutBefore = payoutPages.at(-1) ?? null
   const received = useQuery({
-    queryKey: ['merchant-payments', merchantId, period, paymentBefore],
-    queryFn: () => findReceived(merchantId, period, { before: paymentBefore }),
+    queryKey: ['merchant-payments', merchantId, period, paymentBefore, orderId],
+    queryFn: () => findReceived(merchantId, orderId === null ? period : null, { before: paymentBefore, orderId }),
   })
   const payouts = useQuery({
     queryKey: ['merchant-payouts', merchantId, period, payoutBefore],
@@ -62,6 +64,21 @@ export function Payments() {
         </form>
       </Card>
       <Card title="Payments">
+        <form
+          className="inline-form"
+          onSubmit={(event) => {
+            const asked = readForm(event).text('orderId').trim()
+            setOrderId(asked === '' ? null : asked)
+            setPaymentPages([null])
+          }}
+        >
+          <label>
+            Order id
+            <input name="orderId" maxLength={64} pattern="[A-Za-z0-9_\-]*" />
+          </label>
+          <button className="primary">Find</button>
+        </form>
+        <p className="muted">An order id is found in every period. A payment a customer made without your checkout has no order id.</p>
         <ErrorNotice error={received.error} />
         {received.data ? (
           <table className="table">
@@ -81,7 +98,7 @@ export function Payments() {
               {received.data.payments.map((payment) => (
                 <tr key={payment.paymentId}>
                   <th scope="row">{payment.paymentId}</th>
-                  <td>{payment.orderId ?? '-'}</td>
+                  <td>{orderText(payment.orderId)}</td>
                   <td>{formatDateTime(payment.requestedAt)}</td>
                   <td>{formatWon(payment.amount)}</td>
                   <td>{formatWon(payment.fee)}</td>
@@ -93,7 +110,7 @@ export function Payments() {
             </tbody>
           </table>
         ) : null}
-        {received.data?.payments.length === 0 ? <p className="muted">No payments in this period.</p> : null}
+        {received.data?.payments.length === 0 ? <p className="muted">{orderId === null ? 'No payments in this period.' : 'No payment has this order id.'}</p> : null}
         <Pages next={received.data?.nextBefore} pages={paymentPages} onPage={setPaymentPages} />
       </Card>
       <Card title="Payouts">

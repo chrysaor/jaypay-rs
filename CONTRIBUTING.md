@@ -23,7 +23,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
 | `make coverage` | Prints the line coverage of the frontend tests |
-| `make scan`, `make scan-images` | Runs the Trivy and gitleaks scans, or the Trivy image scan of the images this repository builds |
+| `make scan`, `make scan-images`, `make scan-third-party-images` | Runs the Trivy and gitleaks scans, the Trivy image scan of the images this repository builds, or of the third-party images the stacks run, see [SECURITY.md](SECURITY.md#image-findings) |
 | `make lock` | Refreshes `backend/Cargo.lock` and `frontend/package-lock.json` after a version change |
 | `make diagrams` | Regenerates `docs/diagrams/*.svg` after a change to the calls, `compose.yaml` or `service-images.yaml` |
 | `make release-branch VERSION=X.Y.Z` | Cuts `release/X.Y.Z` from `origin/develop` |
@@ -32,7 +32,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL, which money-service runs its top-up saga on, see [backend/libs/durably/README.md](backend/libs/durably/README.md) |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [durably](https://github.com/chrysaor/durably) on crates.io, at the version `backend/Cargo.toml` names |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |

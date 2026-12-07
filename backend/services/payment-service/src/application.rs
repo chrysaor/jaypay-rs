@@ -3,8 +3,10 @@ use time::format_description::well_known::Rfc3339;
 
 use tracing::{error, info, warn};
 
+mod exports;
 mod webhooks;
 
+pub use exports::{ExportUseCases, Exports};
 pub use webhooks::{
     AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,
     SendOutcome, StatementRefused, WebhookBacklog, WebhookRefused, WebhookSender, WebhookStore,
@@ -13,16 +15,16 @@ pub use webhooks::{
 
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
-    BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, Debit, FeeRate,
-    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LedgerAnswer,
-    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
-    MerchantReconciliation, MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER,
-    NegativeBalance, NewPayment, NewSession, OpenRefunds, Page, Payment, PaymentBooks,
-    PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle, Period,
-    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundControlChange,
-    RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
+    Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
+    LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
+    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
+    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop,
+    PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
+    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
+    RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal,
+    RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
     StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, mismatches,
     webhook::WebhookPolicy,
 };
@@ -89,6 +91,7 @@ impl From<StoreFailed> for ActionRefused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewRefused {
     NotInReview,
+    VoidNotConfirmed,
     StoreFailed,
 }
 
@@ -371,6 +374,20 @@ pub trait Payments {
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
 
+    fn note_close(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn close_review(
+        &self,
+        payment: &Payment,
+        debit: DebitVoiding,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
     fn settle(&self, id: i64) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
@@ -434,7 +451,7 @@ pub trait Payouts {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> impl Future<Output = Result<(PayoutAttempt, PayoutStatus), StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed>> + Send;
 
     fn last_attempt(
         &self,
@@ -446,7 +463,7 @@ pub trait Payouts {
         attempt: &PayoutAttempt,
         answer: &BankAnswer,
         review_after: Duration,
-    ) -> impl Future<Output = Result<PayoutStatus, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<(PayoutStatus, bool), StoreFailed>> + Send;
 
     fn hold(
         &self,
@@ -747,6 +764,8 @@ pub trait Members {
 pub trait Wallet {
     fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
 
+    fn void_debit(&self, payment: &Payment) -> impl Future<Output = DebitVoiding> + Send;
+
     fn record_payout(&self, payment: &Payment) -> impl Future<Output = LedgerAnswer> + Send;
 
     fn confirm_payout(&self, payment: &Payment) -> impl Future<Output = bool> + Send;
@@ -790,6 +809,25 @@ pub trait Bank {
     ) -> impl Future<Output = Option<TransferCancel>> + Send;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeatable {
+    Payment,
+}
+
+impl Repeatable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Payment => "PAYMENT",
+        }
+    }
+}
+
+pub trait RepeatedRequests {
+    fn same_request(&self, request: Repeatable);
+
+    fn other_content(&self, request: Repeatable);
+}
+
 pub trait FlowSteps {
     fn requested(&self, payment: &Payment);
 
@@ -812,7 +850,7 @@ pub trait FlowSteps {
     fn refund_concluded(&self, refund: &Refund);
 }
 
-pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
+pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
     fn request(
         &self,
         requested: NewPayment,
@@ -832,6 +870,12 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         id: i64,
         reason: Reason,
     ) -> impl Future<Output = Result<Payment, ReviewRefused>> + Send;
+
+    fn close_review(
+        &self,
+        id: i64,
+        reason: Reason,
+    ) -> impl Future<Output = Result<ClosedReview, ReviewRefused>> + Send;
 
     fn finish_settlement(
         &self,
@@ -1119,6 +1163,7 @@ pub trait Store:
     + Sessions
     + Refunds
     + WebhookStore
+    + Exports
 {
 }
 
@@ -1131,7 +1176,8 @@ impl<
         + ApiKeys
         + Sessions
         + Refunds
-        + WebhookStore,
+        + WebhookStore
+        + Exports,
 > Store for T
 {
 }
@@ -1167,7 +1213,7 @@ where
     M: Members + Sync,
     W: Wallet + Sync,
     B: Bank + Sync,
-    F: FlowSteps + Sync,
+    F: FlowSteps + RepeatedRequests + Sync,
     H: WebhookSender + Sync,
     E: Encryption + Sync,
 {
@@ -1591,7 +1637,6 @@ where
                 return Ok(());
             }
         }
-        self.flow.settlement_started(payment);
         if payment.payout_sent() == 0 {
             info!(
                 payment_id = payment.id,
@@ -1653,11 +1698,14 @@ where
             account: account.clone(),
         };
         failpoint!(self, SETTLEMENT_BEFORE_ATTEMPT);
-        let (attempt, status) = self
+        let (attempt, status, claimed) = self
             .store
             .attempt(&wanted, &payment.request.merchant, payment.payout_sent())
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ATTEMPT);
+        if claimed && number == 1 {
+            self.flow.settlement_started(payment);
+        }
         if status == PayoutStatus::Unconfirmed {
             return self.pay(&attempt, payment).await;
         }
@@ -1676,7 +1724,7 @@ where
         if answer == BankAnswer::NoTransfer && may_send {
             return self.pay(attempt, payment).await;
         }
-        self.record(attempt, &answer).await
+        self.record(attempt, Some(payment), &answer).await
     }
 
     async fn follow_the_bank(
@@ -1684,8 +1732,9 @@ where
         attempt: &PayoutAttempt,
         answer: &BankAnswer,
     ) -> Result<Payout, ActionRefused> {
-        let status = self.record(attempt, answer).await?;
-        if let Some(payment) = self.store.find(attempt.payment_id).await? {
+        let payment = self.store.find(attempt.payment_id).await?;
+        let status = self.record(attempt, payment.as_ref(), answer).await?;
+        if let Some(payment) = payment {
             self.after_the_bank_answered(&payment, status).await?;
         }
         Err(ActionRefused::BankAnswered)
@@ -1694,14 +1743,21 @@ where
     async fn record(
         &self,
         attempt: &PayoutAttempt,
+        payment: Option<&Payment>,
         answer: &BankAnswer,
     ) -> Result<PayoutStatus, StoreFailed> {
         failpoint!(self, SETTLEMENT_BEFORE_ANSWER);
-        let status = self
+        let (status, changed) = self
             .store
             .answered(attempt, answer, self.payouts.review_after)
             .await?;
         failpoint!(self, SETTLEMENT_AFTER_ANSWER);
+        if let Some(payment) = payment
+            && changed
+            && status == PayoutStatus::Refused
+        {
+            self.flow.paid_out(payment, status);
+        }
         Ok(status)
     }
 
@@ -1710,7 +1766,6 @@ where
         payment: &Payment,
         payout: PayoutStatus,
     ) -> Result<(), StoreFailed> {
-        self.flow.paid_out(payment, payout);
         match payout {
             status if status.moved_money() => {
                 if status == PayoutStatus::PaidDespiteRefusal {
@@ -1730,6 +1785,10 @@ where
                     let settled = self.store.settle(payment.id).await?;
                     failpoint!(self, SETTLEMENT_AFTER_SETTLE);
                     if settled {
+                        if payment.payout_sent() == 0 {
+                            self.flow.settlement_started(payment);
+                        }
+                        self.flow.paid_out(payment, payout);
                         self.flow.settled(payment);
                     }
                 }
@@ -1783,7 +1842,7 @@ where
         if answer.status().is_none() {
             return Ok(PayoutStatus::Unconfirmed);
         }
-        self.record(attempt, &answer).await
+        self.record(attempt, Some(payment), &answer).await
     }
 
     async fn payouts_may_move(&self) -> Result<(), ActionRefused> {
@@ -1821,7 +1880,7 @@ where
         Ok(Some(concluded))
     }
 
-    async fn claim(&self, requested: &NewPayment) -> Result<Payment, PaymentRefused> {
+    async fn claim(&self, requested: &NewPayment) -> Result<(Payment, bool), PaymentRefused> {
         let merchant = match self.payee(requested).await? {
             Ok(merchant) => merchant,
             Err(refusal) => {
@@ -1839,7 +1898,7 @@ where
         if claimed.stored_by_this_claim {
             self.flow.requested(&claimed.payment);
         }
-        Ok(claimed.payment)
+        Ok((claimed.payment, !claimed.stored_by_this_claim))
     }
 
     async fn payee(
@@ -1878,17 +1937,21 @@ where
     M: Members + Send + Sync + 'static,
     W: Wallet + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
-    F: FlowSteps + Send + Sync + 'static,
+    F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
     H: WebhookSender + Send + Sync + 'static,
     E: Encryption + Send + Sync + 'static,
 {
     async fn request(&self, requested: NewPayment) -> Result<Payment, PaymentRefused> {
-        let payment = match self.store.find_by_request_id(&requested.request_id).await? {
-            Some(payment) => payment,
+        let (payment, earlier) = match self.store.find_by_request_id(&requested.request_id).await? {
+            Some(payment) => (payment, true),
             None => self.claim(&requested).await?,
         };
         if !payment.same_request_as(&requested) {
+            self.flow.other_content(Repeatable::Payment);
             return Err(PaymentRefused::RequestIdReused);
+        }
+        if earlier {
+            self.flow.same_request(Repeatable::Payment);
         }
         if payment.status != PaymentStatus::Requested {
             return Ok(payment);
@@ -1927,19 +1990,46 @@ where
         Ok(self.resume(&payment).await?.unwrap_or(payment))
     }
 
+    async fn close_review(&self, id: i64, reason: Reason) -> Result<ClosedReview, ReviewRefused> {
+        let noted = self
+            .store
+            .note_close(id, self.sweep.attempts, &reason)
+            .await?;
+        let payment = noted.ok_or(ReviewRefused::NotInReview)?;
+        let debit = self.wallet.void_debit(&payment).await;
+        let moved = self.store.close_review(&payment, debit, &reason).await?;
+        info!(
+            payment_id = id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            debit_request_id = payment.debit_request_id(),
+            debit = debit.as_str(),
+            "A staff member asked to close payment {id} that waited for review, and money-service answered {} for its debit",
+            debit.as_str()
+        );
+        if debit.concludes().is_none() {
+            return Err(ReviewRefused::VoidNotConfirmed);
+        }
+        let payment = self.store.find(id).await?.ok_or(StoreFailed)?;
+        if moved {
+            self.flow.concluded(&payment);
+        }
+        Ok(ClosedReview { payment, debit })
+    }
+
     async fn finish_settlement(&self, payment_id: i64) -> Result<Settled, SettlementRefused> {
         let paid = self
             .store
             .find(payment_id)
             .await?
             .ok_or(SettlementRefused::PaymentNotFound)?;
+        let last_payout = self
+            .store
+            .last_attempt(payment_id)
+            .await?
+            .map(|(_, status)| status);
         if paid.status == PaymentStatus::Paid {
-            let paid_out = self
-                .store
-                .last_attempt(payment_id)
-                .await?
-                .is_some_and(|(_, status)| status.moved_money());
-            if !paid_out {
+            if !last_payout.is_some_and(PayoutStatus::moved_money) {
                 let held_by_a_refund = paid.payout.is_none()
                     && (!paid.owes_a_payout() || self.store.refund_open(payment_id).await?);
                 return Err(if held_by_a_refund {
@@ -1960,6 +2050,12 @@ where
             .ok_or(SettlementRefused::PaymentNotFound)?;
         if payment.status != PaymentStatus::Settled {
             return Err(SettlementRefused::PaymentNotPaid);
+        }
+        if settled_now {
+            if let Some(payout) = last_payout {
+                self.flow.paid_out(&payment, payout);
+            }
+            self.flow.settled(&payment);
         }
         Ok(Settled {
             payment,

@@ -754,101 +754,17 @@ checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
 [[package]]
 name = "durably"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8f0d1f730cd62ec83ddea5a5f3dfc815530326ef7b2e2bb9ca6d6330dc7aa81"
 dependencies = [
- "durably-core",
- "durably-deadline",
- "durably-events",
- "durably-inbox",
- "durably-outbox",
- "durably-saga",
-]
-
-[[package]]
-name = "durably-core"
-version = "0.1.0"
-dependencies = [
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "durably-deadline"
-version = "0.1.0"
-dependencies = [
- "durably-core",
- "durably-testkit",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "durably-events"
-version = "0.1.0"
-dependencies = [
- "durably-testkit",
+ "fail-parallel",
  "serde",
  "serde_json",
  "sqlx",
  "time",
  "tokio",
- "uuid",
-]
-
-[[package]]
-name = "durably-inbox"
-version = "0.1.0"
-dependencies = [
- "durably-testkit",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "durably-outbox"
-version = "0.1.0"
-dependencies = [
- "durably-core",
- "durably-outbox",
- "durably-testkit",
- "fail-parallel",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "durably-saga"
-version = "0.1.0"
-dependencies = [
- "durably-core",
- "durably-deadline",
- "durably-inbox",
- "durably-outbox",
- "durably-saga",
- "durably-testkit",
- "fail-parallel",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "durably-testkit"
-version = "0.1.0"
-dependencies = [
- "sqlx",
- "testcontainers",
- "tokio",
 ]
 
 [[package]]
@@ -1604,6 +1520,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
+ "durably",
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
@@ -1888,8 +1805,7 @@ name = "money-query-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "durably-inbox",
- "durably-outbox",
+ "durably",
  "jaypay-common",
  "money-service",
  "reqwest",
@@ -1910,11 +1826,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "banking-service",
- "durably-deadline",
- "durably-events",
- "durably-inbox",
- "durably-outbox",
- "durably-saga",
+ "durably",
  "fail-parallel",
  "jaypay-common",
  "money-service",
@@ -2197,7 +2109,7 @@ dependencies = [
  "aes-gcm",
  "axum",
  "base64 0.23.1",
- "durably-outbox",
+ "durably",
  "fail-parallel",
  "getrandom 0.4.3",
  "hmac 0.13.0",
@@ -2932,9 +2844,9 @@ dependencies = [
 
 [[package]]
 name = "serde_json"
-version = "1.0.154"
+version = "1.0.157"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7e9cc8b1b85264074fbcc02a88680c4096b1e47df8f739dceb03bf482f04bd6"
+checksum = "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc"
 dependencies = [
  "itoa",
  "memchr",

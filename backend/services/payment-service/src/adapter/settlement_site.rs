@@ -1,10 +1,14 @@
 use axum::{
     body::{Body, to_bytes},
     extract::{MatchedPath, Request},
-    http::{HeaderMap, StatusCode, header::CONTENT_LENGTH},
+    http::{
+        HeaderMap, StatusCode,
+        header::{CONTENT_LENGTH, CONTENT_TYPE},
+    },
     middleware::Next,
     response::Response,
 };
+use base64::Engine;
 use jaypay_common::{
     error::{Refusal, default_error},
     staff::{self, Requester, SERVICE_NOT_NAMED},
@@ -53,7 +57,7 @@ pub struct View {
     pub groups: &'static [&'static str],
 }
 
-pub const VIEWS: [View; 8] = [
+pub const VIEWS: [View; 10] = [
     View {
         name: "payouts",
         groups: &["finance", "merchant-operations"],
@@ -86,6 +90,14 @@ pub const VIEWS: [View; 8] = [
         name: "webhook-deliveries",
         groups: &["merchant-operations"],
     },
+    View {
+        name: "reports",
+        groups: &["finance", "merchant-operations", "risk"],
+    },
+    View {
+        name: "exports",
+        groups: &["finance", "merchant-operations", "risk"],
+    },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -112,7 +124,7 @@ const fn route(
 
 use SettlementRole::{Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 31] = [
+pub const ROUTES: [SiteRoute; 47] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -269,6 +281,62 @@ pub const ROUTES: [SiteRoute; 31] = [
         "webhook-deliveries",
         Manager,
     ),
+    route("GET", "/settlement/reports/copies", "reports", Viewer),
+    route("GET", "/settlement/reports/sales", "reports", Viewer),
+    route(
+        "GET",
+        "/settlement/reports/settlement-times",
+        "reports",
+        Viewer,
+    ),
+    route("GET", "/settlement/reports/payables", "reports", Viewer),
+    route(
+        "GET",
+        "/settlement/reports/failed-payments",
+        "reports",
+        Viewer,
+    ),
+    route("GET", "/settlement/payouts/export", "payouts", Operator),
+    route(
+        "GET",
+        "/settlement/unpaid-payments/export",
+        "unpaid-payments",
+        Operator,
+    ),
+    route(
+        "GET",
+        "/settlement/merchant-reconciliation/export",
+        "merchant-reconciliation",
+        Operator,
+    ),
+    route(
+        "GET",
+        "/settlement/merchant-reconciliation/schedule/changes/export",
+        "reconciliation-schedule",
+        Viewer,
+    ),
+    route(
+        "GET",
+        "/settlement/payout-stop/merchants/export",
+        "payout-stop",
+        Viewer,
+    ),
+    route("GET", "/settlement/approvals/export", "approvals", Operator),
+    route("GET", "/settlement/refunds/export", "refunds", Operator),
+    route(
+        "GET",
+        "/settlement/negative-balances/export",
+        "refunds",
+        Operator,
+    ),
+    route(
+        "GET",
+        "/settlement/webhook-deliveries/export",
+        "webhook-deliveries",
+        Operator,
+    ),
+    route("GET", "/settlement/exports", "exports", Manager),
+    route("GET", "/settlement/exports/export", "exports", Manager),
 ];
 
 pub const VIEW_NOT_REGISTERED: Refusal = Refusal {
@@ -303,19 +371,38 @@ pub fn view_of(name: &str) -> Option<&'static View> {
     VIEWS.iter().find(|view| view.name == name)
 }
 
-fn listed<'a>(headers: &'a HeaderMap, name: &str) -> impl Iterator<Item = &'a str> {
+fn encoded_list(value: &str) -> Option<Vec<String>> {
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .ok()?;
+    serde_json::from_str::<Vec<String>>(&String::from_utf8(decoded).ok()?).ok()
+}
+
+fn listed(headers: &HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(name)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|item| item.trim().trim_start_matches('/'))
+        .flat_map(|value| {
+            encoded_list(value).unwrap_or_else(|| value.split(',').map(str::to_owned).collect())
+        })
+        .map(|item| item.trim().trim_start_matches('/').to_owned())
         .filter(|item| !item.is_empty())
+        .collect()
+}
+
+pub fn groups_held(headers: &HeaderMap) -> Vec<&'static str> {
+    let held = listed(headers, GROUPS_HEADER);
+    GROUPS
+        .into_iter()
+        .filter(|group| held.iter().any(|held| held == group))
+        .collect()
 }
 
 pub fn highest_role(headers: &HeaderMap) -> Option<SettlementRole> {
     listed(headers, ROLES_HEADER)
-        .filter_map(SettlementRole::parse)
+        .iter()
+        .filter_map(|role| SettlementRole::parse(role))
         .max()
 }
 
@@ -327,8 +414,9 @@ pub fn reader(headers: &HeaderMap, route: &SiteRoute) -> Result<Reader, Refusal>
             .ok_or(SERVICE_NOT_NAMED),
         Requester::AdminConsole => {
             let view = view_of(route.view).ok_or(VIEW_NOT_REGISTERED)?;
-            let in_a_group =
-                listed(headers, GROUPS_HEADER).any(|group| view.groups.contains(&group));
+            let in_a_group = listed(headers, GROUPS_HEADER)
+                .iter()
+                .any(|group| view.groups.contains(&group.as_str()));
             match highest_role(headers) {
                 Some(role) if role >= route.role && in_a_group => Ok(Reader::Staff(role)),
                 _ => Err(VIEW_NOT_OPEN),
@@ -365,17 +453,33 @@ pub fn mask_member_ids(value: &mut Value) {
     }
 }
 
-pub async fn admit(matched: MatchedPath, request: Request, next: Next) -> Response {
+fn is_json(answer: &Response) -> bool {
+    answer
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|kind| kind.to_str().ok())
+        .is_some_and(|kind| kind.starts_with("application/json"))
+}
+
+pub async fn admit(matched: MatchedPath, mut request: Request, next: Next) -> Response {
     let Some(route) = route_of(request.method().as_str(), matched.as_str()) else {
         return VIEW_NOT_REGISTERED.answer(StatusCode::FORBIDDEN);
     };
     let reader = match reader(request.headers(), route) {
         Ok(reader) => reader,
-        Err(refusal) => return refusal.answer(StatusCode::FORBIDDEN),
+        Err(refusal) => {
+            tracing::warn!(
+                refusal = refusal.error,
+                route = matched.as_str(),
+                "the settlement site refused a request"
+            );
+            return refusal.answer(StatusCode::FORBIDDEN);
+        }
     };
     let path = request.uri().path().to_owned();
+    request.extensions_mut().insert(reader);
     let answer = next.run(request).await;
-    if reader.sees_member_ids() {
+    if reader.sees_member_ids() || !is_json(&answer) {
         return answer;
     }
     let (mut parts, body) = answer.into_parts();
@@ -414,6 +518,26 @@ mod tests {
             (ROLES_HEADER, roles),
             (GROUPS_HEADER, groups),
         ])
+    }
+
+    #[test]
+    fn roles_and_groups_that_the_gateway_sends_as_an_encoded_list_open_the_view() {
+        let from_the_gateway = staff(
+            "WyJvZmZsaW5lX2FjY2VzcyIsInVtYV9hdXRob3JpemF0aW9uIiwiZGVmYXVsdC1yb2xlcy1zdGFmZiIsInNldHRsZW1lbnQtdmlld2VyIl0=",
+            "WyJmaW5hbmNlIl0=",
+        );
+        let payout_stop = route_of("GET", "/settlement/payout-stop").unwrap();
+        assert_eq!(
+            who(&from_the_gateway, payout_stop),
+            Ok(Reader::Staff(SettlementRole::Viewer))
+        );
+        let payouts = route_of("GET", "/settlement/payouts").unwrap();
+        assert_eq!(who(&from_the_gateway, payouts), Err("VIEW_NOT_OPEN"));
+        let in_a_group_with_a_path = staff("WyJzZXR0bGVtZW50LXZpZXdlciJd", "WyIvZmluYW5jZSJd");
+        assert_eq!(
+            who(&in_a_group_with_a_path, payout_stop),
+            Ok(Reader::Staff(SettlementRole::Viewer))
+        );
     }
 
     fn who(headers: &HeaderMap, route: &SiteRoute) -> Result<Reader, &'static str> {
@@ -530,6 +654,15 @@ mod tests {
             );
             assert!(view.groups.iter().all(|group| GROUPS.contains(group)));
         }
+    }
+
+    #[test]
+    fn the_groups_a_staff_member_holds_are_the_known_ones_in_the_order_of_the_site() {
+        assert_eq!(
+            groups_held(&staff("settlement-manager", "/risk, finance,/interns")),
+            ["finance", "risk"]
+        );
+        assert!(groups_held(&staff("settlement-manager", "")).is_empty());
     }
 
     #[test]

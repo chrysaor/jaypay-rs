@@ -3,6 +3,8 @@ import { formatDateTime } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { findFailedDeliveries, resendDelivery, type Delivery } from '../api/webhook'
 import { EvidenceForm } from '../EvidenceForm'
+import { exportPaths } from '../api/export'
+import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
 
 function Resend({ delivery }: { delivery: Delivery }) {
@@ -45,6 +47,7 @@ export function WebhookDeliveries() {
         The webhooks to merchants that failed after every attempt. A settlement manager sends one again with a reason
         once the merchant fixed its endpoint, and the delivery starts its attempts over.
       </p>
+      <ExportMenu what="the failed deliveries" path={exportPaths.webhookDeliveries} />
       <ErrorNotice error={deliveries.error} />
       {deliveries.data?.deliveries.length === 0 ? <p className="empty">No delivery failed.</p> : null}
       {rows.length > 0 ? (

@@ -3,11 +3,17 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
-import { findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
+import { closePaymentReview, findPaymentReviews, retryPaymentReview, type PaymentReview } from '../api/paymentReview'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 import { LateWork } from './LateWork'
 import { PendingAccounts } from './PendingAccounts'
+
+const closedAs = {
+  VOIDED: 'The debit was voided before it applied, so the payment is now FAILED and the payer was not debited.',
+  FAILED: 'The debit had failed, so the payment is now FAILED and the payer was not debited.',
+  APPLIED: 'The debit had been applied, so the payment is now PAID and the payer stays debited.',
+}
 
 function Actions({ review }: { review: PaymentReview }) {
   const queryClient = useQueryClient()
@@ -21,6 +27,21 @@ function Actions({ review }: { review: PaymentReview }) {
       setReference('')
       void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
     },
+  })
+  const close = useMutation({
+    mutationFn: closePaymentReview,
+    onSuccess: () => {
+      setReason('')
+      setReference('')
+      void queryClient.invalidateQueries({ queryKey: ['payment-reviews'] })
+    },
+  })
+  const pending = retry.isPending || close.isPending
+  const action = () => ({
+    paymentId: review.paymentId,
+    reasonCode,
+    reason: reason.trim(),
+    reference: reference.trim(),
   })
   return (
     <div className="stack">
@@ -62,25 +83,35 @@ function Actions({ review }: { review: PaymentReview }) {
       <div className="toolbar">
         <button
           type="button"
-          disabled={retry.isPending || reason.trim() === ''}
+          disabled={pending || reason.trim() === ''}
           onClick={() => {
-            retry.mutate({
-              paymentId: review.paymentId,
-              reasonCode,
-              reason: reason.trim(),
-              reference: reference.trim(),
-            })
+            retry.mutate(action())
           }}
         >
           Try the payment again
         </button>
+        <button
+          type="button"
+          disabled={pending || reason.trim() === ''}
+          onClick={() => {
+            close.mutate(action())
+          }}
+        >
+          Void the debit and close
+        </button>
       </div>
+      {close.data ? (
+        <p className="notice notice-success" role="status">
+          {closedAs[close.data.debit]}
+        </p>
+      ) : null}
       {retry.data ? (
         <p className="notice notice-success" role="status">
           The payment is now {retry.data.paymentStatus}.
         </p>
       ) : null}
       <ErrorNotice error={retry.error} />
+      <ErrorNotice error={close.error} />
     </div>
   )
 }
@@ -94,9 +125,10 @@ export function PaymentReviews() {
       <h2>Payments</h2>
       <p className="summary">
         Payments the sweep gave up on: money-service never said whether the payer was debited. Trying again sends the
-        same debit once more, which debits once, and the payment ends paid or failed. Nothing else closes such a
-        payment, because nobody knows where the money is. Every try is recorded with its reason code, reason and
-        reference.
+        same debit once more, which debits once, and the payment ends paid or failed. Closing asks money-service to
+        void that debit first: a debit that never applied can no longer apply and the payment ends failed, and a debit
+        that had been applied finishes the payment as paid. While money-service does not answer, the payment stays
+        here. Every try and every close is recorded with its reason code, reason and reference.
       </p>
       <ErrorNotice error={reviews.error} />
       {reviews.data?.length === 0 ? <p className="empty">No payment needs review.</p> : null}

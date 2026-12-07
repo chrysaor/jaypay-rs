@@ -2,7 +2,9 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { decideApproval, findApprovals, neededLabels, type Approval, type ApprovalDecision } from '../api/approval'
+import { exportPaths } from '../api/export'
 import { EvidenceForm, type EvidenceButton } from '../EvidenceForm'
+import { ExportMenu } from '../ExportMenu'
 import { useAccess } from '../permissions'
 import { useStaff } from '../session'
 
@@ -61,6 +63,7 @@ export function Approvals() {
         An approved close runs once, in the name of the settlement manager who asked for it, and a request the bank
         answers first ends as overtaken. Every decision is kept with who made it, the reason and the reference.
       </p>
+      <ExportMenu what="the open requests" path={exportPaths.approvals} />
       <ErrorNotice error={approvals.error} />
       {approvals.data?.length === 0 ? <p className="empty">No request waits.</p> : null}
       {rows.length > 0 ? (

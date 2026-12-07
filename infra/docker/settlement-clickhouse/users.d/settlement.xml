@@ -1,0 +1,33 @@
+<clickhouse>
+    <profiles>
+        <default>
+            <max_threads>2</max_threads>
+            <max_memory_usage>268435456</max_memory_usage>
+            <max_bytes_before_external_group_by>134217728</max_bytes_before_external_group_by>
+            <max_bytes_before_external_sort>134217728</max_bytes_before_external_sort>
+        </default>
+        <settlement_site>
+            <profile>default</profile>
+            <readonly>1</readonly>
+            <max_execution_time>10</max_execution_time>
+            <max_result_rows>10000</max_result_rows>
+            <result_overflow_mode>throw</result_overflow_mode>
+            <output_format_json_quote_64bit_integers>0</output_format_json_quote_64bit_integers>
+        </settlement_site>
+    </profiles>
+    <users>
+        <default remove="remove"/>
+        <settlement_site>
+            <password from_env="SETTLEMENT_READ_MODEL_PASSWORD"/>
+            <networks>
+                <ip>::/0</ip>
+            </networks>
+            <profile>settlement_site</profile>
+            <quota>default</quota>
+            <grants>
+                <query>GRANT SELECT ON settlement.*</query>
+                <query>GRANT SELECT ON system.view_refreshes</query>
+            </grants>
+        </settlement_site>
+    </users>
+</clickhouse>

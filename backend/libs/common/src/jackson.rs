@@ -24,7 +24,6 @@ impl BodyRefused {
     }
 }
 
-#[derive(Default)]
 pub struct Fields(HashMap<String, Box<RawValue>>);
 
 impl Fields {
@@ -37,8 +36,16 @@ impl Fields {
             .map_err(|_| BodyRefused::Unreadable)
     }
 
-    pub fn raw(&self, name: &str) -> Option<&str> {
+    fn raw(&self, name: &str) -> Option<&str> {
         self.0.get(name).map(|raw| raw.get())
+    }
+
+    pub fn none() -> Self {
+        Self(HashMap::new())
+    }
+
+    pub fn written(&self, name: &str) -> Option<&str> {
+        self.raw(name)
     }
 
     pub fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {

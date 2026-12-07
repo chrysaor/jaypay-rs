@@ -4,6 +4,8 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as approval from './approval'
+import * as bankBalance from './bankBalance'
+import * as bankStatement from './bankStatement'
 import * as eventFlow from './eventFlow'
 import * as lateWork from './lateWork'
 import * as member from './member'
@@ -70,6 +72,23 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
   findReviews: () => review.findReviews(),
   findLateWork: () => lateWork.findLateWork(),
+  findStatementRuns: () => bankStatement.findStatementRuns(),
+  findStatementDifferences: () => bankStatement.findStatementDifferences(),
+  findStatementRevisions: () => bankStatement.findStatementRevisions('2026-12-05'),
+  findBalanceComparisons: () => bankBalance.findBalanceComparisons(),
+  findBalanceDifferences: () => bankBalance.findBalanceDifferences(),
+  findBalanceDifferenceChanges: () => bankBalance.findBalanceDifferenceChanges(4),
+  actOnBalanceDifference: async () => {
+    const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'FEE-1' }
+    await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'investigate' }).catch(() => undefined)
+    await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'resolve' })
+  },
+  findDifferenceChanges: () => bankStatement.findDifferenceChanges(7),
+  actOnDifference: async () => {
+    const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'BANK-1' }
+    await bankStatement.actOnDifference({ ...evidence, differenceId: 7, action: 'investigate' }).catch(() => undefined)
+    await bankStatement.actOnDifference({ ...evidence, differenceId: 7, action: 'resolve' })
+  },
   actOnLateWork: async () => {
     const evidence = { reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
     await lateWork.actOnLateWork({ ...evidence, work: { deadlineId: 'd-1' } }).catch(() => undefined)
@@ -88,11 +107,16 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'confirm-bank-mismatch' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-paid' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-not-paid' }).catch(() => undefined)
-    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'acknowledge-refunded-but-paid' })
+    await remittanceReview
+      .actOnRemittanceReview({ ...reason, action: 'acknowledge-refunded-but-paid' })
+      .catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-refused-refund' })
   },
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  closePaymentReview: () =>
+    paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -144,7 +168,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -171,6 +195,8 @@ describe('the admin console routes of the gateway', () => {
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
       'operator POST /memberships/pending-accounts/[0-9]+/check-again',
+      'operator POST /banking/statement-reconciliation/differences/[0-9]+/investigate',
+      'operator POST /banking/statement-reconciliation/differences/[0-9]+/resolve',
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustments',
@@ -180,17 +206,21 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/approvals/[0-9]+/cancel',
       'operator POST /money/late-work/deadlines/[^/]+/run-again',
       'operator POST /money/late-work/messages/[^/]+/cancel',
+      'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
+      'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
       'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',
       'operator POST /remittance/reviews/[^/]+/close-as-paid',
       'operator POST /remittance/reviews/[^/]+/close-as-not-paid',
       'operator POST /remittance/reviews/[^/]+/acknowledge-refunded-but-paid',
+      'operator POST /remittance/reviews/[^/]+/close-refused-refund',
       'operator POST /remittance/approvals/[0-9]+/approve',
       'admin POST /remittance/approvals/[0-9]+/approve-as-admin',
       'operator POST /remittance/approvals/[0-9]+/refuse',
       'operator POST /remittance/approvals/[0-9]+/cancel',
       'operator POST /payment/reviews/[0-9]+/retry',
+      'operator POST /payment/reviews/[0-9]+/close',
       'operator PUT /merchants/[0-9]+',
       'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',
       'operator POST /payments/[0-9]+/refunds',

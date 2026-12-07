@@ -33,6 +33,7 @@ export const sessionFields: Field[] = [
   { name: 'returnUrl', type: 'string', what: 'As sent. JayPay adds sessionId to its query when it sends the member back.' },
   { name: 'status', type: 'string', what: 'OPEN, PAID, FAILED or EXPIRED, see below.' },
   { name: 'paymentId', type: 'number or null', what: 'The payment of a PAID session.' },
+  { name: 'paymentStatus', type: 'string or null', what: 'REQUESTED, PAID, FAILED or SETTLED: the status of the payment the session took, null without one. SETTLED once JayPay paid the merchant out, while status stays PAID.' },
   { name: 'createdAt', type: 'time', what: 'When the session was opened.' },
   { name: 'expiresAt', type: 'time', what: '15 minutes after createdAt.' },
 ]
@@ -72,6 +73,7 @@ export const sessionExample = {
   ...orderExample,
   status: 'OPEN',
   paymentId: null,
+  paymentStatus: null,
   createdAt: '2026-12-07T01:00:00Z',
   expiresAt: '2026-12-07T01:15:00Z',
 }

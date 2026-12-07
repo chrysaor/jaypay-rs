@@ -1,6 +1,6 @@
 mod support;
 
-use durably_outbox::{Message, Transport};
+use durably::outbox::{Message, Transport};
 use jaypay_common::instant::text_in_millis;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::recharge::{TOPIC, WALLET_RECHARGED, WalletRecharged, WalletRecharges};

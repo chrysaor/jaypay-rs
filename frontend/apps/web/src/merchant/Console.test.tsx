@@ -40,8 +40,8 @@ const statement = {
   from: '2026-11-01T00:00:00Z',
   to: '2026-12-01T00:00:00Z',
   lines: [
-    { kind: 'SALE', paymentId: 1, refundId: null, at: '2026-11-02T01:00:00Z', amount: 10000, fee: 300, feeBack: null, net: 9700 },
-    { kind: 'REFUND', paymentId: 1, refundId: 4, at: '2026-11-03T01:00:00Z', amount: 1000, fee: null, feeBack: 30, net: -970 },
+    { kind: 'SALE', paymentId: 1, refundId: null, at: '2026-11-02T01:00:00Z', amount: 10000, fee: 300, feeBack: null, net: 9700, orderId: 'order-290' },
+    { kind: 'REFUND', paymentId: 1, refundId: 4, at: '2026-11-03T01:00:00Z', amount: 1000, fee: null, feeBack: 30, net: -970, orderId: 'order-290' },
   ],
   sales: 10000,
   fees: 300,
@@ -121,13 +121,84 @@ describe('the merchant console', () => {
     await user.click(card.getByRole('button', { name: 'Download CSV' }))
     await waitFor(() => { expect(created).toHaveLength(1); })
     const csv = await created[0]?.text()
-    expect(csv).toContain('SALE,1,,2026-11-02T01:00:00Z,10000,300,,9700')
+    expect(csv).toContain('SALE,1,,2026-11-02T01:00:00Z,10000,300,,9700,order-290')
+    expect(csv).toContain('REFUND,1,4,2026-11-03T01:00:00Z,1000,,30,-970,order-290')
     expect(csv).toContain('net,8730')
     expect(card.getByLabelText('Downloaded statement')).toHaveTextContent('Lines2')
     answer = { ...statement, net: 9999 }
     await user.click(card.getByRole('button', { name: 'Download CSV' }))
     expect(await card.findByRole('alert')).toHaveTextContent('does not add up')
     expect(created).toHaveLength(1)
+  })
+
+  test('finds a payment by the order id of the shop and names a payment that has none', async () => {
+    const received = (orderId: string | null, paymentId: number) => ({
+      paymentId,
+      orderId,
+      amount: 3000,
+      fee: 75,
+      payout: 2925,
+      paymentStatus: 'PAID',
+      unpaidReason: null,
+      requestedAt: '2026-11-02T01:00:00Z',
+      refundedAmount: 0,
+      refundableAmount: 3000,
+    })
+    const requests = fakeServer((request: ReceivedRequest) => {
+      const [path, search] = request.url.split('?')
+      if (request.method === 'GET' && path === '/api/payment/merchants/1/payments') {
+        const asked = new URLSearchParams(search).get('orderId')
+        const all = [received(null, 8), received('order-290', 7)]
+        return { body: { payments: asked === null ? all : all.filter((payment) => payment.orderId === asked), nextBefore: null } }
+      }
+      const others: Routes = {
+        ...signedInRoutes,
+        'GET /api/membership/memberships/1': { body: { ...member, corp: true } },
+        'GET /api/payment/merchants/1': { body: merchant },
+        'GET /api/payment/merchants/1/payouts': { body: { payouts: [], nextBefore: null } },
+      }
+      return others[`${request.method} ${path ?? ''}`] ?? { status: 404 }
+    })
+    const user = renderApp('/merchant/payments', { signedIn: true })
+    const card = await region('Payments')
+    const orders = () =>
+      card
+        .getAllByRole('row')
+        .slice(1)
+        .map((row) => within(row).getAllByRole('cell')[0]?.textContent)
+    await waitFor(() => { expect(orders()).toEqual(['No order id', 'order-290']) })
+    await user.type(card.getByLabelText('Order id'), 'order-290')
+    await user.click(card.getByRole('button', { name: 'Find' }))
+    await waitFor(() => { expect(orders()).toEqual(['order-290']) })
+    expect(requests.filter((request) => request.url.includes('/payments?')).at(-1)?.url).toContain('orderId=order-290')
+    await user.clear(card.getByLabelText('Order id'))
+    await user.click(card.getByRole('button', { name: 'Find' }))
+    await waitFor(() => { expect(orders()).toEqual(['No order id', 'order-290']) })
+  })
+
+  test('shows the order of each refund', async () => {
+    const refund = (refundId: number, orderId: string | null) => ({
+      refundId,
+      paymentId: refundId + 10,
+      orderId,
+      amount: 1000,
+      reason: 'DUPLICATE',
+      memo: null,
+      requesterKind: 'MEMBER',
+      refundStatus: 'SUCCEEDED',
+      refusalReason: null,
+      approvalReason: null,
+      requestedAt: '2026-11-04T00:00:00Z',
+      concludedAt: '2026-11-04T00:00:01Z',
+    })
+    serve({
+      'GET /api/payment/merchants/1/refund-controls': { body: { refundsEnabled: true, dailyAmountLimit: null, dailyCountLimit: null } },
+      'GET /api/payment/merchants/1/refunds': { body: { refunds: [refund(2, null), refund(1, 'order-290')], nextBefore: null } },
+    })
+    renderApp('/merchant/refunds', { signedIn: true })
+    const card = await region('Refunds')
+    const rows = (await card.findAllByRole('row')).slice(1)
+    expect(rows.map((row) => within(row).getAllByRole('cell')[1]?.textContent)).toEqual(['No order id', 'order-290'])
   })
 
   test('asks for a refund with an idempotency key and sends the same key when the same refund is asked again', async () => {

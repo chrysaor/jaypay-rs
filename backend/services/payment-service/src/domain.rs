@@ -7,6 +7,8 @@ use std::{
 use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
+pub mod export;
+pub mod report;
 pub mod webhook;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -694,7 +696,6 @@ pub struct ReceivedFilter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceivedPayment {
     pub payment: Payment,
-    pub order_id: Option<OrderId>,
     pub unpaid: Option<UnpaidReason>,
 }
 
@@ -856,6 +857,7 @@ pub struct Payment {
     pub approved_at: Option<OffsetDateTime>,
     pub refunded: Refunded,
     pub payout: Option<StartedPayout>,
+    pub order_id: Option<OrderId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1395,6 +1397,7 @@ pub struct Refund {
     pub requested_at: OffsetDateTime,
     pub concluded_at: Option<OffsetDateTime>,
     pub sweep_attempts: i32,
+    pub order_id: Option<OrderId>,
 }
 
 impl Refund {
@@ -1468,6 +1471,61 @@ impl Debit {
             Debit::Unconfirmed => None,
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebitVoiding {
+    Voided,
+    Failed,
+    Applied,
+    Unconfirmed,
+}
+
+impl DebitVoiding {
+    pub fn named(outcome: &str) -> Self {
+        match outcome {
+            "VOIDED" => Self::Voided,
+            "FAILED" => Self::Failed,
+            "APPLIED" => Self::Applied,
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    pub fn concludes(self) -> Option<PaymentStatus> {
+        match self {
+            Self::Voided | Self::Failed => Some(PaymentStatus::Failed),
+            Self::Applied => Some(PaymentStatus::Paid),
+            Self::Unconfirmed => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Failed => "FAILED",
+            Self::Applied => "APPLIED",
+            Self::Unconfirmed => "NOT_CONFIRMED",
+        }
+    }
+
+    pub fn recorded_as(self) -> &'static str {
+        match self {
+            Self::Voided => "DEBIT_VOIDED",
+            Self::Failed => "DEBIT_FAILED",
+            Self::Applied => "DEBIT_APPLIED",
+            Self::Unconfirmed => "VOID_NOT_CONFIRMED",
+        }
+    }
+
+    pub fn voided(self, payment: &Payment) -> Option<String> {
+        (self == Self::Voided).then(|| payment.debit_request_id())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedReview {
+    pub payment: Payment,
+    pub debit: DebitVoiding,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1830,8 +1888,12 @@ impl Checkout {
         })
     }
 
+    pub fn payment_status(&self) -> Option<PaymentStatus> {
+        self.payment().map(|payment| payment.status)
+    }
+
     pub fn status(&self) -> SessionStatus {
-        match (&self.taken_by, self.payment().map(|payment| payment.status)) {
+        match (&self.taken_by, self.payment_status()) {
             (_, Some(PaymentStatus::Paid | PaymentStatus::Settled)) => SessionStatus::Paid,
             (_, Some(PaymentStatus::Requested)) => SessionStatus::Open,
             (_, Some(PaymentStatus::Failed)) | (Some(_), None) => SessionStatus::Failed,
@@ -2023,6 +2085,7 @@ pub struct MerchantPayments {
 pub struct PaymentBooks {
     pub up_to: i64,
     pub read_at: Option<OffsetDateTime>,
+    pub writes_seen: i64,
     pub merchants: BTreeMap<i64, MerchantPayments>,
     pub fees: i64,
     pub requested_fees: i64,
@@ -2663,6 +2726,7 @@ mod tests {
             approved_at: None,
             refunded: Refunded::default(),
             payout: None,
+            order_id: Some(session.order.order_id.clone()),
         }
     }
 
@@ -2905,6 +2969,7 @@ mod tests {
         let payments = PaymentBooks {
             up_to: 9,
             read_at: None,
+            writes_seen: 0,
             merchants: BTreeMap::from([(
                 7,
                 MerchantPayments {
@@ -3196,6 +3261,7 @@ mod tests {
             approved_at: None,
             refunded,
             payout: None,
+            order_id: None,
         }
     }
 
