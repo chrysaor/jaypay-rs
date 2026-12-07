@@ -181,6 +181,52 @@ async fn a_change_by_staff_writes_a_row_for_each_field_it_changed_with_the_staff
 }
 
 #[tokio::test]
+async fn a_change_keeps_a_member_that_is_not_valid_as_it_is_and_records_no_change_of_valid() {
+    let service = Membership::start().await;
+    let member = kim(&service).await;
+    sqlx::query("UPDATE membership SET is_valid = false WHERE membership_id = $1")
+        .bind(member)
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+
+    let (status, answer) = service
+        .send(
+            put(
+                &service,
+                member,
+                &edit(member, "Kim Jay", "Seoul", false, reason()),
+            )
+            .header("x-jaypay-staff", STAFF),
+        )
+        .await;
+    let (by_member, mine) = service
+        .send(
+            put(
+                &service,
+                member,
+                &edit(member, "Kim J", "Seoul", false, json!({})),
+            )
+            .header(SITE, "true")
+            .header(MEMBER, member.to_string()),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["valid"], false);
+    assert_eq!(by_member, StatusCode::OK, "{mine}");
+    assert_eq!(mine["valid"], false);
+    assert!(!service.stored(member).await.unwrap().is_valid);
+    let fields: Vec<String> = rows(&service, member)
+        .await
+        .into_iter()
+        .filter(|row| row.3 != "SYSTEM")
+        .map(|row| row.0)
+        .collect();
+    assert_eq!(fields, ["NAME", "NAME"]);
+}
+
+#[tokio::test]
 async fn a_sign_up_writes_its_first_values_as_the_member_or_the_system_and_never_the_password() {
     let service = Membership::start().await;
     let by_the_system = kim(&service).await;

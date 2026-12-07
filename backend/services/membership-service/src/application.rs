@@ -69,7 +69,7 @@ pub trait Members {
         member: &StoredMember,
         changes_from: C,
         by: &ChangedBy,
-    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send
+    ) -> impl Future<Output = Result<Option<bool>, StoreFailed>> + Send
     where
         C: FnOnce(&Membership) -> Vec<FieldChange> + Send;
 
@@ -333,7 +333,7 @@ where
         Ok(check)
     }
 
-    pub async fn modify(&self, edit: Edit, by: ChangedBy) -> Result<Edit, Failed> {
+    pub async fn modify(&self, edit: Edit, by: ChangedBy) -> Result<(Edit, bool), Failed> {
         let id = MembershipId::parse(&edit.membership_id);
         if by == ChangedBy::Member
             && let Some(id) = id
@@ -364,6 +364,7 @@ where
             };
             let unsealed = Profile {
                 email: Some(edit.email.clone()),
+                valid: before.valid,
                 ..after.clone()
             };
             unsealed
@@ -379,10 +380,12 @@ where
                 })
                 .collect()
         };
-        if !self.members.change(id, &member, changes_from, &by).await? {
-            return Err(Failed::NothingToChange);
-        }
-        Ok(edit)
+        let valid = self
+            .members
+            .change(id, &member, changes_from, &by)
+            .await?
+            .ok_or(Failed::NothingToChange)?;
+        Ok((edit, valid))
     }
 
     pub async fn changes(

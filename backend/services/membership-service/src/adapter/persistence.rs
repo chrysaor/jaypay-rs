@@ -190,7 +190,7 @@ impl Members for PgMembers {
         member: &StoredMember,
         changes_from: C,
         by: &ChangedBy,
-    ) -> Result<bool, StoreFailed>
+    ) -> Result<Option<bool>, StoreFailed>
     where
         C: FnOnce(&Membership) -> Vec<FieldChange> + Send,
     {
@@ -201,11 +201,12 @@ impl Members for PgMembers {
             .await
             .map_err(failed)?
         else {
-            return Ok(false);
+            return Ok(None);
         };
+        let valid = before.is_valid;
         let changes = changes_from(&Membership::from(before));
         sqlx::query(
-            "UPDATE membership SET name = $2, email = $3, address = $4, is_corp = $5, is_valid = $6, refresh_token = '' \
+            "UPDATE membership SET name = $2, email = $3, address = $4, is_corp = $5, refresh_token = '' \
              WHERE membership_id = $1",
         )
         .bind(id.number())
@@ -213,13 +214,12 @@ impl Members for PgMembers {
         .bind(&member.sealed_email)
         .bind(&member.address)
         .bind(member.corp)
-        .bind(member.valid)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
         record(&mut transaction, id, &changes, by).await?;
         transaction.commit().await.map_err(failed)?;
-        Ok(true)
+        Ok(Some(valid))
     }
 
     async fn changes_of(

@@ -210,12 +210,12 @@ async fn modify(
         }
     };
     match memberships.modify(edit, by).await {
-        Ok(edit) => Json(MembershipResponse {
+        Ok((edit, valid)) => Json(MembershipResponse {
             membership_id: edit.membership_id.clone(),
             name: Some(&edit.name),
             email: Some(&edit.email),
             address: Some(&edit.address),
-            valid: true,
+            valid,
             corp: edit.corp,
         })
         .into_response(),
