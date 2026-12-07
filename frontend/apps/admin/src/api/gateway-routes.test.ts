@@ -3,6 +3,7 @@ import { fakeServer, type ReceivedRequest } from '@jaypay/api/testing'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import * as bankBalance from './bankBalance'
 import * as bankStatement from './bankStatement'
 import * as eventFlow from './eventFlow'
 import * as lateWork from './lateWork'
@@ -57,6 +58,14 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findLateWork: () => lateWork.findLateWork(),
   findStatementRuns: () => bankStatement.findStatementRuns(),
   findStatementDifferences: () => bankStatement.findStatementDifferences(),
+  findBalanceComparisons: () => bankBalance.findBalanceComparisons(),
+  findBalanceDifferences: () => bankBalance.findBalanceDifferences(),
+  findBalanceDifferenceChanges: () => bankBalance.findBalanceDifferenceChanges(4),
+  actOnBalanceDifference: async () => {
+    const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'FEE-1' }
+    await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'investigate' }).catch(() => undefined)
+    await bankBalance.actOnBalanceDifference({ ...evidence, differenceId: 4, action: 'resolve' })
+  },
   findDifferenceChanges: () => bankStatement.findDifferenceChanges(7),
   actOnDifference: async () => {
     const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'BANK-1' }
@@ -141,7 +150,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, payout, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(bankBalance, bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, payout, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -172,6 +181,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /money/late-work/deadlines/[^/]+/run-again',
       'operator POST /money/late-work/messages/[^/]+/cancel',
+      'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
+      'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
       'operator POST /remittance/reviews/[^/]+/retry',
       'operator POST /remittance/reviews/[^/]+/refund',
       'operator POST /remittance/reviews/[^/]+/confirm-bank-mismatch',

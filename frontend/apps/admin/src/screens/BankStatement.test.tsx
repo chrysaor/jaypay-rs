@@ -152,3 +152,92 @@ describe('the bank statement', () => {
     expect(screen.getByText(/FOUND by System \(banking-service\)/)).toBeInTheDocument()
   })
 })
+
+const comparisonsRoute = 'GET /api/money/ledger/bank-balance/comparisons'
+const balanceDifferencesRoute = 'GET /api/money/ledger/bank-balance/differences'
+const balanceResolveRoute = 'POST /api/money/ledger/bank-balance/differences/4/resolve'
+
+const comparison = {
+  comparisonId: 9,
+  day: '2026-12-05',
+  outcome: 'EXPLAINED',
+  attempts: 1,
+  cutOff: '2026-12-05T15:00:00Z',
+  ledgerBalance: 1300,
+  bankBalance: 1000,
+  openingBalances: 0,
+  statementDifferences: 0,
+  bookedAfterTheCutOff: 0,
+  payoutsInFlight: 300,
+  remittancesInFlight: 0,
+  topUpsInFlight: 0,
+  unexplained: 0,
+  firstTriedAt: '2026-12-06T21:00:00.000Z',
+  lastTriedAt: '2026-12-06T21:00:00.000Z',
+  comparedAt: '2026-12-06T21:00:00.000Z',
+}
+
+const balanceDifference = {
+  differenceId: 4,
+  day: '2026-12-04',
+  amount: 100,
+  state: 'OPEN',
+  resolution: null,
+  closedByDay: null,
+  foundAt: '2026-12-05T21:00:00.000Z',
+  resolvedAt: null,
+}
+
+describe('the bank balance', () => {
+  test('shows how the BANK account of the ledger compares with the balance of the bank, and what explains the gap', async () => {
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [differencesRoute]: { body: { differences: [], nextBefore: null } },
+      [runsRoute]: { body: { runs: [], nextBefore: null } },
+      [comparisonsRoute]: {
+        body: {
+          comparisons: [
+            comparison,
+            { ...comparison, comparisonId: 10, day: '2026-12-06', outcome: 'STATEMENT_NOT_RECONCILED', ledgerBalance: null, bankBalance: null, payoutsInFlight: null, unexplained: null, comparedAt: null },
+          ],
+          nextBefore: null,
+        },
+      },
+      [balanceDifferencesRoute]: { body: { differences: [balanceDifference], nextBefore: null } },
+    })
+    renderApp('/bank-statement')
+
+    const explained = within(await screen.findByRole('row', { name: /Explained by work in flight/ }))
+    expect(explained.getByText('Payouts in flight ₩300')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /2026-12-06/ })).getByText('Statement not reconciled yet')).toBeInTheDocument()
+    const open = within(screen.getByRole('row', { name: /2026-12-04/ }))
+    expect(open.getByText('Open')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Investigate' })).not.toBeInTheDocument()
+  })
+
+  test('an operator resolves a balance difference only with evidence', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      [differencesRoute]: { body: { differences: [], nextBefore: null } },
+      [runsRoute]: { body: { runs: [], nextBefore: null } },
+      [comparisonsRoute]: { body: { comparisons: [], nextBefore: null } },
+      [balanceDifferencesRoute]: { body: { differences: [balanceDifference], nextBefore: null } },
+      [balanceResolveRoute]: { body: { ...balanceDifference, state: 'RESOLVED', resolution: 'RESOLVED_BY_STAFF' } },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    const resolve = await screen.findByRole('button', { name: 'Resolve' })
+    await user.type(screen.getByLabelText('Reason for balance difference 4'), 'A bank fee we did not book')
+    expect(resolve).toBeDisabled()
+    await user.type(screen.getByLabelText('Evidence for balance difference 4'), 'FEE-ADVICE-1')
+    await user.click(resolve)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The balance difference of 2026-12-04 is resolved.')
+    expect(jsonBody(received.find((request) => `${request.method} ${request.url}` === balanceResolveRoute))).toEqual({
+      reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
+      reason: 'A bank fee we did not book',
+      reference: 'FEE-ADVICE-1',
+    })
+  })
+})

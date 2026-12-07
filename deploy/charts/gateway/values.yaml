@@ -60,6 +60,11 @@ adminConsole:
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/deadlines/[^/]+/run-again" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/cancel" }
+    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
+    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
+    - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
+    - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
+    - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
     - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/reviews }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }

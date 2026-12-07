@@ -566,6 +566,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/late-work/messages/[^/]+/cancel
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences/[0-9]+/investigate
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences/[0-9]+/resolve
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -846,6 +854,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/late-work
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/comparisons
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:

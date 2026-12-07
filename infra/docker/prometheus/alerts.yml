@@ -132,6 +132,15 @@ groups:
         for: 6h
         annotations:
           summary: '{{ $value }} closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up'
+      - alert: BankBalanceDifferencesUnresolved
+        expr: max by (namespace) (jaypay_bank_balance_differences_unresolved) > 0
+        annotations:
+          summary: '{{ $value }} differences between the BANK account of the ledger and the balance of the bank are unresolved, and the Bank statement page of the admin console lists them'
+      - alert: BankBalanceNotCompared
+        expr: max by (namespace) (jaypay_bank_balance_days_not_compared) > 0
+        for: 6h
+        annotations:
+          summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer'
       - alert: FlowStepsDropped
         expr: sum by (namespace, service, reason) (increase(flow_steps_dropped_total[10m])) > 0
         annotations:
