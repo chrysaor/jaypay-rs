@@ -194,6 +194,14 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/merchants/{merchantId}/refunds",
             get(refunds_of_merchant::<S>),
         )
+        .route(
+            "/merchants/{merchantId}/refund-controls",
+            get(refund_controls_of::<S>).put(change_refund_controls::<S>),
+        )
+        .route(
+            "/merchants/{merchantId}/refund-controls/changes",
+            get(refund_control_changes::<S>),
+        )
         .merge(settlement_routes::<S>())
         .with_state(Arc::new(Web {
             payments,
@@ -228,14 +236,6 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
         .route(
             "/settlement/refunds/{refundId}/refuse",
             post(refuse_refund::<S>),
-        )
-        .route(
-            "/merchants/{merchantId}/refund-controls",
-            get(refund_controls_of::<S>).put(change_refund_controls::<S>),
-        )
-        .route(
-            "/merchants/{merchantId}/refund-controls/changes",
-            get(refund_control_changes::<S>),
         )
         .route("/settlement/payout-stop/lift", post(lift::<S>))
         .route("/settlement/unpaid-payments", get(unpaid::<S>))
