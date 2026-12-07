@@ -30,8 +30,8 @@ A member who reads its own history through the customer site gets every row with
 | banking-service | `POST /banking/firmbanking/recharge` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/recharge/rollback` | Exempt | Moves money back. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/void` | Exempt | Cancels a transfer before or at the bank. `bank_transfer` keeps the transfer as `CANCELLED` with its request id |
-| banking-service | `POST /banking/firmbanking/close-as-not-paid` | Exempt | Marks a transfer the bank did not cancel as closed by a person. `bank_transfer` keeps `closed_as_not_paid_at`, and `review_action` of remittance-service keeps the staff member and the reason |
-| banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` |
+| banking-service | `POST /banking/firmbanking/close-as-not-paid` | Exempt | Marks a transfer the bank did not cancel as closed by a person. `bank_transfer` keeps `closed_as_not_paid_at`, and `review_action` of remittance-service or payment-service keeps the staff member and the reason |
+| banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` and `inquiry_answer` |
 | payment-service | `POST /merchants/{merchantId}/api-keys` | Recorded | `merchant_api_key_change`, action `ISSUED`. The key and its hash are never copied into the row |
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
 | payment-service | `PUT /merchants/{merchantId}` | Exempt | Already recorded in `merchant_term_change` by decision 0066 |
@@ -42,6 +42,12 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
 | payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required |
 | payment-service | `POST /settlement/payouts/{payoutId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/payouts/{payoutId}/new-attempt` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/payouts/{payoutId}/acknowledge` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+| payment-service | `POST /settlement/payouts/{payoutId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/payouts/{payoutId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/unpaid-payments/{paymentId}/settle-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member and the reason, and it changes no money and no entry |
 | payment-service | `PUT /settlement/merchant-reconciliation/schedule` | Exempt | Already recorded in `merchant_reconciliation_schedule_change` with the staff member, the reason code and the reason |
 | money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |

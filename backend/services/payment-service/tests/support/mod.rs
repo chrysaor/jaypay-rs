@@ -23,7 +23,7 @@ use jaypay_common::{
 use payment_service::{
     AMOUNT_MAX, Neighbours, Payments, Policy,
     adapter::persistence::migrations,
-    application::SweepPolicy,
+    application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery},
 };
 use reqwest::StatusCode;
@@ -54,6 +54,7 @@ pub fn test_policy() -> Policy {
     Policy {
         fee_rate: FeeRate::new(250).unwrap(),
         sweep: TEST_SWEEP,
+        payouts: PayoutPolicy::default(),
         request_timeout: Duration::from_secs(2),
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
     }

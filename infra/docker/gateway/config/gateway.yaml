@@ -569,6 +569,30 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/new-attempt
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/acknowledge
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/acknowledge-closed-but-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/close-as-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/close-as-not-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/unpaid-payments/[0-9]+/settle-again
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/merchant-reconciliation/[0-9]+/reconcile-again
         - method: PUT
           path:

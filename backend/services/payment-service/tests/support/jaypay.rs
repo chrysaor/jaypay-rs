@@ -57,6 +57,15 @@ pub struct Ledger {
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
     pub failing_accounts: HashSet<String>,
+    pub refusal_codes: HashMap<String, String>,
+    pub moved_despite_refusal: HashSet<String>,
+    pub processing_accounts: HashSet<String>,
+    pub never_received_accounts: HashSet<String>,
+    pub inquiries_unanswered: bool,
+    pub inquired: Vec<String>,
+    pub cancels_unanswered: bool,
+    pub voids_failing: bool,
+    pub voids: Vec<String>,
     pub transfers: HashMap<String, (Value, String)>,
     pub sent: Vec<String>,
     pub asked: Vec<Value>,
@@ -161,6 +170,16 @@ impl JayPay {
         });
     }
 
+    pub fn transfer_becomes(&self, request_id: &str, status: &str) {
+        self.with(|ledger| {
+            ledger.transfers.get_mut(request_id).unwrap().1 = status.to_owned();
+        });
+    }
+
+    pub fn inquired(&self) -> Vec<String> {
+        self.with(|ledger| ledger.inquired.clone())
+    }
+
     pub fn sent(&self) -> Vec<String> {
         self.with(|ledger| ledger.sent.clone())
     }
@@ -185,7 +204,7 @@ impl JayPay {
                 .transfers
                 .iter()
                 .filter(|(_, (transfer, status))| {
-                    transfer["toBankAccountNumber"] == account && status == "SUCCEEDED"
+                    transfer["toBankAccountNumber"] == account && moved(status)
                 })
                 .map(|(id, _)| id.clone())
                 .collect()
@@ -197,7 +216,7 @@ impl JayPay {
             ledger
                 .transfers
                 .values()
-                .filter(|(_, status)| status == "SUCCEEDED")
+                .filter(|(_, status)| moved(status))
                 .count()
         })
     }
@@ -212,8 +231,45 @@ impl JayPay {
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
             .route("/banking/firmbanking/request", post(firmbanking))
+            .route("/banking/firmbanking/inquire", post(inquire))
+            .route("/banking/firmbanking/void", post(void))
+            .route(
+                "/banking/firmbanking/close-as-not-paid",
+                post(close_as_not_paid),
+            )
             .with_state(self.clone());
         url(serve(router).await)
+    }
+}
+
+fn moved(status: &str) -> bool {
+    matches!(status, "SUCCEEDED" | "REFUSED_BUT_MOVED")
+}
+
+fn refusal_of(ledger: &Ledger, account: &str) -> String {
+    ledger
+        .refusal_codes
+        .get(account)
+        .cloned()
+        .unwrap_or_else(|| "NO_SUCH_ACCOUNT".to_owned())
+}
+
+fn answer_of(ledger: &Ledger, status: &str, account: &str) -> Value {
+    let code = refusal_of(ledger, account);
+    let refused = json!({"bankDecision": "REFUSED", "refusalCode": code, "refusalMessage": format!("The bank refused: {code}")});
+    match status {
+        "SUCCEEDED" => json!({"bankDecision": "ACCEPTED", "moneyMoved": true}),
+        "FAILED" => {
+            let mut answer = refused;
+            answer["moneyMoved"] = json!(false);
+            answer
+        }
+        "REFUSED_BUT_MOVED" => {
+            let mut answer = refused;
+            answer["moneyMoved"] = json!(true);
+            answer
+        }
+        _ => json!({}),
     }
 }
 
@@ -404,6 +460,12 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             None => {
                 let status = if ledger.refused_accounts.contains(&account) {
                     "FAILED"
+                } else if ledger.moved_despite_refusal.contains(&account) {
+                    "REFUSED_BUT_MOVED"
+                } else if ledger.processing_accounts.contains(&account) {
+                    "PENDING"
+                } else if ledger.never_received_accounts.contains(&account) {
+                    "NEVER_RECEIVED"
                 } else {
                     "SUCCEEDED"
                 };
@@ -416,12 +478,92 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
                 status.to_owned()
             }
         };
-        if ledger.silent_accounts.contains(&account) {
+        if ledger.silent_accounts.contains(&account) || status == "PENDING" {
             return respond(503, r#"{"error":"TRANSFER_NOT_CONFIRMED"}"#);
         }
+        let mut answer = answer_of(ledger, &status, &account);
+        answer["requestId"] = json!(id);
+        answer["moneyAmount"] = transfer["moneyAmount"].clone();
+        answer["transferStatus"] = json!(match status.as_str() {
+            "REFUSED_BUT_MOVED" => "SUCCEEDED",
+            "NEVER_RECEIVED" => "FAILED",
+            other => other,
+        });
+        respond(200, answer.to_string())
+    })
+}
+
+async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let id = text(&read(&body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.inquired.push(id.clone());
+        let stored = ledger.transfers.get(&id).cloned();
+        let (outcome, mut answer) = match stored {
+            _ if ledger.inquiries_unanswered => ("BANK_DID_NOT_ANSWER", json!({})),
+            None => ("NO_TRANSFER", json!({})),
+            Some((transfer, _))
+                if ledger
+                    .silent_accounts
+                    .contains(&text(&transfer["toBankAccountNumber"])) =>
+            {
+                ("BANK_DID_NOT_ANSWER", json!({}))
+            }
+            Some((transfer, status)) => {
+                let account = text(&transfer["toBankAccountNumber"]);
+                let outcome = match status.as_str() {
+                    "SUCCEEDED" => "APPLIED",
+                    "FAILED" => "REFUSED",
+                    "REFUSED_BUT_MOVED" => "REFUSED_BUT_MOVED",
+                    "PENDING" => "STILL_PROCESSING",
+                    _ => "NEVER_RECEIVED",
+                };
+                (outcome, answer_of(ledger, &status, &account))
+            }
+        };
+        answer["requestId"] = json!(id);
+        answer["outcome"] = json!(outcome);
+        respond(200, answer.to_string())
+    })
+}
+
+async fn void(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    cancelled(&jaypay, &body, "void")
+}
+
+async fn close_as_not_paid(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    cancelled(&jaypay, &body, "close-as-not-paid")
+}
+
+fn cancelled(jaypay: &JayPay, body: &Bytes, call: &str) -> Response {
+    let id = text(&read(body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.voids.push(format!("{call} {id}"));
+        if ledger.voids_failing {
+            return respond(503, r#"{"status":503}"#);
+        }
+        let Some((transfer, status)) = ledger.transfers.get(&id).cloned() else {
+            return respond(500, r#"{"status":500}"#);
+        };
+        let unanswered = ledger.cancels_unanswered
+            || ledger
+                .silent_accounts
+                .contains(&text(&transfer["toBankAccountNumber"]));
+        let outcome = match status.as_str() {
+            "SUCCEEDED" | "REFUSED_BUT_MOVED" => "APPLIED",
+            "FAILED" | "NEVER_RECEIVED" => "FAILED",
+            "CANCELLED" => "VOIDED",
+            _ if call == "close-as-not-paid" => "CLOSED_AS_NOT_PAID",
+            _ if unanswered => "BANK_ANSWER_UNKNOWN",
+            _ => {
+                ledger
+                    .transfers
+                    .insert(id.clone(), (transfer, "CANCELLED".to_owned()));
+                "VOIDED"
+            }
+        };
         respond(
             200,
-            json!({"requestId": id, "moneyAmount": transfer["moneyAmount"], "transferStatus": status}).to_string(),
+            json!({"requestId": id, "outcome": outcome}).to_string(),
         )
     })
 }

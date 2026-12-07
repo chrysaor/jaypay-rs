@@ -46,8 +46,16 @@ pub mod failpoints {
     pub const SETTLEMENT_AFTER_CONFIRM: &str = "settlement-after-confirm";
     pub const SETTLEMENT_BEFORE_SETTLE: &str = "settlement-before-settle";
     pub const SETTLEMENT_AFTER_SETTLE: &str = "settlement-after-settle";
+    pub const SETTLEMENT_BEFORE_INQUIRY: &str = "settlement-before-inquiry";
+    pub const SETTLEMENT_AFTER_INQUIRY: &str = "settlement-after-inquiry";
+    pub const SETTLEMENT_BEFORE_VOID: &str = "settlement-before-void";
+    pub const SETTLEMENT_AFTER_VOID: &str = "settlement-after-void";
+    pub const SETTLEMENT_BEFORE_CLOSE_BY_HAND: &str = "settlement-before-close-by-hand";
+    pub const SETTLEMENT_AFTER_CLOSE_BY_HAND: &str = "settlement-after-close-by-hand";
     pub const ASK_BEFORE_NOTE: &str = "ask-before-note";
     pub const ASK_AFTER_NOTE: &str = "ask-after-note";
+    pub const ACTION_BEFORE_NOTE: &str = "action-before-note";
+    pub const ACTION_AFTER_NOTE: &str = "action-after-note";
 
     pub const OF_A_REQUEST: &[&str] = &[
         PAYMENT_BEFORE_CLAIM,
@@ -79,6 +87,36 @@ pub mod failpoints {
         SETTLEMENT_AFTER_RECONCILIATION,
         ASK_BEFORE_NOTE,
         ASK_AFTER_NOTE,
+        SETTLEMENT_BEFORE_INQUIRY,
+        SETTLEMENT_AFTER_INQUIRY,
+        SETTLEMENT_BEFORE_ANSWER,
+        SETTLEMENT_AFTER_ANSWER,
+        SETTLEMENT_BEFORE_CONFIRM,
+        SETTLEMENT_AFTER_CONFIRM,
+        SETTLEMENT_BEFORE_SETTLE,
+        SETTLEMENT_AFTER_SETTLE,
+    ];
+    pub const OF_AN_INQUIRY: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        SETTLEMENT_BEFORE_ACCOUNT,
+        SETTLEMENT_AFTER_ACCOUNT,
+        SETTLEMENT_BEFORE_RECORD,
+        SETTLEMENT_AFTER_RECORD,
+        SETTLEMENT_BEFORE_INQUIRY,
+        SETTLEMENT_AFTER_INQUIRY,
+        SETTLEMENT_BEFORE_ANSWER,
+        SETTLEMENT_AFTER_ANSWER,
+        SETTLEMENT_BEFORE_CONFIRM,
+        SETTLEMENT_AFTER_CONFIRM,
+        SETTLEMENT_BEFORE_SETTLE,
+        SETTLEMENT_AFTER_SETTLE,
+    ];
+    pub const OF_A_NEW_ATTEMPT: &[&str] = &[
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        SETTLEMENT_AFTER_RECONCILIATION,
+        ACTION_BEFORE_NOTE,
+        ACTION_AFTER_NOTE,
         SETTLEMENT_BEFORE_TRANSFER,
         SETTLEMENT_AFTER_TRANSFER,
         SETTLEMENT_BEFORE_ANSWER,
@@ -87,6 +125,16 @@ pub mod failpoints {
         SETTLEMENT_AFTER_CONFIRM,
         SETTLEMENT_BEFORE_SETTLE,
         SETTLEMENT_AFTER_SETTLE,
+    ];
+    pub const OF_A_CLOSE_AS_NOT_PAID: &[&str] = &[
+        SETTLEMENT_BEFORE_INQUIRY,
+        SETTLEMENT_AFTER_INQUIRY,
+        SETTLEMENT_BEFORE_VOID,
+        SETTLEMENT_AFTER_VOID,
+        SETTLEMENT_BEFORE_CLOSE_BY_HAND,
+        SETTLEMENT_AFTER_CLOSE_BY_HAND,
+        ACTION_BEFORE_NOTE,
+        ACTION_AFTER_NOTE,
     ];
     pub const OF_A_SETTLEMENT: &[&str] = &[
         SETTLEMENT_BEFORE_RECONCILIATION,
@@ -133,7 +181,8 @@ use crate::{
         web,
     },
     application::{
-        PaymentService, PaymentUseCases, Rules, RunStopped, ScheduledReconciliation, SweepPolicy,
+        PaymentService, PaymentUseCases, PayoutPolicy, Rules, RunStopped, ScheduledReconciliation,
+        SweepPolicy,
     },
     domain::{FeeRate, ReconcileEvery},
 };
@@ -153,6 +202,10 @@ pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
 };
+
+pub const PROCESSING_ALERT_SECONDS: &str = "PAYOUT_PROCESSING_ALERT_SECONDS";
+pub const UNANSWERED_REVIEW_SECONDS: &str = "PAYOUT_UNANSWERED_REVIEW_SECONDS";
+const LONGEST_SECONDS: u64 = 604_800;
 
 pub type Payments = PaymentService<PgStore, MembershipService, MoneyService, BankingService, Flow>;
 
@@ -177,6 +230,7 @@ impl Neighbours {
 pub struct Policy {
     pub fee_rate: FeeRate,
     pub sweep: SweepPolicy,
+    pub payouts: PayoutPolicy,
     pub request_timeout: Duration,
     pub merchant_reconcile_every: ReconcileEvery,
 }
@@ -186,11 +240,43 @@ impl Default for Policy {
         Self {
             fee_rate: FeeRate::new(FEE_RATE_BASIS_POINTS).expect("300 basis points is a fee rate"),
             sweep: SWEEP,
+            payouts: PayoutPolicy::default(),
             request_timeout: REQUEST_TIMEOUT,
             merchant_reconcile_every: ReconcileEvery::of_seconds(MERCHANT_RECONCILE_EVERY_SECONDS)
                 .expect("an hour is a schedule of the reconciliation of each merchant"),
         }
     }
+}
+
+fn seconds(name: &str, set: Option<&str>, unset: Duration) -> Result<Duration, String> {
+    let Some(set) = set else {
+        return Ok(unset);
+    };
+    match set.parse::<u64>() {
+        Ok(seconds) if (1..=LONGEST_SECONDS).contains(&seconds) => Ok(Duration::from_secs(seconds)),
+        _ => Err(format!(
+            "{name} is {set}, not a whole number of seconds from 1 to {LONGEST_SECONDS}"
+        )),
+    }
+}
+
+pub fn payout_policy(
+    processing_alert: Option<&str>,
+    unanswered_review: Option<&str>,
+) -> Result<PayoutPolicy, String> {
+    let unset = PayoutPolicy::default();
+    Ok(PayoutPolicy {
+        processing_alert: seconds(
+            PROCESSING_ALERT_SECONDS,
+            processing_alert,
+            unset.processing_alert,
+        )?,
+        review_after: seconds(
+            UNANSWERED_REVIEW_SECONDS,
+            unanswered_review,
+            unset.review_after,
+        )?,
+    })
 }
 
 pub fn merchant_reconcile_every(value: &str) -> Option<ReconcileEvery> {
@@ -202,6 +288,10 @@ pub fn merchant_reconcile_every(value: &str) -> Option<ReconcileEvery> {
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
+    let payouts = payout_policy(
+        std::env::var(PROCESSING_ALERT_SECONDS).ok().as_deref(),
+        std::env::var(UNANSWERED_REVIEW_SECONDS).ok().as_deref(),
+    )?;
     let reconcile_every = merchant_reconcile_every(&config::required(MERCHANT_RECONCILE_EVERY)?)
         .ok_or_else(|| {
             format!(
@@ -219,6 +309,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         flow,
         metrics.clone(),
         Policy {
+            payouts,
             merchant_reconcile_every: reconcile_every,
             ..Policy::default()
         },
@@ -262,7 +353,8 @@ pub fn payments(
             sweep: policy.sweep,
             reconcile_every: policy.merchant_reconcile_every,
         },
-    ))
+    )
+    .with_payouts(policy.payouts))
 }
 
 pub fn router(payments: Arc<Payments>, amount_max: i64) -> Router {
@@ -315,5 +407,35 @@ async fn reconcile_merchants_on_schedule(payments: Arc<Payments>, check_every: D
     loop {
         reconcile_merchants_once(&payments).await;
         sleep(check_every).await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_payout_is_flagged_after_an_hour_of_processing_and_needs_review_after_an_hour_without_an_answer_when_nothing_is_set()
+     {
+        let policy = payout_policy(None, None).unwrap();
+
+        assert_eq!(policy.processing_alert, Duration::from_secs(3600));
+        assert_eq!(policy.review_after, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn the_payout_timings_are_read_as_whole_seconds_up_to_a_week() {
+        let policy = payout_policy(Some("600"), Some("604800")).unwrap();
+
+        assert_eq!(policy.processing_alert, Duration::from_secs(600));
+        assert_eq!(policy.review_after, Duration::from_secs(604_800));
+        for wrong in ["0", "604801", "1.5", "an hour", ""] {
+            assert_eq!(
+                payout_policy(None, Some(wrong)).unwrap_err(),
+                format!(
+                    "PAYOUT_UNANSWERED_REVIEW_SECONDS is {wrong}, not a whole number of seconds from 1 to 604800"
+                )
+            );
+        }
     }
 }
