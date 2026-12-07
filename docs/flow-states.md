@@ -91,6 +91,22 @@ banking-service. The truth is `bank_transfer`. Every state is listed here, the f
 | Void | `CANCELLED`, a `VOID` row in `bank_transfer_closing` | Final. A request under the id answers `FAILED` without asking the bank | None | None needed | None |
 | Closed as not paid by a person | `PENDING`, `closed_as_not_paid_at` set, a `CLOSE_AS_NOT_PAID` row in `bank_transfer_closing` with the staff member and the reason, written in the same transaction | Never sent again: a request under the id answers 503 without asking the bank. An inquiry still asks the bank and settles it by its answer, `SUCCEEDED` when the bank paid it | The flow that closed it: a remittance listed as `REFUNDED_BUT_PAID` when the bank paid it | Send the inquiry again | The pretend bank answers every cancel. A real bank that does not leaves the row `PENDING` until an inquiry settles it |
 
+## Statement of the bank
+
+banking-service, once a day, decision [0079](decisions/0079-banking-service-reconciles-each-day-with-the-statement-of-the-bank.md). The truth is `bank_statement_run`, one row for each day, and `bank_statement_difference`, one row for each difference, with every change of it in `bank_statement_difference_change`. The statement of a day is kept in `bank_statement` and `bank_statement_line` the first time the bank issues it. The run of a day matches each line of that statement and each transfer of that day and the day before with the transfer or the lines of the same request id, and looks again at every difference that is not resolved.
+
+| State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
+| --- | --- | --- | --- | --- | --- |
+| Day not yet due | No row. A day is due once it ended in `BANKING_STATEMENT_TIME_ZONE` and the time `BANKING_STATEMENT_RECONCILE_AT` passed on the next day | The schedule, which checks each minute | None needed | None needed | None |
+| Statement not issued | `bank_statement_run.outcome = 'STATEMENT_NOT_ISSUED'`, `reconciled_at` empty, `attempts` counted | The schedule asks the bank again each minute | `BankStatementNotReconciled` after 6 hours, from `jaypay_bank_statement_days_not_reconciled`. The Days table of the Bank statement page lists it | Ask the bank for the statement | None |
+| Bank did not answer | `outcome = 'BANK_DID_NOT_ANSWER'`, `reconciled_at` empty | The schedule asks again each minute | `BankStatementNotReconciled` after 6 hours. Listed on the Bank statement page | None | None |
+| Statement does not add up | `outcome = 'STATEMENT_DOES_NOT_ADD_UP'`, `reconciled_at` empty. The statement is not kept, and the log names its balances | The schedule asks again each minute, and keeps it once the bank sends one that adds up | `BankStatementNotReconciled` after 6 hours. Listed on the Bank statement page | Ask the bank to issue it again | None |
+| Day matched | `outcome = 'MATCHED'`, `reconciled_at`, `matched` counts the transfers that agree | Final. A transfer of that day that has no line yet is judged by the run of the next day, so a transfer the bank books after midnight is no difference | None | None needed | None |
+| Day with differences | `outcome = 'DIFFERENCES_FOUND'`, `reconciled_at`, `differences` counts those of that day | Final for the day. Each difference goes on by itself | See the differences | See the differences | None |
+| Difference open | `bank_statement_difference.state = 'OPEN'`, `kind` one of `ONLY_AT_THE_BANK`, `ONLY_IN_OUR_RECORDS`, `AMOUNT_DIFFERS`, `BOOKED_TWICE_AT_THE_BANK`, with our status and signed amount and the sum and count of the lines of the bank, and a `FOUND` row by `SYSTEM` | Each later run looks at it again. When the transfer and the statement agree it becomes `RESOLVED` with `MATCHED_LATER`, and when the facts change it becomes `RESOLVED` with `SUPERSEDED` and a new difference holds the new facts. Nothing corrects a transfer or the ledger | `BankStatementDifferencesUnresolved` while `jaypay_bank_statement_differences_unresolved` is above 0. The Bank statement page lists it | An operator investigates it, or resolves it with a reason code, a reason and the evidence in `reference`, through the Bank statement page. Each action is a `STAFF` row in the same transaction | No action corrects the money: an adjustment entry is [#34](https://github.com/chrysaor/jaypay-rs/issues/34) |
+| Difference under investigation | `state = 'INVESTIGATING'`, an `INVESTIGATE` row with the staff member and the reason | As for an open difference | As for an open difference | Resolve it with the evidence | As above |
+| Difference resolved | `state = 'RESOLVED'`, `resolution` `MATCHED_LATER`, `SUPERSEDED` or `RESOLVED_BY_STAFF`, `resolved_at`. A trigger refuses any change of it, any change of what it found and any delete | Final. A difference a person resolved is not found again while its facts stay the same | None | None needed | None |
+
 ## Messages
 
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
@@ -105,7 +121,7 @@ banking-service. The truth is `bank_transfer`. Every state is listed here, the f
 | State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
 | --- | --- | --- | --- | --- | --- |
 | The ledger does not reconcile | The reconciliation of money-service, read each minute | Nothing | `LedgerDoesNotReconcile`, `LedgerEntryUnbalanced`, `LedgerNotReconciled`. The settlement stops the payouts | Nothing corrects the ledger | [#34](https://github.com/chrysaor/jaypay-rs/issues/34): an adjustment entry that a second person approves |
-| An item stays in the direct top-up clearing | `ledger_line` of that account | Nothing closes it | Nothing, its age only grows | Nothing | [#33](https://github.com/chrysaor/jaypay-rs/issues/33): the reconciliation against the statement of the bank |
+| An item stays in the direct top-up clearing | `ledger_line` of that account | Nothing closes it | Nothing, its age only grows | Nothing | Gap 13. Since [#33](https://github.com/chrysaor/jaypay-rs/issues/33) the statement of the bank is matched with `bank_transfer`, not with the ledger |
 
 ## Gaps
 
@@ -123,6 +139,7 @@ banking-service. The truth is `bank_transfer`. Every state is listed here, the f
 | 10 | banking-service asked the bank inside the transaction that inserted the `PENDING` row, so a request that stopped after the bank was asked kept no row | Closed by [#244](https://github.com/chrysaor/jaypay-rs/issues/244): the row is committed first |
 | 11 | The payments of a merchant could part from the ledger and the payouts unseen, and its payouts went on | Closed by [#283](https://github.com/chrysaor/jaypay-rs/issues/283): the reconciliation of each merchant stores the mismatch, raises an alert and holds the payouts of that merchant. The mismatches have no screen yet, [#288](https://github.com/chrysaor/jaypay-rs/issues/288). Since [#279](https://github.com/chrysaor/jaypay-rs/issues/279) a payment paid twice after a person closed a payout without the bank holds its merchant |
 | 12 | A bank transfer that the bank refused although its money moved, `REFUSED_BUT_MOVED`, has an alert and no list or action when a top-up sent it, and the top-up does not ask the bank about a transfer yet. A remittance asks, lists the mismatch and lets a person confirm it since [#280](https://github.com/chrysaor/jaypay-rs/issues/280), and a payout asks, lists it as `PAID_DESPITE_REFUSAL` and lets a person acknowledge it since [#279](https://github.com/chrysaor/jaypay-rs/issues/279) | Open for the top-up |
+| 13 | The statement of the bank is matched with the transfers of banking-service, and its balance is not yet compared with the `BANK` account of the ledger, so a ledger entry without a transfer, or an item that stays in a clearing account, is not found by it | No issue yet |
 
 ## A stop between two writes
 

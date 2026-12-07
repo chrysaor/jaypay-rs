@@ -32,6 +32,8 @@ A member who reads its own history through the customer site gets every row with
 | banking-service | `POST /banking/firmbanking/void` | Recorded | `bank_transfer_closing`, action `VOID`, in the transaction that cancels the transfer. It names the staff member and the reason when a person asks, and as `SYSTEM` only the service otherwise. A repeated void writes no row |
 | banking-service | `POST /banking/firmbanking/close-as-not-paid` | Recorded | `bank_transfer_closing`, action `CLOSE_AS_NOT_PAID`, in the transaction that sets `closed_as_not_paid_at`, with the staff member, the reason and the service. Without a staff member it is refused. A repeated close writes no row |
 | banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` and `inquiry_answer` |
+| banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/investigate` | Recorded | `bank_statement_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
+| banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/resolve` | Recorded | `bank_statement_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
 | payment-service | `POST /merchants/{merchantId}/api-keys` | Recorded | `merchant_api_key_change`, action `ISSUED`. The key and its hash are never copied into the row |
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
 | payment-service | `PUT /merchants/{merchantId}` | Exempt | Already recorded in `merchant_term_change` by decision 0066 |
@@ -79,6 +81,7 @@ A member who reads its own history through the customer site gets every row with
 | --- | --- | --- |
 | `GET /memberships/{id}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
 | `GET /banking/account/{membershipId}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
+| `GET /banking/statement-reconciliation/differences/{differenceId}/changes` | A viewer, an operator or an admin | The admin console gateway |
 | `GET /merchants/{merchantId}/api-key-changes` | A viewer, an operator or an admin; the merchant itself, as the signed-in member or with its API key, without the staff names | The admin console gateway, the customer site gateway, or payment-service directly with the API key, as decision 0064 reads |
 
 The history of a bank account shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. The stored rows hold no number, only the ids of the accounts.
