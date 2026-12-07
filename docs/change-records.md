@@ -90,6 +90,8 @@ A member who reads its own history through the customer site gets every row with
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+| shop-server | `POST /api/orders` | Exempt | The demo shop stands for a company outside JayPay. Its orders live in its memory and change nothing JayPay holds, and the checkout session it opens is kept by payment-service |
+| shop-server | `POST /api/orders/{orderId}/confirm` | Exempt | Reads the checkout session from JayPay and changes only the order in the memory of the demo shop |
 
 ## Approvals
 
