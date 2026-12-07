@@ -30,7 +30,7 @@ help:
 	@echo "make verify-selftest           prove the gate fails on planted errors"
 	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
-	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on HIGH or CRITICAL without an exception in image-exceptions.json"
+	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on a fixable HIGH or CRITICAL finding without an exception in image-exceptions.json"
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
 	@echo "make scan-third-party-images [THIRD_PARTY_IMAGES=...]  trivy scan of those images from their registries, fails like scan-images"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"

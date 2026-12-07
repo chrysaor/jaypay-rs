@@ -258,7 +258,7 @@ expect scripts fail "$dir" test_planted
 
 dir=$(copy_repo scripts-image-exception)
 perl -pi -e 's/"expires": "\d{4}-/"expires": "2099-/' "$dir/image-exceptions.json"
-expect scripts fail "$dir" "an exception lasts at most 90 days"
+expect scripts fail "$dir" "lasts at most 90 days"
 
 dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"

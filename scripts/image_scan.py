@@ -9,8 +9,9 @@ import subprocess
 import sys
 
 BLOCKING = ("CRITICAL", "HIGH")
-LONGEST_EXCEPTION = datetime.timedelta(days=90)
-FIELDS = ("image", "id", "package", "reason", "issue", "expires")
+LONGEST_EXCEPTION = {"CRITICAL": 30, "HIGH": 90}
+UNFIXED_FOR_AT_MOST = {"CRITICAL": 30, "HIGH": 90}
+FIELDS = ("image", "severity", "reason", "issue", "expires", "findings")
 ISSUE = re.compile(r"^https://github\.com/[\w.-]+/[\w.-]+/issues/\d+$")
 DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 OURS = re.compile(r"^jaypay/([a-z0-9-]+)$")
@@ -65,15 +66,18 @@ def read_exceptions(text, today):
     seen = set()
     for index, entry in enumerate(json.loads(text).get("exceptions", [])):
         where = f"exception {index + 1}"
-        missing = [field for field in FIELDS if not str(entry.get(field) or "").strip()]
+        missing = [field for field in FIELDS if not entry.get(field) or (isinstance(entry.get(field), str) and not entry[field].strip())]
         unknown = sorted(set(entry) - set(FIELDS))
         if missing or unknown:
             problems.append(f"{where}: needs {', '.join(FIELDS)} and nothing else, "
                             f"{'missing ' + ', '.join(missing) if missing else 'unknown ' + ', '.join(unknown)}")
             continue
-        where = f"{where} ({entry['image']} {entry['id']} {entry['package']})"
+        where = f"{where} ({entry['image']} {entry['severity']})"
         if repository(entry["image"]) != entry["image"]:
             problems.append(f"{where}: name the image as a repository, without its tag or digest")
+            continue
+        if entry["severity"] not in BLOCKING:
+            problems.append(f"{where}: severity is {' or '.join(BLOCKING)}, the severities that block")
             continue
         if not ISSUE.match(entry["issue"]):
             problems.append(f"{where}: issue must link a GitHub issue, https://github.com/<owner>/<repository>/issues/<number>")
@@ -85,15 +89,23 @@ def read_exceptions(text, today):
         if expires is None:
             problems.append(f"{where}: expires must be a date YYYY-MM-DD")
             continue
-        if expires - today > LONGEST_EXCEPTION:
-            problems.append(f"{where}: expires on {expires}, an exception lasts at most 90 days, until {today + LONGEST_EXCEPTION}")
+        longest = LONGEST_EXCEPTION[entry["severity"]]
+        if expires - today > datetime.timedelta(days=longest):
+            problems.append(f"{where}: expires on {expires}, an exception for {entry['severity']} lasts at most {longest} days, "
+                            f"until {today + datetime.timedelta(days=longest)}")
             continue
-        key = (entry["image"], entry["id"], entry["package"])
-        if key in seen:
-            problems.append(f"{where}: is listed twice")
+        listed = entry["findings"] if isinstance(entry["findings"], list) else []
+        if not listed or any(not isinstance(f, dict) or set(f) != {"id", "package"} or not all(str(v).strip() for v in f.values()) for f in listed):
+            problems.append(f"{where}: findings must list each finding as {{\"id\": ..., \"package\": ...}}")
             continue
-        seen.add(key)
-        exceptions.append({**entry, "expired": expires < today})
+        for item in listed:
+            key = (entry["image"], item["id"], item["package"])
+            if key in seen:
+                problems.append(f"{where}: {item['id']} {item['package']} is listed twice")
+                continue
+            seen.add(key)
+            exceptions.append({"image": entry["image"], "id": item["id"], "package": item["package"], "severity": entry["severity"],
+                               "reason": entry["reason"], "issue": entry["issue"], "expires": entry["expires"], "expired": expires < today})
     return exceptions, problems
 
 
@@ -107,13 +119,21 @@ def findings(report):
                 "installed": vulnerability.get("InstalledVersion", ""),
                 "fixed": vulnerability.get("FixedVersion", ""),
                 "severity": vulnerability.get("Severity", "UNKNOWN"),
+                "published": (vulnerability.get("PublishedDate") or "")[:10],
             }
             seen.setdefault((item["id"], item["package"], item["installed"], item["fixed"]), item)
     return list(seen.values())
 
 
-def evaluate(image, report, exceptions):
-    result = {"image": image, "error": report is None, "blocked": [], "accepted": [], "informed": {}, "unused": []}
+def overdue(item, today):
+    if not DATE.match(item["published"]):
+        return False
+    waited = today - datetime.date.fromisoformat(item["published"])
+    return waited > datetime.timedelta(days=UNFIXED_FOR_AT_MOST[item["severity"]])
+
+
+def evaluate(image, report, exceptions, today):
+    result = {"image": image, "error": report is None, "blocked": [], "accepted": [], "unfixed": [], "informed": {}, "unused": []}
     if report is None:
         return result
     own = {(e["id"], e["package"]): e for e in exceptions if e["image"] == repository(image)}
@@ -122,20 +142,33 @@ def evaluate(image, report, exceptions):
         if item["severity"] not in BLOCKING:
             result["informed"][item["severity"]] = result["informed"].get(item["severity"], 0) + 1
             continue
+        if not item["fixed"]:
+            result["unfixed"].append({**item, "overdue": overdue(item, today)})
+            continue
         entry = own.get((item["id"], item["package"]))
         if entry is not None:
             used.add((item["id"], item["package"]))
-        if entry is not None and not entry["expired"]:
-            result["accepted"].append({**item, "note": f"accepted until {entry['expires']}: {entry['reason']} {entry['issue']}"})
+        if entry is None:
+            result["blocked"].append({**item, "note": "fixed in " + item["fixed"]})
+        elif entry["expired"]:
+            result["blocked"].append({**item, "note": f"its exception expired on {entry['expires']}"})
+        elif BLOCKING.index(item["severity"]) < BLOCKING.index(entry["severity"]):
+            result["blocked"].append({**item, "note": f"its exception accepts {entry['severity']} only"})
         else:
-            note = f"its exception expired on {entry['expires']}" if entry is not None else ("fixed in " + item["fixed"] if item["fixed"] else "no fixed version")
-            result["blocked"].append({**item, "note": note})
+            result["accepted"].append({**item, "note": f"accepted until {entry['expires']}: {entry['reason']} {entry['issue']}"})
     result["unused"] = [entry for key, entry in sorted(own.items()) if key not in used]
     return result
 
 
 def fails(results):
     return any(r["error"] or r["blocked"] or r["unused"] for r in results)
+
+
+def unfixed_note(item):
+    since = f"published {item['published']}" if item["published"] else "no publication date"
+    if item["overdue"]:
+        return f"{since}, past {UNFIXED_FOR_AT_MOST[item['severity']]} days without a fix"
+    return since
 
 
 def print_result(result):
@@ -145,20 +178,31 @@ def print_result(result):
     for kind in ("blocked", "accepted"):
         for item in sorted(result[kind], key=lambda f: (f["severity"], f["id"], f["package"])):
             print(f"  {kind.upper():8} {item['severity']:8} {item['id']} {item['package']} {item['installed']}, {item['note']}")
+    for item in sorted(result["unfixed"], key=lambda f: (f["severity"], f["id"], f["package"])):
+        print(f"  {'OVERDUE' if item['overdue'] else 'NO FIX':8} {item['severity']:8} {item['id']} {item['package']} {item['installed']}, {unfixed_note(item)}")
+        if item["overdue"] and os.environ.get("GITHUB_ACTIONS"):
+            print(f"::warning title=No fix for {item['id']}::{result['image']} {item['package']} {item['installed']}, {unfixed_note(item)}")
     for entry in result["unused"]:
-        print(f"  UNUSED   the exception of {entry['id']} {entry['package']} matches no finding, remove it")
+        print(f"  UNUSED   the exception of {entry['id']} {entry['package']} matches no fixable finding, remove it")
     if result["informed"]:
         print("  not blocking: " + ", ".join(f"{count} {severity}" for severity, count in sorted(result["informed"].items())))
 
 
 def summary_markdown(results):
-    lines = ["| Image | Blocked | Accepted | Unused exceptions | Not blocking |", "| --- | --- | --- | --- | --- |"]
+    lines = ["| Image | Blocked | Accepted | Unused exceptions | No fix | Not blocking |", "| --- | --- | --- | --- | --- | --- |"]
     for r in results:
         blocked = "scan failed" if r["error"] else ", ".join(f"{f['id']} {f['package']}" for f in r["blocked"]) or "none"
-        accepted = ", ".join(f"{f['id']} {f['package']}" for f in r["accepted"]) or "none"
+        accepted = str(len(r["accepted"])) if r["accepted"] else "none"
         unused = ", ".join(f"{e['id']} {e['package']}" for e in r["unused"]) or "none"
+        unfixed = str(len(r["unfixed"])) if r["unfixed"] else "none"
         informed = ", ".join(f"{count} {severity}" for severity, count in sorted(r["informed"].items())) or "none"
-        lines.append(f"| `{r['image']}` | {blocked} | {accepted} | {unused} | {informed} |")
+        lines.append(f"| `{r['image']}` | {blocked} | {accepted} | {unused} | {unfixed} | {informed} |")
+    unfixed = [(r["image"], f) for r in results for f in r["unfixed"]]
+    if unfixed:
+        lines += ["", f"{len(unfixed)} HIGH or CRITICAL finding(s) without a fixed version, not blocking:", "",
+                  "| Image | Severity | Finding | Package | Installed | Since |", "| --- | --- | --- | --- | --- | --- |"]
+        for image, f in sorted(unfixed, key=lambda pair: (not pair[1]["overdue"], pair[0], pair[1]["id"])):
+            lines.append(f"| `{image}` | {f['severity']} | {f['id']} | {f['package']} | {f['installed']} | {unfixed_note(f)} |")
     return "\n".join(lines) + "\n"
 
 
@@ -212,10 +256,13 @@ def list_command(args):
         print(image)
 
 
+def today():
+    return datetime.datetime.now(datetime.timezone.utc).date()
+
+
 def checked_exceptions(path):
-    today = datetime.datetime.now(datetime.timezone.utc).date()
     with open(path, encoding="utf-8") as handle:
-        exceptions, problems = read_exceptions(handle.read(), today)
+        exceptions, problems = read_exceptions(handle.read(), today())
     for problem in problems:
         print(f"{path}: {problem}")
     if problems:
@@ -237,17 +284,20 @@ def scan_command(args):
         sys.exit("image-scan: no image to scan")
     results = []
     for image in args.images:
-        results.append(evaluate(image, trivy_report(args, image), exceptions))
+        results.append(evaluate(image, trivy_report(args, image), exceptions, today()))
         print_result(results[-1])
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
             handle.write(summary_markdown(results))
     blocked = sum(len(r["blocked"]) for r in results)
+    unfixed = sum(len(r["unfixed"]) for r in results)
+    late = sum(1 for r in results for f in r["unfixed"] if f["overdue"])
     unused = sum(len(r["unused"]) for r in results)
     errors = sum(1 for r in results if r["error"])
     print(f"image-scan: {len(results)} image(s), {blocked} blocking finding(s), "
-          f"{sum(len(r['accepted']) for r in results)} accepted, {unused} unused exception(s), {errors} failed scan(s)")
+          f"{sum(len(r['accepted']) for r in results)} accepted, {unused} unused exception(s), {errors} failed scan(s), "
+          f"{unfixed} without a fix ({late} past their limit)")
     sys.exit(1 if fails(results) else 0)
 
 
