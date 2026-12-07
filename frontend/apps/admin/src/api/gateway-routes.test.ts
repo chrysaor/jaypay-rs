@@ -63,6 +63,8 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reason: 'Checked',
       reference: '',
     }),
+  findApiKeys: () => merchant.findApiKeys('12'),
+  revokeApiKey: () => merchant.revokeApiKey({ merchantId: '12', keyId: 3, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
@@ -162,7 +164,7 @@ describe('the admin console routes of the gateway', () => {
     expect(unused.map((route) => route.key)).toEqual(routesWithoutAScreenYet)
   })
 
-  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, adjust the ledger or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
+  it('lets every staff role read, only an operator or an admin change a member or a merchant, act on a review, control the refunds of a merchant, refund a payment, disable the webhook endpoint of a merchant, revoke an API key of a merchant, adjust the ledger or approve, refuse or cancel an action on money, only an admin approve as admin, and nothing of the settlement site', () => {
     const table = routes()
     expect(table.length).toBeGreaterThan(0)
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
@@ -190,6 +192,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/approvals/[0-9]+/cancel',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator PUT /merchants/[0-9]+',
+      'operator DELETE /merchants/[0-9]+/api-keys/[0-9]+',
       'operator POST /payments/[0-9]+/refunds',
       'operator PUT /merchants/[0-9]+/refund-controls',
       'operator POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',

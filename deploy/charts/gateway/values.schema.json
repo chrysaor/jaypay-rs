@@ -40,6 +40,27 @@
       "type": "integer",
       "minimum": 30000,
       "maximum": 32767
+    },
+    "rate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "unit"
+      ],
+      "properties": {
+        "requests": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit": {
+          "enum": [
+            "Second",
+            "Minute",
+            "Hour"
+          ]
+        }
+      }
     }
   },
   "properties": {
@@ -300,7 +321,9 @@
         "identity",
         "services",
         "routes",
-        "limits"
+        "merchantRoutes",
+        "limits",
+        "merchantLimit"
       ],
       "properties": {
         "site": {
@@ -393,6 +416,37 @@
             }
           }
         },
+        "merchantRoutes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "method",
+              "path"
+            ],
+            "properties": {
+              "service": {
+                "$ref": "#/definitions/name"
+              },
+              "method": {
+                "enum": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            }
+          }
+        },
         "limits": {
           "type": "object",
           "required": [
@@ -402,26 +456,11 @@
             "$ref": "#/definitions/limit"
           },
           "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "requests",
-              "unit"
-            ],
-            "properties": {
-              "requests": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "unit": {
-                "enum": [
-                  "Second",
-                  "Minute",
-                  "Hour"
-                ]
-              }
-            }
+            "$ref": "#/definitions/rate"
           }
+        },
+        "merchantLimit": {
+          "$ref": "#/definitions/rate"
         }
       }
     },
