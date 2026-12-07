@@ -244,10 +244,7 @@ async fn does_not_report_a_settlement_that_another_run_finished() {
 
     service.settle().await;
 
-    assert_eq!(
-        reports(&service),
-        [format!("started {one}")]
-    );
+    assert_eq!(reports(&service), [format!("started {one}")]);
     assert_eq!(service.status_of(one).await, "SETTLED");
     assert_eq!(service.jaypay.confirmed_payouts(), ids(&[one]));
 }

@@ -898,9 +898,20 @@ impl Payments for PgStore {
         self.changed(
             sqlx::query(
                 "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
-                 WHERE payment_id = $1 AND payment_status = 'PAID'",
+                 WHERE payment_id = $1 AND payment_status = 'PAID' \
+                   AND EXISTS (SELECT 1 FROM payout_payment \
+                               JOIN payout ON payout.payout_id = payout_payment.payout_id \
+                               WHERE payout_payment.payment_id = $1 \
+                                 AND payout.payout_status = ANY($2))",
             )
-            .bind(id),
+            .bind(id)
+            .bind(
+                PayoutStatus::ALL
+                    .into_iter()
+                    .filter(|status| status.moved_money())
+                    .map(PayoutStatus::as_str)
+                    .collect::<Vec<_>>(),
+            ),
         )
         .await
     }
