@@ -275,7 +275,7 @@ async fn void_increase(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     })
 }
 
-fn recorded(ledger: &mut Ledger, call: &str, headers: &HeaderMap, request: &Value) {
+fn recorded(ledger: &mut Ledger, call: &str, request: &Value) {
     let id = text(&request["requestId"]);
     let closed = format!("{call} {id} ");
     if ledger
@@ -285,10 +285,7 @@ fn recorded(ledger: &mut Ledger, call: &str, headers: &HeaderMap, request: &Valu
     {
         return;
     }
-    let staff = headers
-        .get("x-jaypay-staff")
-        .and_then(|staff| staff.to_str().ok())
-        .unwrap_or("SYSTEM");
+    let staff = request["staff"].as_str().unwrap_or("SYSTEM");
     ledger.closings.push(format!(
         "{closed}{staff} {} {} {}",
         text(&request["reasonCode"]),
@@ -305,7 +302,10 @@ async fn void_transfer(State(jaypay): State<JayPay>, headers: HeaderMap, body: B
         if ledger.voids_silent {
             return respond(503, "");
         }
-        recorded(ledger, "void", &headers, &request);
+        if headers.contains_key("x-jaypay-staff") {
+            return respond(403, r#"{"error":"STAFF_HEADER_NOT_FROM_GATEWAY"}"#);
+        }
+        recorded(ledger, "void", &request);
         let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
             Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
             Some("FAILED") => "FAILED",
@@ -334,10 +334,13 @@ async fn close_transfer_as_not_paid(
     let id = text(&request["requestId"]);
     jaypay.with(|ledger| {
         ledger.close_calls.push(id.clone());
-        if !headers.contains_key("x-jaypay-staff") {
+        if headers.contains_key("x-jaypay-staff") {
+            return respond(403, r#"{"error":"STAFF_HEADER_NOT_FROM_GATEWAY"}"#);
+        }
+        if request["staff"].as_str().is_none() {
             return respond(403, r#"{"error":"STAFF_NOT_NAMED"}"#);
         }
-        recorded(ledger, "close-as-not-paid", &headers, &request);
+        recorded(ledger, "close-as-not-paid", &request);
         let outcome = match ledger.transfer_results.get(&id).map(String::as_str) {
             Some("SUCCEEDED" | REFUSED_BUT_MOVED) => "APPLIED",
             Some("FAILED") => "FAILED",

@@ -635,14 +635,14 @@ async fn close_as_not_paid(
 fn cancelled(jaypay: &JayPay, headers: &HeaderMap, body: &Bytes, call: &str) -> Response {
     let request = read(body);
     let id = text(&request["requestId"]);
-    let staff = headers
-        .get("x-jaypay-staff")
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::to_owned);
+    let staff = request["staff"].as_str().map(str::to_owned);
     jaypay.with(|ledger| {
         ledger.voids.push(format!("{call} {id}"));
         if ledger.voids_failing {
             return respond(503, r#"{"status":503}"#);
+        }
+        if headers.contains_key("x-jaypay-staff") {
+            return respond(403, r#"{"error":"STAFF_HEADER_NOT_FROM_GATEWAY"}"#);
         }
         if call == "close-as-not-paid" && staff.is_none() {
             return respond(403, r#"{"error":"STAFF_NOT_NAMED"}"#);

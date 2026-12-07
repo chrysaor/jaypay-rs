@@ -29,15 +29,9 @@ fn by_a_person(request_id: &str) -> Value {
 }
 
 async fn as_staff(banking: &Banking, path: &str, body: &Value) -> (StatusCode, Value) {
-    banking
-        .send(
-            banking
-                .client()
-                .post(format!("{}{path}", banking.service))
-                .header("x-jaypay-staff", STAFF)
-                .json(body),
-        )
-        .await
+    let mut named = body.clone();
+    named["staff"] = json!(STAFF);
+    banking.post_json(path, &named.to_string()).await
 }
 
 async fn close_as_not_paid(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
@@ -536,6 +530,42 @@ async fn closing_as_not_paid_without_a_staff_member_and_a_reason_is_refused_and_
             .rows("SELECT (closed_as_not_paid_at IS NOT NULL)::text FROM bank_transfer")
             .await,
         ["false"]
+    );
+}
+
+#[tokio::test]
+async fn the_staff_member_of_a_close_comes_from_the_body_that_the_calling_service_sends_and_not_from_a_header()
+ {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    pending_after_an_unanswered_cancel(&banking, &request_id).await;
+    let mut too_long = by_a_person(&request_id);
+    too_long["staff"] = json!("k".repeat(201));
+
+    let by_header = banking
+        .send(
+            banking
+                .client()
+                .post(format!("{}{CLOSE_AS_NOT_PAID}", banking.service))
+                .header("x-jaypay-staff", STAFF)
+                .json(&by_a_person(&request_id)),
+        )
+        .await;
+    let unreadable = banking
+        .post_json(CLOSE_AS_NOT_PAID, &too_long.to_string())
+        .await;
+    let closed = close_as_not_paid(&banking, &request_id).await;
+
+    assert_eq!(by_header.0, StatusCode::FORBIDDEN, "{}", by_header.1);
+    assert_eq!(by_header.1["error"], "STAFF_NOT_NAMED");
+    assert_eq!(unreadable.0, StatusCode::FORBIDDEN, "{}", unreadable.1);
+    assert_eq!(closed.1["outcome"], "CLOSED_AS_NOT_PAID", "{}", closed.1);
+    assert_eq!(
+        closings(&banking).await,
+        [
+            closing(&request_id, "VOID", "PENDING"),
+            closing(&request_id, "CLOSE_AS_NOT_PAID", "PENDING"),
+        ]
     );
 }
 

@@ -566,15 +566,21 @@ fn closed_by(
             staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ));
     };
-    let staff = match (staff::staff_named(headers), voids) {
-        (None, Voids::WithTheBank) => None,
-        (None, Voids::ByAPerson) => {
+    let named = fields
+        .text("staff")
+        .ok()
+        .flatten()
+        .map(|staff| staff.trim().to_owned())
+        .filter(|staff| !staff.is_empty() && staff.chars().count() <= staff::LONGEST_STAFF);
+    let staff = match (named, voids) {
+        (None, Voids::WithTheBank) if fields.raw("staff").is_none() => None,
+        (None, _) => {
             return Err(Box::new(
                 staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
             ));
         }
-        (Some(_), _) => {
-            let reason = staff::staff_reason(fields, headers)?;
+        (Some(named), _) => {
+            let reason = staff::reason_of(fields, Some(&named))?;
             Some(StaffReason {
                 code: reason.code.to_owned(),
                 note: reason.note,

@@ -16,6 +16,7 @@ pub const REASON_CODES: [&str; 4] = [
 ];
 pub const LONGEST_REASON: usize = 1000;
 pub const LONGEST_REFERENCE: usize = 200;
+pub const LONGEST_STAFF: usize = 200;
 const LONGEST_REASON_CODE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,6 +75,10 @@ pub const STAFF_NOT_NAMED: Refusal = Refusal {
 };
 
 pub fn staff_reason(fields: &Fields, headers: &HeaderMap) -> Result<StaffReason, Box<Response>> {
+    reason_of(fields, staff_named(headers))
+}
+
+pub fn reason_of(fields: &Fields, staff: Option<&str>) -> Result<StaffReason, Box<Response>> {
     let trimmed = |field: &str, longest: usize| {
         fields
             .text(field)
@@ -103,7 +108,7 @@ pub fn staff_reason(fields: &Fields, headers: &HeaderMap) -> Result<StaffReason,
             StatusCode::BAD_REQUEST,
         ));
     };
-    let Some(staff) = staff_named(headers) else {
+    let Some(staff) = staff else {
         return Err(refused(STAFF_NOT_NAMED, StatusCode::FORBIDDEN));
     };
     Ok(StaffReason {
