@@ -566,6 +566,9 @@ fn every_settlement_route_of_payment_service_is_in_the_registry() {
     for (method, path) in jaypay_common::approval_book::ROUTES {
         served.insert((method.to_owned(), format!("/settlement{path}")));
     }
+    for (method, path) in payment_service::adapter::reports::routes_served() {
+        served.insert((method.to_owned(), path.to_owned()));
+    }
     let registered: BTreeSet<(String, String)> = ROUTES
         .iter()
         .map(|route| (route.method.to_owned(), route.path.to_owned()))

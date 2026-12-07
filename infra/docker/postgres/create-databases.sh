@@ -14,3 +14,11 @@ for database in $(sed -n 's/^CREATE DATABASE \([a-z_]*\);$/\1/p' /docker-entrypo
     psql -d postgres -qc "CREATE DATABASE $database"
   fi
 done
+
+psql -d postgres -q -v ON_ERROR_STOP=1 -v password="${SETTLEMENT_COPY_PASSWORD:?the password with which settlement-clickhouse reads PostgreSQL}" >/dev/null <<'SQL'
+SELECT format('CREATE ROLE %I NOLOGIN', account)
+FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account
+WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = account) \gexec
+SELECT format('ALTER ROLE %I LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION PASSWORD %L', account, :'password')
+FROM unnest(ARRAY['clickhouse_payment', 'clickhouse_money']) AS account \gexec
+SQL

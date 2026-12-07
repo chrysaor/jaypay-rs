@@ -253,6 +253,7 @@ async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_it
         .execute(service.database.pool())
         .await
         .unwrap();
+    let approved_two_hours_ago = std::time::Instant::now();
     let silent = Waiting::for_the_answer_of_the_bank().await;
 
     service.settle().await;
@@ -264,7 +265,8 @@ async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_it
     assert_eq!(listed[0]["amount"], 1000);
     assert_eq!(listed[0]["reason"], "NO_BANK_ACCOUNT");
     assert!(listed[0]["paidAt"].is_string());
-    assert!((7190..7260).contains(&listed[0]["waitingSeconds"].as_i64().unwrap()));
+    let waited_at_most = 7210 + approved_two_hours_ago.elapsed().as_secs() as i64;
+    assert!((7190..waited_at_most).contains(&listed[0]["waitingSeconds"].as_i64().unwrap()));
     assert_eq!(listed[0]["payoutId"], Value::Null);
     assert_eq!(listed[0]["payoutStatus"], Value::Null);
     let with_a_payout = unpaid(&silent.service).await;
@@ -321,6 +323,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     .execute(service.database.pool())
     .await
     .unwrap();
+    let approved_two_hours_ago = std::time::Instant::now();
 
     payment_service::settle_once(&service.payments, &service.balances).await;
 
@@ -342,7 +345,8 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     .unwrap()
     .parse()
     .unwrap();
-    assert!((7190..7260).contains(&oldest), "{oldest}");
+    let waited_at_most = 7210 + approved_two_hours_ago.elapsed().as_secs() as i64;
+    assert!((7190..waited_at_most).contains(&oldest), "{oldest}");
     for reason in [
         "MERCHANT_SWITCHED_OFF",
         "LEDGER_REFUSED",

@@ -1,8 +1,8 @@
-use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
+use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent, Repeat};
 use time::OffsetDateTime;
 
 use crate::{
-    application::FlowSteps,
+    application::{FlowSteps, Repeatable, RepeatedRequests},
     domain::{NewRemittance, Refusal, Remittance, Status},
 };
 
@@ -97,5 +97,15 @@ impl FlowSteps for Flow {
         if let Some((step, outcome, reason)) = report(remittance.status, to) {
             self.publish(&remittance.request, step, outcome, reason);
         }
+    }
+}
+
+impl RepeatedRequests for Flow {
+    fn same_request(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::SameRequest);
+    }
+
+    fn other_content(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::OtherContent);
     }
 }

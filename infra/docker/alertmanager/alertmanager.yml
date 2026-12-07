@@ -1,0 +1,56 @@
+route:
+  receiver: warning
+  group_by: [alertname, namespace, service]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 12h
+  routes:
+    - receiver: critical
+      matchers: [severity="critical"]
+      group_wait: 10s
+      repeat_interval: 1h
+
+inhibit_rules:
+  - source_matchers: [alertname="ServiceDown"]
+    target_matchers: [alertname!="ServiceDown"]
+    equal: [namespace, service]
+  - source_matchers: [alertname="SettlementPayoutsStopped"]
+    target_matchers: [alertname="PaidPaymentNotPaidOut"]
+    equal: [namespace]
+  - source_matchers: [alertname="FlowsNotFinishing"]
+    target_matchers: [alertname=~"FlowRefusalRateAboveUsual|FlowFailureRateHigh"]
+    equal: [namespace, service, flow_type]
+
+templates:
+  - /etc/alertmanager/notifications.tmpl
+  - /tmp/alertmanager/grafana.tmpl
+
+receivers:
+  - name: critical
+    slack_configs:
+      - api_url_file: /tmp/alertmanager/slack-webhook-url
+        send_resolved: true
+        color: '{{ template "jaypay.color" . }}'
+        title: '{{ template "jaypay.title" . }}'
+        title_link: '{{ template "jaypay.dashboard" . }}'
+        message_text: '{{ if eq .Status "firing" }}<!here> {{ template "jaypay.title" . }}{{ end }}'
+        text: '{{ template "jaypay.text" . }}'
+    discord_configs:
+      - webhook_url_file: /tmp/alertmanager/discord-webhook-url
+        send_resolved: true
+        title: '{{ template "jaypay.title" . }}'
+        content: '{{ if eq .Status "firing" }}@here {{ template "jaypay.title" . }}{{ end }}'
+        message: '{{ template "jaypay.text" . }}'
+  - name: warning
+    slack_configs:
+      - api_url_file: /tmp/alertmanager/slack-webhook-url
+        send_resolved: true
+        color: '{{ template "jaypay.color" . }}'
+        title: '{{ template "jaypay.title" . }}'
+        title_link: '{{ template "jaypay.dashboard" . }}'
+        text: '{{ template "jaypay.text" . }}'
+    discord_configs:
+      - webhook_url_file: /tmp/alertmanager/discord-webhook-url
+        send_resolved: true
+        title: '{{ template "jaypay.title" . }}'
+        message: '{{ template "jaypay.text" . }}'

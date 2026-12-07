@@ -713,7 +713,7 @@ async fn a_refund_holds_no_transaction_while_membership_service_checks_the_payer
         )
         .await;
 
-    assert_eq!(held, 0);
+    assert_eq!(held, Vec::<String>::new());
     let (status, recorded) = money
         .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
         .await;

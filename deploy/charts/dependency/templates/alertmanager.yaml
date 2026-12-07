@@ -1,0 +1,42 @@
+{{- if eq .Release.Name "alertmanager" }}
+{{- $files := dict "alertmanager.yml" "files/alertmanager/alertmanager.yml" "notifications.tmpl" "files/alertmanager/notifications.tmpl" "start.sh" "files/alertmanager/start.sh" }}
+{{ include "dependency.files" (dict "root" . "files" $files) }}
+---
+{{ include "dependency.service" . }}
+    - name: http
+      port: 9093
+      targetPort: http
+---
+{{ include "dependency.statefulSet" . }}
+      containers:
+        - {{- include "dependency.container" . | nindent 10 }}
+          command: [/bin/sh, /etc/alertmanager/start.sh]
+          args:
+            - /bin/alertmanager
+            - --config.file=/tmp/alertmanager/alertmanager.yml
+            - --storage.path=/alertmanager
+            - --cluster.listen-address=
+            - --web.external-url={{ .Values.externalUrl | required "alertmanager needs externalUrl" }}
+          ports:
+            - name: http
+              containerPort: 9093
+          readinessProbe:
+            httpGet:
+              path: /-/ready
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 5
+          volumeMounts:
+            {{- include "dependency.scratchMounts" . | nindent 12 }}
+            - name: data
+              mountPath: /alertmanager
+            - name: files
+              mountPath: /etc/alertmanager
+              readOnly: true
+      volumes:
+        {{- include "dependency.scratchVolumes" . | nindent 8 }}
+        - name: files
+          configMap:
+            name: alertmanager-files
+  {{- include "dependency.dataClaim" . | nindent 2 }}
+{{- end }}

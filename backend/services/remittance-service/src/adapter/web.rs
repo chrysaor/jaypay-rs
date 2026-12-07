@@ -479,7 +479,7 @@ async fn act<S: RemittanceUseCases>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Response {
-    let fields = Fields::json(headers, body).unwrap_or_default();
+    let fields = Fields::json(headers, body).unwrap_or_else(|_| Fields::none());
     let StaffReason {
         code,
         note,

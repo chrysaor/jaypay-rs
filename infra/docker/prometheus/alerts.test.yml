@@ -17,6 +17,8 @@ tests:
         alertname: GatewayRateLimitFailedOpen
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: gateway
               envoy_cluster_name: httproute/jaypay/web-open-membership/rule/0
               instance: 10.244.0.9:19001
               job: gateway
@@ -26,6 +28,8 @@ tests:
         alertname: GatewayRateLimitFailedOpen
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: gateway
               envoy_cluster_name: httproute/jaypay/web-open-membership/rule/0
               instance: 10.244.0.9:19001
               job: gateway
@@ -48,6 +52,8 @@ tests:
         alertname: GatewayRateLimitFailedOpen
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: gateway
               envoy_cluster_name: httproute/jaypay/web-api-money/rule/0
               instance: 10.244.0.9:19001
               job: gateway
@@ -80,6 +86,7 @@ tests:
         alertname: SettlementPayoutsStopped
         exp_alerts:
           - exp_labels:
+              severity: critical
               instance: payment-service:9080
               job: jaypay
               service: payment-service
@@ -104,6 +111,7 @@ tests:
         alertname: LedgerDoesNotReconcile
         exp_alerts:
           - exp_labels:
+              severity: critical
               instance: money-service:9080
               job: jaypay
               service: money-service
@@ -125,6 +133,7 @@ tests:
         alertname: LedgerDoesNotReconcile
         exp_alerts:
           - exp_labels:
+              severity: critical
               instance: money-service:9080
               job: jaypay
               service: money-service
@@ -144,6 +153,7 @@ tests:
         alertname: LedgerEntryUnbalanced
         exp_alerts:
           - exp_labels:
+              severity: critical
               instance: money-service:9080
               job: jaypay
               service: money-service
@@ -187,7 +197,10 @@ tests:
       - eval_time: 16m
         alertname: LedgerNotReconciled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
 
   - name: no money-service reporting a reconciliation raises the alert after 3 minutes
@@ -202,7 +215,10 @@ tests:
       - eval_time: 10m
         alertname: LedgerNotReconciled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
 
   - name: one replica that still reconciles keeps the alert quiet
@@ -229,7 +245,10 @@ tests:
       - eval_time: 11m
         alertname: BankTransferNotConfirmed
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
               summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left
 
   - name: a paid payment that has waited an hour for its payout raises the alert with its reason
@@ -249,6 +268,8 @@ tests:
         alertname: PaidPaymentNotPaidOut
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: payment-service
               reason: NO_BANK_ACCOUNT
             exp_annotations:
               summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Unpaid payments page of the settlement site lists it
@@ -270,6 +291,8 @@ tests:
         alertname: PaymentDebitDoesNotMatchTheLedger
         exp_alerts:
           - exp_labels:
+              severity: critical
+              service: payment-service
               reason: PAYMENT_DEBIT_NOT_IN_LEDGER
             exp_annotations:
               summary: The ledger refused the payout of 2 paid payments, reason PAYMENT_DEBIT_NOT_IN_LEDGER, so nothing was sent to the bank and the Payouts page of the admin console lists them
@@ -290,11 +313,15 @@ tests:
         alertname: PaidPaymentNotPaidOut
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: payment-service
               namespace: dev
               reason: NO_BANK_ACCOUNT
             exp_annotations:
               summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Unpaid payments page of the settlement site lists it
           - exp_labels:
+              severity: warning
+              service: payment-service
               namespace: prod
               reason: PAYOUT_UNCONFIRMED
             exp_annotations:
@@ -314,7 +341,10 @@ tests:
       - eval_time: 3m
         alertname: PayoutProcessingOverdue
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: The bank has processed 1 payouts for longer than PAYOUT_PROCESSING_ALERT_SECONDS, every settlement run asks it again, and the Payouts page of the admin console lists them as Processing
       - eval_time: 10m
         alertname: PayoutProcessingOverdue
@@ -333,6 +363,8 @@ tests:
         alertname: PayoutNeedsReview
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: payment-service
               namespace: prod
             exp_annotations:
               summary: Nobody could ask the bank about 2 payouts for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, so an operator closes each as paid or as not paid with its evidence on the Payouts page of the admin console
@@ -349,7 +381,10 @@ tests:
       - eval_time: 2m
         alertname: PayoutPaidDespiteRefusal
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: The bank refused 1 payouts and still moved their money, so they are settled and never sent again, and an operator acknowledges each on the Payouts page of the admin console
       - eval_time: 8m
         alertname: PayoutPaidDespiteRefusal
@@ -364,7 +399,10 @@ tests:
       - eval_time: 2m
         alertname: PayoutClosedButPaid
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+            exp_annotations:
               summary: The bank paid 1 payouts a person had closed as not paid without the bank, so no new attempt is sent for their payments, a merchant paid twice is held by the reconciliation, and an operator acknowledges each with the evidence on the Payouts page of the admin console
       - eval_time: 8m
         alertname: PayoutClosedButPaid
@@ -394,6 +432,8 @@ tests:
         alertname: LedgerNotReconciled
         exp_alerts:
           - exp_labels:
+              severity: critical
+              service: money-service
               namespace: local
             exp_annotations:
               summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
@@ -410,6 +450,8 @@ tests:
         alertname: BankTransferNotConfirmed
         exp_alerts:
           - exp_labels:
+              severity: warning
+              service: money-service
               namespace: dev
             exp_annotations:
               summary: A payout or a bank transfer has waited 1h 1m 0s for the bank to confirm it, so nobody knows whether the money left
@@ -426,7 +468,10 @@ tests:
       - eval_time: 8m
         alertname: RechargeRollbackUnconfirmed
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
               summary: 2 top-ups have a rollback the bank has not confirmed, so nobody knows whether their charge was refunded
       - eval_time: 18m
         alertname: RechargeRollbackUnconfirmed
@@ -444,7 +489,10 @@ tests:
       - eval_time: 8m
         alertname: RechargeNeedsReview
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
               summary: 1 top-ups are still unknown after the bank was asked for the last time, so a person has to settle them
       - eval_time: 18m
         alertname: RechargeNeedsReview
@@ -464,7 +512,10 @@ tests:
       - eval_time: 11m
         alertname: RechargeHeldInSuspense
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
               summary: The amount of a failed top-up has waited 1h 1m 0s in RECHARGE_SUSPENSE, because the bank has not said whether the charge was refunded
       - eval_time: 11m
         alertname: BankTransferNotConfirmed
@@ -483,6 +534,7 @@ tests:
         alertname: OutboxMessageWaits
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: money-service
             exp_annotations:
               summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
@@ -500,6 +552,7 @@ tests:
         alertname: DeadlineOverdue
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: money-service
             exp_annotations:
               summary: A deadline of money-service was first due 6m 0s ago and has not completed, because no worker ran it or it keeps failing
@@ -517,6 +570,7 @@ tests:
         alertname: DeadlineFailed
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: money-service
             exp_annotations:
               summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
@@ -533,7 +587,10 @@ tests:
       - eval_time: 8m
         alertname: RemittanceSweepGaveUp
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
               summary: 1 remittances are unfinished and the sweep no longer tries them. An operator tries them again or refunds them from the review list
 
   - name: a transfer the bank processes too long raises the alert
@@ -548,7 +605,10 @@ tests:
       - eval_time: 8m
         alertname: RemittanceBankStillProcessing
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
               summary: 1 remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank
 
   - name: a transfer whose inquiry does not reach the bank too long raises the alert
@@ -563,7 +623,10 @@ tests:
       - eval_time: 8m
         alertname: RemittanceBankNotReached
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
               summary: 1 remittances wait for a transfer whose inquiry has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank
 
   - name: a remittance the bank refused although its money moved raises the alert
@@ -578,7 +641,10 @@ tests:
       - eval_time: 8m
         alertname: RemittanceBankAnswerMismatch
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
               summary: 2 remittances completed although the bank refused their transfer, because its money moved, and wait for a person to confirm them
 
   - name: a refunded remittance the bank paid after a person closed it raises the alert
@@ -593,7 +659,10 @@ tests:
       - eval_time: 8m
         alertname: RemittanceRefundedButPaid
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: remittance-service
+            exp_annotations:
               summary: 1 remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence
 
   - name: a refund of a remittance that money-service refuses raises the alert
@@ -608,7 +677,10 @@ tests:
       - eval_time: 8m
         alertname: RemittanceRefundRefused
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
               summary: 1 remittances wait for a refund of the sender that money-service refuses. An operator tries them again or closes the refused refund from the review list with the evidence of what was done for the sender
 
   - name: a payment the sweep gave up raises the alert
@@ -623,7 +695,10 @@ tests:
       - eval_time: 8m
         alertname: PaymentSweepGaveUp
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 3 payments are unfinished and the sweep no longer tries them
 
   - name: a member whose account the check gave up on raises the alert
@@ -638,7 +713,10 @@ tests:
       - eval_time: 8m
         alertname: MemberAccountNotSettled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: membership-service
+            exp_annotations:
               summary: 2 members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page
 
   - name: a bank transfer refused although its money moved raises the alert
@@ -653,8 +731,83 @@ tests:
       - eval_time: 8m
         alertname: BankTransferRefusedButMoved
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: banking-service
+            exp_annotations:
               summary: 2 bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid
+
+  - name: an unresolved difference of the bank statement raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_statement_differences_unresolved{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankStatementDifferencesUnresolved
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankStatementDifferencesUnresolved
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: banking-service
+            exp_annotations:
+              summary: 3 differences between the statement of the bank and the bank transfers are unresolved, and the Bank statement page of the admin console lists them
+
+  - name: a closed day without a reconciled statement raises the alert after 6 hours
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_statement_days_not_reconciled{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x10 1x400'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: BankStatementNotReconciled
+        exp_alerts: []
+      - eval_time: 6h20m
+        alertname: BankStatementNotReconciled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: banking-service
+            exp_annotations:
+              summary: 1 closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up
+
+  - name: an unresolved difference of the bank balance raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_differences_unresolved{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceDifferencesUnresolved
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceDifferencesUnresolved
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
+              summary: 2 differences between the BANK account of the ledger and the balance of the bank are unresolved, and the Bank statement page of the admin console lists them
+
+  - name: a day whose bank balance is not compared raises the alert after 6 hours
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_days_not_compared{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 1x400'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: BankBalanceNotCompared
+        exp_alerts: []
+      - eval_time: 6h20m
+        alertname: BankBalanceNotCompared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer
 
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m
@@ -669,6 +822,7 @@ tests:
         alertname: FlowStepsDropped
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: money-service
               reason: kafka
             exp_annotations:
@@ -689,7 +843,10 @@ tests:
       - eval_time: 3m
         alertname: MerchantPaymentsDoNotReconcile
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+            exp_annotations:
               summary: Settlement holds the payouts of 2 merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
 
   - name: a mismatch open for more than an hour raises the alert
@@ -704,7 +861,10 @@ tests:
       - eval_time: 11m
         alertname: MerchantMismatchUnresolved
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: A mismatch between the payments and the ledger has stayed open for 1h 1m 0s, and GET /settlement/merchant-reconciliation lists it
 
   - name: a refund the ledger has not recorded for more than 15 minutes raises the alert
@@ -719,7 +879,10 @@ tests:
       - eval_time: 6m
         alertname: RefundNotRecorded
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: A refund has waited 16m 0s for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
 
   - name: a refund that waits for approval for more than an hour raises the alert
@@ -734,7 +897,10 @@ tests:
       - eval_time: 6m
         alertname: RefundAwaitingApprovalTooLong
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: A refund over the limit of a day of its merchant has waited 1h 1m 0s for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
 
   - name: a refund to a payer without a wallet raises the alert
@@ -749,7 +915,10 @@ tests:
       - eval_time: 3m
         alertname: RefundHasNoWalletToReceiveIt
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
 
   - name: a webhook delivery that failed after its last attempt raises the alert
@@ -764,7 +933,10 @@ tests:
       - eval_time: 3m
         alertname: WebhookDeliveriesFailed
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 2 webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED
 
   - name: a merchant whose balance stays negative longer than allowed raises the alert
@@ -779,7 +951,10 @@ tests:
       - eval_time: 3m
         alertname: MerchantBalanceNegativeTooLong
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 1 merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them
 
   - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its schedule
@@ -799,7 +974,10 @@ tests:
       - eval_time: 91m
         alertname: MerchantsNotReconciled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
 
   - name: a shorter schedule of the reconciliation of each merchant raises the alert sooner
@@ -816,7 +994,10 @@ tests:
       - eval_time: 33m
         alertname: MerchantsNotReconciled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
 
   - name: no payment-service reporting a reconciliation of each merchant raises the alert
@@ -831,7 +1012,10 @@ tests:
       - eval_time: 13m
         alertname: MerchantsNotReconciled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
   - name: a worker that panicked raises the alert for ten minutes after the last panic
     interval: 1m
@@ -848,6 +1032,7 @@ tests:
         alertname: WorkerPanicked
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: money-service
               worker: recharge-deadlines
             exp_annotations:
@@ -871,6 +1056,7 @@ tests:
         alertname: ApprovalWaitsLong
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: remittance-service
             exp_annotations:
               summary: An action of staff on money in remittance-service has waited 5h 0m 0s for approval. Approve, refuse or cancel it on the Approvals page before it expires
@@ -891,6 +1077,7 @@ tests:
         alertname: ApprovalNotCarriedOut
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: payment-service
             exp_annotations:
               summary: An approved action of staff on money in payment-service was approved 11m 0s ago and has not run, because the sweep that carries it out keeps failing
@@ -908,8 +1095,286 @@ tests:
         alertname: BankClaimsDoNotReconcile
         exp_alerts:
           - exp_labels:
+              severity: critical
+              service: money-service
               instance: money-service:9080
               job: jaypay
-              service: money-service
             exp_annotations:
               summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
+
+  - name: a read model that has not answered for five minutes raises the alert
+    interval: 15s
+    input_series:
+      - series: 'jaypay_settlement_read_model_answers{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '1x8 0x40 1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SettlementReadModelNotAnswering
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SettlementReadModelNotAnswering
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
+              summary: ClickHouse, which holds the copies the reports of the settlement site read, has not answered payment-service for 5 minutes, so the reports answer 503. Nothing in PostgreSQL is affected
+      - eval_time: 14m
+        alertname: SettlementReadModelNotAnswering
+        exp_alerts: []
+
+  - name: a copy that stays older than five minutes raises the alert and a copy that follows does not
+    interval: 15s
+    input_series:
+      - series: 'jaypay_settlement_copy_age_seconds{copy="payment", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+15x60'
+      - series: 'jaypay_settlement_copy_age_seconds{copy="payout", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SettlementCopyBehind
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SettlementCopyBehind
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+              copy: payment
+            exp_annotations:
+              summary: 'The copy of payment that the reports of the settlement site read was last made 11m 0s ago, although ClickHouse copies it every minute. GET /settlement/reports/copies shows the failure'
+
+  - name: a copy that takes longer than twenty seconds for five minutes raises the alert and a quick copy does not
+    interval: 15s
+    input_series:
+      - series: 'jaypay_settlement_copy_duration_seconds{copy="payment", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '2.5x8 24.5x40'
+      - series: 'jaypay_settlement_copy_duration_seconds{copy="payout", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '20x48'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SettlementCopySlow
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SettlementCopySlow
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+              copy: payment
+            exp_annotations:
+              summary: 'The copy of payment for the reports of the settlement site took 24.5 seconds of the minute between two copies. The table has outgrown a whole copy every minute: copy only what changed, as decision 0088 says'
+
+  - name: each flow that ends is counted once as finished, refused or failed, by the step and the reason it ended with
+    interval: 10s
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_REQUESTED", outcome="SUCCEEDED", reason=""}'
+        values: '0+10x60'
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_REQUESTED", outcome="FAILED", reason="The member has no registered bank account"}'
+        values: '0+1x60'
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="BANK_CHARGED", outcome="FAILED", reason="The bank refused the charge"}'
+        values: '0+3x60'
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_FAILED", outcome="FAILED", reason="The bank refused the charge"}'
+        values: '0+3x60'
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="RECHARGE_FAILED", outcome="FAILED", reason="The recharge did not finish before its deadline"}'
+        values: '0+1x60'
+      - series: 'jaypay_flow_steps_total{instance="money-service:9080", job="jaypay", service="money-service", flow_type="RECHARGE", step="WALLET_INCREASED", outcome="SUCCEEDED", reason=""}'
+        values: '0+5x60'
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="SENDER_DEBITED", outcome="FAILED", reason="money-service refused to take the amount from the sender''s wallet"}'
+        values: '0+2x60'
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="BANK_TRANSFERRED", outcome="FAILED", reason="The bank refused the transfer"}'
+        values: '0+1x60'
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="SENDER_REFUNDED", outcome="SUCCEEDED", reason=""}'
+        values: '0+1x60'
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="SETTLEMENT", step="SETTLEMENT_STARTED", outcome="IN_PROGRESS", reason="The merchant has no registered bank account, so the payment waits for a later run"}'
+        values: '0+4x60'
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="SETTLEMENT", step="MERCHANT_PAID_OUT", outcome="FAILED", reason="The bank refused the payout to the merchant"}'
+        values: '0+1x60'
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="SETTLEMENT", step="PAYMENT_SETTLED", outcome="SUCCEEDED", reason=""}'
+        values: '0+2x60'
+    promql_expr_test:
+      - expr: jaypay:flow_endings:rate5m
+        eval_time: 8m
+        exp_samples:
+          - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="finished"}'
+            value: 0.5
+          - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="refused", reason="The member has no registered bank account"}'
+            value: 0.1
+          - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="refused", reason="The bank refused the charge"}'
+            value: 0.3
+          - labels: 'jaypay:flow_endings:rate5m{service="money-service", flow_type="RECHARGE", ending="failed", reason="The recharge did not finish before its deadline"}'
+            value: 0.1
+          - labels: 'jaypay:flow_endings:rate5m{service="remittance-service", flow_type="REMITTANCE", ending="refused", reason="money-service refused to take the amount from the sender''s wallet"}'
+            value: 0.2
+          - labels: 'jaypay:flow_endings:rate5m{service="remittance-service", flow_type="REMITTANCE", ending="failed", reason="The bank refused the transfer"}'
+            value: 0.1
+          - labels: 'jaypay:flow_endings:rate5m{service="payment-service", flow_type="SETTLEMENT", ending="finished"}'
+            value: 0.2
+          - labels: 'jaypay:flow_endings:rate5m{service="payment-service", flow_type="SETTLEMENT", ending="failed", reason="The bank refused the payout to the merchant"}'
+            value: 0.1
+      - expr: jaypay:flow_ending_ratio:rate30m
+        eval_time: 10m
+        exp_samples:
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="money-service", flow_type="RECHARGE", ending="finished"}'
+            value: 0.5
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="money-service", flow_type="RECHARGE", ending="refused"}'
+            value: 0.4
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="money-service", flow_type="RECHARGE", ending="failed"}'
+            value: 0.1
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="remittance-service", flow_type="REMITTANCE", ending="refused"}'
+            value: 0.6666666666666666
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="remittance-service", flow_type="REMITTANCE", ending="failed"}'
+            value: 0.3333333333333333
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="payment-service", flow_type="SETTLEMENT", ending="finished"}'
+            value: 0.6666666666666666
+          - labels: 'jaypay:flow_ending_ratio:rate30m{service="payment-service", flow_type="SETTLEMENT", ending="failed"}'
+            value: 0.3333333333333333
+
+  - name: a share of refusals twice its share of the last day raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYER_DEBITED", outcome="SUCCEEDED", reason=""}'
+        values: '0+9x1560'
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYMENT_REQUESTED", outcome="FAILED", reason="The payer does not exist or is not valid"}'
+        values: '0+1x1440 1440+9x120'
+    alert_rule_test:
+      - eval_time: 24h
+        alertname: FlowRefusalRateAboveUsual
+        exp_alerts: []
+      - eval_time: 24h45m
+        alertname: FlowRefusalRateAboveUsual
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+              flow_type: PAYMENT
+              ending: refused
+            exp_annotations:
+              summary: PAYMENT refused 50% of the flows that ended in the last 30 minutes, more than twice its share of the last day, so a check, a partner or the clients changed
+              dashboard: jaypay-flows
+
+  - name: a share of refusals that stays as high as all day raises no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYER_DEBITED", outcome="SUCCEEDED", reason=""}'
+        values: '0+9x1560'
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYMENT_REQUESTED", outcome="FAILED", reason="The payer does not exist or is not valid"}'
+        values: '0+9x1560'
+    alert_rule_test:
+      - eval_time: 25h
+        alertname: FlowRefusalRateAboveUsual
+        exp_alerts: []
+
+  - name: a few refusals among few flows raise no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYMENT_REQUESTED", outcome="FAILED", reason="The payer does not exist or is not valid"}'
+        values: '0x60 1x60'
+    alert_rule_test:
+      - eval_time: 100m
+        alertname: FlowRefusalRateAboveUsual
+        exp_alerts: []
+
+  - name: more than one flow in twenty failing after it was accepted raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="RECEIVER_CREDITED", outcome="SUCCEEDED", reason=""}'
+        values: '0+9x80'
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="BANK_TRANSFERRED", outcome="FAILED", reason="The bank refused the transfer"}'
+        values: '0x20 0+1x60'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: FlowFailureRateHigh
+        exp_alerts: []
+      - eval_time: 60m
+        alertname: FlowFailureRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: remittance-service
+              flow_type: REMITTANCE
+              ending: failed
+            exp_annotations:
+              summary: REMITTANCE failed 10% of the flows that ended in the last 30 minutes after they were accepted, and each of them is reversed or waits for a person
+              dashboard: jaypay-flows
+
+  - name: one failure in fifty raises no alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="RECEIVER_CREDITED", outcome="SUCCEEDED", reason=""}'
+        values: '0+49x60'
+      - series: 'jaypay_flow_steps_total{instance="remittance-service:9080", job="jaypay", service="remittance-service", flow_type="REMITTANCE", step="BANK_TRANSFERRED", outcome="FAILED", reason="The bank refused the transfer"}'
+        values: '0+1x60'
+    alert_rule_test:
+      - eval_time: 50m
+        alertname: FlowFailureRateHigh
+        exp_alerts: []
+
+  - name: flows that end and none finished raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYER_DEBITED", outcome="SUCCEEDED", reason=""}'
+        values: '0+5x30 150x40'
+      - series: 'jaypay_flow_steps_total{instance="payment-service:9080", job="jaypay", service="payment-service", flow_type="PAYMENT", step="PAYER_DEBITED", outcome="FAILED", reason="money-service refused to take the price from the payer''s wallet"}'
+        values: '0+1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: FlowsNotFinishing
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: FlowsNotFinishing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              service: payment-service
+              flow_type: PAYMENT
+            exp_annotations:
+              summary: PAYMENT ended about 31 flows in the last 30 minutes and finished none of them
+              dashboard: jaypay-flows
+
+  - name: a service Prometheus cannot scrape for two minutes raises the alert
+    interval: 30s
+    input_series:
+      - series: 'up{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '1x10 0x10 1x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: ServiceDown
+        exp_alerts: []
+      - eval_time: 9m30s
+        alertname: ServiceDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              instance: payment-service:9080
+              job: jaypay
+              service: payment-service
+            exp_annotations:
+              summary: Prometheus has not reached payment-service for 2 minutes, so it is down or cannot answer, and its other alerts are held back until it answers again
+      - eval_time: 14m
+        alertname: ServiceDown
+        exp_alerts: []
+
+  - name: a notification Alertmanager could not deliver raises the alert
+    interval: 1m
+    input_series:
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="slack", reason="other"}'
+        values: '0x10 0+1x3 3x30'
+      - series: 'alertmanager_notifications_failed_total{instance="alertmanager:9093", job="alertmanager", integration="discord", reason="other"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AlertDeliveryFailing
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: AlertDeliveryFailing
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: alertmanager
+              integration: slack
+            exp_annotations:
+              summary: Alertmanager could not deliver 3 notifications to slack in the last 15 minutes, so the alerts sent there did not arrive, and the Alertmanager page at port 9093 still shows them
+      - eval_time: 40m
+        alertname: AlertDeliveryFailing
+        exp_alerts: []

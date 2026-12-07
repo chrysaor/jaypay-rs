@@ -10,6 +10,8 @@ import {
   reconcileEveryLimits,
   type ReasonCode,
 } from '../api/payout'
+import { exportPaths } from '../api/export'
+import { ExportMenu } from '../ExportMenu'
 import { formatEvery } from '../format'
 import { useAccess } from '../permissions'
 
@@ -142,6 +144,7 @@ export function ReconciliationSchedule() {
         <ChangeSchedule key={schedule.data.everySeconds} everySeconds={schedule.data.everySeconds} />
       ) : null}
       <h2>Changes of the schedule</h2>
+      <ExportMenu what="the changes of the schedule" path={exportPaths.scheduleChanges} />
       <ErrorNotice error={changes.error} />
       {changes.data?.length === 0 ? <p className="empty">The schedule has not been changed.</p> : null}
       {changes.data && changes.data.length > 0 ? (

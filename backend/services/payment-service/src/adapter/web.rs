@@ -53,6 +53,7 @@ use crate::{
     domain::{Bucket, LONGEST_STATISTICS, Statistics, StatisticsUnit, TimeZoneName},
 };
 
+mod exports;
 mod webhooks;
 
 const FEE_RATE_MAX: i64 = 1_000;
@@ -291,6 +292,35 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
             "/settlement/webhook-deliveries/{deliveryId}/resend",
             post(webhooks::resend_any_delivery::<S>),
         )
+        .route("/settlement/payouts/export", get(exports::payouts::<S>))
+        .route(
+            "/settlement/unpaid-payments/export",
+            get(exports::unpaid::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/export",
+            get(exports::mismatches::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule/changes/export",
+            get(exports::schedule_changes::<S>),
+        )
+        .route(
+            "/settlement/payout-stop/merchants/export",
+            get(exports::merchant_payout_stops::<S>),
+        )
+        .route("/settlement/approvals/export", get(exports::approvals::<S>))
+        .route("/settlement/refunds/export", get(exports::refunds::<S>))
+        .route(
+            "/settlement/negative-balances/export",
+            get(exports::negative_balances::<S>),
+        )
+        .route(
+            "/settlement/webhook-deliveries/export",
+            get(exports::webhook_deliveries::<S>),
+        )
+        .route("/settlement/exports", get(exports::record::<S>))
+        .route("/settlement/exports/export", get(exports::exports::<S>))
         .route_layer(middleware::from_fn(settlement_site::admit))
 }
 
@@ -598,7 +628,7 @@ fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
 
 fn key_fields(headers: &HeaderMap, body: &[u8], path: &str) -> Result<Fields, Box<Response>> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Fields::default());
+        return Ok(Fields(jackson::Fields::none()));
     }
     Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))
 }
@@ -1140,6 +1170,13 @@ impl<'a> From<&'a Payout> for PayoutDetail<'a> {
     }
 }
 
+fn payout_status_unknown() -> Rejected {
+    rejected(
+        "PAYOUT_STATUS_UNKNOWN",
+        "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
+    )
+}
+
 async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
     let status = uri
         .query()
@@ -1148,11 +1185,7 @@ async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -
         .find_map(|pair| pair.strip_prefix("status="))
         .and_then(PayoutStatus::parse);
     let Some(status) = status else {
-        return rejected(
-            "PAYOUT_STATUS_UNKNOWN",
-            "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
-        )
-        .into_response();
+        return payout_status_unknown().into_response();
     };
     match web.payments.payouts(status).await {
         Ok(payouts) => {
@@ -3028,6 +3061,13 @@ async fn refunds_of_merchant<S: PaymentUseCases>(
     }
 }
 
+fn refund_status_unknown() -> Rejected {
+    rejected(
+        "REFUND_STATUS_UNKNOWN",
+        "Send the status REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED or NO_WALLET_TO_RECEIVE as a query parameter.",
+    )
+}
+
 async fn refunds_in<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
@@ -3039,11 +3079,7 @@ async fn refunds_in<S: PaymentUseCases>(
         .flatten()
         .and_then(RefundStatus::parse)
     else {
-        return rejected(
-            "REFUND_STATUS_UNKNOWN",
-            "Send the status REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED or NO_WALLET_TO_RECEIVE as a query parameter.",
-        )
-        .into_response();
+        return refund_status_unknown().into_response();
     };
     match web.payments.refunds_in(status).await {
         Ok(refunds) => Json(RefundList {
@@ -3347,7 +3383,6 @@ async fn refund_control_changes<S: PaymentUseCases>(
     }
 }
 
-#[derive(Default)]
 struct Fields(jackson::Fields);
 
 struct Unreadable;
@@ -3377,7 +3412,7 @@ impl Fields {
     }
 
     fn raw(&self, name: &str) -> Option<&str> {
-        self.0.raw(name)
+        self.0.written(name)
     }
 
     fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {

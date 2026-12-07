@@ -2,8 +2,8 @@ mod support;
 
 use std::time::Duration;
 
-use durably_deadline::Outcome;
-use durably_outbox::Outcome as Sent;
+use durably::deadline::Outcome;
+use durably::outbox::Outcome as Sent;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::metrics::GaveUpGauges;
 use money_service::adapter::recharge::{RechargeOrder, RechargeState};
@@ -1206,13 +1206,13 @@ async fn a_charge_whose_process_dies_before_the_answer_is_taken_over_by_another_
 #[tokio::test(flavor = "multi_thread")]
 async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
     let tables = [
-        durably_outbox::MIGRATIONS[0],
-        durably_inbox::MIGRATIONS[0],
-        durably_deadline::MIGRATIONS[0],
-        durably_saga::MIGRATIONS[0],
+        durably::outbox::MIGRATIONS[0],
+        durably::inbox::MIGRATIONS[0],
+        durably::deadline::MIGRATIONS[0],
+        durably::saga::MIGRATIONS[0],
     ]
     .join("\n");
-    let indexes = [durably_inbox::MIGRATIONS[1], durably_saga::MIGRATIONS[1]].concat();
+    let indexes = [durably::inbox::MIGRATIONS[1], durably::saga::MIGRATIONS[1]].concat();
 
     assert_eq!(
         include_str!("../migrations/0002_durably_saga_deadline_outbox.sql"),
@@ -1224,16 +1224,16 @@ async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
     );
     assert_eq!(
         include_str!("../migrations/0006_durably_outbox_published_at.sql"),
-        durably_outbox::MIGRATIONS[1]
+        durably::outbox::MIGRATIONS[1]
     );
     assert_eq!(
         include_str!("../migrations/0010_durably_deadline_first_due_at.sql"),
-        durably_deadline::MIGRATIONS[1]
+        durably::deadline::MIGRATIONS[1]
     );
-    assert_eq!(durably_outbox::MIGRATIONS.len(), 2);
-    assert_eq!(durably_deadline::MIGRATIONS.len(), 2);
-    assert_eq!(durably_inbox::MIGRATIONS.len(), 2);
-    assert_eq!(durably_saga::MIGRATIONS.len(), 2);
+    assert_eq!(durably::outbox::MIGRATIONS.len(), 2);
+    assert_eq!(durably::deadline::MIGRATIONS.len(), 2);
+    assert_eq!(durably::inbox::MIGRATIONS.len(), 2);
+    assert_eq!(durably::saga::MIGRATIONS.len(), 2);
     let _ = account_of("1");
 }
 

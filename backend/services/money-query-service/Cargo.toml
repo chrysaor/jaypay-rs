@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
-durably-inbox.workspace = true
+durably = { workspace = true, features = ["inbox"] }
 jaypay-common.workspace = true
 reqwest.workspace = true
 serde.workspace = true
@@ -19,7 +19,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-durably-outbox.workspace = true
+durably = { workspace = true, features = ["outbox"] }
 money-service.workspace = true
 rskafka.workspace = true
 testcontainers.workspace = true

@@ -4,6 +4,8 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useSearchParams } from 'react-router'
 import { findUnpaidPayments, settleAgain, type UnpaidPayment } from '../api/payout'
 import { EvidenceForm } from '../EvidenceForm'
+import { exportPaths, withFilter } from '../api/export'
+import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { Pager, PastLastPage } from '../Pager'
 import { pageCount, pageOf, rowsOfPage } from '../pages'
@@ -97,6 +99,7 @@ export function UnpaidPayments() {
         for a merchant that is switched off, which waits here only. Once the cause of a refusal of the ledger is fixed,
         a settlement manager settles the payment again with a reason.
       </p>
+      <ExportMenu what="the unpaid payments" path={withFilter(exportPaths.unpaidPayments, { reason })} />
       <ErrorNotice error={unpaid.error} />
       {unpaid.data?.length === 0 ? <p className="empty">Every paid payment is paid out.</p> : null}
       {payments.length > 0 ? (

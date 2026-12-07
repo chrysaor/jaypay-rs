@@ -34,11 +34,11 @@ async fn migrates_the_schema_java_0_7_0_left_and_drops_what_only_java_read() {
 fn the_inbox_table_is_the_one_the_durably_inbox_crate_creates() {
     assert_eq!(
         include_str!("../migrations/0002_durably_inbox.sql"),
-        durably_inbox::MIGRATIONS[0]
+        durably::inbox::MIGRATIONS[0]
     );
     assert_eq!(
         include_str!("../migrations/0004_durably_inbox_index.sql"),
-        durably_inbox::MIGRATIONS[1]
+        durably::inbox::MIGRATIONS[1]
     );
-    assert_eq!(durably_inbox::MIGRATIONS.len(), 2);
+    assert_eq!(durably::inbox::MIGRATIONS.len(), 2);
 }
