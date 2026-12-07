@@ -69,6 +69,9 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
         tables,
         [
             "_sqlx_migrations",
+            "bank_balance_comparison",
+            "bank_balance_difference",
+            "bank_balance_difference_change",
             "durably_deadline",
             "durably_event",
             "durably_inbox",

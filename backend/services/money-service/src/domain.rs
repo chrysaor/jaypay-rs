@@ -3,6 +3,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use time::{Date, OffsetDateTime};
+
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
 
@@ -940,9 +942,459 @@ pub struct TopUp {
     pub requested_at: SystemTime,
 }
 
+pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BankSide {
+    pub closing_balance: i64,
+    pub statement_differences: i64,
+    pub booked_after_the_cut_off: i64,
+    pub before_the_first_statement: i64,
+    pub moved_remittances: i64,
+    pub moved_payouts: i64,
+    pub moved_other: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LedgerSide {
+    pub openings: i64,
+    pub remittances: i64,
+    pub payouts: i64,
+    pub other: i64,
+    pub payouts_not_confirmed: i64,
+    pub remittances_not_sent: i64,
+    pub remittances_not_confirmed: i64,
+    pub top_ups_not_credited: i64,
+    pub recharges_held: i64,
+}
+
+impl LedgerSide {
+    pub fn balance(&self) -> i64 {
+        self.openings + self.remittances + self.payouts + self.other
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComparisonOutcome {
+    StatementNotReconciled,
+    BankingDidNotAnswer,
+    Agrees,
+    Explained,
+    DifferenceFound,
+}
+
+impl ComparisonOutcome {
+    const ALL: [Self; 5] = [
+        Self::StatementNotReconciled,
+        Self::BankingDidNotAnswer,
+        Self::Agrees,
+        Self::Explained,
+        Self::DifferenceFound,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StatementNotReconciled => "STATEMENT_NOT_RECONCILED",
+            Self::BankingDidNotAnswer => "BANKING_DID_NOT_ANSWER",
+            Self::Agrees => "AGREES",
+            Self::Explained => "EXPLAINED",
+            Self::DifferenceFound => "DIFFERENCE_FOUND",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|outcome| outcome.name() == name)
+    }
+
+    pub fn compared(self) -> bool {
+        matches!(self, Self::Agrees | Self::Explained | Self::DifferenceFound)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BalanceComparison {
+    pub ledger_balance: i64,
+    pub bank_balance: i64,
+    pub opening_balances: i64,
+    pub statement_differences: i64,
+    pub booked_after_the_cut_off: i64,
+    pub payouts_in_flight: i64,
+    pub remittances_in_flight: i64,
+    pub top_ups_in_flight: i64,
+    pub unexplained: i64,
+    pub outcome: ComparisonOutcome,
+}
+
+pub fn compare_balances(bank: &BankSide, ledger: &LedgerSide) -> BalanceComparison {
+    let payouts = ledger.payouts - bank.moved_payouts;
+    let remittances = ledger.remittances - bank.moved_remittances;
+    let other = ledger.other - bank.moved_other;
+    let payouts_in_flight = payouts.clamp(0, ledger.payouts_not_confirmed.max(0));
+    let remittances_in_flight = remittances.clamp(
+        -ledger.remittances_not_sent.max(0),
+        ledger.remittances_not_confirmed.max(0),
+    );
+    let top_ups_in_flight = other.clamp(
+        -ledger.top_ups_not_credited.max(0),
+        ledger.recharges_held.max(0),
+    );
+    let unexplained = bank.before_the_first_statement
+        + (payouts - payouts_in_flight)
+        + (remittances - remittances_in_flight)
+        + (other - top_ups_in_flight);
+    let ledger_balance = ledger.balance();
+    let outcome = if unexplained != 0 {
+        ComparisonOutcome::DifferenceFound
+    } else if ledger_balance == bank.closing_balance {
+        ComparisonOutcome::Agrees
+    } else {
+        ComparisonOutcome::Explained
+    };
+    BalanceComparison {
+        ledger_balance,
+        bank_balance: bank.closing_balance,
+        opening_balances: ledger.openings,
+        statement_differences: bank.statement_differences,
+        booked_after_the_cut_off: bank.booked_after_the_cut_off,
+        payouts_in_flight,
+        remittances_in_flight,
+        top_ups_in_flight,
+        unexplained,
+        outcome,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceDifferenceState {
+    Open,
+    Investigating,
+    Resolved,
+}
+
+impl BalanceDifferenceState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Investigating => "INVESTIGATING",
+            Self::Resolved => "RESOLVED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Open, Self::Investigating, Self::Resolved]
+            .into_iter()
+            .find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceDifferenceAction {
+    Investigate,
+    Resolve,
+}
+
+impl BalanceDifferenceAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Investigate => "INVESTIGATE",
+            Self::Resolve => "RESOLVE",
+        }
+    }
+
+    pub fn state_after(self) -> BalanceDifferenceState {
+        match self {
+            Self::Investigate => BalanceDifferenceState::Investigating,
+            Self::Resolve => BalanceDifferenceState::Resolved,
+        }
+    }
+
+    pub fn allowed_from(self, state: BalanceDifferenceState) -> bool {
+        match self {
+            Self::Investigate => state == BalanceDifferenceState::Open,
+            Self::Resolve => state != BalanceDifferenceState::Resolved,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BankDay {
+    NothingYet,
+    NotDueYet,
+    NotReconciled(Date),
+    Reconciled {
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: BankSide,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComparedDay {
+    pub comparison_id: i64,
+    pub day: Date,
+    pub outcome: ComparisonOutcome,
+    pub attempts: i32,
+    pub cut_off: Option<OffsetDateTime>,
+    pub figures: Option<BalanceComparison>,
+    pub first_tried_at: OffsetDateTime,
+    pub last_tried_at: OffsetDateTime,
+    pub compared_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalanceDifference {
+    pub difference_id: i64,
+    pub day: Date,
+    pub amount: i64,
+    pub state: BalanceDifferenceState,
+    pub resolution: Option<String>,
+    pub closed_by_day: Option<Date>,
+    pub found_at: OffsetDateTime,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalanceDifferenceChange {
+    pub change_id: i64,
+    pub action: String,
+    pub state_before: Option<String>,
+    pub state_after: String,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub service: Option<String>,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bank(closing_balance: i64) -> BankSide {
+        BankSide {
+            closing_balance,
+            ..BankSide::default()
+        }
+    }
+
+    fn adds_up(comparison: &BalanceComparison) -> bool {
+        comparison.ledger_balance - comparison.bank_balance
+            == comparison.opening_balances
+                + comparison.statement_differences
+                + comparison.booked_after_the_cut_off
+                + comparison.payouts_in_flight
+                + comparison.remittances_in_flight
+                + comparison.top_ups_in_flight
+                + comparison.unexplained
+    }
+
+    #[test]
+    fn the_ledger_agrees_with_the_bank_when_every_family_matches_what_moved() {
+        let compared = compare_balances(
+            &BankSide {
+                moved_payouts: -300,
+                moved_other: 1000,
+                ..bank(700)
+            },
+            &LedgerSide {
+                payouts: -300,
+                other: 1000,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.outcome, ComparisonOutcome::Agrees);
+        assert_eq!(compared.unexplained, 0);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn statement_differences_bookings_after_the_cut_off_and_openings_explain_the_gap() {
+        let compared = compare_balances(
+            &BankSide {
+                statement_differences: -40,
+                booked_after_the_cut_off: 25,
+                moved_other: 985,
+                ..bank(1000)
+            },
+            &LedgerSide {
+                openings: 500,
+                other: 985,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.outcome, ComparisonOutcome::Explained);
+        assert_eq!(compared.opening_balances, 500);
+        assert_eq!(compared.statement_differences, -40);
+        assert_eq!(compared.booked_after_the_cut_off, 25);
+        assert_eq!(compared.unexplained, 0);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn a_payout_the_bank_paid_and_the_ledger_has_not_confirmed_is_in_flight_up_to_the_open_payouts()
+    {
+        let paid_not_confirmed = LedgerSide {
+            payouts: -100,
+            payouts_not_confirmed: 200,
+            ..LedgerSide::default()
+        };
+        let within = compare_balances(
+            &BankSide {
+                moved_payouts: -300,
+                ..bank(-300)
+            },
+            &paid_not_confirmed,
+        );
+        assert_eq!(within.payouts_in_flight, 200);
+        assert_eq!(within.unexplained, 0);
+        assert_eq!(within.outcome, ComparisonOutcome::Explained);
+        let beyond = compare_balances(
+            &BankSide {
+                moved_payouts: -400,
+                ..bank(-400)
+            },
+            &paid_not_confirmed,
+        );
+        assert_eq!(beyond.payouts_in_flight, 200);
+        assert_eq!(beyond.unexplained, 100);
+        assert_eq!(beyond.outcome, ComparisonOutcome::DifferenceFound);
+        let confirmed_not_paid = compare_balances(
+            &BankSide {
+                moved_payouts: 0,
+                ..bank(0)
+            },
+            &paid_not_confirmed,
+        );
+        assert_eq!(confirmed_not_paid.payouts_in_flight, 0);
+        assert_eq!(confirmed_not_paid.unexplained, -100);
+        for compared in [within, beyond, confirmed_not_paid] {
+            assert!(adds_up(&compared), "{compared:?}");
+        }
+    }
+
+    #[test]
+    fn a_remittance_debited_and_not_yet_sent_is_in_flight_up_to_the_open_remittances() {
+        let debited = LedgerSide {
+            remittances: -500,
+            remittances_not_sent: 300,
+            ..LedgerSide::default()
+        };
+        let within = compare_balances(
+            &BankSide {
+                moved_remittances: -200,
+                ..bank(-200)
+            },
+            &debited,
+        );
+        assert_eq!(within.remittances_in_flight, -300);
+        assert_eq!(within.outcome, ComparisonOutcome::Explained);
+        let sent_twice = compare_balances(
+            &BankSide {
+                moved_remittances: -700,
+                ..bank(-700)
+            },
+            &debited,
+        );
+        assert_eq!(sent_twice.remittances_in_flight, 0);
+        assert_eq!(sent_twice.unexplained, 200);
+        let older_than_the_window = compare_balances(
+            &BankSide {
+                moved_remittances: 0,
+                ..bank(0)
+            },
+            &debited,
+        );
+        assert_eq!(older_than_the_window.remittances_in_flight, -300);
+        assert_eq!(older_than_the_window.unexplained, -200);
+        for compared in [within, sent_twice, older_than_the_window] {
+            assert!(adds_up(&compared), "{compared:?}");
+        }
+    }
+
+    #[test]
+    fn a_remittance_the_bank_sent_and_the_ledger_has_not_confirmed_is_in_flight() {
+        let compared = compare_balances(
+            &BankSide {
+                moved_remittances: -400,
+                ..bank(-400)
+            },
+            &LedgerSide {
+                remittances_not_confirmed: 400,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.remittances_in_flight, 400);
+        assert_eq!(compared.outcome, ComparisonOutcome::Explained);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn a_charge_not_yet_credited_and_a_recharge_held_in_suspense_are_in_flight() {
+        let charged = compare_balances(
+            &BankSide {
+                moved_other: 900,
+                ..bank(900)
+            },
+            &LedgerSide {
+                other: 600,
+                top_ups_not_credited: 300,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(charged.top_ups_in_flight, -300);
+        assert_eq!(charged.outcome, ComparisonOutcome::Explained);
+        let held = compare_balances(
+            &BankSide {
+                moved_other: 0,
+                ..bank(0)
+            },
+            &LedgerSide {
+                other: 250,
+                recharges_held: 250,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(held.top_ups_in_flight, 250);
+        assert_eq!(held.outcome, ComparisonOutcome::Explained);
+        for compared in [charged, held] {
+            assert!(adds_up(&compared), "{compared:?}");
+        }
+    }
+
+    #[test]
+    fn a_bank_balance_from_before_the_first_statement_that_our_transfers_do_not_hold_is_unexplained()
+     {
+        let compared = compare_balances(
+            &BankSide {
+                before_the_first_statement: -80,
+                moved_other: 1000,
+                ..bank(1080)
+            },
+            &LedgerSide {
+                other: 1000,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.unexplained, -80);
+        assert_eq!(compared.outcome, ComparisonOutcome::DifferenceFound);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn a_balance_difference_is_investigated_while_open_and_resolved_until_it_is_resolved() {
+        use BalanceDifferenceAction::{Investigate, Resolve};
+        use BalanceDifferenceState::{Investigating, Open, Resolved};
+        assert!(Investigate.allowed_from(Open));
+        assert!(!Investigate.allowed_from(Investigating));
+        assert!(Resolve.allowed_from(Open));
+        assert!(Resolve.allowed_from(Investigating));
+        assert!(!Resolve.allowed_from(Resolved));
+        for outcome in ComparisonOutcome::ALL {
+            assert_eq!(ComparisonOutcome::named(outcome.name()), Some(outcome));
+        }
+    }
 
     #[test]
     fn names_the_debit_of_a_remittance_only_for_its_credit() {

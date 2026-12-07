@@ -61,20 +61,22 @@ use tokio::time::sleep;
 
 use crate::{
     adapter::{
+        bank_balance::PgBalances,
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
-        metrics::{GaveUpGauges, LedgerGauges, WorkerPanics},
+        metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges, WorkerPanics},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
     },
-    application::MoneyService,
+    application::{BankBalances, MoneyService},
 };
 
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const COMPARE_BANK_BALANCE_EVERY: Duration = Duration::from_secs(60);
 pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
@@ -85,6 +87,7 @@ pub const STEP_SENDERS: usize = 4;
 pub const RESTART_AFTER: Duration = Duration::from_secs(5);
 
 pub type Money = web::Money;
+pub type Balances = web::Balances;
 
 #[derive(Clone, Debug)]
 pub struct Settings {
@@ -158,6 +161,19 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     start(&panics, "reconcile", Panics::default(), move || {
         reconcile_every(reconciling.clone(), ledger.clone(), RECONCILE_EVERY)
     });
+    let balances = Arc::new(bank_balances(
+        database.clone(),
+        &settings,
+        BankBalanceGauges::new(&metrics),
+        metrics.clone(),
+    )?);
+    let comparing = balances.clone();
+    start(
+        &panics,
+        "compare-bank-balance",
+        Panics::default(),
+        move || compare_bank_balance_every(comparing.clone(), COMPARE_BANK_BALANCE_EVERY),
+    );
     let gave_up = GaveUpGauges::new(&metrics);
     let watched = pool.clone();
     start(
@@ -172,7 +188,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         Panics::default(),
         move || forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY),
     );
-    Ok(App::with_database(router(money), metrics, database))
+    Ok(App::with_database(
+        router(money).merge(web::bank_balance_routes(balances)),
+        metrics,
+        database,
+    ))
 }
 
 fn start<W>(
@@ -216,6 +236,28 @@ pub fn money(
         BankingService::new(client, settings.banking.clone()),
         flow,
     ))
+}
+
+pub fn bank_balances(
+    database: Database,
+    settings: &Settings,
+    gauges: BankBalanceGauges,
+    metrics: Metrics,
+) -> Result<Balances, reqwest::Error> {
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
+    Ok(BankBalances::new(
+        PgBalances::new(database, gauges),
+        BankingService::new(client, settings.banking.clone()),
+    ))
+}
+
+pub async fn compare_bank_balance_every(balances: Arc<Balances>, every: Duration) {
+    loop {
+        if balances.compare_due_days().await.is_err() {
+            tracing::warn!("Could not compare the balance of the bank with the ledger");
+        }
+        sleep(every).await;
+    }
 }
 
 pub fn recharge_steps(

@@ -1,0 +1,554 @@
+mod support;
+
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
+use axum::{
+    Json, Router,
+    extract::{Query, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
+use money_service::{
+    Balances, DEADLINE_ATTEMPTS, Settings,
+    adapter::{metrics::BankBalanceGauges, web},
+};
+use serde_json::{Value, json};
+use support::{NOWHERE, Postgres, RECHARGE_TIMING, TEST_TIMEOUT, serve, url};
+
+const STAFF: &str = "operator-kim";
+
+#[derive(Clone, Default)]
+struct PretendBanking {
+    answers: Arc<Mutex<HashMap<String, Value>>>,
+    silent: Arc<Mutex<bool>>,
+}
+
+impl PretendBanking {
+    fn answer(&self, after: &str, answer: Value) {
+        self.answers
+            .lock()
+            .unwrap()
+            .insert(after.to_owned(), answer);
+    }
+
+    fn silent(&self, silent: bool) {
+        *self.silent.lock().unwrap() = silent;
+    }
+
+    async fn start(&self) -> Url {
+        let router = Router::new()
+            .route(
+                "/banking/statement-reconciliation/balance",
+                get(balance_of_the_pretend_bank),
+            )
+            .with_state(self.clone());
+        url(serve(router).await)
+    }
+}
+
+async fn balance_of_the_pretend_bank(
+    State(banking): State<PretendBanking>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    if *banking.silent.lock().unwrap() {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    }
+    let after = pairs
+        .iter()
+        .find(|(key, _)| key == "after")
+        .map(|(_, value)| value.clone())
+        .unwrap_or_default();
+    let answer = banking
+        .answers
+        .lock()
+        .unwrap()
+        .get(&after)
+        .cloned()
+        .unwrap_or_else(|| json!({ "state": "NOT_DUE_YET", "day": null }));
+    Json(answer).into_response()
+}
+
+fn reconciled(day: &str, closing_balance: i64, moved: [i64; 3], explained: [i64; 2]) -> Value {
+    json!({
+        "state": "RECONCILED",
+        "day": day,
+        "outcome": null,
+        "cutOff": format!("{day}T15:00:00Z"),
+        "closingBalance": closing_balance,
+        "statementDifferences": explained[0],
+        "bookedAfterTheCutOff": explained[1],
+        "beforeTheFirstStatement": 0,
+        "movedRemittances": moved[0],
+        "movedPayouts": moved[1],
+        "movedOther": moved[2],
+    })
+}
+
+struct Books {
+    database: Database,
+    banking: PretendBanking,
+    balances: Arc<Balances>,
+    settings: Settings,
+    metrics: Metrics,
+    service: String,
+    client: reqwest::Client,
+    _postgres: Postgres,
+}
+
+impl Books {
+    async fn start() -> Self {
+        let postgres = Postgres::start().await;
+        let database = postgres.database().await;
+        database.migrate(postgres.migrations()).await.unwrap();
+        let banking = PretendBanking::default();
+        let settings = Settings {
+            membership: Url::parse(NOWHERE).unwrap(),
+            banking: banking.start().await,
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            failpoints: Arc::default(),
+        };
+        let metrics = Metrics::default();
+        let balances = Arc::new(Self::balances_on(&database, &settings, &metrics));
+        let service = format!(
+            "http://{}",
+            serve(web::bank_balance_routes(balances.clone())).await
+        );
+        Self {
+            database,
+            banking,
+            balances,
+            settings,
+            metrics,
+            service,
+            client: reqwest::Client::new(),
+            _postgres: postgres,
+        }
+    }
+
+    fn balances_on(database: &Database, settings: &Settings, metrics: &Metrics) -> Balances {
+        money_service::bank_balances(
+            database.clone(),
+            settings,
+            BankBalanceGauges::new(metrics),
+            metrics.clone(),
+        )
+        .unwrap()
+    }
+
+    async fn sql(&self, sql: &str) {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(self.database.pool())
+            .await
+            .unwrap();
+    }
+
+    async fn sql_fails(&self, sql: &str) -> String {
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
+            .execute(self.database.pool())
+            .await
+            .unwrap_err()
+            .to_string()
+    }
+
+    async fn entry(&self, key: &str, at: &str, lines: &[(&str, &str, i64)]) {
+        let mut sql = format!(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('{key}', '{at}'::timestamptz); "
+        );
+        for (account, owner, amount) in lines {
+            sql.push_str(&format!(
+                "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+                 VALUES ('{key}', '{account}', '{owner}', {amount}); "
+            ));
+        }
+        self.sql(&sql).await;
+    }
+
+    async fn booked_into_the_bank(&self, key: &str, at: &str, amount: i64) {
+        self.entry(key, at, &[("BANK", "", amount), ("WALLET", "7", -amount)])
+            .await;
+    }
+
+    async fn compare(&self) {
+        self.balances.compare_due_days().await.unwrap();
+    }
+
+    async fn get(&self, path: &str) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .get(format!("{}{path}", self.service))
+            .header("x-jaypay-staff", STAFF)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn post(&self, path: &str, body: Value) -> (StatusCode, Value) {
+        let response = self
+            .client
+            .post(format!("{}{path}", self.service))
+            .header("x-jaypay-staff", STAFF)
+            .json(&body)
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn comparisons(&self) -> Vec<Value> {
+        let (status, body) = self.get("/ledger/bank-balance/comparisons").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"].as_array().unwrap().clone()
+    }
+
+    async fn differences(&self, state: &str) -> Vec<Value> {
+        let (status, body) = self
+            .get(&format!("/ledger/bank-balance/differences?state={state}"))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"].as_array().unwrap().clone()
+    }
+
+    async fn changes(&self, difference_id: &Value) -> Vec<(String, String)> {
+        let (status, body) = self
+            .get(&format!(
+                "/ledger/bank-balance/differences/{difference_id}/changes"
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .rev()
+            .map(|change| {
+                (
+                    change["action"].as_str().unwrap().to_owned(),
+                    change["changedBy"].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    fn gauge(&self, name: &str) -> String {
+        self.metrics
+            .encode()
+            .lines()
+            .find(|line| line.starts_with(name) && !line.starts_with('#'))
+            .unwrap_or_default()
+            .to_owned()
+    }
+}
+
+fn changes(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(action, by)| ((*action).to_owned(), (*by).to_owned()))
+        .collect()
+}
+
+#[tokio::test]
+async fn the_bank_account_of_the_ledger_at_the_cut_off_agrees_with_the_closing_balance_of_the_statement()
+ {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1000, [0, 0, 1000], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T14:59:59Z", 1000)
+        .await;
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-10T15:00:00Z", 500)
+        .await;
+
+    books.compare().await;
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 1, "{compared:?}");
+    assert_eq!(compared[0]["day"], "2026-01-10");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(compared[0]["ledgerBalance"], 1000);
+    assert_eq!(compared[0]["bankBalance"], 1000);
+    assert_eq!(compared[0]["unexplained"], 0);
+    assert_eq!(compared[0]["cutOff"], "2026-01-10T15:00:00Z");
+    assert!(books.differences("all").await.is_empty());
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_differences_unresolved"),
+        "jaypay_bank_balance_differences_unresolved 0.0"
+    );
+}
+
+#[tokio::test]
+async fn work_in_flight_at_the_cut_off_explains_the_gap_under_its_own_name() {
+    let books = Books::start().await;
+    books.banking.answer(
+        "",
+        reconciled("2026-01-10", 600, [0, -300, 1000], [-40, 40]),
+    );
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-09T10:00:00Z", 1000)
+        .await;
+    books
+        .entry(
+            "payout:55",
+            "2026-01-10T09:00:00Z",
+            &[
+                ("MERCHANT_PAYABLES", "9", 300),
+                ("BANK_TRANSFER_CLEARING", "payout:55", -300),
+            ],
+        )
+        .await;
+
+    books.compare().await;
+
+    let compared = &books.comparisons().await[0];
+    assert_eq!(compared["outcome"], "EXPLAINED", "{compared}");
+    assert_eq!(compared["payoutsInFlight"], 300);
+    assert_eq!(compared["statementDifferences"], -40);
+    assert_eq!(compared["bookedAfterTheCutOff"], 40);
+    assert_eq!(compared["unexplained"], 0);
+}
+
+#[tokio::test]
+async fn an_unexplained_difference_stays_open_until_a_person_resolves_it_with_evidence() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+
+    books.compare().await;
+
+    let compared = &books.comparisons().await[0];
+    assert_eq!(compared["outcome"], "DIFFERENCE_FOUND");
+    assert_eq!(compared["unexplained"], 100);
+    let open = books.differences("unresolved").await;
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0]["amount"], 100);
+    assert_eq!(open[0]["state"], "OPEN");
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_differences_unresolved"),
+        "jaypay_bank_balance_differences_unresolved 1.0"
+    );
+    let id = open[0]["differenceId"].clone();
+    let reason = json!({ "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "The bank charged a fee we did not book" });
+
+    let investigated = books
+        .post(
+            &format!("/ledger/bank-balance/differences/{id}/investigate"),
+            reason.clone(),
+        )
+        .await;
+    let again = books
+        .post(
+            &format!("/ledger/bank-balance/differences/{id}/investigate"),
+            reason.clone(),
+        )
+        .await;
+    let without_evidence = books
+        .post(
+            &format!("/ledger/bank-balance/differences/{id}/resolve"),
+            reason.clone(),
+        )
+        .await;
+    let mut with_evidence = reason.clone();
+    with_evidence["reference"] = json!("fee-advice-2026-01-10");
+    let resolved = books
+        .post(
+            &format!("/ledger/bank-balance/differences/{id}/resolve"),
+            with_evidence,
+        )
+        .await;
+    let missing = books
+        .post(
+            "/ledger/bank-balance/differences/999999/investigate",
+            reason,
+        )
+        .await;
+
+    assert_eq!(investigated.0, StatusCode::OK, "{}", investigated.1);
+    assert_eq!(investigated.1["state"], "INVESTIGATING");
+    assert_eq!(again.0, StatusCode::CONFLICT);
+    assert_eq!(again.1["error"], "DIFFERENCE_STATE_CONFLICT");
+    assert_eq!(without_evidence.0, StatusCode::BAD_REQUEST);
+    assert_eq!(without_evidence.1["error"], "EVIDENCE_REQUIRED");
+    assert_eq!(resolved.0, StatusCode::OK, "{}", resolved.1);
+    assert_eq!(resolved.1["state"], "RESOLVED");
+    assert_eq!(resolved.1["resolution"], "RESOLVED_BY_STAFF");
+    assert_eq!(missing.0, StatusCode::NOT_FOUND);
+    assert_eq!(missing.1["error"], "DIFFERENCE_NOT_FOUND");
+    assert_eq!(
+        books.changes(&id).await,
+        changes(&[
+            ("FOUND", "SYSTEM"),
+            ("INVESTIGATE", "STAFF"),
+            ("RESOLVE", "STAFF")
+        ])
+    );
+    assert!(books.differences("unresolved").await.is_empty());
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_differences_unresolved"),
+        "jaypay_bank_balance_differences_unresolved 0.0"
+    );
+}
+
+#[tokio::test]
+async fn a_later_day_that_agrees_closes_the_open_differences_before_it() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1000, [0, 0, 1000], [0, 0]),
+    );
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+
+    books.compare().await;
+
+    let outcomes: Vec<Value> = books
+        .comparisons()
+        .await
+        .iter()
+        .map(|compared| json!([compared["day"], compared["outcome"]]))
+        .collect();
+    assert_eq!(
+        outcomes,
+        [
+            json!(["2026-01-11", "AGREES"]),
+            json!(["2026-01-10", "DIFFERENCE_FOUND"])
+        ]
+    );
+    let all = books.differences("all").await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(all[0]["state"], "RESOLVED");
+    assert_eq!(all[0]["resolution"], "CLOSED_BY_A_LATER_DAY");
+    assert_eq!(all[0]["closedByDay"], "2026-01-11");
+    assert_eq!(
+        books.changes(&all[0]["differenceId"]).await,
+        changes(&[("FOUND", "SYSTEM"), ("CLOSED_BY_A_LATER_DAY", "SYSTEM")])
+    );
+}
+
+#[tokio::test]
+async fn a_day_not_reconciled_or_not_answered_is_tried_again_under_its_name() {
+    let books = Books::start().await;
+    books.banking.silent(true);
+    books.compare().await;
+    assert!(books.comparisons().await.is_empty());
+    books.banking.silent(false);
+    books.banking.answer(
+        "",
+        json!({ "state": "NOT_RECONCILED", "day": "2026-01-10", "outcome": "STATEMENT_NOT_ISSUED" }),
+    );
+
+    books.compare().await;
+    books.compare().await;
+    let not_reconciled = books.comparisons().await;
+    books.banking.silent(true);
+    books.compare().await;
+    let not_answered = books.comparisons().await;
+    books.banking.silent(false);
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 0, [0, 0, 0], [0, 0]));
+    books.compare().await;
+    let compared = books.comparisons().await;
+
+    assert_eq!(not_reconciled.len(), 1);
+    assert_eq!(not_reconciled[0]["outcome"], "STATEMENT_NOT_RECONCILED");
+    assert_eq!(not_reconciled[0]["attempts"], 2);
+    assert_eq!(not_reconciled[0]["comparedAt"], Value::Null);
+    assert_eq!(not_answered[0]["outcome"], "BANKING_DID_NOT_ANSWER");
+    assert_eq!(not_answered[0]["attempts"], 3);
+    assert_eq!(compared.len(), 1);
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(compared[0]["attempts"], 4);
+    assert_ne!(compared[0]["comparedAt"], Value::Null);
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_days_not_compared"),
+        "jaypay_bank_balance_days_not_compared 0.0"
+    );
+}
+
+#[tokio::test]
+async fn what_a_comparison_found_and_every_change_of_a_difference_are_kept_as_written() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    books.compare().await;
+
+    for (sql, refused) in [
+        (
+            "UPDATE bank_balance_difference_change SET reason = 'other'",
+            "kept as it was written",
+        ),
+        (
+            "DELETE FROM bank_balance_difference_change",
+            "kept as it was written",
+        ),
+        ("DELETE FROM bank_balance_difference", "never deleted"),
+        (
+            "UPDATE bank_balance_difference SET amount = 1",
+            "does not change",
+        ),
+        (
+            "UPDATE bank_balance_comparison SET unexplained = 0",
+            "does not change",
+        ),
+        ("DELETE FROM bank_balance_comparison", "never deleted"),
+    ] {
+        let failure = books.sql_fails(sql).await;
+        assert!(failure.contains(refused), "{sql}: {failure}");
+    }
+    let failure = books
+        .sql_fails(
+            "INSERT INTO bank_balance_difference_change (difference_id, action, state_before, state_after, \
+               changed_by, staff, reason_code, reason) \
+             SELECT difference_id, 'RESOLVE', 'OPEN', 'RESOLVED', 'STAFF', 'kim', 'OTHER', 'no evidence' \
+             FROM bank_balance_difference",
+        )
+        .await;
+    assert!(failure.contains("resolves_with_evidence"), "{failure}");
+}
+
+#[tokio::test]
+async fn two_instances_comparing_at_once_compare_a_day_once() {
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 900, [0, 0, 900], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 1000)
+        .await;
+    let other = Books::balances_on(&books.database, &books.settings, &books.metrics);
+
+    let (first, second) = tokio::join!(books.balances.compare_due_days(), other.compare_due_days());
+
+    assert_eq!(first.unwrap().len() + second.unwrap().len(), 1);
+    assert_eq!(books.comparisons().await.len(), 1);
+    let all = books.differences("all").await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(
+        books.changes(&all[0]["differenceId"]).await,
+        changes(&[("FOUND", "SYSTEM")])
+    );
+}

@@ -97,8 +97,24 @@ impl HttpClient {
         route: &'static str,
         variables: &[&str],
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::GET, base, route, variables, None::<&()>, None)
-            .await
+        self.get_with_query(base, route, variables, &[]).await
+    }
+
+    pub async fn get_with_query<T: DeserializeOwned>(
+        &self,
+        base: &Url,
+        route: &'static str,
+        variables: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Reply<T>, Unanswered> {
+        self.send(Method::GET, base, route, variables, |request| {
+            if query.is_empty() {
+                request
+            } else {
+                request.query(query)
+            }
+        })
+        .await
     }
 
     pub async fn post<B: Serialize, T: DeserializeOwned>(
@@ -108,8 +124,10 @@ impl HttpClient {
         variables: &[&str],
         body: &B,
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::POST, base, route, variables, Some(body), None)
-            .await
+        self.send(Method::POST, base, route, variables, |request| {
+            request.json(body)
+        })
+        .await
     }
 
     pub async fn post_as_staff<B: Serialize, T: DeserializeOwned>(
@@ -120,37 +138,22 @@ impl HttpClient {
         staff: &str,
         body: &B,
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(
-            Method::POST,
-            base,
-            route,
-            variables,
-            Some(body),
-            Some(staff),
-        )
+        self.send(Method::POST, base, route, variables, |request| {
+            request.header(STAFF_HEADER, staff).json(body)
+        })
         .await
     }
 
-    async fn send<B: Serialize, T: DeserializeOwned>(
+    async fn send<T: DeserializeOwned>(
         &self,
         method: Method,
         base: &Url,
         route: &'static str,
         variables: &[&str],
-        body: Option<&B>,
-        staff: Option<&str>,
+        prepare: impl FnOnce(RequestBuilder) -> RequestBuilder,
     ) -> Result<Reply<T>, Unanswered> {
         let raw = self
-            .exchange(method, base, route, variables, |request| {
-                let request = match staff {
-                    Some(staff) => request.header(STAFF_HEADER, staff),
-                    None => request,
-                };
-                match body {
-                    Some(body) => request.json(body),
-                    None => request,
-                }
-            })
+            .exchange(method, base, route, variables, prepare)
             .await?;
         let body = if raw.status.is_success() && !raw.body.trim_ascii().is_empty() {
             Some(serde_json::from_slice(&raw.body).map_err(Unanswered::Unreadable)?)

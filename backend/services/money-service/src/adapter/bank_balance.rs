@@ -1,0 +1,670 @@
+use jaypay_common::{database::Database, http_client::Reply, instant};
+use serde::Deserialize;
+use sqlx::{FromRow, Postgres, Transaction};
+use time::{Date, Month, OffsetDateTime};
+use tracing::{error, warn};
+
+use crate::{
+    NAME,
+    adapter::{banking::BankingService, metrics::BankBalanceGauges},
+    application::{
+        BalanceActFailed, BalanceBooks, BankBalanceSource, BankingNotAnswered, StoreFailed,
+    },
+    domain::{
+        BANK_BALANCE_REASON_CODE, BalanceComparison, BalanceDifference, BalanceDifferenceAction,
+        BalanceDifferenceChange, BalanceDifferenceState, BankDay, BankSide, ComparedDay,
+        ComparisonOutcome, LedgerSide, Reason, compare_balances,
+    },
+};
+
+pub const IN_FLIGHT_WINDOW_DAYS: i32 = 2;
+
+fn failed(failure: sqlx::Error) -> StoreFailed {
+    error!(error = %failure, "The store of the bank balance comparison failed");
+    StoreFailed
+}
+
+fn unknown(what: &str, value: &str) -> StoreFailed {
+    error!(
+        what,
+        value, "The store of the bank balance comparison holds a value it does not know"
+    );
+    StoreFailed
+}
+
+pub fn day_named(text: &str) -> Option<Date> {
+    let mut parts = text.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return None;
+    }
+    let month = Month::try_from(month.parse::<u8>().ok()?).ok()?;
+    Date::from_calendar_date(year.parse().ok()?, month, day.parse().ok()?).ok()
+}
+
+pub fn day_text(day: Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        day.year(),
+        u8::from(day.month()),
+        day.day()
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceAnswer {
+    state: String,
+    day: Option<String>,
+    cut_off: Option<String>,
+    closing_balance: Option<i64>,
+    statement_differences: Option<i64>,
+    booked_after_the_cut_off: Option<i64>,
+    before_the_first_statement: Option<i64>,
+    moved_remittances: Option<i64>,
+    moved_payouts: Option<i64>,
+    moved_other: Option<i64>,
+}
+
+impl BalanceAnswer {
+    fn bank_day(self) -> Option<BankDay> {
+        let day = self.day.as_deref().and_then(day_named);
+        match self.state.as_str() {
+            "NOTHING_YET" => Some(BankDay::NothingYet),
+            "NOT_DUE_YET" => Some(BankDay::NotDueYet),
+            "NOT_RECONCILED" => day.map(BankDay::NotReconciled),
+            "RECONCILED" => Some(BankDay::Reconciled {
+                day: day?,
+                cut_off: instant::parse(self.cut_off.as_deref()?)?,
+                bank: BankSide {
+                    closing_balance: self.closing_balance?,
+                    statement_differences: self.statement_differences?,
+                    booked_after_the_cut_off: self.booked_after_the_cut_off?,
+                    before_the_first_statement: self.before_the_first_statement?,
+                    moved_remittances: self.moved_remittances?,
+                    moved_payouts: self.moved_payouts?,
+                    moved_other: self.moved_other?,
+                },
+            }),
+            _ => None,
+        }
+    }
+}
+
+impl BankBalanceSource for BankingService {
+    async fn balance_after(&self, after: Option<Date>) -> Result<BankDay, BankingNotAnswered> {
+        let after = after.map(day_text);
+        let query: Vec<(&str, &str)> = after.iter().map(|day| ("after", day.as_str())).collect();
+        let reply: Reply<BalanceAnswer> = self
+            .client()
+            .get_with_query(
+                self.base(),
+                "/banking/statement-reconciliation/balance",
+                &[],
+                &query,
+            )
+            .await
+            .map_err(|unanswered| {
+                warn!(error = %unanswered, "banking-service did not answer the balance of its statement");
+                BankingNotAnswered
+            })?;
+        let status = reply.status.as_u16();
+        reply.body.and_then(BalanceAnswer::bank_day).ok_or_else(|| {
+            warn!(
+                status,
+                "banking-service answered the balance of its statement with nothing readable"
+            );
+            BankingNotAnswered
+        })
+    }
+}
+
+#[derive(Clone)]
+pub struct PgBalances {
+    database: Database,
+    gauges: BankBalanceGauges,
+}
+
+impl PgBalances {
+    pub fn new(database: Database, gauges: BankBalanceGauges) -> Self {
+        Self { database, gauges }
+    }
+}
+
+#[derive(FromRow)]
+struct LedgerRow {
+    openings: i64,
+    remittances: i64,
+    payouts: i64,
+    other: i64,
+    payouts_not_confirmed: i64,
+    remittances_not_sent: i64,
+    remittances_not_confirmed: i64,
+    top_ups_not_credited: i64,
+    recharges_held: i64,
+}
+
+impl From<LedgerRow> for LedgerSide {
+    fn from(row: LedgerRow) -> Self {
+        Self {
+            openings: row.openings,
+            remittances: row.remittances,
+            payouts: row.payouts,
+            other: row.other,
+            payouts_not_confirmed: row.payouts_not_confirmed,
+            remittances_not_sent: row.remittances_not_sent,
+            remittances_not_confirmed: row.remittances_not_confirmed,
+            top_ups_not_credited: row.top_ups_not_credited,
+            recharges_held: row.recharges_held,
+        }
+    }
+}
+
+const LEDGER_AT_THE_CUT_OFF: &str = "\
+WITH bank AS ( \
+  SELECT line.entry_key, line.amount FROM ledger_line line \
+  JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+  WHERE line.account_type = 'BANK' AND entry.recorded_at < $1 \
+), recent AS ( \
+  SELECT entry_key FROM ledger_entry \
+  WHERE recorded_at >= $1 - make_interval(days => $2) AND recorded_at < $1 \
+), recorded AS ( \
+  SELECT entry_key FROM ledger_entry WHERE recorded_at < $1 \
+), debits AS ( \
+  SELECT recent.entry_key, line.account_type, -line.amount AS amount, \
+    left(recent.entry_key, length(recent.entry_key) - length('-decrease')) AS remittance \
+  FROM recent JOIN ledger_line line ON line.entry_key = recent.entry_key \
+  WHERE recent.entry_key LIKE 'remittance-%-decrease' \
+    AND line.account_type IN ('BANK', 'BANK_TRANSFER_CLEARING') AND line.amount < 0 \
+    AND NOT EXISTS (SELECT 1 FROM recorded WHERE recorded.entry_key IN ( \
+      left(recent.entry_key, length(recent.entry_key) - length('-decrease')) || '-increase', \
+      left(recent.entry_key, length(recent.entry_key) - length('-decrease')) || '-refund')) \
+) \
+SELECT \
+  (SELECT coalesce(sum(amount), 0) FROM bank WHERE entry_key LIKE 'opening:%')::bigint AS openings, \
+  (SELECT coalesce(sum(amount), 0) FROM bank \
+     WHERE entry_key LIKE 'remittance-%' OR entry_key LIKE 'confirmed:remittance-%')::bigint AS remittances, \
+  (SELECT coalesce(sum(amount), 0) FROM bank WHERE entry_key LIKE 'confirmed:payout:%')::bigint AS payouts, \
+  (SELECT coalesce(sum(amount), 0) FROM bank \
+     WHERE entry_key NOT LIKE 'opening:%' AND entry_key NOT LIKE 'remittance-%' \
+       AND entry_key NOT LIKE 'confirmed:remittance-%' AND entry_key NOT LIKE 'confirmed:payout:%')::bigint AS other, \
+  (SELECT coalesce(sum(-line.amount), 0) FROM recent \
+     JOIN ledger_line line ON line.entry_key = recent.entry_key \
+     WHERE recent.entry_key LIKE 'payout:%' AND line.account_type = 'BANK_TRANSFER_CLEARING' AND line.amount < 0 \
+       AND NOT EXISTS (SELECT 1 FROM recorded WHERE recorded.entry_key = 'confirmed:' || recent.entry_key) \
+  )::bigint AS payouts_not_confirmed, \
+  (SELECT coalesce(sum(amount), 0) FROM debits WHERE account_type = 'BANK')::bigint AS remittances_not_sent, \
+  (SELECT coalesce(sum(amount), 0) FROM debits WHERE account_type = 'BANK_TRANSFER_CLEARING' \
+     AND NOT EXISTS (SELECT 1 FROM recorded WHERE recorded.entry_key = 'confirmed:' || debits.entry_key) \
+  )::bigint AS remittances_not_confirmed, \
+  (SELECT coalesce(sum(change.amount), 0) FROM wallet_change change \
+     WHERE change.change_type = 'INCREASE' AND change.request_id NOT LIKE 'remittance-%' \
+       AND change.requested_at >= $1 - make_interval(days => $2) AND change.requested_at < $1 \
+       AND NOT EXISTS (SELECT 1 FROM recorded WHERE recorded.entry_key = change.request_id) \
+  )::bigint AS top_ups_not_credited, \
+  (SELECT coalesce(sum(amount), 0) FROM bank WHERE entry_key LIKE '%-held' \
+     AND NOT EXISTS (SELECT 1 FROM recorded \
+       WHERE recorded.entry_key = left(bank.entry_key, length(bank.entry_key) - length('-held')) || '-released') \
+  )::bigint AS recharges_held";
+
+macro_rules! comparison_columns {
+    () => {
+        "comparison_id, day, outcome, attempts, cut_off, ledger_balance, bank_balance, \
+         opening_balances, statement_differences, booked_after_the_cut_off, payouts_in_flight, \
+         remittances_in_flight, top_ups_in_flight, unexplained, first_tried_at, last_tried_at, \
+         compared_at"
+    };
+}
+
+macro_rules! difference_columns {
+    () => {
+        "difference_id, day, amount, state, resolution, closed_by_day, found_at, resolved_at"
+    };
+}
+
+#[derive(FromRow)]
+struct ComparisonRow {
+    comparison_id: i64,
+    day: Date,
+    outcome: String,
+    attempts: i32,
+    cut_off: Option<OffsetDateTime>,
+    ledger_balance: Option<i64>,
+    bank_balance: Option<i64>,
+    opening_balances: Option<i64>,
+    statement_differences: Option<i64>,
+    booked_after_the_cut_off: Option<i64>,
+    payouts_in_flight: Option<i64>,
+    remittances_in_flight: Option<i64>,
+    top_ups_in_flight: Option<i64>,
+    unexplained: Option<i64>,
+    first_tried_at: OffsetDateTime,
+    last_tried_at: OffsetDateTime,
+    compared_at: Option<OffsetDateTime>,
+}
+
+impl TryFrom<ComparisonRow> for ComparedDay {
+    type Error = StoreFailed;
+
+    fn try_from(row: ComparisonRow) -> Result<Self, StoreFailed> {
+        let outcome = ComparisonOutcome::named(&row.outcome)
+            .ok_or_else(|| unknown("outcome", &row.outcome))?;
+        let figures = (|| {
+            Some(BalanceComparison {
+                ledger_balance: row.ledger_balance?,
+                bank_balance: row.bank_balance?,
+                opening_balances: row.opening_balances?,
+                statement_differences: row.statement_differences?,
+                booked_after_the_cut_off: row.booked_after_the_cut_off?,
+                payouts_in_flight: row.payouts_in_flight?,
+                remittances_in_flight: row.remittances_in_flight?,
+                top_ups_in_flight: row.top_ups_in_flight?,
+                unexplained: row.unexplained?,
+                outcome,
+            })
+        })();
+        Ok(Self {
+            comparison_id: row.comparison_id,
+            day: row.day,
+            outcome,
+            attempts: row.attempts,
+            cut_off: row.cut_off,
+            figures,
+            first_tried_at: row.first_tried_at,
+            last_tried_at: row.last_tried_at,
+            compared_at: row.compared_at,
+        })
+    }
+}
+
+#[derive(FromRow)]
+struct DifferenceRow {
+    difference_id: i64,
+    day: Date,
+    amount: i64,
+    state: String,
+    resolution: Option<String>,
+    closed_by_day: Option<Date>,
+    found_at: OffsetDateTime,
+    resolved_at: Option<OffsetDateTime>,
+}
+
+impl TryFrom<DifferenceRow> for BalanceDifference {
+    type Error = StoreFailed;
+
+    fn try_from(row: DifferenceRow) -> Result<Self, StoreFailed> {
+        Ok(Self {
+            difference_id: row.difference_id,
+            day: row.day,
+            amount: row.amount,
+            state: BalanceDifferenceState::named(&row.state)
+                .ok_or_else(|| unknown("state", &row.state))?,
+            resolution: row.resolution,
+            closed_by_day: row.closed_by_day,
+            found_at: row.found_at,
+            resolved_at: row.resolved_at,
+        })
+    }
+}
+
+#[derive(FromRow)]
+struct ChangeRow {
+    change_id: i64,
+    action: String,
+    state_before: Option<String>,
+    state_after: String,
+    changed_by: String,
+    staff: Option<String>,
+    service: Option<String>,
+    reason_code: String,
+    reason: String,
+    reference: Option<String>,
+    changed_at: OffsetDateTime,
+}
+
+impl From<ChangeRow> for BalanceDifferenceChange {
+    fn from(row: ChangeRow) -> Self {
+        Self {
+            change_id: row.change_id,
+            action: row.action,
+            state_before: row.state_before,
+            state_after: row.state_after,
+            changed_by: row.changed_by,
+            staff: row.staff,
+            service: row.service,
+            reason_code: row.reason_code,
+            reason: row.reason,
+            reference: row.reference,
+            changed_at: row.changed_at,
+        }
+    }
+}
+
+async fn system_change(
+    transaction: &mut Transaction<'_, Postgres>,
+    difference_id: i64,
+    action: &str,
+    state_before: Option<&str>,
+    state_after: &str,
+    reason: &str,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO bank_balance_difference_change \
+         (difference_id, action, state_before, state_after, changed_by, service, reason_code, reason) \
+         VALUES ($1, $2, $3, $4, 'SYSTEM', $5, $6, $7)",
+    )
+    .bind(difference_id)
+    .bind(action)
+    .bind(state_before)
+    .bind(state_after)
+    .bind(NAME)
+    .bind(BANK_BALANCE_REASON_CODE)
+    .bind(reason)
+    .execute(&mut **transaction)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
+impl BalanceBooks for PgBalances {
+    async fn last_compared(&self) -> Result<Option<Date>, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT max(day) FROM bank_balance_comparison WHERE compared_at IS NOT NULL",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)
+    }
+
+    async fn not_reconciled(&self, day: Date) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts) \
+             VALUES ($1, 'STATEMENT_NOT_RECONCILED', 1) \
+             ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
+               attempts = bank_balance_comparison.attempts + 1, last_tried_at = now() \
+             WHERE bank_balance_comparison.compared_at IS NULL",
+        )
+        .bind(day)
+        .execute(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn banking_did_not_answer(&self) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE bank_balance_comparison SET outcome = 'BANKING_DID_NOT_ANSWER', \
+               attempts = attempts + 1, last_tried_at = now() \
+             WHERE compared_at IS NULL",
+        )
+        .execute(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn compare(
+        &self,
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: BankSide,
+    ) -> Result<Option<BalanceComparison>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let compared: Option<bool> = sqlx::query_scalar(
+            "SELECT compared_at IS NOT NULL FROM bank_balance_comparison WHERE day = $1",
+        )
+        .bind(day)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if compared == Some(true) {
+            return Ok(None);
+        }
+        let ledger: LedgerSide = sqlx::query_as::<_, LedgerRow>(LEDGER_AT_THE_CUT_OFF)
+            .bind(cut_off)
+            .bind(IN_FLIGHT_WINDOW_DAYS)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(failed)?
+            .into();
+        let comparison = compare_balances(&bank, &ledger);
+        sqlx::query(
+            "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, ledger_balance, \
+               bank_balance, opening_balances, statement_differences, booked_after_the_cut_off, \
+               payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at) \
+             VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now()) \
+             ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
+               attempts = bank_balance_comparison.attempts + 1, cut_off = EXCLUDED.cut_off, \
+               ledger_balance = EXCLUDED.ledger_balance, bank_balance = EXCLUDED.bank_balance, \
+               opening_balances = EXCLUDED.opening_balances, \
+               statement_differences = EXCLUDED.statement_differences, \
+               booked_after_the_cut_off = EXCLUDED.booked_after_the_cut_off, \
+               payouts_in_flight = EXCLUDED.payouts_in_flight, \
+               remittances_in_flight = EXCLUDED.remittances_in_flight, \
+               top_ups_in_flight = EXCLUDED.top_ups_in_flight, unexplained = EXCLUDED.unexplained, \
+               last_tried_at = now(), compared_at = now()",
+        )
+        .bind(day)
+        .bind(comparison.outcome.name())
+        .bind(cut_off)
+        .bind(comparison.ledger_balance)
+        .bind(comparison.bank_balance)
+        .bind(comparison.opening_balances)
+        .bind(comparison.statement_differences)
+        .bind(comparison.booked_after_the_cut_off)
+        .bind(comparison.payouts_in_flight)
+        .bind(comparison.remittances_in_flight)
+        .bind(comparison.top_ups_in_flight)
+        .bind(comparison.unexplained)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if comparison.unexplained != 0 {
+            let difference_id: i64 = sqlx::query_scalar(
+                "INSERT INTO bank_balance_difference (day, amount, state) VALUES ($1, $2, 'OPEN') \
+                 RETURNING difference_id",
+            )
+            .bind(day)
+            .bind(comparison.unexplained)
+            .fetch_one(&mut *transaction)
+            .await
+            .map_err(failed)?;
+            let reason = format!(
+                "The BANK account of the ledger and the statement of {} differ by {} won that nothing in flight explains",
+                day_text(day),
+                comparison.unexplained
+            );
+            system_change(
+                &mut transaction,
+                difference_id,
+                "FOUND",
+                None,
+                "OPEN",
+                &reason,
+            )
+            .await?;
+        } else {
+            let closed: Vec<(i64, String)> = sqlx::query_as(
+                "UPDATE bank_balance_difference later SET state = 'RESOLVED', \
+                   resolution = 'CLOSED_BY_A_LATER_DAY', closed_by_day = $1, resolved_at = now() \
+                 FROM bank_balance_difference earlier \
+                 WHERE later.difference_id = earlier.difference_id \
+                   AND earlier.state <> 'RESOLVED' AND earlier.day < $1 \
+                 RETURNING later.difference_id, earlier.state",
+            )
+            .bind(day)
+            .fetch_all(&mut *transaction)
+            .await
+            .map_err(failed)?;
+            let reason = format!(
+                "The balance of {} agrees once in-flight work is explained, and the balance carries every day before it",
+                day_text(day)
+            );
+            for (difference_id, before) in closed {
+                system_change(
+                    &mut transaction,
+                    difference_id,
+                    "CLOSED_BY_A_LATER_DAY",
+                    Some(&before),
+                    "RESOLVED",
+                    &reason,
+                )
+                .await?;
+            }
+        }
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(comparison))
+    }
+
+    async fn recount(&self) -> Result<(), StoreFailed> {
+        let (unresolved, not_compared): (i64, i64) = sqlx::query_as(
+            "SELECT (SELECT count(*) FROM bank_balance_difference WHERE state <> 'RESOLVED'), \
+               (SELECT count(*) FROM bank_balance_comparison WHERE compared_at IS NULL)",
+        )
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)?;
+        self.gauges.counted(unresolved, not_compared);
+        Ok(())
+    }
+
+    async fn comparisons(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ComparedDay>, StoreFailed> {
+        sqlx::query_as::<_, ComparisonRow>(concat!(
+            "SELECT ",
+            comparison_columns!(),
+            " FROM bank_balance_comparison WHERE $1::bigint IS NULL OR comparison_id < $1 \
+             ORDER BY comparison_id DESC LIMIT $2"
+        ))
+        .bind(before)
+        .bind(limit)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(ComparedDay::try_from)
+        .collect()
+    }
+
+    async fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<BalanceDifference>, StoreFailed> {
+        sqlx::query_as::<_, DifferenceRow>(concat!(
+            "SELECT ",
+            difference_columns!(),
+            " FROM bank_balance_difference \
+             WHERE (NOT $1 OR state <> 'RESOLVED') AND ($2::bigint IS NULL OR difference_id < $2) \
+             ORDER BY difference_id DESC LIMIT $3"
+        ))
+        .bind(unresolved_only)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?
+        .into_iter()
+        .map(BalanceDifference::try_from)
+        .collect()
+    }
+
+    async fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<Vec<BalanceDifferenceChange>>, StoreFailed> {
+        let exists: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM bank_balance_difference WHERE difference_id = $1)",
+        )
+        .bind(difference_id)
+        .fetch_one(self.database.pool())
+        .await
+        .map_err(failed)?;
+        if !exists {
+            return Ok(None);
+        }
+        let rows = sqlx::query_as::<_, ChangeRow>(
+            "SELECT change_id, action, state_before, state_after, changed_by, staff, service, \
+               reason_code, reason, reference, changed_at \
+             FROM bank_balance_difference_change \
+             WHERE difference_id = $1 AND ($2::bigint IS NULL OR change_id < $2) \
+             ORDER BY change_id DESC LIMIT $3",
+        )
+        .bind(difference_id)
+        .bind(before)
+        .bind(limit)
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(Some(rows.into_iter().map(Into::into).collect()))
+    }
+
+    async fn act(
+        &self,
+        difference_id: i64,
+        action: BalanceDifferenceAction,
+        by: &Reason,
+    ) -> Result<BalanceDifference, BalanceActFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let state: Option<String> = sqlx::query_scalar(
+            "SELECT state FROM bank_balance_difference WHERE difference_id = $1 FOR UPDATE",
+        )
+        .bind(difference_id)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let Some(state) = state else {
+            return Err(BalanceActFailed::NotFound);
+        };
+        let state =
+            BalanceDifferenceState::named(&state).ok_or_else(|| unknown("state", &state))?;
+        if !action.allowed_from(state) {
+            return Err(BalanceActFailed::StateConflict);
+        }
+        let after = action.state_after();
+        let row = sqlx::query_as::<_, DifferenceRow>(concat!(
+            "UPDATE bank_balance_difference SET state = $2, \
+               resolution = CASE WHEN $2 = 'RESOLVED' THEN 'RESOLVED_BY_STAFF' END, \
+               resolved_at = CASE WHEN $2 = 'RESOLVED' THEN now() END \
+             WHERE difference_id = $1 RETURNING ",
+            difference_columns!()
+        ))
+        .bind(difference_id)
+        .bind(after.name())
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO bank_balance_difference_change \
+             (difference_id, action, state_before, state_after, changed_by, staff, reason_code, reason, reference) \
+             VALUES ($1, $2, $3, $4, 'STAFF', $5, $6, $7, $8)",
+        )
+        .bind(difference_id)
+        .bind(action.name())
+        .bind(state.name())
+        .bind(after.name())
+        .bind(&by.staff)
+        .bind(by.code.name())
+        .bind(&by.note)
+        .bind(&by.reference)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(BalanceDifference::try_from(row)?)
+    }
+}

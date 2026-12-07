@@ -111,6 +111,48 @@ impl Collector for LedgerGauges {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct BankBalanceGauges(Arc<Mutex<Option<(i64, i64)>>>);
+
+impl BankBalanceGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        let gauges = Self::default();
+        metrics.collect(gauges.clone());
+        gauges
+    }
+
+    pub fn counted(&self, unresolved: i64, not_compared: i64) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((unresolved, not_compared));
+    }
+}
+
+impl Collector for BankBalanceGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let latest = *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((unresolved, not_compared)) = latest else {
+            return Ok(());
+        };
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_differences_unresolved",
+            "Differences between the BANK account of the ledger and the balance of the bank statement that are not resolved",
+            unresolved as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_days_not_compared",
+            "Days whose bank balance is due and not yet compared with the ledger, because the statement is not reconciled or banking-service did not answer",
+            not_compared as f64,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GaveUp {
     rollbacks_unconfirmed: i64,
