@@ -75,11 +75,11 @@ EXPLAINS = {
 }
 
 PLANNED = {
-    "refund": "refunds are not on this branch yet",
-    "refund_over_the_daily_limit": "refund approvals are not on this branch yet",
-    "webhook_delivery": "merchant webhooks are not on this branch yet",
+    "refund": "no scenario refunds a payment yet",
+    "refund_over_the_daily_limit": "no scenario asks for a refund over the limit of a day yet",
+    "webhook_delivery": "no scenario registers a webhook endpoint yet",
     "checkout_session": "the gateway routes no endpoint of the API keys and the checkout sessions on this branch",
-    "settlement_site_action": "the settlement site is not on this branch yet",
+    "settlement_site_action": "no scenario asks for an action that waits for approval on the settlement site yet",
 }
 
 
@@ -383,6 +383,28 @@ def parse(raw):
         return raw.decode(errors="replace")[:200]
 
 
+DESKS = {
+    "admin": ("jaypay-admin-console", "STAFF_OPERATOR"),
+    "settlement": ("jaypay-settlement-site", "STAFF_SETTLEMENT_MANAGER"),
+}
+
+STAFF_SETTINGS = {f"{account}_{part}" for _, account in DESKS.values() for part in ("USERNAME", "PASSWORD")}
+
+
+def staff_desk(path):
+    return "settlement" if path.startswith("/payment/settlement/") else "admin"
+
+
+@dataclass
+class Desk:
+    site: str
+    client: str
+    name: str
+    credential: str
+    tokens: dict | None = None
+    since: float = 0
+
+
 class Traffic:
     def __init__(self, config, args):
         self.config = config
@@ -394,12 +416,14 @@ class Traffic:
         self.compose_network = args.compose_network
         self.run_id = f"{time.strftime('%Y%m%d%H%M%S')}-{secrets.token_hex(3)}"
         self.credential = generated_credential()
-        self.staff_name = os.environ.get("STAFF_OPERATOR_USERNAME") or args.env.get("STAFF_OPERATOR_USERNAME")
-        self.staff_credential = os.environ.get("STAFF_OPERATOR_PASSWORD") or args.env.get("STAFF_OPERATOR_PASSWORD")
-        if not self.staff_name or not self.staff_credential:
-            raise ConfigError("STAFF_OPERATOR_USERNAME and STAFF_OPERATOR_PASSWORD must be set, or --env-file must hold them")
-        self.staff_tokens = None
-        self.staff_since = 0
+        sites = {"admin": self.admin, "settlement": args.settlement.rstrip("/")}
+        self.desks = {}
+        for desk, (client, account) in DESKS.items():
+            name = os.environ.get(f"{account}_USERNAME") or args.env.get(f"{account}_USERNAME")
+            credential = os.environ.get(f"{account}_PASSWORD") or args.env.get(f"{account}_PASSWORD")
+            if not name or not credential:
+                raise ConfigError(f"{account}_USERNAME and {account}_PASSWORD must be set, or --env-file must hold them")
+            self.desks[desk] = Desk(sites[desk], client, name, credential)
         self.joined = 0
         self.members = {}
         self.pools = {}
@@ -423,15 +447,16 @@ class Traffic:
         except (urllib.error.URLError, OSError, ValueError):
             return None
 
-    def staff(self):
-        if self.staff_tokens and time.monotonic() - self.staff_since < TOKEN_REFRESH_SECONDS:
-            return self.staff_tokens["access_token"]
-        tokens = self.staff_tokens and self.refreshed(self.admin, "staff", "jaypay-admin-console", self.staff_tokens)
+    def staff(self, desk="admin"):
+        at = self.desks[desk]
+        if at.tokens and time.monotonic() - at.since < TOKEN_REFRESH_SECONDS:
+            return at.tokens["access_token"]
+        tokens = at.tokens and self.refreshed(at.site, "staff", at.client, at.tokens)
         if not tokens:
-            tokens, refusal = sign_in.sign_in(self.admin, "staff", "jaypay-admin-console", self.staff_name, self.staff_credential)
+            tokens, refusal = sign_in.sign_in(at.site, "staff", at.client, at.name, at.credential)
             if tokens is None:
-                raise ConfigError(f"the staff operator could not sign in: {refusal}")
-        self.staff_tokens, self.staff_since = tokens, time.monotonic()
+                raise ConfigError(f"the staff account of the {desk} site could not sign in: {refusal}")
+        at.tokens, at.since = tokens, time.monotonic()
         return tokens["access_token"]
 
     def access(self, member):
@@ -453,7 +478,8 @@ class Traffic:
         return status, reply
 
     def as_staff(self, method, path, body=None):
-        return self.http.call(method, f"{self.admin}/api{path}", self.staff(), body)
+        desk = staff_desk(path)
+        return self.http.call(method, f"{self.desks[desk].site}/api{path}", self.staff(desk), body)
 
     def reason(self, what):
         return {"reasonCode": REVIEW_REASON_CODE, "reason": f"The traffic run {self.run_id} {what}", "reference": f"traffic-{self.run_id}"}
@@ -898,7 +924,7 @@ def read_env_file(path):
         with open(path) as file:
             for line in file:
                 name, sep, value = line.rstrip("\n").partition("=")
-                if sep and name in ("STAFF_OPERATOR_USERNAME", "STAFF_OPERATOR_PASSWORD"):
+                if sep and name in STAFF_SETTINGS:
                     values[name] = value
     return values
 
@@ -913,6 +939,7 @@ def arguments(argv):
     parser.add_argument("--settle-timeout", dest="settle_timeout", type=float)
     parser.add_argument("--web", default=os.environ.get("TRAFFIC_WEB_URL", "http://localhost:8090"))
     parser.add_argument("--admin", default=os.environ.get("TRAFFIC_ADMIN_URL", "http://localhost:8091"))
+    parser.add_argument("--settlement", default=os.environ.get("TRAFFIC_SETTLEMENT_URL", "http://localhost:8097"))
     parser.add_argument("--money-url", default=os.environ.get("TRAFFIC_MONEY_URL"))
     parser.add_argument("--compose-network", default=os.environ.get("TRAFFIC_COMPOSE_NETWORK", "jaypay_default"))
     parser.add_argument("--env-file")

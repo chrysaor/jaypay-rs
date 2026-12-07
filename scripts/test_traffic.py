@@ -6,6 +6,7 @@ import unittest
 
 from traffic import (
     PLANNED,
+    staff_desk,
     SAME_REQUEST_TRIES,
     SCENARIOS,
     EXPLAINS,
@@ -341,6 +342,17 @@ class NamedAnswerTest(unittest.TestCase):
         for status, reply in ((503, "upstream request timeout"), (503, {}), (500, {"error": "INTERNAL"}), (404, {"error": "NOT_FOUND"}), (None, None)):
             with self.subTest(status=status, reply=reply):
                 self.assertIsNone(named_answer(status, reply))
+
+
+
+class StaffDeskTest(unittest.TestCase):
+    def test_a_settlement_path_goes_to_the_settlement_site(self):
+        for path in ("/payment/settlement/payouts?status=NEEDS_REVIEW", "/payment/settlement/merchant-reconciliation", "/payment/settlement/payouts/7/ask-again"):
+            self.assertEqual(staff_desk(path), "settlement", path)
+
+    def test_every_other_path_goes_to_the_admin_console(self):
+        for path in ("/payment/payment/reviews", "/money/money/reviews", "/remittance/remittance/reviews/7/close-as-not-paid", "/payment/merchants/3"):
+            self.assertEqual(staff_desk(path), "admin", path)
 
 
 if __name__ == "__main__":

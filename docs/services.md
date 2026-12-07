@@ -1279,7 +1279,7 @@ The money check counts these as the services book them. A remittance the bank re
 | `amounts` | the top-up, the remittance to a member and to a bank, the price |
 | `normal`, `faults` | the weight of each scenario |
 
-`python3 scripts/traffic.py --list` names the scenarios. The registry `SCENARIOS` in the script holds each one, `EXPLAINS` the leftovers each fault may leave, and `PLANNED` the ones that cannot run yet with the reason: refunds, refund approvals, webhooks, the settlement site and checkout sessions, whose endpoints the gateway does not route. A weight for one of them is refused with that reason.
+`python3 scripts/traffic.py --list` names the scenarios. The registry `SCENARIOS` in the script holds each one, `EXPLAINS` the leftovers each fault may leave, and `PLANNED` the ones that cannot run yet with the reason: refunds, refund approvals, webhooks, an action that waits for approval on the settlement site, and checkout sessions, whose endpoints the gateway does not route. A staff call to `/payment/settlement/` goes to the settlement site with the account `STAFF_SETTLEMENT_MANAGER_*`, every other staff call to the admin console with `STAFF_OPERATOR_*`. A weight for one of them is refused with that reason.
 
 After the traffic it checks:
 
@@ -1297,6 +1297,6 @@ The gateway does not route `/ledger/reconciliation`, so the script reads it from
 make traffic
 make traffic TRAFFIC_ARGS="--duration 3600 --rate 0.5 --seed 7"
 kubectl --namespace <namespace> port-forward service/money-service 18080:8080 &
-TRAFFIC_WEB_URL=https://<customer site> TRAFFIC_ADMIN_URL=https://<admin console> TRAFFIC_MONEY_URL=http://localhost:18080 make traffic
+TRAFFIC_WEB_URL=https://<customer site> TRAFFIC_ADMIN_URL=https://<admin console> TRAFFIC_SETTLEMENT_URL=https://<settlement site> TRAFFIC_MONEY_URL=http://localhost:18080 make traffic
 ```
 
