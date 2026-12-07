@@ -1,5 +1,6 @@
 import { call, postJson } from "@jaypay/api/client";
 import { z } from "zod";
+import { approvalSchema } from "./approval";
 import type { ReasonCode } from "./remittanceReview";
 
 const unpaidPaymentSchema = z.object({
@@ -126,7 +127,7 @@ export function actOnPayout({ payoutId, action, ...evidence }: PayoutAct) {
   return call(
     "payment",
     `/settlement/payouts/${String(payoutId)}/${action}`,
-    payoutSchema,
+    z.union([payoutSchema, approvalSchema]),
     postJson(bodyOf(evidence)),
   );
 }

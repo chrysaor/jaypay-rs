@@ -398,6 +398,9 @@ services:
       service: money-service
     environment:
       <<: *telemetry-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/money
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -413,6 +416,9 @@ services:
       service: remittance-service
     environment:
       <<: *telemetry-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -429,12 +435,19 @@ services:
       service: payment-service
     environment:
       <<: *telemetry-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       PAYOUT_PROCESSING_ALERT_SECONDS: "3600"
       PAYOUT_UNANSWERED_REVIEW_SECONDS: "3600"
       PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS: "3600"
+      PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS: "604800"
+      PAYMENT_REFUND_LIMIT_PER_PAYMENT: "20"
+      PAYMENT_REFUND_WINDOW_DAYS: "180"
+      PAYMENT_WEBHOOK_ENCRYPTION_KEY: ${PAYMENT_WEBHOOK_ENCRYPTION_KEY:?run scripts/init-env.py}
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080

@@ -122,7 +122,7 @@ impl Stack {
                 self.payment.service
             ))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank cannot find the transfer"}))
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank cannot find the transfer", "reference": "BANK-CASE-7"}))
             .send()
             .await
             .ok()

@@ -50,6 +50,17 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /settlement/unpaid-payments/{paymentId}/settle-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member and the reason, and it changes no money and no entry |
 | payment-service | `PUT /settlement/merchant-reconciliation/schedule` | Exempt | Already recorded in `merchant_reconciliation_schedule_change` with the staff member, the reason code and the reason |
+| payment-service | `POST /payments/{paymentId}/refunds` | Exempt | Moves money. The `refund` row keeps the refund, its `Idempotency-Key`, its reason, the memo or reference of staff and who asked for it, the merchant's key or the staff member |
+| payment-service | `POST /settlement/refunds/{refundId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/refunds/{refundId}/close` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/refunds/{refundId}/approve` | Exempt | Already recorded in `refund_approval` with `changed_by`, the staff member, the reason code and the reason, in the columns of this page |
+| payment-service | `POST /settlement/refunds/{refundId}/refuse` | Exempt | Already recorded in `refund_approval` with `changed_by`, the staff member, the reason code and the reason, in the columns of this page |
+| payment-service | `PUT /merchants/{merchantId}/refund-controls` | Exempt | Already recorded in `merchant_refund_control_change` with `changed_by`, the staff member, the reason code and the reason, in the columns of this page |
+| payment-service | `POST /merchants/{merchantId}/webhook-endpoints` | Exempt | Already recorded in `webhook_endpoint_change`, action `CREATED`, with `changed_by`, the staff member or the merchant, the reason code and the reason. The signing secret is never copied into the row |
+| payment-service | `POST /merchants/{merchantId}/webhook-endpoints/{endpointId}/disable` | Exempt | Already recorded in `webhook_endpoint_change`, action `DISABLED`, as for the registration |
+| payment-service | `POST /merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` | Exempt | Already recorded in `webhook_endpoint_change`, action `SIGNING_SECRET_ROTATED`, as for the registration. Neither secret is copied into the row |
+| payment-service | `POST /merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the merchant or the staff member, the reason code and the reason |
+| payment-service | `POST /settlement/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the staff member, the reason code and the reason |
 | money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
@@ -64,6 +75,9 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
+| money-service | `POST /ledger/refunds` | Exempt | Moves money. The ledger keeps each refund with its request id, and only payment-service calls it |
+| money-service | `POST /ledger/adjustments` | Exempt | Moves money. `ledger_adjustment` keeps each adjustment with the staff member, the reason, the reference and the approval it waited for, and `approval_decision` keeps every decision on it, as decision 0077 reads |
+| money-service | `POST /ledger/bank-claims/answer` | Exempt | Moves money. `bank_claim` keeps the answer of the bank on money paid ahead of it, and only remittance-service calls it |
 | money-aggregation-service | `POST /money/aggregation/get-money-sum-by-address` | Exempt | Reads a sum and changes nothing |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -72,6 +86,10 @@ A member who reads its own history through the customer site gets every row with
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+
+## Approvals
+
+An action of staff that moves money without an answer of the bank waits for approval by its amount, as decision [0077](decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md) reads. The routes `POST {prefix}/approvals/{approvalId}/approve`, `approve-as-admin`, `refuse` and `cancel`, with the prefix `/money`, `/remittance` or `/settlement`, come from `jaypay_common::approval_book` and are not in `web.rs`, so the check does not read them. Each writes one row of `approval_decision` with the staff member, the decision, the reason code, the reason and the reference, in the transaction that changes `approval_request`. A trigger refuses any UPDATE or DELETE of `approval_decision`. The request itself is written as a `REQUESTED` row, the sweep writes `EXPIRED` and `OVERTAKEN` rows without a staff member, and the action writes `CARRIED_OUT` in the transaction that moves the money. `POST /ledger/staff-alone-actions` of money-service, which counts what a staff member acted on alone in a day, is called only by remittance-service and payment-service, and `staff_alone_action` keeps every count with the service, the action, the subject and the amount.
 
 ## Reading the history
 

@@ -14,27 +14,39 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    approval::{Needed, Why},
+    approval_book::{
+        ALONE_ROUTE, APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, NewApproval,
+        Opened, gate, waiting_answer,
+    },
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
-    staff::{STAFF_NOT_NAMED, staff_named},
+    staff::{SERVICE_NOT_NAMED, STAFF_NOT_NAMED, StaffReason, service_named, staff_named},
 };
 use serde::Serialize;
+use serde_json::json;
+use uuid::Uuid;
 
 use crate::{
     AMOUNT_MAX,
     adapter::{
-        banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
+        approvals::{self, Adjustment, StaffActions},
+        banking::BankingService,
+        flow::Flow,
+        membership::MembershipService,
+        persistence::PgMoney,
     },
     application::{
-        ChangeFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED, MoneyService,
-        PayoutFailed, PayoutRequest, ReviewFailed, StoreFailed, VoidFailed,
+        ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED,
+        MoneyService, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
+        VoidFailed,
     },
     domain::{
         Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, Payee, Reason, ReasonCode, Reconciliation, Resolution,
-        Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
-        well_formed_request_id,
+        MerchantLedgerPage, MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode,
+        Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
+        WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -68,9 +80,9 @@ pub fn routes(money: Arc<Money>) -> Router {
             post(cancel_message),
         )
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
-        .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
+        .route("/ledger/refunds", post(record_refund))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
         .route("/ledger/merchants", get(merchant_ledgers))
@@ -272,11 +284,64 @@ impl From<PayoutFailed> for Refused {
                     "The debit under this debitRequestId took another fee, so the payout was not recorded.",
                 ))
             }
+            PayoutFailed::OffsetOverTheReceivable => Self::Conflict(Rejection::new(
+                "OFFSET_OVER_THE_RECEIVABLE",
+                "The merchant owes less than the offset, so the payout was not recorded.",
+            )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
             )),
             PayoutFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<RefundFailed> for Refused {
+    fn from(failed: RefundFailed) -> Self {
+        let conflict = |error, message| Self::Conflict(Rejection::new(error, message));
+        match failed {
+            RefundFailed::RecordedOtherwise => conflict(
+                "REFUND_RECORDED_OTHERWISE",
+                "The refund of this paymentId and refundId was already recorded with other fields.",
+            ),
+            RefundFailed::PayoutRecorded => conflict(
+                "PAYOUT_RECORDED",
+                "The payout of this payment is recorded, so the refund was not recorded.",
+            ),
+            RefundFailed::RefundedWhole => conflict(
+                "PAYMENT_REFUNDED_OTHERWISE",
+                "The debit of this payment was given back whole through /money/refund, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger) => conflict(
+                "PAYMENT_DEBIT_NOT_IN_LEDGER",
+                "The ledger holds no debit of a payment under this debitRequestId, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::ForAnotherMerchant) => conflict(
+                "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+                "The debit under this debitRequestId paid another merchant, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::OfAnotherPayer) => conflict(
+                "PAYMENT_DEBIT_OF_ANOTHER_PAYER",
+                "The debit under this debitRequestId took the money of another member, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::OverThePayment) => conflict(
+                "REFUND_OVER_THE_PAYMENT",
+                "The refunds of this payment would give back more than its debit took, so the refund was not recorded.",
+            ),
+            RefundFailed::Mismatch(RefundMismatch::OverTheFee) => conflict(
+                "REFUND_OVER_THE_FEE",
+                "The refunds of this payment would give back more fee than its debit took, so the refund was not recorded.",
+            ),
+            RefundFailed::NoWalletToReceive => conflict(
+                "NO_WALLET_TO_RECEIVE",
+                "The member who paid cannot receive money any more, so the refund was not recorded.",
+            ),
+            RefundFailed::MembershipNotConfirmed => Self::Unavailable(Rejection::new(
+                "MEMBERSHIP_NOT_CONFIRMED",
+                "The member could not be checked, so nothing changed. Send the same request again.",
+            )),
+            RefundFailed::StoreFailed => Self::Failed,
         }
     }
 }
@@ -509,7 +574,10 @@ async fn refund(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes
         let (requested, refunded) = (fields.text("requestId")?, fields.text("refundedRequestId")?);
         let request_id = request_id(requested)?;
         let refunded_request_id = self::request_id(refunded)?;
-        let change = money.refund(&request_id, &refunded_request_id).await?;
+        let ahead_of_bank = fields.flag("aheadOfBank")?;
+        let change = money
+            .refund(&request_id, &refunded_request_id, ahead_of_bank)
+            .await?;
         Ok(ChangeDetail::from(change))
     };
     answered(uri.path(), answer.await)
@@ -836,13 +904,218 @@ async fn ask_again(
     answered(uri.path(), answer.await)
 }
 
+pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
+    Router::new()
+        .route("/money/reviews/{requestId}/resolve", post(resolve_review))
+        .route("/ledger/adjustments", post(adjust))
+        .route(ALONE_ROUTE, post(record_alone))
+        .route("/ledger/bank-claims/answer", post(answer_bank_claim))
+        .with_state(staff)
+}
+
+type Staff = State<Arc<StaffActions>>;
+
+fn evidence_required() -> Response {
+    EVIDENCE_REQUIRED.answer(StatusCode::BAD_REQUEST)
+}
+
+async fn gated(
+    staff: &StaffActions,
+    action: AloneAction<'_>,
+    new: impl FnOnce(Needed, Why) -> NewApproval,
+) -> Option<Response> {
+    match staff.approvals.book.open_on(action.subject).await {
+        Ok(None) => {}
+        Ok(Some(_)) => return Some(APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT)),
+        Err(_) => {
+            return Some(default_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "approvals",
+            ));
+        }
+    }
+    let Gate::NeedsApproval(needed, why) = gate(staff.tiers, &staff.alone, &action).await else {
+        return None;
+    };
+    Some(match staff.approvals.book.open(&new(needed, why)).await {
+        Ok(Opened::Waiting(request)) => waiting_answer(&request),
+        Ok(Opened::AlreadyOpen(_)) => APPROVAL_ALREADY_OPEN.answer(StatusCode::CONFLICT),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, "approvals"),
+    })
+}
+
+fn staff_reason_of(reason: &Reason) -> StaffReason {
+    StaffReason {
+        code: reason.code.name(),
+        note: reason.note.clone(),
+        reference: reason.reference.clone(),
+        staff: reason.staff.clone(),
+    }
+}
+
+async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    let acting = match acting(&headers, &body) {
+        Ok(acting) => acting,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    if acting.reason.reference.is_none() {
+        return evidence_required();
+    }
+    let incident = acting.fields.text("incident").ok().flatten();
+    let Some(adjustment) = acting
+        .fields
+        .raw("lines")
+        .and_then(|lines| Adjustment::read(lines, incident))
+    else {
+        return Refused::Rejected(Rejection::new(
+            "INVALID_ADJUSTMENT",
+            "Send the incident, 1 to 200 characters, and 2 to 20 lines of accountType, accountOwner and a whole amount other than 0 that add up to 0. A debit is positive.",
+        ))
+        .answer(uri.path());
+    };
+    let by = staff_reason_of(&acting.reason);
+    let subject = format!("money:adjustment:{}", Uuid::new_v4());
+    let action = AloneAction {
+        staff: &by.staff,
+        amount: adjustment.amount,
+        service: approvals::SERVICE,
+        action: approvals::LEDGER_ADJUSTMENT,
+        subject: &subject,
+    };
+    if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
+        action: approvals::LEDGER_ADJUSTMENT,
+        subject: subject.clone(),
+        amount: adjustment.amount,
+        needed,
+        why,
+        reason: by.clone(),
+        detail: adjustment.detail(),
+    })
+    .await
+    {
+        return waiting;
+    }
+    let written = async {
+        let mut transaction = staff.money.store().pool().begin().await?;
+        let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
+        transaction.commit().await?;
+        Ok::<_, sqlx::Error>(adjusted)
+    };
+    match written.await {
+        Ok(adjusted) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+    }
+}
+
+async fn record_alone(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
+    if service_named(&headers).is_none() {
+        return SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    }
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let text = |name: &str| {
+            fields
+                .text(name)
+                .ok()
+                .flatten()
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty() && value.chars().count() <= 255)
+        };
+        let whole = |name: &str| {
+            fields
+                .decimal(name)
+                .ok()
+                .flatten()
+                .and_then(|value| value.whole_number_from_zero_up_to(AMOUNT_MAX.unsigned_abs()))
+                .and_then(|value| i64::try_from(value).ok())
+        };
+        let (Some(by), Some(service), Some(action), Some(subject), Some(amount), Some(limit)) = (
+            text("staff"),
+            text("service"),
+            text("action"),
+            text("subject"),
+            whole("amount"),
+            whole("limit"),
+        ) else {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_ALONE_ACTION",
+                "Send the staff, service, action, subject, amount and limit of the action taken alone.",
+            )));
+        };
+        staff
+            .alone
+            .record(
+                &AloneAction {
+                    staff: &by,
+                    amount,
+                    service: &service,
+                    action: &action,
+                    subject: &subject,
+                },
+                limit,
+            )
+            .await
+            .map_err(|_| Refused::Failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaimAnswered {
+    request_id: String,
+    status: &'static str,
+}
+
+async fn answer_bank_claim(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let debit = request_id(fields.text("requestId")?)?;
+        let bank_paid = match fields.raw("bankPaid").map(str::trim) {
+            Some("true") => true,
+            Some("false") => false,
+            _ => {
+                return Err(Refused::Rejected(Rejection::new(
+                    "INVALID_BANK_ANSWER",
+                    "Send bankPaid true when the bank paid the transfer, false when it did not.",
+                )));
+            }
+        };
+        match staff.money.answer_bank_claim(&debit, bank_paid).await {
+            Ok(status) => Ok(ClaimAnswered {
+                request_id: debit,
+                status: status.name(),
+            }),
+            Err(ClaimFailed::NotFound) => Err(Refused::Conflict(Rejection::new(
+                "NO_BANK_CLAIM",
+                "No refund ahead of the bank waits for the answer of this transfer.",
+            ))),
+            Err(ClaimFailed::AnsweredOtherwise(status)) => Err(Refused::Conflict(Rejection::new(
+                "BANK_CLAIM_ANSWERED_OTHERWISE",
+                format!(
+                    "The claim was already answered as {}, so nothing changed.",
+                    status.name()
+                ),
+            ))),
+            Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn resolve_review(
-    State(money): Service,
+    State(staff): Staff,
     uri: Uri,
     headers: HeaderMap,
     Path(request_id): Path<String>,
     body: Bytes,
 ) -> Response {
+    let money = &staff.money;
     let answer = async {
         let acting = acting(&headers, &body)?;
         let resolution = acting
@@ -856,15 +1129,47 @@ async fn resolve_review(
                     "Send the outcome REFUNDED, when the bank refunded the charge or never made it, or CHARGED, when the bank kept it.",
                 )
             })?;
+        if acting.reason.reference.is_none() {
+            return Ok(Err(evidence_required()));
+        }
+        let Some(change) = money.in_review(&request_id).await? else {
+            return Err(Refused::from(ReviewFailed::NotInReview));
+        };
+        let by = staff_reason_of(&acting.reason);
+        let subject = format!("money:review:{request_id}");
+        let action = AloneAction {
+            staff: &by.staff,
+            amount: change.amount,
+            service: approvals::SERVICE,
+            action: approvals::RESOLVE_REVIEW,
+            subject: &subject,
+        };
+        if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
+            action: approvals::RESOLVE_REVIEW,
+            subject: subject.clone(),
+            amount: change.amount,
+            needed,
+            why,
+            reason: by.clone(),
+            detail: json!({"requestId": request_id, "outcome": resolution.name()}),
+        })
+        .await
+        {
+            return Ok(Err(waiting));
+        }
         money
-            .resolve_review(&request_id, resolution, &acting.reason)
+            .resolve_review(&request_id, resolution, &acting.reason, None)
             .await?;
-        Ok(ReviewActed {
+        Ok(Ok(ReviewActed {
             request_id,
             outcome: resolution.name(),
-        })
+        }))
     };
-    answered(uri.path(), answer.await)
+    match answer.await {
+        Ok(Ok(acted)) => Json(acted).into_response(),
+        Ok(Err(waiting)) => waiting,
+        Err(refused) => refused.answer(uri.path()),
+    }
 }
 
 #[derive(Serialize)]
@@ -946,12 +1251,14 @@ async fn record_payout(
             fields.decimal("amount")?,
             fields.decimal("fee")?,
         );
+        let sent = amount(sent)?;
         let asked = PayoutRequest {
             payment_id: payment_id(payment)?,
             debit_request_id: request_id(debit)?,
             merchant_id: member_number(merchant, "merchantId")?,
-            amount: amount(sent)?,
+            amount: sent,
             fee: payout_fee(fee)?,
+            offset: payout_offset(fields.decimal("offset")?, sent)?,
         };
         money.record_payout(&asked).await?;
         let PayoutRequest {
@@ -964,6 +1271,85 @@ async fn record_payout(
             payment_id,
             merchant_id,
             amount,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundDetail {
+    payment_id: String,
+    refund_id: String,
+    entry_key: String,
+    amount: i64,
+    fee: i64,
+}
+
+fn refund_id(value: Option<String>) -> Result<String, Rejection> {
+    value
+        .filter(|value| well_formed_number(value))
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_REFUND_ID",
+                "Send the refundId as the number of the refund.",
+            )
+        })
+}
+
+fn refund_fee(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
+    value
+        .and_then(|fee| fee.whole_number_from_zero_up_to(amount.unsigned_abs()))
+        .and_then(|fee| i64::try_from(fee).ok())
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_FEE",
+                "Send the fee given back as a whole number from 0 to the amount.",
+            )
+        })
+}
+
+fn payout_offset(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
+    value
+        .map_or(Some(0), |offset| {
+            offset
+                .whole_number_from_zero_up_to(amount.unsigned_abs())
+                .and_then(|offset| i64::try_from(offset).ok())
+        })
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_OFFSET",
+                "Send the offset kept for what the merchant owes as a whole number from 0 to the amount, or no offset.",
+            )
+        })
+}
+
+async fn record_refund(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let fields = Fields::json(&headers, &body)?;
+        let sent = amount(fields.decimal("amount")?)?;
+        let asked = PaymentRefund {
+            payment_id: payment_id(fields.text("paymentId")?)?,
+            refund_id: refund_id(fields.text("refundId")?)?,
+            debit_request_id: request_id(fields.text("debitRequestId")?)?,
+            payer_id: member_number(fields.text("payerId")?, "payerId")?,
+            merchant_id: member_number(fields.text("merchantId")?, "merchantId")?,
+            amount: sent,
+            fee: refund_fee(fields.decimal("fee")?, sent)?,
+            after_payout: fields.flag("afterPayout")?,
+        };
+        money.record_refund(&asked).await?;
+        Ok(RefundDetail {
+            entry_key: asked.key(),
+            payment_id: asked.payment_id,
+            refund_id: asked.refund_id,
+            amount: asked.amount,
+            fee: asked.fee,
         })
     };
     answered(uri.path(), answer.await)
@@ -1062,6 +1448,11 @@ struct ReconciliationDetail {
     mismatched_wallet_count: i64,
     mismatched_wallets: Vec<MismatchDetail>,
     recharge_suspense: ClearingDetail,
+    merchant_receivables: i64,
+    paid_ahead_of_bank: i64,
+    adjustments: i64,
+    bank_claims: i64,
+    bank_claims_difference: i64,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -1070,10 +1461,15 @@ impl From<Reconciliation> for ReconciliationDetail {
             bank: reconciliation.bank,
             wallets: reconciliation.wallets,
             merchant_payables: reconciliation.merchant_payables,
+            merchant_receivables: reconciliation.merchant_receivables,
             fee_revenue: reconciliation.fee_revenue,
             direct_top_up_clearing: reconciliation.direct_top_up_clearing.into(),
             bank_transfer_clearing: reconciliation.bank_transfer_clearing.into(),
             recharge_suspense: reconciliation.recharge_suspense.into(),
+            paid_ahead_of_bank: reconciliation.paid_ahead_of_bank,
+            adjustments: reconciliation.adjustments,
+            bank_claims: reconciliation.bank_claims,
+            bank_claims_difference: reconciliation.bank_claims_difference,
             wallet_balances: reconciliation.wallet_balances,
             difference: reconciliation.difference,
             unbalanced_entries: reconciliation.unbalanced_entries,
@@ -1109,6 +1505,8 @@ struct MerchantLedgerDetail {
     payables: i64,
     open_payouts: i64,
     confirmed_payouts: i64,
+    refunds: i64,
+    receivable: i64,
 }
 
 #[derive(Serialize)]
@@ -1132,11 +1530,15 @@ impl From<MerchantLedgers> for MerchantLedgersDetail {
                          payables,
                          open_payouts,
                          confirmed_payouts,
+                         refunds,
+                         receivable,
                      }| MerchantLedgerDetail {
                         merchant_id,
                         payables,
                         open_payouts,
                         confirmed_payouts,
+                        refunds,
+                        receivable,
                     },
                 )
                 .collect(),

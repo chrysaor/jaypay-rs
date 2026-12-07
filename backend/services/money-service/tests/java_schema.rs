@@ -200,6 +200,11 @@ fn comparable(answer: &str) -> Value {
     if let Some(fields) = answer.as_object_mut() {
         fields.remove("timestamp");
         fields.remove("rechargeSuspense");
+        fields.remove("merchantReceivables");
+        fields.remove("paidAheadOfBank");
+        fields.remove("adjustments");
+        fields.remove("bankClaims");
+        fields.remove("bankClaimsDifference");
         for clearing in ["directTopUpClearing", "bankTransferClearing"] {
             if let Some(clearing) = fields.get_mut(clearing).and_then(Value::as_object_mut) {
                 clearing.remove("oldestItemAgeSeconds");
@@ -682,7 +687,9 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
             "select version::text from _sqlx_migrations order by version"
         )
         .await,
-        ["1", "10", "11", "2", "3", "5", "6", "7", "8", "9"]
+        [
+            "1", "10", "11", "13", "14", "15", "2", "3", "5", "6", "7", "8", "9"
+        ]
     );
     assert_eq!(
         texts(

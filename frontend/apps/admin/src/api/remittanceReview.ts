@@ -1,5 +1,6 @@
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
+import { approvalSchema } from './approval'
 
 const remittanceReviewSchema = z.object({
   remittanceId: z.string(),
@@ -75,7 +76,7 @@ export function actOnRemittanceReview({ remittanceId, action, reasonCode, reason
   return call(
     'remittance',
     `/remittance/reviews/${encodeURIComponent(remittanceId)}/${action}`,
-    actedSchema,
+    z.union([actedSchema, approvalSchema]),
     postJson(body),
   )
 }

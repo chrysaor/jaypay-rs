@@ -57,6 +57,11 @@ pub struct Ledger {
     pub inquiries_silent: bool,
     pub inquired: Vec<String>,
     pub never_received: HashSet<String>,
+    pub alone_actions: Vec<(String, String, i64)>,
+    pub alone_book_down: bool,
+    pub refunds_ahead_of_bank: Vec<String>,
+    pub bank_claim_answers: Vec<(String, bool)>,
+    pub bank_claims_down: bool,
 }
 
 #[derive(Clone, Default)]
@@ -155,6 +160,8 @@ impl JayPay {
             .route("/money/increase/void", post(void_increase))
             .route("/money/refund", post(refund))
             .route("/ledger/transfers/confirm", post(confirm))
+            .route("/ledger/staff-alone-actions", post(alone_action))
+            .route("/ledger/bank-claims/answer", post(answer_bank_claim))
             .route("/banking/info", post(banking_info))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/void", post(void_transfer))
@@ -350,10 +357,63 @@ async fn close_transfer_as_not_paid(
     })
 }
 
+async fn alone_action(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let action = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.alone_book_down {
+            return respond(503, r#"{"status":503}"#);
+        }
+        let staff = text(&action["staff"]);
+        let key = format!(
+            "{}:{}:{}:{staff}",
+            text(&action["service"]),
+            text(&action["action"]),
+            text(&action["subject"])
+        );
+        let total_before: i64 = ledger
+            .alone_actions
+            .iter()
+            .filter(|(by, earlier, _)| *by == staff && *earlier != key)
+            .map(|(_, _, amount)| amount)
+            .sum();
+        let earlier = ledger.alone_actions.iter().any(|(_, at, _)| *at == key);
+        let recorded = earlier || total_before <= action["limit"].as_i64().unwrap();
+        if recorded && !earlier {
+            ledger
+                .alone_actions
+                .push((staff, key, action["amount"].as_i64().unwrap()));
+        }
+        respond(
+            200,
+            json!({"recorded": recorded, "totalBefore": total_before}).to_string(),
+        )
+    })
+}
+
+async fn answer_bank_claim(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let answer = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.bank_claims_down {
+            return respond(503, r#"{"status":503}"#);
+        }
+        let request_id = text(&answer["requestId"]);
+        let paid = answer["bankPaid"].as_bool().unwrap();
+        ledger.bank_claim_answers.push((request_id.clone(), paid));
+        let status = if paid { "RECOVERABLE" } else { "SETTLED" };
+        respond(
+            200,
+            json!({"requestId": request_id, "status": status}).to_string(),
+        )
+    })
+}
+
 async fn refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let refund = read(&body);
     jaypay.with(|ledger| {
         let request_id = text(&refund["requestId"]);
+        if refund["aheadOfBank"] == json!(true) {
+            ledger.refunds_ahead_of_bank.push(request_id.clone());
+        }
         let decrease = ledger
             .succeeded_decreases
             .get(&text(&refund["refundedRequestId"]))

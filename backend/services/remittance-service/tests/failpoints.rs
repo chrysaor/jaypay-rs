@@ -3,7 +3,7 @@ mod support;
 use remittance_service::failpoints::{
     CLAIM_BEFORE_COMMIT, CLOSE_BY_HAND_AFTER_CALL, CONFIRMATION_AFTER_CALL,
     CONFIRMATION_BEFORE_CALL, CREDIT_BEFORE_CALL, OF_A_CLOSING_BY_HAND, OF_A_REVIEW, OF_A_VOID,
-    OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT,
+    OF_AN_APPROVAL, OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT,
     OF_THE_RECEIVER_CHECK, OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER,
     REVIEW_AFTER_COMMIT, REVIEW_BEFORE_COMMIT, SWEEP_AFTER_COMMIT, TRANSFER_AFTER_COMMIT,
     TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
@@ -503,7 +503,7 @@ async fn acts(remittance: &Remittance, id: &str, action: &str) -> Option<StatusC
         .header("content-type", "application/json")
         .header("x-jaypay-staff", STAFF)
         .body(
-            json!({"reasonCode": "SYSTEM_FAULT", "reason": "the wallet did not answer"})
+            json!({"reasonCode": "SYSTEM_FAULT", "reason": "the wallet did not answer", "reference": "CASE-9"})
                 .to_string(),
         )
         .send()
@@ -847,6 +847,7 @@ fn every_fail_point_is_stopped_at_by_a_test() {
         OF_A_VOID.to_vec(),
         OF_A_CLOSING_BY_HAND.to_vec(),
         OF_AN_INQUIRY.to_vec(),
+        OF_AN_APPROVAL.to_vec(),
     ]
     .concat();
     for point in all() {

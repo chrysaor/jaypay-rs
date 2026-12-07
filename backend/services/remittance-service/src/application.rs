@@ -130,6 +130,17 @@ pub trait Remittances {
     fn closed_without_the_bank(
         &self,
     ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+
+    fn was_closed_without_the_bank(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn claims_the_bank_answered(
+        &self,
+    ) -> impl Future<Output = Result<Vec<Remittance>, StoreFailed>> + Send;
+
+    fn claim_answered(&self, id: Uuid) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -218,7 +229,14 @@ pub trait Wallet {
         &self,
         request_id: &str,
         refunded_request_id: &str,
+        ahead_of_bank: bool,
     ) -> impl Future<Output = Outcome> + Send;
+
+    fn answer_bank_claim(
+        &self,
+        debit_request_id: &str,
+        bank_paid: bool,
+    ) -> impl Future<Output = bool> + Send;
 
     fn confirm_transfer(&self, debit_request_id: &str) -> impl Future<Output = bool> + Send;
 }
@@ -244,11 +262,17 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
 
     fn reviews(&self) -> impl Future<Output = Result<Vec<Review>, StoreFailed>> + Send;
 
+    fn in_review(
+        &self,
+        id: Uuid,
+    ) -> impl Future<Output = Result<Option<Review>, StoreFailed>> + Send;
+
     fn act_on_review(
         &self,
         id: Uuid,
         kind: ReviewActionKind,
         reason: Reason,
+        approval: Option<i64>,
     ) -> impl Future<Output = Result<Acted, ReviewRefused>> + Send;
 }
 
@@ -301,6 +325,11 @@ where
             #[cfg(feature = "failpoints")]
             failpoints: std::sync::Arc::default(),
         }
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
+        self.failpoints.clone()
     }
 
     #[cfg(feature = "failpoints")]
@@ -385,6 +414,18 @@ where
                     "A person closed the transfer of remittance {} as not paid and refunded the sender, and the bank then paid the receiver, so the money went out twice",
                     closed.id
                 );
+            }
+        }
+        for answered in self.remittances.claims_the_bank_answered().await? {
+            let bank_paid = answered.bank.answer.as_deref().is_some_and(|answer| {
+                BankAnswer::of_an_inquiry(answer, None).settles() == Settles::Arrived
+            });
+            if self
+                .wallet
+                .answer_bank_claim(&answered.debit_request_id(), bank_paid)
+                .await
+            {
+                self.remittances.claim_answered(answered.id).await?;
             }
         }
         Ok(())
@@ -533,12 +574,23 @@ where
                 return self.transfer(remittance, account, may_inquire).await;
             }
             Step::Refund => {
+                let Ok(ahead_of_bank) = self
+                    .remittances
+                    .was_closed_without_the_bank(remittance.id)
+                    .await
+                else {
+                    return Taken {
+                        next: step.after(Outcome::Unconfirmed),
+                        bank: None,
+                    };
+                };
                 failpoint!(self, REFUND_BEFORE_CALL);
                 let refund = self
                     .wallet
                     .refund(
                         &remittance.refund_request_id(),
                         &remittance.debit_request_id(),
+                        ahead_of_bank,
                     )
                     .await;
                 failpoint!(self, REFUND_AFTER_CALL);
@@ -749,18 +801,25 @@ where
         self.remittances.reviews(self.sweep).await
     }
 
+    async fn in_review(&self, id: Uuid) -> Result<Option<Review>, StoreFailed> {
+        Ok(self
+            .remittances
+            .reviews(self.sweep)
+            .await?
+            .into_iter()
+            .find(|review| review.remittance.id == id))
+    }
+
     async fn act_on_review(
         &self,
         id: Uuid,
         kind: ReviewActionKind,
         reason: Reason,
+        approval: Option<i64>,
     ) -> Result<Acted, ReviewRefused> {
         let review = self
-            .remittances
-            .reviews(self.sweep)
+            .in_review(id)
             .await?
-            .into_iter()
-            .find(|review| review.remittance.id == id)
             .ok_or(ReviewRefused::NotInReview)?;
         if !kind.fits(review.reason) {
             return Err(ReviewRefused::ActionDoesNotFit);
@@ -787,6 +846,7 @@ where
                 Arrival::Credit(_) => waiting.credit_request_id(),
                 Arrival::Transfer => waiting.transfer_request_id(),
             }),
+            approval,
         };
         if kind.closes() || arrival.is_some() {
             action.outcome = ReviewOutcome::Started;

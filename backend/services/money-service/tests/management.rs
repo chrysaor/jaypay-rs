@@ -11,11 +11,13 @@ use reqwest::StatusCode;
 use support::{Money, new_request_id};
 use tokio::time::{Instant, sleep};
 
-const LEDGER_SERIES: [&str; 7] = [
+const LEDGER_SERIES: [&str; 9] = [
     "# TYPE jaypay_ledger_difference gauge",
     "# TYPE jaypay_ledger_unbalanced_entries gauge",
     "# TYPE jaypay_ledger_mismatched_wallets gauge",
     "# TYPE jaypay_ledger_reconciled_timestamp_seconds gauge",
+    "# TYPE jaypay_ledger_paid_ahead_of_bank gauge",
+    "# TYPE jaypay_ledger_bank_claims_difference gauge",
     "jaypay_ledger_clearing_oldest_item_age_seconds{account=\"DIRECT_TOP_UP_CLEARING\"}",
     "jaypay_ledger_clearing_oldest_item_age_seconds{account=\"BANK_TRANSFER_CLEARING\"}",
     "jaypay_ledger_clearing_oldest_item_age_seconds{account=\"RECHARGE_SUSPENSE\"}",
@@ -38,10 +40,15 @@ fn reconciliation(
         bank: 100_000,
         wallets: 90_000,
         merchant_payables: 9_000,
+        merchant_receivables: 0,
         fee_revenue: 1_000,
         direct_top_up_clearing: direct_top_ups,
         bank_transfer_clearing: bank_transfers,
         recharge_suspense: NOTHING_OPEN,
+        paid_ahead_of_bank: 3_000,
+        adjustments: 0,
+        bank_claims: 2_000,
+        bank_claims_difference: 1_000,
         wallet_balances: 90_000 - difference,
         difference,
         unbalanced_entries,
@@ -88,6 +95,14 @@ fn a_wallet_changed_past_the_ledger_shows_as_the_difference_and_a_mismatched_wal
     assert_eq!(value(&text, "jaypay_ledger_difference"), Some(-500.0));
     assert_eq!(value(&text, "jaypay_ledger_mismatched_wallets"), Some(1.0));
     assert_eq!(value(&text, "jaypay_ledger_unbalanced_entries"), Some(0.0));
+    assert_eq!(
+        value(&text, "jaypay_ledger_paid_ahead_of_bank"),
+        Some(3_000.0)
+    );
+    assert_eq!(
+        value(&text, "jaypay_ledger_bank_claims_difference"),
+        Some(1_000.0)
+    );
 }
 
 #[test]

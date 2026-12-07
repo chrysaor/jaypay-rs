@@ -111,7 +111,7 @@ describe('event flow', () => {
     expect(requests.some((r) => r.url === '/api/event-flow/flows?status=FAILED')).toBe(true)
   })
 
-  test('the list tells top-ups, remittances, payments and settlements apart', async () => {
+  test('the list tells top-ups, remittances, payments, settlements and refunds apart', async () => {
     fakeRoutes({
       ...signedInAs(),
       [listRoute]: {
@@ -120,6 +120,7 @@ describe('event flow', () => {
           { ...failed, flowType: 'REMITTANCE', flowId: 'remit-1', lastStep: 'SENDER_REFUNDED', failedStep: 'BANK_TRANSFERRED' },
           { ...succeeded, flowType: 'PAYMENT', flowId: 'pay-1', lastStep: 'PAYER_DEBITED' },
           { ...running, flowType: 'SETTLEMENT', flowId: 'settlement-7', lastStep: 'MERCHANT_PAID_OUT' },
+          { ...succeeded, flowType: 'REFUND', flowId: 'refund-3', lastStep: 'PAYER_REFUNDED' },
         ],
       },
     })
@@ -136,6 +137,9 @@ describe('event flow', () => {
     const settlement = within(screen.getByRole('row', { name: /settlement-7/ }))
     expect(settlement.getByText('Settlement')).toBeInTheDocument()
     expect(settlement.getByText('Merchant paid out')).toBeInTheDocument()
+    const refund = within(screen.getByRole('row', { name: /refund-3/ }))
+    expect(refund.getByText('Refund')).toBeInTheDocument()
+    expect(refund.getByText('Payer refunded')).toBeInTheDocument()
   })
 
   test('the type filter asks the server for that type and keeps the status', async () => {

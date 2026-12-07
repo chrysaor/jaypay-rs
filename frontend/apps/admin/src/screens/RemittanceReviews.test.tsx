@@ -288,6 +288,43 @@ describe('remittance reviews', () => {
     expect(received.some((request) => `${request.method} ${request.url}` === notPaidRoute)).toBe(true)
   })
 
+  test('a closing above the amount one person may move says that it waits for approval', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [notReached] },
+      [notPaidRoute]: {
+        status: 202,
+        body: {
+          approvalId: 7,
+          action: 'CLOSE_AS_NOT_PAID',
+          subject: 'remittance:review:id-1',
+          amount: 250000,
+          needed: 'SECOND_PERSON',
+          why: 'AMOUNT',
+          requestedBy: 'jay',
+          reasonCode: 'SYSTEM_FAULT',
+          reason: 'The receiver says nothing came',
+          reference: 'CASE-9',
+          status: 'WAITING',
+          outcome: null,
+          requestedAt: '2026-12-07T01:00:00.000Z',
+          decisions: [],
+        },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for rm-1'), 'The receiver says nothing came')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'CASE-9')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The action waits for approval 7: A second person must approve it before it runs.',
+    )
+  })
+
   test.each([
     ['BANK_VOIDED', 'The bank cancelled the transfer, so the sender was refunded.'],
     [

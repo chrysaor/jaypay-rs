@@ -14,6 +14,7 @@ use std::{
 
 use axum::Router;
 use jaypay_common::{
+    approval::Tiers,
     database::Database,
     flow::{FlowEvents, WaitingSteps},
     http_client::Url,
@@ -21,10 +22,10 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments, Policy,
-    adapter::persistence::migrations,
+    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
+    adapter::{encryption::Aes, persistence::migrations},
     application::{PayoutPolicy, SweepPolicy},
-    domain::{FeeRate, ReconcileEvery},
+    domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -54,10 +55,28 @@ pub fn test_policy() -> Policy {
     Policy {
         fee_rate: FeeRate::new(250).unwrap(),
         sweep: TEST_SWEEP,
+        refund: RefundPolicy::default(),
+        negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
         payouts: PayoutPolicy::default(),
         request_timeout: Duration::from_secs(2),
+        webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
     }
+}
+
+pub const TEST_WEBHOOKS: WebhookPolicy = WebhookPolicy {
+    attempts: 3,
+    first_retry: Duration::from_secs(30),
+    longest_retry: Duration::from_secs(3600),
+    timeout: Duration::from_secs(1),
+    lease: Duration::from_secs(60),
+    previous_secret_lasts: Duration::from_secs(3600),
+    senders: 4,
+    private_addresses_allowed: true,
+};
+
+pub fn test_encryption() -> Aes {
+    Aes::new(&Uuid::new_v4().simple().to_string()).unwrap()
 }
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
@@ -164,10 +183,36 @@ pub fn url(address: SocketAddr) -> Url {
     Url::parse(&format!("http://{address}")).unwrap()
 }
 
+pub fn owner_tiers() -> Tiers {
+    Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
+}
+
+pub fn staffed_router(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+) -> (Router, Arc<PaymentApprovals>) {
+    let approvals = payment_service::approvals(
+        payments.clone(),
+        pool,
+        metrics,
+        Duration::from_secs(7 * 24 * 60 * 60),
+    );
+    let gate =
+        payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
+    (
+        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate),
+        approvals,
+    )
+}
+
 pub struct Payment {
     pub service: String,
     pub management: String,
     pub payments: Arc<Payments>,
+    pub approvals: Arc<PaymentApprovals>,
+    pub balances: payment_service::BalanceGauges,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -182,6 +227,10 @@ impl Payment {
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {
+        Self::start_with(postgres, test_policy()).await
+    }
+
+    pub async fn start_with(postgres: Postgres, policy: Policy) -> Self {
         let jaypay = JayPay::default();
         let url = jaypay.start().await;
         let metrics = Metrics::default();
@@ -202,19 +251,25 @@ impl Payment {
                 neighbours.clone(),
                 flow,
                 metrics.clone(),
-                test_policy(),
+                policy,
+                test_encryption(),
             )
             .unwrap(),
         );
-        let app = App::with_database(
-            payment_service::router(payments.clone(), AMOUNT_MAX),
-            metrics,
-            database.clone(),
+        let balances = payment_service::BalanceGauges::new(&metrics);
+        let (router, approvals) = staffed_router(
+            payments.clone(),
+            database.pool().clone(),
+            neighbours.money.clone(),
+            &metrics,
         );
+        let app = App::with_database(router, metrics, database.clone());
         Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             payments,
+            approvals,
+            balances,
             database,
             jaypay,
             postgres,
@@ -232,6 +287,7 @@ impl Payment {
             FlowEvents::waiting().0,
             metrics,
             policy,
+            test_encryption(),
         )
         .unwrap()
     }

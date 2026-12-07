@@ -16,7 +16,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid in the Rust version, and were added by hand, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. `POST /payment/finish-settlement` answers with the same fields as in the Java version, but the Rust version settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, where the Java version recorded the payout and settled it. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff` when a person closes the transfer, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `X-JayPay-Staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `X-JayPay-Staff` is refused with 403 `STAFF_NOT_NAMED`.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid in the Rust version, and were added by hand, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074. The approval by amount added eighteen endpoints by hand, see decision 0077: `GET {prefix}/approvals` and `POST {prefix}/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` of money-service under `/money`, remittance-service under `/remittance` and payment-service under `/settlement`, which only staff reach, `POST /ledger/adjustments` of money-service, which only staff reach, and `POST /ledger/staff-alone-actions` and `POST /ledger/bank-claims/answer` of money-service, which only remittance-service and payment-service call and the gateway does not route. It added `aheadOfBank` to `POST /money/refund` and `adjustments`, `paidAheadOfBank`, `bankClaims` and `bankClaimsDifference` to `GET /ledger/reconciliation`. Each action it gates, the closings and the refund of a remittance, the closings of a payout, the resolution of a top-up and an adjustment, answers 202 with the approval request instead of its own body when it waits for approval. `POST /payment/finish-settlement` answers with the same fields as in the Java version, but the Rust version settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, or with 409 `REFUND_IN_PROGRESS` when no payout started and a refund of it is open or it is refunded in full,, where the Java version recorded the payout and settled it. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff` when a person closes the transfer, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `X-JayPay-Staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `X-JayPay-Staff` is refused with 403 `STAFF_NOT_NAMED`.
 
 | Service | Method | Path |
 | --- | --- | --- |
@@ -45,12 +45,21 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/reconciliation` |
+| money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
 | money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
+| money-service | POST | `/ledger/adjustments` |
+| money-service | POST | `/ledger/bank-claims/answer` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/refunds` |
+| money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/transfers/confirm` |
+| money-service | POST | `/money/approvals/{approvalId}/approve` |
+| money-service | POST | `/money/approvals/{approvalId}/approve-as-admin` |
+| money-service | POST | `/money/approvals/{approvalId}/cancel` |
+| money-service | POST | `/money/approvals/{approvalId}/refuse` |
 | money-service | POST | `/money/create-member-money` |
 | money-service | POST | `/money/decrease` |
 | money-service | POST | `/money/increase` |
@@ -72,22 +81,43 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/merchants/{merchantId}/payments/summary` |
 | payment-service | GET | `/merchants/{merchantId}/payouts` |
 | payment-service | GET | `/merchants/{merchantId}/reconciliation` |
+| payment-service | GET | `/merchants/{merchantId}/refund-controls` |
+| payment-service | GET | `/merchants/{merchantId}/refund-controls/changes` |
+| payment-service | GET | `/merchants/{merchantId}/refunds` |
+| payment-service | GET | `/merchants/{merchantId}/statement` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-deliveries` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-endpoints` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
+| payment-service | GET | `/payments/{paymentId}/refunds` |
+| payment-service | GET | `/settlement/approvals` |
 | payment-service | GET | `/settlement/merchant-reconciliation` |
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule` |
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes` |
+| payment-service | GET | `/settlement/negative-balances` |
 | payment-service | GET | `/settlement/payout-stop` |
 | payment-service | GET | `/settlement/payouts` |
+| payment-service | GET | `/settlement/refunds` |
 | payment-service | GET | `/settlement/unpaid-payments` |
+| payment-service | GET | `/settlement/webhook-deliveries` |
 | payment-service | POST | `/checkout/sessions` |
 | payment-service | POST | `/merchants/{merchantId}/api-keys` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
+| payment-service | POST | `/payments/{paymentId}/refunds` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/approve` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/approve-as-admin` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/cancel` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/refuse` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge` |
@@ -96,11 +126,22 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/settlement/payouts/{payoutId}/close-as-not-paid` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/close-as-paid` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/new-attempt` |
+| payment-service | POST | `/settlement/refunds/{refundId}/approve` |
+| payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
+| payment-service | POST | `/settlement/refunds/{refundId}/close` |
+| payment-service | POST | `/settlement/refunds/{refundId}/refuse` |
 | payment-service | POST | `/settlement/unpaid-payments/{paymentId}/settle-again` |
+| payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
+| remittance-service | GET | `/remittance/approvals` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/approve` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/approve-as-admin` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/cancel` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/refuse` |
 | remittance-service | POST | `/remittance/request` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-not-paid` |
@@ -109,7 +150,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-88 endpoints.
+129 endpoints.
 
 ## banking-service
 
@@ -593,6 +634,8 @@ Response body: `object`
 | `merchants[].merchantId` | `string` |
 | `merchants[].openPayouts` | `int64` |
 | `merchants[].payables` | `int64` |
+| `merchants[].receivable` | `int64` |
+| `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
 ### GET `/ledger/reconciliation`
@@ -603,7 +646,10 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `adjustments` | `int64` |
 | `bank` | `int64` |
+| `bankClaims` | `int64` |
+| `bankClaimsDifference` | `int64` |
 | `bankTransferClearing` | `object` |
 | `bankTransferClearing.balance` | `int64` |
 | `bankTransferClearing.items` | `int64` |
@@ -615,11 +661,13 @@ Response body: `object`
 | `directTopUpClearing.oldestItemAgeSeconds` | `int64` |
 | `feeRevenue` | `int64` |
 | `merchantPayables` | `int64` |
+| `merchantReceivables` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |
 | `mismatchedWallets[].membershipId` | `string` |
 | `mismatchedWallets[].walletBalance` | `int64` |
+| `paidAheadOfBank` | `int64` |
 | `rechargeSuspense` | `object` |
 | `rechargeSuspense.balance` | `int64` |
 | `rechargeSuspense.items` | `int64` |
@@ -627,6 +675,36 @@ Response body: `object`
 | `unbalancedEntries` | `int64` |
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
+
+### GET `/money/approvals`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].action` | `string` |
+| `[].amount` | `int64` |
+| `[].approvalId` | `int64` |
+| `[].decisions` | `list of object` |
+| `[].decisions[].decidedAt` | `instant` |
+| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `[].decisions[].reason` | `string` |
+| `[].decisions[].reasonCode` | `string` |
+| `[].decisions[].reference` | `string` |
+| `[].decisions[].staff` | `string` |
+| `[].detail` | `object` |
+| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `[].outcome` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `string` |
+| `[].reference` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].requestedBy` | `string` |
+| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `[].subject` | `string` |
+| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 
 ### GET `/money/late-work`
 
@@ -683,6 +761,52 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED` |
 
+### POST `/ledger/adjustments`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `incident` | `string` |
+| `lines` | `list of object` |
+| `lines[].accountOwner` | `string` |
+| `lines[].accountType` | `string` |
+| `lines[].amount` | `int64` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `adjustmentId` | `int64` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `entryKey` | `string` |
+| `incident` | `string` |
+| `lines` | `list of object` |
+| `lines[].accountOwner` | `string` |
+| `lines[].accountType` | `string` |
+| `lines[].amount` | `int64` |
+| `proposedBy` | `string` |
+
+### POST `/ledger/bank-claims/answer`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankPaid` | `boolean` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+| `status` | `one of SETTLED, RECOVERABLE` |
+
 ### POST `/ledger/payouts`
 
 Request body: `object`
@@ -693,6 +817,7 @@ Request body: `object`
 | `debitRequestId` | `string` |
 | `fee` | `decimal` |
 | `merchantId` | `string` |
+| `offset` | `decimal` |
 | `paymentId` | `string` |
 
 Response body: `object`
@@ -717,6 +842,51 @@ Response body: `object`
 | --- | --- |
 | `paymentId` | `string` |
 
+### POST `/ledger/refunds`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `decimal` |
+| `debitRequestId` | `string` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `entryKey` | `string` |
+| `fee` | `int64` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+### POST `/ledger/staff-alone-actions`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `limit` | `int64` |
+| `service` | `string` |
+| `staff` | `string` |
+| `subject` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `recorded` | `boolean` |
+| `totalBefore` | `int64` |
+
 ### POST `/ledger/transfers/confirm`
 
 Request body: `object`
@@ -730,6 +900,150 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `requestId` | `string` |
+
+### POST `/money/approvals/{approvalId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/money/approvals/{approvalId}/approve-as-admin`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/money/approvals/{approvalId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/money/approvals/{approvalId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 
 ### POST `/money/create-member-money`
 
@@ -917,6 +1231,7 @@ Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `aheadOfBank` | `boolean` |
 | `refundedRequestId` | `string` |
 | `requestId` | `string` |
 
@@ -1024,6 +1339,7 @@ Response body: `list of object`
 | `[].keyId` | `int64` |
 | `[].prefix` | `string` |
 | `[].revokedAt` | `instant` |
+| `[].scopes` | `list of string` |
 
 ### GET `/merchants/{merchantId}/changes`
 
@@ -1081,9 +1397,11 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payments[].payout` | `int64` |
+| `payments[].refundableAmount` | `int64` |
+| `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
 
@@ -1106,6 +1424,8 @@ Response body: `object`
 | `merchantId` | `string` |
 | `notPaidOut` | `int64` |
 | `paidOut` | `int64` |
+| `receivable` | `int64` |
+| `refunds` | `int64` |
 | `sales` | `int64` |
 | `to` | `instant` |
 
@@ -1154,6 +1474,203 @@ Response body: `object`
 | `merchantId` | `string` |
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
+
+### GET `/merchants/{merchantId}/refund-controls`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `merchantId` | `string` |
+| `refundsEnabled` | `boolean` |
+
+### GET `/merchants/{merchantId}/refund-controls/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].dailyAmountLimit` | `int64` |
+| `changes[].dailyAmountLimitBefore` | `int64` |
+| `changes[].dailyCountLimit` | `int32` |
+| `changes[].dailyCountLimitBefore` | `int32` |
+| `changes[].merchantId` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].refundsEnabled` | `boolean` |
+| `changes[].refundsEnabledBefore` | `boolean` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### GET `/merchants/{merchantId}/statement`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `from` | `instant` | yes |
+| `to` | `instant` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `fees` | `int64` |
+| `feesBack` | `int64` |
+| `from` | `instant` |
+| `lines` | `list of object` |
+| `lines[].amount` | `int64` |
+| `lines[].at` | `instant` |
+| `lines[].fee` | `int64` |
+| `lines[].feeBack` | `int64` |
+| `lines[].kind` | `one of SALE, REFUND` |
+| `lines[].net` | `int64` |
+| `lines[].paymentId` | `int64` |
+| `lines[].refundId` | `int64` |
+| `merchantId` | `string` |
+| `net` | `int64` |
+| `refunds` | `int64` |
+| `sales` | `int64` |
+| `to` | `instant` |
+
+### GET `/merchants/{merchantId}/webhook-deliveries`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of PENDING, SUCCEEDED, FAILED` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deliveries` | `list of object` |
+| `deliveries[].attempts` | `int32` |
+| `deliveries[].createdAt` | `instant` |
+| `deliveries[].deliveredAt` | `instant` |
+| `deliveries[].deliveryId` | `int64` |
+| `deliveries[].deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `deliveries[].endpointId` | `int64` |
+| `deliveries[].eventId` | `string` |
+| `deliveries[].eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `deliveries[].failedAt` | `instant` |
+| `deliveries[].lastError` | `string` |
+| `deliveries[].lastStatusCode` | `int32` |
+| `deliveries[].lastTriedAt` | `instant` |
+| `deliveries[].merchantId` | `string` |
+| `deliveries[].nextAttemptAt` | `instant` |
+| `deliveries[].refundId` | `int64` |
+| `deliveries[].url` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/webhook-endpoints`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `endpoints` | `list of object` |
+| `endpoints[].createdAt` | `instant` |
+| `endpoints[].disabledAt` | `instant` |
+| `endpoints[].endpointId` | `int64` |
+| `endpoints[].endpointStatus` | `one of ENABLED, DISABLED` |
+| `endpoints[].merchantId` | `string` |
+| `endpoints[].previousSigningSecretValidUntil` | `instant` |
+| `endpoints[].url` | `string` |
+
+### GET `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].change` | `one of CREATED, DISABLED, SIGNING_SECRET_ROTATED` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER` |
+| `changes[].endpointId` | `int64` |
+| `changes[].member` | `string` |
+| `changes[].merchantId` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].url` | `string` |
+| `nextBefore` | `int64` |
 
 ### GET `/payment/checkout/{sessionId}`
 
@@ -1233,6 +1750,73 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].state` | `one of REQUESTED` |
 
+### GET `/payments/{paymentId}/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### GET `/settlement/approvals`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].action` | `string` |
+| `[].amount` | `int64` |
+| `[].approvalId` | `int64` |
+| `[].decisions` | `list of object` |
+| `[].decisions[].decidedAt` | `instant` |
+| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `[].decisions[].reason` | `string` |
+| `[].decisions[].reasonCode` | `string` |
+| `[].decisions[].reference` | `string` |
+| `[].decisions[].staff` | `string` |
+| `[].detail` | `object` |
+| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `[].outcome` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `string` |
+| `[].reference` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].requestedBy` | `string` |
+| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `[].subject` | `string` |
+| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### GET `/settlement/merchant-reconciliation`
 
 Request body: none
@@ -1243,7 +1827,7 @@ Response body: `object`
 | --- | --- |
 | `checkedAt` | `instant` |
 | `mismatches` | `list of object` |
-| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES, RECEIVABLE` |
 | `mismatches[].expected` | `int64` |
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
@@ -1281,6 +1865,22 @@ Response body: `list of object`
 | `[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `[].reference` | `string` |
 | `[].staff` | `string` |
+
+### GET `/settlement/negative-balances`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `merchants` | `list of object` |
+| `merchants[].balance` | `int64` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].negativeSince` | `instant` |
+| `merchants[].overdue` | `boolean` |
+| `merchants[].owed` | `int64` |
+| `merchants[].receivable` | `int64` |
 
 ### GET `/settlement/payout-stop`
 
@@ -1330,6 +1930,42 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].waitingSeconds` | `int64` |
 
+### GET `/settlement/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
 ### GET `/settlement/unpaid-payments`
 
 Request body: none
@@ -1344,9 +1980,44 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
+
+### GET `/settlement/webhook-deliveries`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of PENDING, SUCCEEDED, FAILED` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deliveries` | `list of object` |
+| `deliveries[].attempts` | `int32` |
+| `deliveries[].createdAt` | `instant` |
+| `deliveries[].deliveredAt` | `instant` |
+| `deliveries[].deliveryId` | `int64` |
+| `deliveries[].deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `deliveries[].endpointId` | `int64` |
+| `deliveries[].eventId` | `string` |
+| `deliveries[].eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `deliveries[].failedAt` | `instant` |
+| `deliveries[].lastError` | `string` |
+| `deliveries[].lastStatusCode` | `int32` |
+| `deliveries[].lastTriedAt` | `instant` |
+| `deliveries[].merchantId` | `string` |
+| `deliveries[].nextAttemptAt` | `instant` |
+| `deliveries[].refundId` | `int64` |
+| `deliveries[].url` | `string` |
+| `nextBefore` | `int64` |
 
 ### POST `/checkout/sessions`
 
@@ -1383,6 +2054,7 @@ Request body: `object`
 | `reason` | `string` |
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
+| `scopes` | `list of string` |
 
 Response body: `object`
 
@@ -1392,6 +2064,107 @@ Response body: `object`
 | `key` | `string` |
 | `keyId` | `int64` |
 | `prefix` | `string` |
+| `scopes` | `list of string` |
+
+### POST `/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `attempts` | `int32` |
+| `createdAt` | `instant` |
+| `deliveredAt` | `instant` |
+| `deliveryId` | `int64` |
+| `deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `endpointId` | `int64` |
+| `eventId` | `string` |
+| `eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `failedAt` | `instant` |
+| `lastError` | `string` |
+| `lastStatusCode` | `int32` |
+| `lastTriedAt` | `instant` |
+| `merchantId` | `string` |
+| `nextAttemptAt` | `instant` |
+| `refundId` | `int64` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `url` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `signingSecret` | `string` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `signingSecret` | `string` |
+| `url` | `string` |
 
 ### POST `/payment/checkout/{sessionId}/approve`
 
@@ -1485,6 +2258,186 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/payments/{paymentId}/refunds`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `expectedRefundableAmount` | `decimal` |
+| `memo` | `string` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/approvals/{approvalId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/settlement/approvals/{approvalId}/approve-as-admin`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/settlement/approvals/{approvalId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/settlement/approvals/{approvalId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### POST `/settlement/merchant-reconciliation/{merchantId}/reconcile-again`
 
 Request body: `object`
@@ -1502,7 +2455,7 @@ Response body: `object`
 | `checkedAt` | `instant` |
 | `merchantId` | `string` |
 | `mismatches` | `list of object` |
-| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES, RECEIVABLE` |
 | `mismatches[].expected` | `int64` |
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
@@ -1757,6 +2710,173 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/settlement/refunds/{refundId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/close`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, STAFF` |
+
+### POST `/settlement/webhook-deliveries/{deliveryId}/resend`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `attempts` | `int32` |
+| `createdAt` | `instant` |
+| `deliveredAt` | `instant` |
+| `deliveryId` | `int64` |
+| `deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `endpointId` | `int64` |
+| `eventId` | `string` |
+| `eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `failedAt` | `instant` |
+| `lastError` | `string` |
+| `lastStatusCode` | `int32` |
+| `lastTriedAt` | `instant` |
+| `merchantId` | `string` |
+| `nextAttemptAt` | `instant` |
+| `refundId` | `int64` |
+| `url` | `string` |
+
 ### PUT `/merchants/{merchantId}`
 
 Request body: `object`
@@ -1800,7 +2920,59 @@ Response body: `object`
 | `dueAt` | `instant` |
 | `everySeconds` | `int64` |
 
+### PUT `/merchants/{merchantId}/refund-controls`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `refundsEnabled` | `boolean` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `merchantId` | `string` |
+| `refundsEnabled` | `boolean` |
+
 ## remittance-service
+
+### GET `/remittance/approvals`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].action` | `string` |
+| `[].amount` | `int64` |
+| `[].approvalId` | `int64` |
+| `[].decisions` | `list of object` |
+| `[].decisions[].decidedAt` | `instant` |
+| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `[].decisions[].reason` | `string` |
+| `[].decisions[].reasonCode` | `string` |
+| `[].decisions[].reference` | `string` |
+| `[].decisions[].staff` | `string` |
+| `[].detail` | `object` |
+| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `[].outcome` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `string` |
+| `[].reference` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].requestedBy` | `string` |
+| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `[].subject` | `string` |
+| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 
 ### GET `/remittance/reviews`
 
@@ -1846,6 +3018,150 @@ Response body: `list of object`
 | `[].toBankAccountNumber` | `string` |
 | `[].toBankName` | `string` |
 | `[].toMembershipId` | `string` |
+
+### POST `/remittance/approvals/{approvalId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/approvals/{approvalId}/approve-as-admin`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/approvals/{approvalId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/approvals/{approvalId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
 
 ### POST `/remittance/request`
 
