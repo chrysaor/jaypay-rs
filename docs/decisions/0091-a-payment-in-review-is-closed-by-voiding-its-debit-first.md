@@ -24,7 +24,7 @@ A payment the sweep gave up on stays `REQUESTED` because money-service never sai
 - money-service adds `POST /money/decrease/void`, called by payment-service only. It claims the request id as `VOIDED` in `wallet_change` when no change holds it, like `POST /money/increase/void`, and answers `VOIDED`, `FAILED`, `APPLIED` or `NOT_SETTLED`. A decrease that arrives under a voided id answers status 4 and moves no money.
 - payment-service adds `POST /payment/reviews/{paymentId}/close` for a payment in the review list. It needs the staff member, a reason code and a reason, and takes a reference, as `retry` does.
 - The action writes a `CLOSE` row of `review_action` with the outcome `STARTED` before it asks money-service, then voids `payment-<paymentId>-decrease`.
-- `VOIDED` and `FAILED` end the payment `FAILED`. `APPLIED` finishes it `PAID`, so it is paid out like any other. The second `CLOSE` row has the outcome `DEBIT_VOIDED`, `DEBIT_FAILED` or `DEBIT_APPLIED` and is written in the transaction that changes the payment. `DEBIT_VOIDED` keeps the request id in `voided_request_id`, payment migration `0026`.
+- `VOIDED` and `FAILED` end the payment `FAILED`. `APPLIED` finishes it `PAID`, so it is paid out like any other. The second `CLOSE` row has the outcome `DEBIT_VOIDED`, `DEBIT_FAILED` or `DEBIT_APPLIED` and is written in the transaction that changes the payment. `DEBIT_VOIDED` keeps the request id in `voided_request_id`, payment migration `0036`.
 - `NOT_SETTLED` and no answer write the outcome `VOID_NOT_CONFIRMED`, answer 503 `VOID_NOT_CONFIRMED` and leave the payment in review.
 - payment-service reads status 4 of a debit as failed, so a payment whose debit was voided and whose close did not finish ends `FAILED` on the next try or sweep.
 
