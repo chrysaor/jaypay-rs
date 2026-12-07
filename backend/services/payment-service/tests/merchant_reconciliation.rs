@@ -507,8 +507,17 @@ async fn an_operator_reconciles_a_merchant_again_and_the_action_is_recorded() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "RECONCILED", "{body}");
     assert_eq!(body["mismatches"], json!([]), "{body}");
-    let actions: Vec<(Option<i64>, i64, String, String, String, String)> = sqlx::query_as(
-        "SELECT payment_id, merchant_id, action, status_before, reason_code, staff FROM review_action",
+    let actions: Vec<(
+        Option<i64>,
+        i64,
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+    )> = sqlx::query_as(
+        "SELECT payment_id, merchant_id, action, status_before, reason_code, staff, outcome \
+             FROM review_action",
     )
     .fetch_all(merchants.service.database.pool())
     .await
@@ -521,7 +530,8 @@ async fn an_operator_reconciles_a_merchant_again_and_the_action_is_recorded() {
             "RECONCILE_AGAIN".to_owned(),
             "NOT_RECONCILED".to_owned(),
             "CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(),
-            STAFF.to_owned()
+            STAFF.to_owned(),
+            Some("RECONCILED".to_owned())
         )]
     );
 }
@@ -538,6 +548,19 @@ async fn reconciling_again_answers_503_while_the_ledger_does_not_answer() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "LEDGER_NOT_READ", "{body}");
+    let actions: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT action, staff, outcome FROM review_action")
+            .fetch_all(merchants.service.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        actions,
+        [(
+            "RECONCILE_AGAIN".to_owned(),
+            STAFF.to_owned(),
+            Some("LEDGER_NOT_READ".to_owned())
+        )]
+    );
     merchants.service.settle().await;
     assert_eq!(
         merchants.service.status_of(merchants.off_payment).await,

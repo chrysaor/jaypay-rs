@@ -51,7 +51,7 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/unpaid-payments/{paymentId}/settle-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member and the reason, and it changes no money and no entry |
+| payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member, the reason and the outcome of the reconciliation, or `LEDGER_NOT_READ`, and it changes no money and no entry |
 | payment-service | `PUT /settlement/merchant-reconciliation/schedule` | Exempt | Already recorded in `merchant_reconciliation_schedule_change` with the staff member, the reason code and the reason |
 | payment-service | `POST /payments/{paymentId}/refunds` | Exempt | Moves money. The `refund` row keeps the refund, its `Idempotency-Key`, its reason, the memo or reference of staff and who asked for it, the merchant's key or the staff member |
 | payment-service | `POST /settlement/refunds/{refundId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |

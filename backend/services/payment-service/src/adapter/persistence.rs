@@ -2462,16 +2462,18 @@ impl MerchantReconciliations for PgStore {
         &self,
         merchant: &MembershipId,
         state_before: &str,
+        outcome: &str,
         reason: &Reason,
     ) -> Result<(), StoreFailed> {
         self.changed(
             sqlx::query(
                 "INSERT INTO review_action \
-                 (merchant_id, action, status_before, reason_code, reason, reference, staff) \
-                 VALUES ($1, 'RECONCILE_AGAIN', $2, $3, $4, $5, $6)",
+                 (merchant_id, action, status_before, outcome, reason_code, reason, reference, staff) \
+                 VALUES ($1, 'RECONCILE_AGAIN', $2, $3, $4, $5, $6, $7)",
             )
             .bind(merchant.number())
             .bind(state_before)
+            .bind(outcome)
             .bind(reason.code.as_str())
             .bind(&reason.note)
             .bind(&reason.reference)

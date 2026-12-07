@@ -30,6 +30,7 @@ use crate::domain::{
 pub const HISTORY_SIZE: i64 = 50;
 pub const PAYOUT_LIST_SIZE: i64 = 200;
 pub const SCHEDULE_CHANGE_LIST_SIZE: i64 = 200;
+const LEDGER_NOT_READ: &str = "LEDGER_NOT_READ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ScheduledReconciliation {
@@ -550,6 +551,7 @@ pub trait MerchantReconciliations {
         &self,
         merchant: &MembershipId,
         state_before: &str,
+        outcome: &str,
         reason: &Reason,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
@@ -2632,20 +2634,26 @@ where
         reason: Reason,
     ) -> Result<MerchantReconciliation, ReconcileRefused> {
         let before = self.store.merchant_reconciliation(Some(merchant)).await?;
+        let after = match self.reconcile_merchants().await? {
+            Some(_) => Some(self.store.merchant_reconciliation(Some(merchant)).await?),
+            None => None,
+        };
+        let outcome = after
+            .as_ref()
+            .map_or(LEDGER_NOT_READ, |after| after.state().as_str());
         self.store
-            .note_reconcile_again(merchant, before.state().as_str(), &reason)
+            .note_reconcile_again(merchant, before.state().as_str(), outcome, &reason)
             .await?;
         info!(
             merchant_id = merchant.as_str(),
             staff = reason.staff,
             reason_code = reason.code.as_str(),
-            "A staff member reconciles the payments of merchant {} again",
-            merchant.as_str()
+            outcome,
+            "A staff member reconciled the payments of merchant {} again, with the outcome {}",
+            merchant.as_str(),
+            outcome
         );
-        self.reconcile_merchants()
-            .await?
-            .ok_or(ReconcileRefused::LedgerNotRead)?;
-        Ok(self.store.merchant_reconciliation(Some(merchant)).await?)
+        after.ok_or(ReconcileRefused::LedgerNotRead)
     }
 
     async fn reconcile_schedule(&self) -> Result<ReconcileSchedule, StoreFailed> {
