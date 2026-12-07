@@ -1,3 +1,12 @@
 {
-  "exceptions": []
+  "exceptions": [
+    {
+      "image": "jaypay/grafana",
+      "id": "CVE-2026-137181",
+      "package": "github.com/openfga/openfga",
+      "reason": "The grafana binary of grafana/grafana 13.3.2, the newest release on 2026-12-07, is built with openfga 1.18.3, and only a Grafana release built with 1.23.0 or later removes it. The image of this repository patches the Alpine packages and drops the unused bundled plugins, which removes the other findings of the upstream image.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/185",
+      "expires": "2027-01-31"
+    }
+  ]
 }

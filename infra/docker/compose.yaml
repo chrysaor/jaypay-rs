@@ -324,10 +324,13 @@ services:
   grafana:
     labels:
       jaypay.logs: component
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: jaypay/grafana
     <<: *hardened
     user: "472:472"
     tmpfs: [/tmp]
+    build:
+      context: ./grafana
+    pull_policy: never
     restart: unless-stopped
     mem_limit: 512m
     logging: *logging
@@ -337,11 +340,7 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/init-env.py}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.23.5
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/service-overview.json
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/init-env.py}
     volumes:
       - grafana-data:/var/lib/grafana

@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 
+import image_scan
 import network_policy
 import service_images
 
@@ -159,6 +160,9 @@ def compare_security(name, service, pod):
 
 
 def compose_image(service):
+    working_tree = image_scan.working_tree_image(service)
+    if working_tree:
+        return working_tree
     build = service.get("build")
     if not build:
         return service.get("image")
@@ -413,23 +417,11 @@ def dashboards_blind_to_environment(root):
     return problems
 
 
-def image_values(value):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "image" and isinstance(item, str):
-                yield item
-            else:
-                yield from image_values(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from image_values(item)
-
-
 def gateway_images_by_tag(rendered_dir):
     images = set()
     for path in (os.path.join(rendered_dir, "envoy-gateway.json"), os.path.join(rendered_dir, "config", "envoy-gateway.json")):
         for line in read(path).splitlines():
-            images.update(image_values(json.loads(line)))
+            images.update(image_scan.image_values(json.loads(line)))
     return [f"envoy-gateway: deploy/envoy-gateway/local runs {image} by tag, pin it by digest" for image in sorted(images) if "@sha256:" not in image]
 
 

@@ -93,7 +93,8 @@ Each file in `deploy/envs/<env>/dependency/` is one release, and the release nam
 
 | Key | Meaning |
 | --- | --- |
-| `image` | The image with its digest, the same reference as in `compose.yaml`. For a service that Compose builds, such as `otel-collector`, the image of the last `FROM` in its Dockerfile. |
+| `image` | The image with its digest, the same reference as in `compose.yaml`. For a service that Compose builds, such as `otel-collector`, the image of the last `FROM` in its Dockerfile. For a service that Compose builds as `jaypay/<name>`, such as `grafana`, the image this repository builds: `localhost/jaypay-rs-<name>:working-tree` in an environment that reads the local mirror, and `ghcr.io/chrysaor/jaypay-rs-<name>:<tag>@<digest>` of a release candidate in the environment repository. |
+| `pullPolicy` | `Never` with `localhost/jaypay-rs-<name>:working-tree`, which `make k8s-up` loads into the node as it loads the images of the services. Left out otherwise, and the image then needs its digest. |
 | `env`, `secretEnv`, `secretName` | As in the service chart. |
 | `authority` | As in the service chart. `keycloak` and `databases` mount it. |
 | `storage` | The size of the `data` volume claim, `1Gi` by default. |
@@ -114,7 +115,7 @@ None of these files has a cluster copy. They name their peers by short names suc
 
 The Collector runs the upstream `otel/opentelemetry-collector-contrib` image that `infra/docker/otel-collector/Dockerfile` builds on, with the same `config.yaml` mounted where the Dockerfile copies it. The chart replaces only the files that its `file_log` receiver reads with `/var/log/pods/*/<service>/*.log` for each service that `infra/docker/service-images.yaml` names, see [docs/services.md](../docs/services.md#the-collector-reads-the-stdout-of-a-rust-service). It runs as a DaemonSet, one pod on each node, which mounts `/var/log/pods` and `/var/lib/docker/containers` of the node read-only. The pod runs as `10001:10001` with the supplemental group `0`, which may read the log files and traverse the directories that hold them, and the hostPath volumes need a namespace that Pod Security Admission does not hold to `baseline` or `restricted`. No namespace of the local cluster sets a level. Its Service has `internalTrafficPolicy: Local`, so a service sends its spans and logs over OTLP to the Collector of its own node at the same address `http://otel-collector.platform:4318`. The kubelet's readiness probe replaces the Dockerfile's `HEALTHCHECK`, which is the only reason the Compose image adds busybox. The Collector exits when ClickHouse does not accept connections yet, and the kubelet restarts it, as it restarts a service that starts before PostgreSQL.
 
-Grafana installs the ClickHouse plugin from grafana.com when it starts, as in Compose, so the node needs Internet access. Kafka UI stays in Compose only. To open Grafana or Prometheus, forward a port in the namespace `platform`:
+Grafana runs `jaypay/grafana`, the image that `infra/docker/grafana/Dockerfile` builds with the ClickHouse plugin in it, as in Compose, so it starts without a connection to grafana.com and the node needs no Internet access for it, see decision [0083](../docs/decisions/0083-grafana-runs-an-image-that-holds-its-plugin.md). `make k8s-up` loads it into the node and restarts the StatefulSet `grafana` when the image changed. The environment repository names the image of a release candidate by its digest in `platform/dependency/grafana.yaml`, and `make k8s-up` and `make cluster-up` refuse `working-tree` there. Kafka UI stays in Compose only. To open Grafana or Prometheus, forward a port in the namespace `platform`:
 
 ```sh
 KUBECONFIG=build/k8s/kubeconfig kubectl --namespace platform port-forward service/grafana 3030:3000
@@ -214,7 +215,7 @@ A trial before this change put routes, a token check and a rate limit on this se
 
 ## Network policy
 
-Every pod in the namespace accepts only the connections that some workload in the environment makes to it. The `network-policy` chart renders a `default-deny` policy that selects every pod and allows no ingress, and one policy per Service that admits its callers on the ports they use. A workload, and the Job `keycloak-config`, may reach every Service it names. Egress stays open, so DNS, the OTLP export and the plugin download of Grafana need no rule.
+Every pod in the namespace accepts only the connections that some workload in the environment makes to it. The `network-policy` chart renders a `default-deny` policy that selects every pod and allows no ingress, and one policy per Service that admits its callers on the ports they use. A workload, and the Job `keycloak-config`, may reach every Service it names. Egress stays open, so DNS and the OTLP export need no rule.
 
 The calls come from the files that already make them, and nobody lists them by hand. `scripts/network_policy.py` reads the rendered environment:
 
@@ -281,7 +282,7 @@ make k8s-down
 
 The node is a container without a CPU or memory limit, so it can take the whole Docker VM. `make k8s-up` limits the containerd of the node to 1048576 open files, because kind sets no limit and a process in a pod would get 1073741816, at which the busybox `nc` of the Prometheus image crashes. The memory limits of the workloads and the dependencies equal their Compose `mem_limit`, and their requests are lower, near what each used after `make smoke`. Each of `local`, `dev` and `prod` requests 5.75 GiB of memory and `platform` 1 GiB. The services and the dependencies of the three environments request 50m of CPU each, because the node idled at about 0.7 of 6 CPUs while the requests of 100m added up to 5.9 CPUs and left a pod unscheduled. Envoy Gateway adds 544 MiB of requests and one proxy per environment. With the node's own pods and kindnet the requests on the node add up to about 17.8 GiB of memory and 4 CPUs. Argo CD sets no requests. Right after `make k8s-up` the node used 6.3 GiB and right after `make k8s-smoke` 6.8 GiB, measured once on 2026-12-02 with every service on its Rust image. The node reports the memory of the whole Docker VM as allocatable, so the scheduler would admit more requests than the node can hold. Check the sum before adding a workload. Do not run the Compose stack at the same time.
 
-A new node pulls the nine dependency images, about 5.5 GB, from their registries. The node keeps its images in its own containerd and does not see those of the host's Docker, and an image that is saved and imported loses the digest that the dependency images are pinned by. `make k8s-up` starts all nine pulls at once and logs how long each took. The waits time out after `K8S_TIMEOUT` seconds, 1200 by default.
+A new node pulls eight dependency images from their registries and is loaded with the Grafana image that `make images` built. The node keeps its images in its own containerd and does not see those of the host's Docker, and an image that is saved and imported loses the digest that the dependency images are pinned by. `make k8s-up` starts all eight pulls at once and logs how long each took. The waits time out after `K8S_TIMEOUT` seconds, 1200 by default.
 
 To look around, point kubectl at the cluster's own kubeconfig:
 

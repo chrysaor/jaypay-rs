@@ -1,6 +1,6 @@
 SERVICES := $(shell python3 scripts/service_images.py built)
 FRONTEND_APPS := web admin partner
-IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) gateway)
+IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) grafana gateway)
 THIRD_PARTY_IMAGES ?=
 REGISTRY ?= ghcr.io/chrysaor
 TAG ?=
@@ -27,7 +27,7 @@ help:
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify.sh)"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
-	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app> and jaypay/gateway"
+	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
 	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on HIGH or CRITICAL without an exception in image-exceptions.json"
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
@@ -83,6 +83,7 @@ images:
 	@for app in $(FRONTEND_APPS); do \
 	  docker build --pull --build-arg APP=$$app --tag jaypay/frontend-$$app frontend || exit 1; \
 	done
+	docker build --pull --tag jaypay/grafana infra/docker/grafana
 	docker build --pull --tag jaypay/gateway infra/docker/gateway
 
 scan:
