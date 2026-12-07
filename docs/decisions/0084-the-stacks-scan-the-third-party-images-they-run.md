@@ -30,9 +30,9 @@ The first and the second option for the list were chosen in the pull request of 
 
 ## What we gave up
 
-- No exception for the findings of the third-party images is written yet. A scan of `valkey/valkey:8.1.12-alpine` and `postgres:18.4-alpine3.24` on 2026-12-07 found 83 HIGH findings, most with a fixed version in the distribution, so the daily scan fails until the pins move to images with the fixes or the owner accepts what stays.
+- The first scan of all 15 images on 2026-12-07 found 8 CRITICAL and 253 HIGH findings, 259 of them with a fixed version, mostly in Alpine packages, Go modules and Java libraries that the upstream images ship. Moving the pins within their major version, PostgreSQL 18.4 to 18.7, ClickHouse 26.11.5.8 to 26.11.12.3, Argo CD v3.5.9 to v3.6.4 with its Redis, and Valkey 8.1.12 to its latest rebuild, left 4 CRITICAL and 111 HIGH findings. Every image that still has one runs the newest release of its major version, or, for the rate limit of Envoy Gateway and the Redis of Argo CD, the image their newest install names. `image-exceptions.json` accepts these 115 findings with 114 exceptions until 2027-03-01 under #21, 40 of them for PostgreSQL. Only 2 of the findings have no fixed version, so failing only on a finding with a fixed version would have spared 2 exceptions of 114.
 - A HIGH finding without a fixed version fails too, so it needs an exception every 90 days at most, which costs a person the review.
-- The scan reads the images of `linux/amd64` in CI. A finding only in `linux/arm64` is not seen there.
+- The scan of a third-party image reads its `linux/amd64` image, in CI and by default on a laptop, so the result does not depend on the machine. A finding only in `linux/arm64` is not seen.
 - The image of the Envoy proxies that Envoy Gateway starts in the cluster is chosen by the controller and is in no rendered manifest, and `kindest/node` and the tool images of `make verify` do not run in a stack, so none of them is scanned.
 - A finding that appears in a third-party image after the last daily run is seen at the next one.
 

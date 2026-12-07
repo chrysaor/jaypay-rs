@@ -186,7 +186,7 @@ cargo test --locked -p money-service --test failpoints --test network_faults
 | Rust, the tests | 1.100.0 | `backend/rust-toolchain.toml`. The tests run on the minimum version and on no other |
 | sqlx | 0.9.1, with the `postgres` and `runtime-tokio` features | `backend/Cargo.toml` and `backend/Cargo.lock` |
 | tokio | 1.54.1 | `backend/Cargo.lock` |
-| PostgreSQL | 18.4, the image `postgres:18.4-alpine3.24` | `durably-testkit/src/lib.rs` |
+| PostgreSQL | 18.7, the image `postgres:18.7-alpine3.24` | `durably-testkit/src/lib.rs` |
 | fail-parallel, only with the feature `failpoints` | 0.6.0 | `backend/Cargo.lock` |
 
 The tests run on no other version of PostgreSQL. `durably-events` calls `pg_current_xact_id` and `pg_current_snapshot`, which PostgreSQL has from version 13.
