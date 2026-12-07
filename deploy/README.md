@@ -87,6 +87,18 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 
 `deploy/envs/local` gives every workload the environment that `infra/docker/compose.yaml` gives it. The addresses of the dependencies are the names of the Services that the dependency chart creates: `kafka:9092`, `postgres:5432`, `http://vault:8200` and `http://keycloak:8080`. The Collector is in another namespace, so the services name it `http://otel-collector.platform:4318`, where Compose names it `http://otel-collector:4318`.
 
+### Shorter review times for a test
+
+`REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS`, `PAYOUT_UNANSWERED_REVIEW_SECONDS` and `PAYOUT_PROCESSING_ALERT_SECONDS` decide when a remittance or a payout reaches a list a person works through, and when a person may close it. Every environment sets them to 3600, and `prod` keeps that. In Compose, `make up REVIEW_SECONDS=300` sets all three to 300, see [the traffic run](../docs/services.md#traffic-that-reaches-every-flow-and-the-check-of-the-money). In a cluster each environment sets them in `deploy/envs/<env>/service/payment-service.yaml` and `remittance-service.yaml`. `local` reads the working tree that `make k8s-up` publishes, so a test run changes them there without a commit and puts them back after:
+
+```sh
+perl -pi -e 's/^(  (?:REMITTANCE_BANK_PROCESSING_REVIEW|PAYOUT_UNANSWERED_REVIEW|PAYOUT_PROCESSING_ALERT)_SECONDS): "\d+"$/$1: "300"/' deploy/envs/local/service/payment-service.yaml deploy/envs/local/service/remittance-service.yaml
+make k8s-up
+git checkout deploy/envs/local/service
+```
+
+`dev` takes the same change as a commit to the file in the [environment repository](#the-environment-repository), or in this repository while it reads the local mirror. The alerts on these lists count what the services report with the same setting, so they follow it.
+
 ### The dependency chart
 
 Each file in `deploy/envs/<env>/dependency/` is one release, and the release name picks the template: `postgres`, `kafka`, `vault`, `clickhouse`, `otel-collector`, `prometheus`, `grafana`, `keycloak` or `databases`. Any other name fails to render. `databases` is a Job, see [A database outside the cluster](#a-database-outside-the-cluster). Each other release is a StatefulSet and a Service with the name that the workloads already use, such as `postgres:5432` or `kafka:9092`. The one exception is `otel-collector`, a DaemonSet, see below. Every one except `vault`, `otel-collector` and `keycloak` keeps its data on a `data` volume claim. Keycloak keeps its data in the `keycloak` database of `postgres`, and its release also renders the Job `keycloak-config`, see [The sites and Keycloak in a cluster](#the-sites-and-keycloak-in-a-cluster).

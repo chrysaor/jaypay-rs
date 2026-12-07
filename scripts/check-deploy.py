@@ -9,7 +9,7 @@ import sys
 import network_policy
 import service_images
 
-SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)")
+SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):\?")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
