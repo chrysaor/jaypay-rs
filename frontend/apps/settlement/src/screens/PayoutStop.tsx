@@ -10,7 +10,9 @@ import {
   stopPayouts,
   type PayoutStop as Stop,
 } from '../api/payout'
+import { exportPaths } from '../api/export'
 import { EvidenceForm } from '../EvidenceForm'
+import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
 
 const causes: Record<string, string> = {
@@ -144,6 +146,7 @@ function MerchantStops() {
   return (
     <section className="stack">
       <h2>Merchants whose payouts are stopped</h2>
+      <ExportMenu what="the stopped merchants" path={exportPaths.merchantPayoutStops} />
       <ErrorNotice error={stops.error} />
       {stops.data?.length === 0 ? <p className="empty">No merchant has its payouts stopped.</p> : null}
       {rows.length > 0 ? (

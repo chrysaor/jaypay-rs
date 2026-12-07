@@ -8,7 +8,7 @@ export type ReceivedRequest = {
   body: string | null
 }
 
-export type Reply = { status?: number; body?: unknown } | 'unreachable'
+export type Reply = { status?: number; body?: unknown; text?: string; headers?: Record<string, string> } | 'unreachable'
 
 type Answer = Reply | Promise<Reply>
 
@@ -28,8 +28,8 @@ export function fakeServer(reply: Answer | ((request: ReceivedRequest) => Answer
       received.push(request)
       const answer = await (typeof reply === 'function' ? reply(request) : reply)
       if (answer === 'unreachable') throw new TypeError('Failed to fetch')
-      const { status = 200, body } = answer
-      return new Response(body === undefined ? null : JSON.stringify(body), { status })
+      const { status = 200, body, text } = answer
+      return new Response(text ?? (body === undefined ? null : JSON.stringify(body)), { status, headers: answer.headers })
     }),
   )
   return received

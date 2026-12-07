@@ -98,6 +98,7 @@ describe('the menu that the registry draws', () => {
         'Approvals',
         'Refunds',
         'Reports',
+        'Export record',
       ],
     ],
     [

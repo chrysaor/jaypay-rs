@@ -3,8 +3,10 @@ use time::format_description::well_known::Rfc3339;
 
 use tracing::{error, info, warn};
 
+mod exports;
 mod webhooks;
 
+pub use exports::{ExportUseCases, Exports};
 pub use webhooks::{
     AttemptResult, ClaimedDelivery, Encryption, EndpointActed, OutgoingWebhook, ResendActed,
     SendOutcome, StatementRefused, WebhookBacklog, WebhookRefused, WebhookSender, WebhookStore,
@@ -831,7 +833,7 @@ pub trait FlowSteps {
     fn refund_concluded(&self, refund: &Refund);
 }
 
-pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
+pub trait PaymentUseCases: WebhookUseCases + ExportUseCases + Send + Sync + 'static {
     fn request(
         &self,
         requested: NewPayment,
@@ -1138,6 +1140,7 @@ pub trait Store:
     + Sessions
     + Refunds
     + WebhookStore
+    + Exports
 {
 }
 
@@ -1150,7 +1153,8 @@ impl<
         + ApiKeys
         + Sessions
         + Refunds
-        + WebhookStore,
+        + WebhookStore
+        + Exports,
 > Store for T
 {
 }

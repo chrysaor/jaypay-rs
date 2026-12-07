@@ -4,6 +4,8 @@ Every HTTP route that changes data, by service, and where the change is kept. A 
 
 `scripts/test_change_records.py` reads every `.route(` of `backend/services/*/src/adapter/web.rs` and fails when a POST, PUT, PATCH or DELETE route is missing from this table, when a row names a route that no longer exists, when an Exempt row gives no reason, or when a Recorded route is missing from the `RECORDED` list of its service's `tests/change_records.rs`, which sends a request to each route in that list and checks that a row was written.
 
+An export of the settlement site changes no data and is a `GET`, so it is not a row of the table. It is recorded all the same: payment-service writes who exported which list with which filter, how many rows and when to `settlement_export` before it sends the file, a refused export too, and `GET /settlement/exports` reads the rows.
+
 ## Who made a change
 
 | `changed_by` | When | `staff` | `reason_code` and `reason` | `service` |

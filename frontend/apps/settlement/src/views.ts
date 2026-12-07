@@ -1,5 +1,6 @@
 import type { ComponentType } from 'react'
 import { Approvals } from './screens/Approvals'
+import { Exports } from './screens/Exports'
 import { MerchantReconciliation } from './screens/MerchantReconciliation'
 import { PayoutStop } from './screens/PayoutStop'
 import { Payouts } from './screens/Payouts'
@@ -59,6 +60,13 @@ export const views: readonly View[] = [
     groups: ['finance', 'merchant-operations', 'risk'],
     role: 'settlement-viewer',
     screen: Reports,
+  },
+  {
+    name: 'exports',
+    label: 'Export record',
+    groups: ['finance', 'merchant-operations', 'risk'],
+    role: 'settlement-manager',
+    screen: Exports,
   },
 ]
 
