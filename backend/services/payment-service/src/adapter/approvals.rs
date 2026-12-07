@@ -69,7 +69,7 @@ impl<S: PaymentUseCases> CarryOut for PaymentCarry<S> {
             crate::failpoints::APPROVAL_BEFORE_CARRY_OUT
         );
         let (Some((payout_id, closed_as)), Some(reason)) =
-            (asked(request), reason_of(&request.requester()))
+            (asked(request), reason_of(&request.carried_by()))
         else {
             return CarriedOut::Overtaken("ACTION_UNREADABLE".to_owned());
         };

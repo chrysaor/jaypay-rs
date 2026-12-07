@@ -143,6 +143,22 @@ impl ApprovalRequest {
             staff: self.requested_by.clone(),
         }
     }
+
+    pub fn carried_by(&self) -> StaffReason {
+        let approvers: Vec<&str> = self
+            .decisions
+            .iter()
+            .filter(|decision| decision.decision.starts_with("APPROVED"))
+            .filter_map(|decision| decision.staff.as_deref())
+            .collect();
+        let named = format!(" (approval {} by {})", self.id, approvers.join(", "));
+        let room = crate::staff::LONGEST_REASON.saturating_sub(named.chars().count());
+        let note: String = self.reason.chars().take(room).collect();
+        StaffReason {
+            note: format!("{note}{named}"),
+            ..self.requester()
+        }
+    }
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -1051,5 +1067,67 @@ impl AloneBook for HttpAloneBook {
                 AloneToday::Unknown
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn decided(decision: &str, staff: &str) -> Decision {
+        Decision {
+            decision: decision.to_owned(),
+            staff: Some(staff.to_owned()),
+            reason_code: None,
+            reason: None,
+            reference: None,
+            decided_at: String::new(),
+        }
+    }
+
+    fn approved(reason: &str) -> ApprovalRequest {
+        ApprovalRequest {
+            id: 42,
+            action: "CLOSE_AS_NOT_PAID".to_owned(),
+            subject: "remittance:review:x".to_owned(),
+            amount: 2_000_000,
+            needed: Needed::SecondPersonAndAdmin,
+            why: Why::Amount,
+            requested_by: "kim".to_owned(),
+            reason_code: "CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(),
+            reason: reason.to_owned(),
+            reference: "BANK-CASE-7".to_owned(),
+            detail: Value::Null,
+            status: ApprovalStatus::Approved,
+            outcome: None,
+            requested_at: OffsetDateTime::UNIX_EPOCH,
+            decisions: vec![
+                decided("REQUESTED", "kim"),
+                decided("APPROVED", "lee"),
+                decided("APPROVED_AS_ADMIN", "park"),
+            ],
+        }
+    }
+
+    #[test]
+    fn an_approved_action_is_carried_out_in_the_name_of_the_requester_and_names_the_approval_and_its_approvers()
+     {
+        let carried = approved("The bank cannot find the transfer").carried_by();
+
+        assert_eq!(carried.staff, "kim");
+        assert_eq!(carried.code, "CONFIRMED_WITH_THE_OTHER_SIDE");
+        assert_eq!(carried.reference.as_deref(), Some("BANK-CASE-7"));
+        assert_eq!(
+            carried.note,
+            "The bank cannot find the transfer (approval 42 by lee, park)"
+        );
+    }
+
+    #[test]
+    fn the_reason_of_an_approved_action_stays_within_the_longest_reason() {
+        let carried = approved(&"a".repeat(crate::staff::LONGEST_REASON)).carried_by();
+
+        assert_eq!(carried.note.chars().count(), crate::staff::LONGEST_REASON);
+        assert!(carried.note.ends_with("(approval 42 by lee, park)"));
     }
 }

@@ -54,7 +54,7 @@ impl<S: RemittanceUseCases> CarryOut for RemittanceCarry<S> {
             self.failpoints.clone(),
             crate::failpoints::APPROVAL_BEFORE_CARRY_OUT
         );
-        let (Some((id, kind)), Some(reason)) = (asked(request), reason_of(&request.requester()))
+        let (Some((id, kind)), Some(reason)) = (asked(request), reason_of(&request.carried_by()))
         else {
             return CarriedOut::Overtaken("ACTION_UNREADABLE".to_owned());
         };
