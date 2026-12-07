@@ -1,5 +1,7 @@
 use std::time::Duration;
 
+use time::OffsetDateTime;
+
 use crate::domain::{
     ACCOUNT_CHECK, ACCOUNT_CHECK_REASON, AccountAction, AccountCheck, BY_THIS_SERVICE, ChangedBy,
     Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage, Membership, MembershipId,
@@ -22,6 +24,12 @@ pub enum AccountsFailed {
 }
 
 #[derive(Debug, PartialEq, Eq)]
+pub enum AccountMade {
+    New,
+    Existing,
+}
+
+#[derive(Debug, PartialEq, Eq)]
 pub enum Failed {
     Accounts(AccountsFailed),
     StoreFailed,
@@ -29,6 +37,7 @@ pub enum Failed {
     NothingToChange,
     CorporateByStaff,
     NotPending,
+    SignUpInProgress,
 }
 
 impl From<StoreFailed> for Failed {
@@ -49,11 +58,12 @@ pub trait Members {
         member: &StoredMember,
         changes: &[FieldChange],
         by: &ChangedBy,
-    ) -> impl Future<Output = Result<MembershipId, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<(MembershipId, OffsetDateTime), StoreFailed>> + Send;
 
     fn remove(
         &self,
         id: MembershipId,
+        since: OffsetDateTime,
         changes: &[FieldChange],
         by: &ChangedBy,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
@@ -101,7 +111,22 @@ pub trait Members {
     fn pending(
         &self,
         id: MembershipId,
-    ) -> impl Future<Output = Result<Option<Membership>, StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<Option<(Membership, OffsetDateTime)>, StoreFailed>> + Send;
+
+    fn pending_members(
+        &self,
+    ) -> impl Future<Output = Result<Vec<(Membership, OffsetDateTime)>, StoreFailed>> + Send;
+
+    fn resume<C>(
+        &self,
+        id: MembershipId,
+        since: OffsetDateTime,
+        member: &StoredMember,
+        changes_from: C,
+        by: &ChangedBy,
+    ) -> impl Future<Output = Result<Option<OffsetDateTime>, StoreFailed>> + Send
+    where
+        C: FnOnce(&Membership) -> Vec<FieldChange> + Send;
 
     fn pending_accounts(
         &self,
@@ -116,6 +141,7 @@ pub trait Members {
     fn settle_pending(
         &self,
         id: MembershipId,
+        since: OffsetDateTime,
         action: AccountAction,
         check: AccountCheck,
         undone: &[FieldChange],
@@ -134,7 +160,7 @@ pub trait CustomerAccounts {
         &self,
         membership_id: &str,
         sign_up: &SignUp,
-    ) -> impl Future<Output = Result<(), AccountsFailed>> + Send;
+    ) -> impl Future<Output = Result<AccountMade, AccountsFailed>> + Send;
 
     fn has_account(
         &self,
@@ -224,44 +250,139 @@ where
             valid: true,
             corp: sign_up.corp,
         };
+        if let Some((pending, since)) = self.pending_with_email(&sign_up.email).await? {
+            return self
+                .sign_up_again(pending, since, sign_up, stored, by.signing_up_again())
+                .await;
+        }
         let first = profile_of(&stored);
-        let id = self
+        let (id, since) = self
             .members
             .add(&stored, &first.changes_from(None), &by)
             .await?;
-        let undone = first.removed();
+        self.make_account(id, since, &sign_up, &first.removed())
+            .await?;
+        self.members.account_made(id).await?;
+        Ok(member_of(id, sign_up))
+    }
+
+    async fn pending_with_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<(Membership, OffsetDateTime)>, StoreFailed> {
+        let email = email.trim();
+        Ok(self
+            .members
+            .pending_members()
+            .await?
+            .into_iter()
+            .find(|(member, _)| {
+                member
+                    .email
+                    .as_deref()
+                    .and_then(|sealed| self.encryption.open(sealed))
+                    .is_some_and(|opened| opened.trim().eq_ignore_ascii_case(email))
+            }))
+    }
+
+    async fn sign_up_again(
+        &self,
+        pending: Membership,
+        since: OffsetDateTime,
+        sign_up: SignUp,
+        stored: StoredMember,
+        by: ChangedBy,
+    ) -> Result<Membership, Failed> {
+        let id = pending.id;
+        let changes_from = |before: &Membership| self.changes_to(before, &stored, &sign_up.email);
+        let since = self
+            .members
+            .resume(id, since, &stored, changes_from, &by)
+            .await?
+            .ok_or(Failed::SignUpInProgress)?;
+        let undone = profile_of(&stored).removed();
+        match self.make_account(id, since, &sign_up, &undone).await? {
+            AccountMade::New => self.members.account_made(id).await?,
+            AccountMade::Existing => {
+                self.members
+                    .settle_pending(
+                        id,
+                        since,
+                        AccountAction::SignUpAgain,
+                        AccountCheck::Existed,
+                        &[],
+                        &by,
+                    )
+                    .await?;
+            }
+        }
+        Ok(member_of(id, sign_up))
+    }
+
+    async fn make_account(
+        &self,
+        id: MembershipId,
+        since: OffsetDateTime,
+        sign_up: &SignUp,
+        undone: &[FieldChange],
+    ) -> Result<AccountMade, Failed> {
         let named = id.to_string();
-        match self.accounts.create(&named, &sign_up).await {
-            Ok(()) => {}
+        match self.accounts.create(&named, sign_up).await {
+            Ok(made) => Ok(made),
             Err(AccountsFailed::OutcomeUnknown) => {
                 let created = self
                     .accounts
                     .has_account(&named)
                     .await
                     .map_err(|_| AccountsFailed::OutcomeUnknown)?;
-                if !created {
-                    self.members
-                        .remove(id, &undone, &undone_by_this_service())
-                        .await?;
-                    return Err(AccountsFailed::NotAvailable.into());
+                if created {
+                    return Ok(AccountMade::New);
                 }
+                self.members
+                    .remove(id, since, undone, &undone_by_this_service())
+                    .await?;
+                Err(AccountsFailed::NotAvailable.into())
             }
             Err(failed) => {
                 self.members
-                    .remove(id, &undone, &undone_by_this_service())
+                    .remove(id, since, undone, &undone_by_this_service())
                     .await?;
-                return Err(failed.into());
+                Err(failed.into())
             }
         }
-        self.members.account_made(id).await?;
-        Ok(Membership {
-            id,
-            name: Some(sign_up.name),
-            email: Some(sign_up.email),
-            address: Some(sign_up.address),
-            valid: true,
-            corp: sign_up.corp,
-        })
+    }
+
+    fn changes_to(
+        &self,
+        before: &Membership,
+        member: &StoredMember,
+        email: &str,
+    ) -> Vec<FieldChange> {
+        let after = profile_of(member);
+        let opened = Profile {
+            email: before
+                .email
+                .as_deref()
+                .and_then(|sealed| self.encryption.open(sealed)),
+            ..profile_of_membership(before)
+        };
+        let unsealed = Profile {
+            email: Some(email.to_owned()),
+            valid: before.valid,
+            ..after.clone()
+        };
+        unsealed
+            .changes_from(Some(&opened))
+            .into_iter()
+            .map(|change| match change.field {
+                Field::Email => FieldChange {
+                    before: before.email.clone(),
+                    after: after.email.clone(),
+                    ..change
+                },
+                _ => change,
+            })
+            .collect()
     }
 
     pub async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
@@ -304,7 +425,7 @@ where
         action: AccountAction,
         by: &ChangedBy,
     ) -> Result<AccountCheck, Failed> {
-        let member = self.members.pending(id).await?.ok_or(Failed::NotPending)?;
+        let (member, since) = self.members.pending(id).await?.ok_or(Failed::NotPending)?;
         let check = match self.accounts.has_account(&id.to_string()).await {
             Ok(true) => AccountCheck::Created,
             Ok(false) => AccountCheck::Missing,
@@ -322,7 +443,7 @@ where
         };
         if !self
             .members
-            .settle_pending(id, action, check, &undone, by)
+            .settle_pending(id, since, action, check, &undone, by)
             .await?
         {
             return Err(Failed::NotPending);
@@ -353,33 +474,7 @@ where
             valid: true,
             corp: edit.corp,
         };
-        let after = profile_of(&member);
-        let changes_from = |before: &Membership| {
-            let opened = Profile {
-                email: before
-                    .email
-                    .as_deref()
-                    .and_then(|sealed| self.encryption.open(sealed)),
-                ..profile_of_membership(before)
-            };
-            let unsealed = Profile {
-                email: Some(edit.email.clone()),
-                valid: before.valid,
-                ..after.clone()
-            };
-            unsealed
-                .changes_from(Some(&opened))
-                .into_iter()
-                .map(|change| match change.field {
-                    Field::Email => FieldChange {
-                        before: before.email.clone(),
-                        after: after.email.clone(),
-                        ..change
-                    },
-                    _ => change,
-                })
-                .collect()
-        };
+        let changes_from = |before: &Membership| self.changes_to(before, &member, &edit.email);
         let valid = self
             .members
             .change(id, &member, changes_from, &by)
@@ -478,5 +573,16 @@ where
             email: Some(email),
             ..member
         })
+    }
+}
+
+fn member_of(id: MembershipId, sign_up: SignUp) -> Membership {
+    Membership {
+        id,
+        name: Some(sign_up.name),
+        email: Some(sign_up.email),
+        address: Some(sign_up.address),
+        valid: true,
+        corp: sign_up.corp,
     }
 }

@@ -240,11 +240,14 @@ pub const ACCOUNT_CHECK: &str = "ACCOUNT_CHECK";
 pub const ACCOUNT_CHECK_REASON: &str =
     "Asked the sign-in service whether it holds the account of a sign-up that did not finish";
 pub const ACCOUNT_CHECK_ATTEMPTS: i32 = 5;
+pub const SIGN_UP_AGAIN: &str = "SIGN_UP_AGAIN";
+pub const SIGN_UP_AGAIN_REASON: &str = "The same email address signed up again before the account of its first sign-up was confirmed, so the sign-up went on with the new values";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AccountAction {
     Check,
     CheckAgain,
+    SignUpAgain,
 }
 
 impl AccountAction {
@@ -252,6 +255,7 @@ impl AccountAction {
         match self {
             Self::Check => "CHECK",
             Self::CheckAgain => "CHECK_AGAIN",
+            Self::SignUpAgain => "SIGN_UP_AGAIN",
         }
     }
 }
@@ -261,6 +265,8 @@ pub enum AccountCheck {
     Created,
     Missing,
     NotAnswered,
+    Resumed,
+    Existed,
 }
 
 impl AccountCheck {
@@ -269,6 +275,8 @@ impl AccountCheck {
             Self::Created => "ACCOUNT_CREATED",
             Self::Missing => "ACCOUNT_MISSING",
             Self::NotAnswered => "NOT_ANSWERED",
+            Self::Resumed => "SIGN_UP_RESUMED",
+            Self::Existed => "ACCOUNT_EXISTED",
         }
     }
 }
@@ -299,6 +307,7 @@ pub struct StaffReason {
 pub enum ChangedBy {
     Staff(StaffReason),
     Member,
+    MemberSigningUpAgain,
     System {
         code: &'static str,
         reason: &'static str,
@@ -311,8 +320,15 @@ impl ChangedBy {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Staff(_) => "STAFF",
-            Self::Member => "MEMBER",
+            Self::Member | Self::MemberSigningUpAgain => "MEMBER",
             Self::System { .. } => "SYSTEM",
+        }
+    }
+
+    pub fn signing_up_again(self) -> Self {
+        match self {
+            Self::Member => Self::MemberSigningUpAgain,
+            other => other,
         }
     }
 
@@ -327,6 +343,7 @@ impl ChangedBy {
         match self {
             Self::Staff(reason) => Some(&reason.code),
             Self::Member => None,
+            Self::MemberSigningUpAgain => Some(SIGN_UP_AGAIN),
             Self::System { code, .. } => Some(code),
         }
     }
@@ -335,6 +352,7 @@ impl ChangedBy {
         match self {
             Self::Staff(reason) => Some(&reason.note),
             Self::Member => None,
+            Self::MemberSigningUpAgain => Some(SIGN_UP_AGAIN_REASON),
             Self::System { reason, .. } => Some(reason),
         }
     }

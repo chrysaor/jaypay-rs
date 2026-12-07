@@ -22,7 +22,7 @@ A member who reads its own history through the customer site gets every row with
 
 | Service | Route | Record | Where, or why it is exempt |
 | --- | --- | --- | --- |
-| membership-service | `POST /memberships` | Recorded | `membership_change`, one row for each field of the new member. A failed account at the sign-in service adds `SIGN_UP_UNDONE` rows |
+| membership-service | `POST /memberships` | Recorded | `membership_change`, one row for each field of the new member. A failed account at the sign-in service adds `SIGN_UP_UNDONE` rows. A sign-up that goes on with a `PENDING` member of the same email address writes the fields it changed with the reason code `SIGN_UP_AGAIN`, and `member_account_action` the action `SIGN_UP_AGAIN` |
 | membership-service | `PUT /memberships/merchants` | Recorded | `membership_change`, one row for each field that changed. The email is stored sealed like the member's own email |
 | membership-service | `PUT /memberships/{id}` | Recorded | `membership_change`, one row for each field that changed |
 | membership-service | `POST /memberships/pending-accounts/{id}/check-again` | Exempt | Already recorded in `member_account_action`, one row for each check with the staff member, the reason code, the reason and the reference, which a trigger keeps from change. A member whose account is missing gets the `SIGN_UP_UNDONE` rows of `membership_change` |

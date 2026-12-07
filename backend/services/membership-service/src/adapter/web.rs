@@ -39,6 +39,11 @@ const PENDING_ACCOUNT_NOT_FOUND: Refusal = Refusal {
     message: "No member with this id waits for its account. Its sign-up finished or was undone.",
 };
 
+const SIGN_UP_IN_PROGRESS: Refusal = Refusal {
+    error: "SIGN_UP_IN_PROGRESS",
+    message: "Another sign-up with this email address went on at the same moment. Sign in, or send the request again.",
+};
+
 const DEFAULT_PAGE: i32 = 0;
 const DEFAULT_SIZE: i32 = 20;
 
@@ -286,7 +291,10 @@ async fn check_account_again(
             membership_id: member.to_string(),
             outcome: match check {
                 AccountCheck::Missing => "SIGN_UP_UNDONE",
-                AccountCheck::Created | AccountCheck::NotAnswered => check.as_str(),
+                AccountCheck::Created
+                | AccountCheck::NotAnswered
+                | AccountCheck::Resumed
+                | AccountCheck::Existed => check.as_str(),
             },
         })
         .into_response(),
@@ -534,6 +542,7 @@ fn failed_answer(failed: Failed, path: &str) -> Response {
         Failed::Accounts(failed) => accounts_failed(failed),
         Failed::CorporateByStaff => CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN),
         Failed::NotPending => PENDING_ACCOUNT_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        Failed::SignUpInProgress => SIGN_UP_IN_PROGRESS.answer(StatusCode::CONFLICT),
         Failed::StoreFailed | Failed::EmailUnreadable | Failed::NothingToChange => {
             store_failed(path)
         }

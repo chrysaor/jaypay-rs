@@ -26,6 +26,23 @@ macro_rules! select_where {
     };
 }
 
+macro_rules! pending_where {
+    ($condition:literal) => {
+        concat!(
+            "SELECT membership_id, name, email, address, is_valid, is_corp, account_pending_since \
+             FROM membership WHERE ",
+            $condition
+        )
+    };
+}
+
+#[derive(FromRow)]
+struct PendingRow {
+    #[sqlx(flatten)]
+    member: Row,
+    account_pending_since: OffsetDateTime,
+}
+
 #[derive(FromRow)]
 struct Row {
     membership_id: i64,
@@ -60,6 +77,18 @@ impl PgMembers {
             database,
             ids: HibernateIds::of("membership_seq"),
         }
+    }
+
+    async fn pending_where(
+        &self,
+        query: PendingQuery<'_>,
+    ) -> Result<Vec<(Membership, OffsetDateTime)>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = query.fetch_all(&mut *connection).await.map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (Membership::from(row.member), row.account_pending_since))
+            .collect())
     }
 
     async fn members(&self, query: SqlQuery<'_>) -> Result<Vec<Membership>, StoreFailed> {
@@ -122,7 +151,36 @@ async fn record(
     Ok(())
 }
 
+async fn act(
+    connection: &mut PgConnection,
+    id: MembershipId,
+    action: AccountAction,
+    check: AccountCheck,
+    by: &ChangedBy,
+) -> Result<(), StoreFailed> {
+    sqlx::query(
+        "INSERT INTO member_account_action \
+         (membership_id, action, outcome, acted_by, staff, reason_code, reason, reference) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+    )
+    .bind(id.number())
+    .bind(action.as_str())
+    .bind(check.as_str())
+    .bind(by.kind())
+    .bind(by.staff())
+    .bind(by.reason_code())
+    .bind(by.reason())
+    .bind(by.reference())
+    .execute(connection)
+    .await
+    .map_err(failed)?;
+    Ok(())
+}
+
 type SqlQuery<'q> = sqlx::query::QueryAs<'q, sqlx::Postgres, Row, sqlx::postgres::PgArguments>;
+
+type PendingQuery<'q> =
+    sqlx::query::QueryAs<'q, sqlx::Postgres, PendingRow, sqlx::postgres::PgArguments>;
 
 fn like_literal(text: &str) -> String {
     text.replace('!', "!!")
@@ -136,13 +194,13 @@ impl Members for PgMembers {
         member: &StoredMember,
         changes: &[FieldChange],
         by: &ChangedBy,
-    ) -> Result<MembershipId, StoreFailed> {
+    ) -> Result<(MembershipId, OffsetDateTime), StoreFailed> {
         let id = MembershipId::new(self.ids.next(&self.database).await.map_err(failed)?);
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
-        sqlx::query(
+        let since: OffsetDateTime = sqlx::query_scalar(
             "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token, \
              account_state, account_pending_since) \
-             VALUES ($1, $2, $3, $4, $5, $6, '', 'PENDING', now())",
+             VALUES ($1, $2, $3, $4, $5, $6, '', 'PENDING', now()) RETURNING account_pending_since",
         )
         .bind(id.number())
         .bind(&member.name)
@@ -150,26 +208,31 @@ impl Members for PgMembers {
         .bind(&member.address)
         .bind(member.valid)
         .bind(member.corp)
-        .execute(&mut *transaction)
+        .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
         record(&mut transaction, id, changes, by).await?;
         transaction.commit().await.map_err(failed)?;
-        Ok(id)
+        Ok((id, since))
     }
 
     async fn remove(
         &self,
         id: MembershipId,
+        since: OffsetDateTime,
         changes: &[FieldChange],
         by: &ChangedBy,
     ) -> Result<(), StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
-        let removed = sqlx::query("DELETE FROM membership WHERE membership_id = $1")
-            .bind(id.number())
-            .execute(&mut *transaction)
-            .await
-            .map_err(failed)?;
+        let removed = sqlx::query(
+            "DELETE FROM membership WHERE membership_id = $1 \
+             AND account_state = 'PENDING' AND account_pending_since = $2",
+        )
+        .bind(id.number())
+        .bind(since)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
         if removed.rows_affected() > 0 {
             record(&mut transaction, id, changes, by).await?;
         }
@@ -315,16 +378,76 @@ impl Members for PgMembers {
         Ok(())
     }
 
-    async fn pending(&self, id: MembershipId) -> Result<Option<Membership>, StoreFailed> {
+    async fn pending(
+        &self,
+        id: MembershipId,
+    ) -> Result<Option<(Membership, OffsetDateTime)>, StoreFailed> {
         let found = self
-            .members(
-                sqlx::query_as(select_where!(
+            .pending_where(
+                sqlx::query_as(pending_where!(
                     "membership_id = $1 AND account_state = 'PENDING'"
                 ))
                 .bind(id.number()),
             )
             .await?;
         Ok(found.into_iter().next())
+    }
+
+    async fn pending_members(&self) -> Result<Vec<(Membership, OffsetDateTime)>, StoreFailed> {
+        self.pending_where(sqlx::query_as(pending_where!(
+            "account_state = 'PENDING' ORDER BY account_pending_since, membership_id"
+        )))
+        .await
+    }
+
+    async fn resume<C>(
+        &self,
+        id: MembershipId,
+        since: OffsetDateTime,
+        member: &StoredMember,
+        changes_from: C,
+        by: &ChangedBy,
+    ) -> Result<Option<OffsetDateTime>, StoreFailed>
+    where
+        C: FnOnce(&Membership) -> Vec<FieldChange> + Send,
+    {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(before) = sqlx::query_as::<_, Row>(select_where!(
+            "membership_id = $1 AND account_state = 'PENDING' AND account_pending_since = $2 FOR UPDATE"
+        ))
+        .bind(id.number())
+        .bind(since)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        let changes = changes_from(&Membership::from(before));
+        let resumed: OffsetDateTime = sqlx::query_scalar(
+            "UPDATE membership SET name = $2, email = $3, address = $4, is_corp = $5, \
+             account_checks = 0, account_pending_since = clock_timestamp() \
+             WHERE membership_id = $1 RETURNING account_pending_since",
+        )
+        .bind(id.number())
+        .bind(&member.name)
+        .bind(&member.sealed_email)
+        .bind(&member.address)
+        .bind(member.corp)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        record(&mut transaction, id, &changes, by).await?;
+        act(
+            &mut transaction,
+            id,
+            AccountAction::SignUpAgain,
+            AccountCheck::Resumed,
+            by,
+        )
+        .await?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(Some(resumed))
     }
 
     async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
@@ -370,6 +493,7 @@ impl Members for PgMembers {
     async fn settle_pending(
         &self,
         id: MembershipId,
+        since: OffsetDateTime,
         action: AccountAction,
         check: AccountCheck,
         undone: &[FieldChange],
@@ -377,20 +501,22 @@ impl Members for PgMembers {
     ) -> Result<bool, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         let settled = match check {
-            AccountCheck::Created => {
+            AccountCheck::Created | AccountCheck::Existed => {
                 "UPDATE membership SET account_state = 'CREATED' \
-                 WHERE membership_id = $1 AND account_state = 'PENDING'"
+                 WHERE membership_id = $1 AND account_state = 'PENDING' AND account_pending_since = $2"
             }
             AccountCheck::Missing => {
-                "DELETE FROM membership WHERE membership_id = $1 AND account_state = 'PENDING'"
+                "DELETE FROM membership \
+                 WHERE membership_id = $1 AND account_state = 'PENDING' AND account_pending_since = $2"
             }
-            AccountCheck::NotAnswered => {
+            AccountCheck::NotAnswered | AccountCheck::Resumed => {
                 "UPDATE membership SET account_checks = account_checks + 1 \
-                 WHERE membership_id = $1 AND account_state = 'PENDING'"
+                 WHERE membership_id = $1 AND account_state = 'PENDING' AND account_pending_since = $2"
             }
         };
         let changed = sqlx::query(settled)
             .bind(id.number())
+            .bind(since)
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
@@ -400,22 +526,7 @@ impl Members for PgMembers {
         if check == AccountCheck::Missing {
             record(&mut transaction, id, undone, by).await?;
         }
-        sqlx::query(
-            "INSERT INTO member_account_action \
-             (membership_id, action, outcome, acted_by, staff, reason_code, reason, reference) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
-        )
-        .bind(id.number())
-        .bind(action.as_str())
-        .bind(check.as_str())
-        .bind(by.kind())
-        .bind(by.staff())
-        .bind(by.reason_code())
-        .bind(by.reason())
-        .bind(by.reference())
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
+        act(&mut transaction, id, action, check, by).await?;
         transaction.commit().await.map_err(failed)?;
         Ok(true)
     }
