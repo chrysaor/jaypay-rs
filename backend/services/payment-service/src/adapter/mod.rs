@@ -7,6 +7,7 @@ pub mod membership;
 pub mod metrics;
 pub mod money;
 pub mod persistence;
+pub mod reports;
 pub mod settlement_site;
 pub mod web;
 pub mod webhook;

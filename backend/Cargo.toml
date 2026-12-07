@@ -9,13 +9,7 @@ publish = false
 
 [workspace.dependencies]
 banking-service = { path = "services/banking-service" }
-durably-core = { path = "libs/durably-core", version = "0.1.0" }
-durably-deadline = { path = "libs/durably-deadline", version = "0.1.0" }
-durably-events = { path = "libs/durably-events", version = "0.1.0" }
-durably-inbox = { path = "libs/durably-inbox", version = "0.1.0" }
-durably-outbox = { path = "libs/durably-outbox", version = "0.1.0" }
-durably-saga = { path = "libs/durably-saga", version = "0.1.0" }
-durably-testkit = { path = "libs/durably-testkit", version = "0.1.0" }
+durably = { version = "0.1.0", default-features = false }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
 payment-service = { path = "services/payment-service" }
@@ -44,7 +38,7 @@ rskafka = { version = "0.6.0", default-features = false }
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-native-certs = "0.8.5"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 sha2 = "0.11.3"
 sqlx = { version = "0.9.1", default-features = false, features = ["derive", "json", "macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls-ring-native-roots", "uuid"] }
 testcontainers = { version = "0.28.0", default-features = false }

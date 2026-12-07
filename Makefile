@@ -1,6 +1,8 @@
 SERVICES := $(shell python3 scripts/service_images.py built)
 FRONTEND_APPS := web admin partner settlement
-IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) gateway)
+IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) grafana gateway)
+THIRD_PARTY_IMAGES ?=
+THIRD_PARTY_PLATFORM ?= linux/amd64
 REGISTRY ?= ghcr.io/chrysaor
 TAG ?=
 GITHUB_REPOSITORY ?= chrysaor/jaypay-rs
@@ -8,15 +10,18 @@ ENV_REPO_DIR ?=
 CHART_REVISION ?=
 VERSION ?=
 STEPS ?=
+TRAFFIC_ARGS ?=
 
 TRIVY_IMAGE := aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
-TRIVY_CACHE := -v jaypay-trivy-cache:/root/.cache/trivy
+TRIVY_CACHE_VOLUME := jaypay-trivy-cache
+TRIVY_CACHE := -v $(TRIVY_CACHE_VOLUME):/root/.cache/trivy
+IMAGE_SCAN := python3 scripts/image_scan.py scan --trivy $(TRIVY_IMAGE) --cache $(TRIVY_CACHE_VOLUME) --exceptions image-exceptions.json
 FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down
+.PHONY: help build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down traffic
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -24,9 +29,11 @@ help:
 	@echo "make coverage                  run the frontend tests and print their line coverage"
 	@echo "make verify [STEPS=...]        the gate: $$(sed -n 's/^ALL_STEPS=(\(.*\))/\1/p' scripts/verify.sh)"
 	@echo "make verify-selftest           prove the gate fails on planted errors"
-	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app> and jaypay/gateway"
+	@echo "make images                    build jaypay/<service> of every service in Rust, jaypay/frontend-<app>, jaypay/grafana and jaypay/gateway"
 	@echo "make scan                      trivy fs scan and gitleaks history scan"
-	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
+	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on a fixable HIGH or CRITICAL finding without an exception in image-exceptions.json"
+	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
+	@echo "make scan-third-party-images [THIRD_PARTY_IMAGES=...]  trivy scan of those images from their registries, fails like scan-images"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
 	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
@@ -36,6 +43,7 @@ help:
 	@echo "make up | down                 start or stop the local stack in infra/docker"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
 	@echo "make smoke                     drive the running stack end to end"
+	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/traffic.json, then check the money"
 	@echo "make e2e                       drive the three sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
@@ -78,6 +86,7 @@ images:
 	@for app in $(FRONTEND_APPS); do \
 	  docker build --pull --build-arg APP=$$app --tag jaypay/frontend-$$app frontend || exit 1; \
 	done
+	docker build --pull --tag jaypay/grafana infra/docker/grafana
 	docker build --pull --tag jaypay/gateway infra/docker/gateway
 
 scan:
@@ -85,11 +94,18 @@ scan:
 	docker run --rm -v "$(CURDIR):/repo" -v "$(GIT_COMMON_DIR):$(GIT_COMMON_DIR):ro" $(GITLEAKS_IMAGE) git /repo --redact --verbose
 
 scan-images:
-	@status=0; for name in $(IMAGES); do \
-	  echo "==> jaypay/$$name"; \
-	  docker run --rm $(TRIVY_CACHE) -v /var/run/docker.sock:/var/run/docker.sock $(TRIVY_IMAGE) \
-	    image --severity HIGH,CRITICAL --exit-code 1 --no-progress jaypay/$$name || status=1; \
-	done; exit $$status
+	$(IMAGE_SCAN) --source docker $(addprefix jaypay/,$(IMAGES))
+
+third-party-images:
+	@scripts/verify.sh render >/dev/null
+	@python3 scripts/image_scan.py list . build/charts $(REGISTRY)
+
+scan-third-party-images:
+	@images="$(THIRD_PARTY_IMAGES)"; \
+	if [ -z "$$images" ]; then \
+	  scripts/verify.sh render >/dev/null && images=$$(python3 scripts/image_scan.py list . build/charts $(REGISTRY)) || exit 1; \
+	fi; \
+	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $$images
 
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
@@ -143,6 +159,9 @@ seed: infra/docker/.env
 
 smoke:
 	scripts/smoke.sh
+
+traffic:
+	python3 scripts/traffic.py --env-file infra/docker/.env $(TRAFFIC_ARGS)
 
 e2e: $(FRONTEND_DEPS)
 	scripts/e2e.sh

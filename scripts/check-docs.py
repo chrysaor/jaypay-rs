@@ -45,8 +45,17 @@ GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "par
 REQUEST_PATH = "request-path.svg"
 OVERVIEW = "overview.svg"
 ARCHITECTURE_DOC = os.path.join("docs", "architecture.md")
-COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "grafana"]
-STORE_PURPOSES = {"vault": "email encryption key"}
+COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "alertmanager", "grafana"]
+FLOW_SERVICES = ["money-service", "payment-service", "remittance-service"]
+FLOW_CALL_ADAPTERS = ["banking.rs", "money.rs", "membership.rs"]
+FLOW_CALL_ROUTE = re.compile(r'"(/(?:banking|money|ledger|memberships)(?:/[^"]*)?)"')
+FAILURE_PATHS = "## Failure paths between services"
+FLOW_STEP_SERIES = "#### The series of jaypay_flow_steps_total"
+FLOW_OUTCOMES = {"SUCCEEDED", "IN_PROGRESS", "FAILED"}
+REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
+REPEAT_ANSWERS = {"SAME_REQUEST", "OTHER_CONTENT"}
+STORE_PURPOSES = {"vault": "email encryption key", "settlement-clickhouse": "copies for the reports"}
+STORE_TITLES = {"vault": "Vault", "settlement-clickhouse": "ClickHouse"}
 
 STYLE = """
 .bg{fill:#ffffff}
@@ -372,6 +381,7 @@ def overview(m):
     writers = [s for s in services if info[s]["produces"]]
     readers = [s for s in services if info[s]["consumes"]]
     vault_users = [s for s in services if "vault" in info[s]["stores"]]
+    report_readers = [s for s in services if "settlement-clickhouse" in info[s]["stores"]]
     realms = ", ".join(dict.fromkeys(site["realm"] for site in sites))
     width, margin, gap = 880, 16, 12
     svg = Svg(width, 520, "JayPay overview",
@@ -380,8 +390,10 @@ def overview(m):
               + f". The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms {realms}, checks the token and forwards "
               f"the API calls to the {len(services)} services: {', '.join(services)}. {len(with_db)} of them use a PostgreSQL database of their own, "
               f"{len(writers)} write to Kafka and {len(readers)} read from it, and {', '.join(vault_users)} reads the {STORE_PURPOSES['vault']} from Vault. "
-              "Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, "
-              "and Grafana shows all three.")
+              f"A ClickHouse of its own copies payments, payouts and the ledger from PostgreSQL, and {', '.join(report_readers)} reads the "
+              "reports of the settlement site from it. "
+              "Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics "
+              "and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.")
     inner = width - margin * 2
     site_w, key_w = 136, 160
     gate_w = 12 * 2 + site_w * len(sites) + gap * (len(sites) - 1)
@@ -406,9 +418,10 @@ def overview(m):
     for i, name in enumerate(services):
         svg.box(margin + 12 + (i % columns) * (box_w + gap), services_y + 28 + (i // columns) * (box_h + gap), box_w, box_h, name)
     stores_y = services_y + services_h + 44
-    stores = [("PostgreSQL", f"a database for each of {len(with_db)} services", 330, False),
-              ("Kafka", f"{len(writers)} services write, {len(readers)} read", 250, True),
-              ("Vault", STORE_PURPOSES["vault"], inner - 330 - 250 - gap * 2, False)]
+    stores = [("PostgreSQL", f"a database for each of {len(with_db)} services", 270, False),
+              ("Kafka", f"{len(writers)} services write, {len(readers)} read", 200, True),
+              ("Vault", STORE_PURPOSES["vault"], 170, False),
+              ("ClickHouse", STORE_PURPOSES["settlement-clickhouse"], inner - 270 - 200 - 170 - gap * 3, False)]
     x = margin
     for title, subtitle, w, both in stores:
         svg.box(x, stores_y, w, 46, title, subtitle)
@@ -416,15 +429,21 @@ def overview(m):
         x += w + gap
     watch_y = stores_y + 46 + 28
     svg.frame(margin, watch_y, inner, 86, "every service is observed")
-    watch_w = (inner - 24 - 3 * 48) / 4
-    names = [("OTel Collector", "logs and traces"), ("ClickHouse", "stores them"), ("Grafana", "dashboards"), ("Prometheus", "scrapes the metrics")]
+    watch_gap = 36
+    watch_w = (inner - 24 - 4 * watch_gap) / 5
+    names = [("OTel Collector", "logs and traces"), ("ClickHouse", "stores them"), ("Grafana", "dashboards"),
+             ("Prometheus", "scrapes metrics"), ("Alertmanager", "routes the alerts")]
     for i, (title, subtitle) in enumerate(names):
-        svg.box(margin + 12 + i * (watch_w + 48), watch_y + 28, watch_w, 46, title, subtitle)
+        svg.box(margin + 12 + i * (watch_w + watch_gap), watch_y + 28, watch_w, 46, title, subtitle)
     middle = watch_y + 51
-    for i, toward_right in ((0, True), (1, True), (2, False)):
-        left, right = margin + 12 + i * (watch_w + 48) + watch_w, margin + 12 + (i + 1) * (watch_w + 48)
+    for i, toward_right in ((0, True), (1, True), (2, False), (3, True)):
+        left, right = margin + 12 + i * (watch_w + watch_gap) + watch_w, margin + 12 + (i + 1) * (watch_w + watch_gap)
         svg.arrow([(left, middle), (right, middle)] if toward_right else [(right, middle), (left, middle)], "gray", "grayf")
-    svg.height = watch_y + 86 + 16
+    chat_y = watch_y + 86 + 28
+    alertmanager_x = margin + 12 + 4 * (watch_w + watch_gap)
+    svg.box(alertmanager_x, chat_y, watch_w, 46, "Slack, Discord", "webhooks")
+    svg.arrow([(alertmanager_x + watch_w / 2, watch_y + 74), (alertmanager_x + watch_w / 2, chat_y)], "gray", "grayf")
+    svg.height = chat_y + 46 + 16
     return svg
 
 
@@ -521,8 +540,8 @@ def kafka(m):
 def storage(m):
     info = m["info"]
     with_db = [s for s in m["services"] if info[s]["database"]]
-    vault_users = [s for s in with_db if "vault" in info[s]["stores"]]
-    order = vault_users + [s for s in with_db if s not in vault_users]
+    store_users = [s for s in with_db if info[s]["stores"]]
+    order = store_users + [s for s in with_db if s not in store_users]
     pitch, box_h, top = 48, 36, 24
     store_x, store_w, service_x, service_w, pg_x, pg_w = 16, 160, 330, 210, 690, 170
     width, height = pg_x + pg_w + 16, top * 2 + pitch * (len(order) - 1) + box_h
@@ -532,17 +551,22 @@ def storage(m):
 
     svg = Svg(width, height, "JayPay data stores",
               " ".join(f"{s} uses the PostgreSQL database {info[s]['database']}." for s in order)
-              + "".join(f" {s} reads the {STORE_PURPOSES['vault']} from Vault." for s in vault_users))
+              + "".join(f" {s} reads the {STORE_PURPOSES['vault']} from Vault." for s in store_users if "vault" in info[s]["stores"])
+              + "".join(f" {s} reads the {STORE_PURPOSES['settlement-clickhouse']} from a ClickHouse that copies them from PostgreSQL."
+                        for s in store_users if "settlement-clickhouse" in info[s]["stores"]))
     for row, name in enumerate(order):
         svg.box(service_x, top + row * pitch, service_w, box_h, name)
         svg.arrow([(service_x + service_w, y(row)), (pg_x, y(row))], "gray", "grayf")
         svg.label((service_x + service_w + pg_x) / 2, y(row) - 6, info[name]["database"], "grayf", "middle")
     svg.box(pg_x, top, pg_w, height - top * 2, "PostgreSQL", "one database per service")
-    for name in vault_users:
+    for name in store_users:
         row = order.index(name)
-        svg.box(store_x, top + row * pitch, store_w, box_h, "Vault")
+        if len(info[name]["stores"]) > 1:
+            svg.problems.append(f"storage.svg draws one store beside a service, and {name} reads {', '.join(info[name]['stores'])}")
+        store = info[name]["stores"][0]
+        svg.box(store_x, top + row * pitch, store_w, box_h, STORE_TITLES[store])
         svg.arrow([(service_x, y(row)), (store_x + store_w, y(row))], "gray", "grayf")
-        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, STORE_PURPOSES["vault"], "grayf", "middle")
+        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, STORE_PURPOSES[store], "grayf", "middle")
     return svg
 
 
@@ -634,6 +658,117 @@ def check_readme(root, m, descriptions):
     return problems
 
 
+def section(text, heading):
+    match = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{heading.index(' ')}}} |\Z)", text, re.MULTILINE | re.DOTALL)
+    return match.group(1) if match else None
+
+
+def table_lines(text):
+    return [[cell.strip() for cell in line.strip().strip("|").split("|")]
+            for line in text.splitlines() if line.startswith("|") and not line.startswith("| ---")][1:]
+
+
+def flow_calls(root):
+    calls = set()
+    for service in FLOW_SERVICES:
+        for adapter in FLOW_CALL_ADAPTERS:
+            path = os.path.join(root, "backend", "services", service, "src", "adapter", adapter)
+            if os.path.exists(path):
+                calls |= {(service, route) for route in FLOW_CALL_ROUTE.findall(read(path))}
+    return calls
+
+
+def check_failure_paths(root):
+    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), FAILURE_PATHS)
+    if text is None:
+        return [f"{ARCHITECTURE_DOC}: no section {FAILURE_PATHS}"]
+    problems, documented = [], set()
+    counted = {request for service, request in repeatable(root) if service == "money-service"}
+    for cells in table_lines(text.split(f"\n{REPEATED_SERIES}\n")[0]):
+        if len(cells) != 5:
+            problems.append(f"{ARCHITECTURE_DOC}: the failure path row {' | '.join(cells)} does not have 5 cells")
+            continue
+        caller, route = cells[0].strip("`"), cells[1].strip("`")
+        documented.add((caller, route))
+        for cell, column in ((cells[2], 'status="IO_ERROR"'), (cells[3], 'outcome="SERVER_ERROR"')):
+            if f'uri="{route}"' not in cell or column not in cell:
+                problems.append(f"{ARCHITECTURE_DOC}: the failure path of {caller} calling {route} does not name {column} with uri=\"{route}\"")
+        for request in re.findall(r'request="([^"]*)"', cells[4]):
+            if request not in counted:
+                problems.append(f"{ARCHITECTURE_DOC}: the repeat of {caller} calling {route} names request=\"{request}\", which money-service does not count")
+    calls = flow_calls(root)
+    problems += [f"{ARCHITECTURE_DOC}: {caller} calls {route}, which the failure path table does not list" for caller, route in sorted(calls - documented)]
+    problems += [f"{ARCHITECTURE_DOC}: the failure path table lists {caller} calling {route}, which its adapters do not" for caller, route in sorted(documented - calls)]
+    return problems
+
+
+def flow_step_sources(root):
+    steps, reasons = set(), set()
+    for service in FLOW_SERVICES:
+        text = read(os.path.join(root, "backend", "services", service, "src", "adapter", "flow.rs"))
+        steps |= set(re.findall(r'"([A-Z]+(?:_[A-Z]+)+)"', text))
+        reasons |= set(re.findall(r'"([^"\n]* [^"\n]*)"', text))
+    domain = read(os.path.join(root, "backend", "services", "money-service", "src", "domain.rs"))
+    failure = re.search(r"impl RechargeFailure \{(.*?)\n\}", domain, re.DOTALL)
+    reasons |= set(re.findall(r'=> "([^"]+)"', failure.group(1))) if failure else set()
+    payment = read(os.path.join(root, "backend", "services", "payment-service", "src", "domain.rs"))
+    refusal = re.search(r"impl RefundRefusal \{.*?pub fn as_str\(self\)[^{]*\{(.*?)\n    \}", payment, re.DOTALL)
+    reasons |= set(re.findall(r'=> "([^"]+)"', refusal.group(1))) if refusal else set()
+    return steps, reasons
+
+
+def check_flow_step_series(root):
+    text = section(read(os.path.join(root, SERVICES_DOC)), FLOW_STEP_SERIES)
+    if text is None:
+        return [f"{SERVICES_DOC}: no section {FLOW_STEP_SERIES}"]
+    rows = [[cell.strip("`") for cell in row] for row in table_lines(text)]
+    problems = [f"{SERVICES_DOC}: the series row {' | '.join(row)} has outcome {row[2]}" for row in rows if len(row) == 4 and row[2] not in FLOW_OUTCOMES]
+    problems += [f"{SERVICES_DOC}: the series row {' | '.join(row)} does not have 4 cells" for row in rows if len(row) != 4]
+    rows = [row for row in rows if len(row) == 4]
+    combinations = {tuple(row) for row in rows}
+    if len(combinations) != len(rows):
+        problems.append(f"{SERVICES_DOC}: the series table lists a combination twice")
+    stated = re.search(r"at most (\d+) series", text)
+    if not stated or int(stated.group(1)) != len(rows):
+        problems.append(f"{SERVICES_DOC}: {FLOW_STEP_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
+    steps, reasons = flow_step_sources(root)
+    listed_steps = {row[1] for row in combinations}
+    listed_reasons = {row[3] for row in combinations} - {"none"}
+    problems += [f"{SERVICES_DOC}: a service publishes the step {step}, which the series table does not list" for step in sorted(steps - listed_steps)]
+    problems += [f"{SERVICES_DOC}: the series table lists the step {step}, which no service publishes" for step in sorted(listed_steps - steps)]
+    problems += [f"{SERVICES_DOC}: a service publishes the reason \"{reason}\", which the series table does not list" for reason in sorted(reasons - listed_reasons)]
+    problems += [f"{SERVICES_DOC}: the series table lists the reason \"{reason}\", which no service publishes" for reason in sorted(listed_reasons - reasons)]
+    return problems
+
+
+def repeatable(root):
+    requests = set()
+    for service in FLOW_SERVICES:
+        application = read(os.path.join(root, "backend", "services", service, "src", "application.rs"))
+        names = re.search(r"impl Repeatable \{(.*?)\n\}", application, re.DOTALL)
+        requests |= {(service, name) for name in re.findall(r'=> "([^"]+)"', names.group(1))} if names else set()
+    return requests
+
+
+def check_repeated_series(root):
+    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), REPEATED_SERIES)
+    if text is None:
+        return [f"{ARCHITECTURE_DOC}: no section {REPEATED_SERIES}"]
+    rows = [[cell.strip("`") for cell in row] for row in table_lines(text)]
+    problems = [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} does not have 3 cells" for row in rows if len(row) != 3]
+    rows = [row for row in rows if len(row) == 3]
+    problems += [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} has answer {row[2]}" for row in rows if row[2] not in REPEAT_ANSWERS]
+    if len({tuple(row) for row in rows}) != len(rows):
+        problems.append(f"{ARCHITECTURE_DOC}: the repeat series table lists a combination twice")
+    stated = re.search(r"at most (\d+) series", text)
+    if not stated or int(stated.group(1)) != len(rows):
+        problems.append(f"{ARCHITECTURE_DOC}: {REPEATED_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
+    named, listed = repeatable(root), {(row[0], row[1]) for row in rows}
+    problems += [f"{ARCHITECTURE_DOC}: {service} counts the repeats of {request}, which the repeat series table does not list" for service, request in sorted(named - listed)]
+    problems += [f"{ARCHITECTURE_DOC}: the repeat series table lists {request} of {service}, which its Repeatable does not name" for service, request in sorted(listed - named)]
+    return problems
+
+
 def report(problems, message):
     if problems:
         print("\n".join(problems), file=sys.stderr)
@@ -665,7 +800,10 @@ def main():
             problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/check-docs.py")
     problems += check_services_doc(root, m)
     problems += check_readme(root, m, descriptions)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC} and the README Service table match the sources")
+    problems += check_failure_paths(root)
+    problems += check_flow_step_series(root)
+    problems += check_repeated_series(root)
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, the failure paths between services and the series of the flow steps and the repeated requests match the sources")
 
 
 if __name__ == "__main__":

@@ -14,8 +14,15 @@ write() {
   vault kv put -mount="$mount" dbkey key="$ENCRYPTION_KEY" >/dev/null
   printf 'path "%s/data/dbkey" {\n  capabilities = ["read"]\n}\n' "$mount" | vault policy write "$policy" - >/dev/null
   vault auth tune -max-lease-ttl=87600h token/ >/dev/null
-  vault token lookup "$VAULT_MEMBERSHIP_TOKEN" >/dev/null 2>&1 ||
-    vault token create -id="$VAULT_MEMBERSHIP_TOKEN" -policy="$policy" -no-default-policy -orphan -ttl=87600h >/dev/null
+  for _ in $(seq 1 30); do
+    vault token lookup "$VAULT_MEMBERSHIP_TOKEN" >/dev/null 2>&1 && return 0
+    vault token create -id="$VAULT_MEMBERSHIP_TOKEN" -policy="$policy" -no-default-policy -orphan -ttl=87600h >/dev/null 2>&1 || true
+    sleep 1
+  done
+  vault token lookup "$VAULT_MEMBERSHIP_TOKEN" >/dev/null 2>&1 || {
+    echo "vault did not keep the token of membership-service" >&2
+    exit 1
+  }
 }
 
 check() {

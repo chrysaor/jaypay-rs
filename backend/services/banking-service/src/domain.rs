@@ -1,4 +1,4 @@
-use time::OffsetDateTime;
+use time::{Date, Month, OffsetDateTime, PrimitiveDateTime, Time};
 
 pub const RECHARGE_PREFIX: &str = "recharge-";
 pub const REFUND_SUFFIX: &str = "-refund";
@@ -675,9 +675,623 @@ pub struct AccountChange {
     pub changed_at: OffsetDateTime,
 }
 
+pub const STATEMENT_SERVICE_REASON_CODE: &str = "BANK_STATEMENT";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementLine {
+    pub transaction_number: i64,
+    pub request_id: String,
+    pub amount: i64,
+    pub booked_at: OffsetDateTime,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statement {
+    pub opening_balance: i64,
+    pub closing_balance: i64,
+    pub lines: Vec<StatementLine>,
+}
+
+impl Statement {
+    pub fn adds_up(&self) -> bool {
+        self.lines
+            .iter()
+            .try_fold(self.opening_balance, |balance, line| {
+                balance.checked_add(line.amount)
+            })
+            == Some(self.closing_balance)
+    }
+
+    pub fn same_as(&self, other: &Statement) -> bool {
+        self.opening_balance == other.opening_balance
+            && self.closing_balance == other.closing_balance
+            && by_transaction(&self.lines) == by_transaction(&other.lines)
+    }
+}
+
+fn by_transaction(lines: &[StatementLine]) -> Vec<&StatementLine> {
+    let mut sorted: Vec<&StatementLine> = lines.iter().collect();
+    sorted.sort_by_key(|line| line.transaction_number);
+    sorted
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementRevision {
+    pub day: Date,
+    pub revision: i32,
+    pub received_at: OffsetDateTime,
+    pub in_force: bool,
+    pub statement: Statement,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineChange {
+    pub transaction_number: i64,
+    pub request_id: String,
+    pub before: i64,
+    pub after: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RevisionChanges {
+    pub opening_balance: Option<(i64, i64)>,
+    pub closing_balance: Option<(i64, i64)>,
+    pub lines_added: Vec<StatementLine>,
+    pub lines_removed: Vec<StatementLine>,
+    pub amounts_changed: Vec<LineChange>,
+}
+
+pub fn revision_changes(previous: &Statement, current: &Statement) -> RevisionChanges {
+    let moved = |before: i64, after: i64| (before != after).then_some((before, after));
+    let before = by_transaction(&previous.lines);
+    let after = by_transaction(&current.lines);
+    let find = |lines: &[&StatementLine], number: i64| {
+        lines
+            .iter()
+            .find(|line| line.transaction_number == number)
+            .map(|line| (*line).clone())
+    };
+    RevisionChanges {
+        opening_balance: moved(previous.opening_balance, current.opening_balance),
+        closing_balance: moved(previous.closing_balance, current.closing_balance),
+        lines_added: after
+            .iter()
+            .filter(|line| find(&before, line.transaction_number).is_none())
+            .map(|line| (*line).clone())
+            .collect(),
+        lines_removed: before
+            .iter()
+            .filter(|line| find(&after, line.transaction_number).is_none())
+            .map(|line| (*line).clone())
+            .collect(),
+        amounts_changed: after
+            .iter()
+            .filter_map(|line| {
+                let was = find(&before, line.transaction_number)?;
+                (was.amount != line.amount).then(|| LineChange {
+                    transaction_number: line.transaction_number,
+                    request_id: line.request_id.clone(),
+                    before: was.amount,
+                    after: line.amount,
+                })
+            })
+            .collect(),
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunOutcome {
+    StatementNotIssued,
+    BankDidNotAnswer,
+    StatementDoesNotAddUp,
+    Matched,
+    DifferencesFound,
+}
+
+impl RunOutcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StatementNotIssued => "STATEMENT_NOT_ISSUED",
+            Self::BankDidNotAnswer => "BANK_DID_NOT_ANSWER",
+            Self::StatementDoesNotAddUp => "STATEMENT_DOES_NOT_ADD_UP",
+            Self::Matched => "MATCHED",
+            Self::DifferencesFound => "DIFFERENCES_FOUND",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::StatementNotIssued,
+            Self::BankDidNotAnswer,
+            Self::StatementDoesNotAddUp,
+            Self::Matched,
+            Self::DifferencesFound,
+        ]
+        .into_iter()
+        .find(|outcome| outcome.name() == name)
+    }
+
+    pub fn reconciled(self) -> bool {
+        matches!(self, Self::Matched | Self::DifferencesFound)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DifferenceKind {
+    OnlyAtTheBank,
+    OnlyInOurRecords,
+    AmountDiffers,
+    BookedTwiceAtTheBank,
+}
+
+impl DifferenceKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::OnlyAtTheBank => "ONLY_AT_THE_BANK",
+            Self::OnlyInOurRecords => "ONLY_IN_OUR_RECORDS",
+            Self::AmountDiffers => "AMOUNT_DIFFERS",
+            Self::BookedTwiceAtTheBank => "BOOKED_TWICE_AT_THE_BANK",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [
+            Self::OnlyAtTheBank,
+            Self::OnlyInOurRecords,
+            Self::AmountDiffers,
+            Self::BookedTwiceAtTheBank,
+        ]
+        .into_iter()
+        .find(|kind| kind.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DifferenceState {
+    Open,
+    Investigating,
+    Resolved,
+}
+
+impl DifferenceState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Investigating => "INVESTIGATING",
+            Self::Resolved => "RESOLVED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Open, Self::Investigating, Self::Resolved]
+            .into_iter()
+            .find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DifferenceAction {
+    Investigate,
+    Resolve,
+}
+
+impl DifferenceAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Investigate => "INVESTIGATE",
+            Self::Resolve => "RESOLVE",
+        }
+    }
+
+    pub fn state_after(self) -> DifferenceState {
+        match self {
+            Self::Investigate => DifferenceState::Investigating,
+            Self::Resolve => DifferenceState::Resolved,
+        }
+    }
+
+    pub fn allowed_from(self, state: DifferenceState) -> bool {
+        match self {
+            Self::Investigate => state == DifferenceState::Open,
+            Self::Resolve => state != DifferenceState::Resolved,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Ours {
+    pub status: TransferStatus,
+    pub amount: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Evidence {
+    pub request_id: String,
+    pub ours: Option<Ours>,
+    pub bank_amounts: Vec<i64>,
+    pub window_closed: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Finding {
+    Matched,
+    NotYetDecided,
+    Differs(DifferenceKind),
+}
+
+pub fn judge(evidence: &Evidence) -> Finding {
+    let moved = evidence
+        .ours
+        .filter(|ours| ours.status.moved_money() == Some(true));
+    match (evidence.bank_amounts.as_slice(), moved) {
+        ([_, _, ..], _) => Finding::Differs(DifferenceKind::BookedTwiceAtTheBank),
+        ([_], None) => Finding::Differs(DifferenceKind::OnlyAtTheBank),
+        ([bank], Some(ours)) if *bank == ours.amount => Finding::Matched,
+        ([_], Some(_)) => Finding::Differs(DifferenceKind::AmountDiffers),
+        ([], Some(_)) if evidence.window_closed => {
+            Finding::Differs(DifferenceKind::OnlyInOurRecords)
+        }
+        ([], Some(_)) => Finding::NotYetDecided,
+        ([], None) => Finding::Matched,
+    }
+}
+
+pub fn last_due_day(local_now: PrimitiveDateTime, reconcile_at: Time) -> Date {
+    let today = local_now.date();
+    let closed = if local_now.time() >= reconcile_at {
+        today
+    } else {
+        today.previous_day().unwrap_or(today)
+    };
+    closed.previous_day().unwrap_or(closed)
+}
+
+pub fn day_named(text: &str) -> Option<Date> {
+    let mut parts = text.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return None;
+    };
+    if year.len() != 4 || month.len() != 2 || day.len() != 2 {
+        return None;
+    }
+    let month = Month::try_from(month.parse::<u8>().ok()?).ok()?;
+    Date::from_calendar_date(year.parse().ok()?, month, day.parse().ok()?).ok()
+}
+
+pub fn day_text(day: Date) -> String {
+    format!(
+        "{:04}-{:02}-{:02}",
+        day.year(),
+        u8::from(day.month()),
+        day.day()
+    )
+}
+
+pub fn time_of_day_named(text: &str) -> Option<Time> {
+    let (hour, minute) = text.split_once(':')?;
+    if hour.len() != 2 || minute.len() != 2 {
+        return None;
+    }
+    Time::from_hms(hour.parse().ok()?, minute.parse().ok()?, 0).ok()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementRun {
+    pub id: i64,
+    pub day: Date,
+    pub outcome: RunOutcome,
+    pub attempts: i32,
+    pub matched: i32,
+    pub differences: i32,
+    pub first_tried_at: OffsetDateTime,
+    pub last_tried_at: OffsetDateTime,
+    pub reconciled_at: Option<OffsetDateTime>,
+    pub revision: Option<i32>,
+    pub rechecks: i32,
+    pub last_rechecked_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Difference {
+    pub id: i64,
+    pub request_id: String,
+    pub kind: DifferenceKind,
+    pub state: DifferenceState,
+    pub day: Date,
+    pub our_status: Option<String>,
+    pub our_amount: Option<i64>,
+    pub bank_amount: Option<i64>,
+    pub bank_lines: i32,
+    pub revision: i32,
+    pub follows: Option<i64>,
+    pub found_at: OffsetDateTime,
+    pub resolution: Option<String>,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DifferenceChange {
+    pub id: i64,
+    pub difference_id: i64,
+    pub action: String,
+    pub state_before: Option<String>,
+    pub state_after: String,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub service: Option<String>,
+    pub revision: Option<i32>,
+    pub changed_at: OffsetDateTime,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BankBalance {
+    pub revision: i32,
+    pub cut_off: OffsetDateTime,
+    pub closing_balance: i64,
+    pub statement_differences: i64,
+    pub booked_after_the_cut_off: i64,
+    pub before_the_first_statement: i64,
+    pub moved_remittances: i64,
+    pub moved_payouts: i64,
+    pub moved_other: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceOfADay {
+    NothingYet,
+    NotDueYet(Date),
+    NotReconciled(Date, Option<RunOutcome>),
+    Reconciled(Date, BankBalance),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn booked(transaction_number: i64, request_id: &str, amount: i64) -> StatementLine {
+        StatementLine {
+            transaction_number,
+            request_id: request_id.to_owned(),
+            amount,
+            booked_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    fn issued(opening_balance: i64, lines: Vec<StatementLine>) -> Statement {
+        let closing_balance = opening_balance + lines.iter().map(|line| line.amount).sum::<i64>();
+        Statement {
+            opening_balance,
+            closing_balance,
+            lines,
+        }
+    }
+
+    #[test]
+    fn a_revision_tells_the_lines_it_added_removed_and_changed_and_the_balances_it_moved() {
+        let previous = issued(
+            1000,
+            vec![
+                booked(1, "kept", 100),
+                booked(2, "dropped", -50),
+                booked(3, "fixed", 30),
+            ],
+        );
+        let current = issued(
+            1000,
+            vec![
+                booked(3, "fixed", 40),
+                booked(1, "kept", 100),
+                booked(4, "new", 7),
+            ],
+        );
+
+        let changes = revision_changes(&previous, &current);
+
+        assert_eq!(changes.opening_balance, None);
+        assert_eq!(changes.closing_balance, Some((1080, 1147)));
+        assert_eq!(changes.lines_added, vec![booked(4, "new", 7)]);
+        assert_eq!(changes.lines_removed, vec![booked(2, "dropped", -50)]);
+        assert_eq!(
+            changes.amounts_changed,
+            vec![LineChange {
+                transaction_number: 3,
+                request_id: "fixed".to_owned(),
+                before: 30,
+                after: 40,
+            }]
+        );
+        assert!(!previous.same_as(&current));
+    }
+
+    #[test]
+    fn a_statement_sent_again_in_another_order_is_the_same_revision() {
+        let first = issued(500, vec![booked(1, "a", 10), booked(2, "b", -5)]);
+        let again = issued(500, vec![booked(2, "b", -5), booked(1, "a", 10)]);
+        let other_opening = issued(400, vec![booked(1, "a", 10), booked(2, "b", -5)]);
+
+        assert!(first.same_as(&again));
+        assert_eq!(revision_changes(&first, &again), RevisionChanges::default());
+        assert!(!first.same_as(&other_opening));
+        assert_eq!(
+            revision_changes(&first, &other_opening).opening_balance,
+            Some((500, 400))
+        );
+    }
+
+    fn evidence(
+        ours: Option<(TransferStatus, i64)>,
+        bank: &[i64],
+        window_closed: bool,
+    ) -> Evidence {
+        Evidence {
+            request_id: "r-1".to_owned(),
+            ours: ours.map(|(status, amount)| Ours { status, amount }),
+            bank_amounts: bank.to_vec(),
+            window_closed,
+        }
+    }
+
+    #[test]
+    fn a_transfer_that_moved_money_matches_the_one_line_of_the_bank_of_the_same_signed_amount() {
+        for status in [TransferStatus::Succeeded, TransferStatus::RefusedButMoved] {
+            assert_eq!(
+                judge(&evidence(Some((status, -500)), &[-500], false)),
+                Finding::Matched
+            );
+        }
+        assert_eq!(
+            judge(&evidence(
+                Some((TransferStatus::Succeeded, -500)),
+                &[500],
+                true
+            )),
+            Finding::Differs(DifferenceKind::AmountDiffers)
+        );
+        assert_eq!(
+            judge(&evidence(
+                Some((TransferStatus::Succeeded, -500)),
+                &[-400],
+                true
+            )),
+            Finding::Differs(DifferenceKind::AmountDiffers)
+        );
+    }
+
+    #[test]
+    fn a_line_of_the_bank_for_a_transfer_that_moved_no_money_with_us_is_only_at_the_bank() {
+        for ours in [
+            None,
+            Some((TransferStatus::Failed, 500)),
+            Some((TransferStatus::Cancelled, 500)),
+            Some((TransferStatus::Pending, 500)),
+        ] {
+            assert_eq!(
+                judge(&evidence(ours, &[500], false)),
+                Finding::Differs(DifferenceKind::OnlyAtTheBank),
+                "{ours:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_transfer_without_a_line_is_only_in_our_records_once_the_statement_of_the_next_day_is_in() {
+        let paid = Some((TransferStatus::Succeeded, 500));
+
+        assert_eq!(judge(&evidence(paid, &[], false)), Finding::NotYetDecided);
+        assert_eq!(
+            judge(&evidence(paid, &[], true)),
+            Finding::Differs(DifferenceKind::OnlyInOurRecords)
+        );
+        assert_eq!(
+            judge(&evidence(Some((TransferStatus::Failed, 500)), &[], true)),
+            Finding::Matched
+        );
+        assert_eq!(judge(&evidence(None, &[], true)), Finding::Matched);
+    }
+
+    #[test]
+    fn two_lines_of_the_bank_for_one_request_are_booked_twice_whatever_we_recorded() {
+        assert_eq!(
+            judge(&evidence(
+                Some((TransferStatus::Succeeded, 500)),
+                &[500, 500],
+                true
+            )),
+            Finding::Differs(DifferenceKind::BookedTwiceAtTheBank)
+        );
+        assert_eq!(
+            judge(&evidence(None, &[500, -500], false)),
+            Finding::Differs(DifferenceKind::BookedTwiceAtTheBank)
+        );
+    }
+
+    fn line(amount: i64) -> StatementLine {
+        StatementLine {
+            transaction_number: 1,
+            request_id: "r-1".to_owned(),
+            amount,
+            booked_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    #[test]
+    fn a_statement_adds_up_when_its_opening_balance_and_lines_make_its_closing_balance() {
+        let statement = |closing, lines: Vec<StatementLine>| Statement {
+            opening_balance: 1000,
+            closing_balance: closing,
+            lines,
+        };
+
+        assert!(statement(1000, vec![]).adds_up());
+        assert!(statement(700, vec![line(200), line(-500)]).adds_up());
+        assert!(!statement(800, vec![line(200), line(-500)]).adds_up());
+        assert!(!statement(0, vec![line(i64::MAX)]).adds_up());
+    }
+
+    fn at(day: &str, hour: u8, minute: u8) -> PrimitiveDateTime {
+        PrimitiveDateTime::new(
+            day_named(day).unwrap(),
+            Time::from_hms(hour, minute, 0).unwrap(),
+        )
+    }
+
+    #[test]
+    fn the_last_day_due_is_yesterday_from_the_time_of_the_run_and_the_day_before_until_then() {
+        let six = time_of_day_named("06:00").unwrap();
+
+        assert_eq!(
+            last_due_day(at("2026-12-07", 6, 0), six),
+            day_named("2026-12-06").unwrap()
+        );
+        assert_eq!(
+            last_due_day(at("2026-12-07", 23, 59), six),
+            day_named("2026-12-06").unwrap()
+        );
+        assert_eq!(
+            last_due_day(at("2026-12-07", 5, 59), six),
+            day_named("2026-12-05").unwrap()
+        );
+        assert_eq!(
+            last_due_day(at("2027-01-01", 0, 0), time_of_day_named("00:00").unwrap()),
+            day_named("2026-12-31").unwrap()
+        );
+    }
+
+    #[test]
+    fn a_day_and_a_time_of_day_are_read_only_in_their_one_form() {
+        assert_eq!(day_text(day_named("2026-02-28").unwrap()), "2026-02-28");
+        for refused in [
+            "2026-02-30",
+            "2026-2-28",
+            "26-02-28",
+            "2026-02-28-1",
+            "",
+            "today",
+        ] {
+            assert_eq!(day_named(refused), None, "{refused}");
+        }
+        assert_eq!(time_of_day_named("23:59"), Time::from_hms(23, 59, 0).ok());
+        for refused in ["24:00", "6:00", "06:60", "06", "06:00:00", ""] {
+            assert_eq!(time_of_day_named(refused), None, "{refused}");
+        }
+    }
+
+    #[test]
+    fn a_person_investigates_only_an_open_difference_and_resolves_any_that_is_not_resolved() {
+        use DifferenceState::{Investigating, Open, Resolved};
+
+        assert!(DifferenceAction::Investigate.allowed_from(Open));
+        assert!(!DifferenceAction::Investigate.allowed_from(Investigating));
+        assert!(!DifferenceAction::Investigate.allowed_from(Resolved));
+        assert!(DifferenceAction::Resolve.allowed_from(Open));
+        assert!(DifferenceAction::Resolve.allowed_from(Investigating));
+        assert!(!DifferenceAction::Resolve.allowed_from(Resolved));
+    }
 
     #[test]
     fn a_masked_account_number_shows_only_its_last_four_characters() {

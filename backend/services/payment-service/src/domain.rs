@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 
 pub mod export;
+pub mod report;
 pub mod webhook;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2024,6 +2025,7 @@ pub struct MerchantPayments {
 pub struct PaymentBooks {
     pub up_to: i64,
     pub read_at: Option<OffsetDateTime>,
+    pub writes_seen: i64,
     pub merchants: BTreeMap<i64, MerchantPayments>,
     pub fees: i64,
     pub requested_fees: i64,
@@ -2906,6 +2908,7 @@ mod tests {
         let payments = PaymentBooks {
             up_to: 9,
             read_at: None,
+            writes_seen: 0,
             merchants: BTreeMap::from([(
                 7,
                 MerchantPayments {

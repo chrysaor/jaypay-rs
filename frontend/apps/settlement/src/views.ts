@@ -6,6 +6,7 @@ import { PayoutStop } from './screens/PayoutStop'
 import { Payouts } from './screens/Payouts'
 import { ReconciliationSchedule } from './screens/ReconciliationSchedule'
 import { Refunds } from './screens/Refunds'
+import { Reports } from './screens/Reports'
 import { UnpaidPayments } from './screens/UnpaidPayments'
 import { WebhookDeliveries } from './screens/WebhookDeliveries'
 import { atLeast, type Group, type SettlementRole } from './roles'
@@ -52,6 +53,13 @@ export const views: readonly View[] = [
     groups: ['merchant-operations'],
     role: 'settlement-operator',
     screen: WebhookDeliveries,
+  },
+  {
+    name: 'reports',
+    label: 'Reports',
+    groups: ['finance', 'merchant-operations', 'risk'],
+    role: 'settlement-viewer',
+    screen: Reports,
   },
   {
     name: 'exports',
