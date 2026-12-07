@@ -1,11 +1,15 @@
+use std::time::Duration;
+
 use super::{
-    Bank, Encryption, FlowSteps, Members, PaymentService, PaymentUseCases, Store, StoreFailed,
-    Wallet, WebhookSender,
+    Bank, Encryption, FlowSteps, Members, PaymentService, Store, StoreFailed, Wallet, WebhookSender,
 };
 use crate::domain::{
     Listed, NegativeBalance, Page, Payout, PayoutStatus, PayoutStop, Refund, RefundStatus,
     ScheduleChange, StoredMismatch, UnpaidPayment, UnpaidReason,
-    export::{Bounded, EXPORT_ROW_LIMIT, ExportRecord, NewExport, Selected, within_the_limit},
+    export::{
+        Bounded, EXPORT_ROW_LIMIT, EXPORT_SCAN_BATCH, ExportRecord, NewExport, Selected,
+        within_the_limit,
+    },
     webhook::{DeliveryStatus, WebhookDelivery},
 };
 
@@ -25,6 +29,28 @@ pub trait Exports {
         &self,
         selected: Selected,
     ) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+
+    fn unpaid_after(
+        &self,
+        after: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<UnpaidPayment>, StoreFailed>> + Send;
+
+    fn mismatches_up_to(
+        &self,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<StoredMismatch>, StoreFailed>> + Send;
+
+    fn merchant_stops_up_to(
+        &self,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<PayoutStop>, StoreFailed>> + Send;
+
+    fn negative_balances_up_to(
+        &self,
+        overdue_after: Duration,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<NegativeBalance>, StoreFailed>> + Send;
 }
 
 pub trait ExportUseCases: Send + Sync + 'static {
@@ -81,11 +107,42 @@ pub trait ExportUseCases: Send + Sync + 'static {
 
 const ONE_MORE_THAN_THE_LIMIT: i64 = EXPORT_ROW_LIMIT + 1;
 
-fn held<T>(rows: Vec<T>) -> Bounded<T> {
-    match within_the_limit(rows) {
-        Ok(rows) => Bounded::Rows(rows),
-        Err(found) => Bounded::TooMany(found),
+async fn scanned<T, Fetched>(
+    batch: i64,
+    most: i64,
+    key: impl Fn(&T) -> i64,
+    keep: impl Fn(&T) -> bool,
+    fetch: impl Fn(Option<i64>, i64) -> Fetched,
+) -> Result<Bounded<T>, StoreFailed>
+where
+    Fetched: Future<Output = Result<Vec<T>, StoreFailed>>,
+{
+    let mut kept = Vec::new();
+    let mut selected = 0_i64;
+    let mut after = None;
+    loop {
+        let page = fetch(after, batch).await?;
+        let full = i64::try_from(page.len()).is_ok_and(|read| read >= batch);
+        after = page.last().map(&key).or(after);
+        for row in page {
+            if keep(&row) {
+                selected += 1;
+                if selected <= most {
+                    kept.push(row);
+                } else {
+                    kept = Vec::new();
+                }
+            }
+        }
+        if !full {
+            break;
+        }
     }
+    Ok(if selected <= most {
+        Bounded::Rows(kept)
+    } else {
+        Bounded::TooMany(selected)
+    })
 }
 
 impl<S, M, W, B, F, H, E> PaymentService<S, M, W, B, F, H, E>
@@ -128,15 +185,19 @@ where
         &self,
         reason: Option<UnpaidReason>,
     ) -> Result<Bounded<UnpaidPayment>, StoreFailed> {
-        let mut rows = PaymentUseCases::unpaid(self).await?;
-        rows.retain(|unpaid| reason.is_none_or(|reason| unpaid.reason == reason));
-        Ok(held(rows))
+        scanned(
+            EXPORT_SCAN_BATCH,
+            EXPORT_ROW_LIMIT,
+            |unpaid: &UnpaidPayment| unpaid.payment.id,
+            |unpaid| reason.is_none_or(|reason| unpaid.reason == reason),
+            |after, limit| self.store.unpaid_after(after, limit),
+        )
+        .await
     }
 
     async fn mismatches_to_export(&self) -> Result<Bounded<StoredMismatch>, StoreFailed> {
-        Ok(held(
-            PaymentUseCases::merchant_mismatches(self).await?.mismatches,
-        ))
+        let rows = self.store.mismatches_up_to(ONE_MORE_THAN_THE_LIMIT).await?;
+        self.counted(rows, Selected::Mismatches).await
     }
 
     async fn schedule_changes_to_export(&self) -> Result<Bounded<ScheduleChange>, StoreFailed> {
@@ -145,7 +206,11 @@ where
     }
 
     async fn merchant_payout_stops_to_export(&self) -> Result<Bounded<PayoutStop>, StoreFailed> {
-        Ok(held(PaymentUseCases::merchant_payout_stops(self).await?))
+        let rows = self
+            .store
+            .merchant_stops_up_to(ONE_MORE_THAN_THE_LIMIT)
+            .await?;
+        self.counted(rows, Selected::MerchantStops).await
     }
 
     async fn refunds_to_export(
@@ -160,7 +225,11 @@ where
     }
 
     async fn negative_balances_to_export(&self) -> Result<Bounded<NegativeBalance>, StoreFailed> {
-        Ok(held(PaymentUseCases::negative_balances(self).await?))
+        let rows = self
+            .store
+            .negative_balances_up_to(self.negative_balance_overdue_after, ONE_MORE_THAN_THE_LIMIT)
+            .await?;
+        self.counted(rows, Selected::NegativeBalances).await
     }
 
     async fn webhook_deliveries_to_export(
@@ -187,5 +256,60 @@ where
 
     async fn record_export(&self, export: NewExport) -> Result<ExportRecord, StoreFailed> {
         self.store.record_export(&export).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    async fn scanned_of(
+        rows: Vec<i64>,
+        batch: i64,
+        most: i64,
+        keep: impl Fn(&i64) -> bool,
+    ) -> (Bounded<i64>, Vec<(Option<i64>, i64)>) {
+        let asked = std::sync::Mutex::new(Vec::new());
+        let found = scanned(
+            batch,
+            most,
+            |row: &i64| *row,
+            keep,
+            |after, limit| {
+                asked.lock().unwrap().push((after, limit));
+                let page: Vec<i64> = rows
+                    .iter()
+                    .copied()
+                    .filter(|row| after.is_none_or(|after| *row > after))
+                    .take(usize::try_from(limit).unwrap())
+                    .collect();
+                async move { Ok(page) }
+            },
+        )
+        .await
+        .unwrap();
+        (found, asked.into_inner().unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_scan_reads_batch_after_batch_and_keeps_every_row_the_filter_selects() {
+        let (found, asked) = scanned_of((1..=7).collect(), 3, 10, |row| row % 2 == 1).await;
+        assert_eq!(found, Bounded::Rows(vec![1, 3, 5, 7]));
+        assert_eq!(asked, [(None, 3), (Some(3), 3), (Some(6), 3)]);
+    }
+
+    #[tokio::test]
+    async fn a_scan_that_ends_on_a_full_batch_asks_once_more_and_finds_nothing() {
+        let (found, asked) = scanned_of((1..=6).collect(), 3, 10, |_| true).await;
+        assert_eq!(found, Bounded::Rows((1..=6).collect()));
+        assert_eq!(asked.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_scan_above_the_limit_holds_no_row_and_still_counts_every_selected_one() {
+        let (found, _) = scanned_of((1..=20).collect(), 3, 4, |row| row % 2 == 0).await;
+        assert_eq!(found, Bounded::TooMany(10));
+        let (at_the_limit, _) = scanned_of((1..=8).collect(), 3, 4, |row| row % 2 == 0).await;
+        assert_eq!(at_the_limit, Bounded::Rows(vec![2, 4, 6, 8]));
     }
 }

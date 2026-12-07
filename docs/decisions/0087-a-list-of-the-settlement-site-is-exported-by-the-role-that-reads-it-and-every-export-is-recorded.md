@@ -27,7 +27,7 @@ The issue and the owner named the formats, the limit and the mask. Whether an ex
 - An export is `GET <list>/export` in the view of its list, so the gateway and payment-service open it to the role and the groups that read the list. The ten lists are the payouts of a status, the unpaid payments, the open mismatches of the merchant reconciliation, the changes of its schedule, the merchants whose payouts are stopped, the approval requests, the refunds of a state, the negative balances, the failed webhook deliveries and the export record.
 - The columns are the fields of the answer of the list, built by the same code as the answer and masked by the same function, so an export cannot show a role more than the screen does. The column names are the JSON names. Chosen in this step.
 - A payout leaves with `bankAccountLast4` in place of the account number.
-- A download holds up to 50,000 rows. Above it the answer is 400 `EXPORT_TOO_LARGE` with the count, the limit and a message to narrow the filter. A list that the query can cut is read up to one row more than the limit and then counted.
+- A download holds up to 50,000 rows. Above it the answer is 400 `EXPORT_TOO_LARGE` with the count, the limit and a message to narrow the filter. Each list is read up to one row more than the limit and then counted. The unpaid payments, whose reason is worked out after the read, are read in batches of 5,000 in the order of their ids, and the rows of the filter are kept up to the limit and counted to the end.
 - payment-service writes a row to `settlement_export` before it sends the file, also for a refused export, and sends nothing when the row cannot be written. Triggers refuse an update, a delete and a truncate. A call that names no staff member is refused, because the record needs a name. Chosen in this step.
 - The view `exports` shows the record to a settlement manager of any group. The groups were chosen in this step.
 - The file is CSV in UTF-8 with a byte order mark and CRLF. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets `'` in front, the defence the merchant console of 0078 uses. A number stays a number.
@@ -40,7 +40,7 @@ The issue and the owner named the formats, the limit and the mask. Whether an ex
 - A viewer exports the two lists it reads, the changes of the schedule and the stopped merchants. The site has no view of totals yet, so there are no totals to export.
 - The lists carry no merchant name, so the test of a cell that starts with `=` plants it in the bank name of a payout and in the reason of a change.
 - The screen of the payouts still shows the whole account number, as #35 built it. Only the export cuts it.
-- The lists the query cannot cut, the unpaid payments, the mismatches, the stopped merchants and the negative balances, are read whole as their screens read them, before the limit is checked.
+- The export of the unpaid payments, the mismatches, the stopped merchants and the negative balances does not refresh the gauges that the screens of these lists refresh, because it does not read the whole list.
 - A file that was recorded and then failed on its way to the browser still counts as exported.
 
 ## When to decide again

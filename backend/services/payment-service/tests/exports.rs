@@ -716,3 +716,143 @@ async fn an_export_above_the_row_limit_is_refused_with_the_count_and_the_refusal
     );
     assert_eq!(rows[1].0, "viewer-han");
 }
+
+#[tokio::test]
+async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
+    use std::time::Duration;
+
+    use jaypay_common::metrics::Metrics;
+    use payment_service::{
+        adapter::{
+            metrics::{MerchantReconciliationGauges, UnpaidGauges},
+            persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore},
+        },
+        application::Exports,
+        domain::export::Selected,
+    };
+
+    let service = Payment::start().await;
+    let mut payments = Vec::new();
+    for _ in 0..3 {
+        let merchant = service.jaypay.merchant_with_account(ACCOUNT.0, ACCOUNT.1);
+        let payment = service.paid(&merchant, 9700).await;
+        execute(
+            &service,
+            &format!(
+                "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
+                     VALUES ({merchant}, 300, 'ACTIVE') ON CONFLICT (merchant_id) DO NOTHING; \
+                 INSERT INTO merchant_reconciliation_mismatch \
+                     (merchant_id, equation, expected, in_flight, found, first_seen_at, last_checked_at) \
+                     VALUES ({merchant}, 'SALES', 10000, 0, 9700, now(), now()); \
+                 INSERT INTO payout_stop (reason, stopped_at, cause, merchant_id, stopped_by, reason_code) \
+                     VALUES ('Under review', now(), 'STAFF', {merchant}, 'manager-kim', 'OTHER'); \
+                 INSERT INTO refund \
+                     (payment_id, merchant_id, payer_id, idempotency_key, amount, fee_back, merchant_share, reason, \
+                      memo, requester_kind, requester, refund_status, requested_at, concluded_at, after_payout) \
+                     VALUES ({payment}, {merchant}, 1000007, 'refund-{payment}', 20000, 600, 19400, 'DUPLICATE', \
+                             'Paid twice', 'STAFF', 'manager-kim', 'SUCCEEDED', now(), now(), true);"
+            ),
+        )
+        .await;
+        payments.push(payment);
+    }
+    let metrics = Metrics::default();
+    let store = PgStore::new(
+        service.database.clone(),
+        metrics.gauge(PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP),
+        UnpaidGauges::new(&metrics),
+        MerchantReconciliationGauges::new(&metrics),
+    );
+    let a_day = Duration::from_secs(86_400);
+
+    let first = store.unpaid_after(None, 2).await.unwrap();
+    assert_eq!(
+        first
+            .iter()
+            .map(|unpaid| unpaid.payment.id)
+            .collect::<Vec<_>>(),
+        payments[..2]
+    );
+    let rest = store.unpaid_after(Some(payments[1]), 2).await.unwrap();
+    assert_eq!(
+        rest.iter()
+            .map(|unpaid| unpaid.payment.id)
+            .collect::<Vec<_>>(),
+        payments[2..]
+    );
+    assert_eq!(store.mismatches_up_to(2).await.unwrap().len(), 2);
+    assert_eq!(store.mismatches_up_to(5).await.unwrap().len(), 3);
+    assert_eq!(store.merchant_stops_up_to(2).await.unwrap().len(), 2);
+    assert_eq!(store.merchant_stops_up_to(5).await.unwrap().len(), 3);
+    assert_eq!(
+        store.negative_balances_up_to(a_day, 2).await.unwrap().len(),
+        2
+    );
+    assert_eq!(
+        store.negative_balances_up_to(a_day, 5).await.unwrap().len(),
+        3
+    );
+    for selected in [
+        Selected::Mismatches,
+        Selected::MerchantStops,
+        Selected::NegativeBalances,
+    ] {
+        assert_eq!(
+            store.rows_selected(selected).await.unwrap(),
+            3,
+            "{selected:?}"
+        );
+    }
+
+    for listing in [&LISTINGS[1], &LISTINGS[2], &LISTINGS[4], &LISTINGS[7]] {
+        let exported = read(&service, listing.export, "manager-kim", MANAGER).await;
+        assert_eq!(exported.status, StatusCode::OK, "{}", exported.text);
+        assert_eq!(exported.table().len(), 4, "{}", listing.export);
+    }
+}
+
+#[tokio::test]
+async fn an_export_that_cannot_be_recorded_sends_no_row() {
+    let service = Payment::start().await;
+    every_list_has_a_row(&service).await;
+    let recorded_before = recorded(&service).await.len();
+    execute(
+        &service,
+        "ALTER TABLE settlement_export ADD CONSTRAINT nothing_is_written CHECK (false) NOT VALID",
+    )
+    .await;
+
+    for listing in &LISTINGS {
+        let refused = read(&service, listing.export, "manager-kim", MANAGER).await;
+        assert_eq!(
+            refused.status,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "{}",
+            listing.export
+        );
+        assert!(
+            !refused.content_type.starts_with("text/csv"),
+            "{}",
+            listing.export
+        );
+        assert_eq!(refused.disposition, "", "{}", listing.export);
+        for leaked in ["1009001", "manager-kim", "7890", "\u{feff}"] {
+            assert!(
+                !refused.text.contains(leaked),
+                "{} {}",
+                listing.export,
+                refused.text
+            );
+        }
+    }
+
+    execute(
+        &service,
+        "ALTER TABLE settlement_export DROP CONSTRAINT nothing_is_written",
+    )
+    .await;
+    assert_eq!(recorded(&service).await.len(), recorded_before);
+    let sent = read(&service, LISTINGS[0].export, "manager-kim", MANAGER).await;
+    assert_eq!(sent.status, StatusCode::OK, "{}", sent.text);
+    assert!(sent.text.contains("1009001"));
+}

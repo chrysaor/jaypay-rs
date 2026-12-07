@@ -3,6 +3,7 @@ use time::OffsetDateTime;
 use super::{PayoutStatus, RefundStatus, webhook::DeliveryStatus};
 
 pub const EXPORT_ROW_LIMIT: i64 = 50_000;
+pub const EXPORT_SCAN_BATCH: i64 = 5_000;
 pub const CSV: &str = "CSV";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -18,6 +19,9 @@ pub enum Selected {
     ScheduleChanges,
     WebhookDeliveries(DeliveryStatus),
     Exports,
+    Mismatches,
+    MerchantStops,
+    NegativeBalances,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

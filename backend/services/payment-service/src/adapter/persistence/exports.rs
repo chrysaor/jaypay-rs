@@ -1,9 +1,14 @@
+use std::time::Duration;
+
 use sqlx::{Row, postgres::PgRow};
 
 use super::{PgStore, failed};
 use crate::{
     application::{Exports, StoreFailed},
-    domain::export::{ExportRecord, NewExport, Selected},
+    domain::{
+        NegativeBalance, PayoutStop, StoredMismatch, UnpaidPayment,
+        export::{ExportRecord, NewExport, Selected},
+    },
 };
 
 const COLUMNS: &str = "export_id, staff, staff_role, staff_groups, view, list, filter, format, \
@@ -73,6 +78,30 @@ impl Exports for PgStore {
         .collect()
     }
 
+    async fn unpaid_after(
+        &self,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<UnpaidPayment>, StoreFailed> {
+        self.unpaid_rows(after, Some(limit)).await
+    }
+
+    async fn mismatches_up_to(&self, limit: i64) -> Result<Vec<StoredMismatch>, StoreFailed> {
+        self.open_mismatches(None, Some(limit)).await
+    }
+
+    async fn merchant_stops_up_to(&self, limit: i64) -> Result<Vec<PayoutStop>, StoreFailed> {
+        self.merchant_stops_listed(Some(limit)).await
+    }
+
+    async fn negative_balances_up_to(
+        &self,
+        overdue_after: Duration,
+        limit: i64,
+    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
+        self.negative_listed(overdue_after, Some(limit)).await
+    }
+
     async fn rows_selected(&self, selected: Selected) -> Result<i64, StoreFailed> {
         let query = match selected {
             Selected::Payouts(status) => {
@@ -91,6 +120,17 @@ impl Exports for PgStore {
             )
             .bind(status.as_str()),
             Selected::Exports => sqlx::query("SELECT count(*) AS found FROM settlement_export"),
+            Selected::Mismatches => sqlx::query(
+                "SELECT count(*) AS found FROM merchant_reconciliation_mismatch \
+                 WHERE resolved_at IS NULL",
+            ),
+            Selected::MerchantStops => sqlx::query(
+                "SELECT count(*) AS found FROM payout_stop \
+                 WHERE merchant_id IS NOT NULL AND lifted_at IS NULL",
+            ),
+            Selected::NegativeBalances => sqlx::query(
+                "SELECT count(*) AS found FROM merchant WHERE negative_balance_since IS NOT NULL",
+            ),
         };
         self.row(query)
             .await?
