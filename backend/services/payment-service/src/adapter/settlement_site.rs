@@ -384,7 +384,14 @@ pub async fn admit(matched: MatchedPath, request: Request, next: Next) -> Respon
     };
     let reader = match reader(request.headers(), route) {
         Ok(reader) => reader,
-        Err(refusal) => return refusal.answer(StatusCode::FORBIDDEN),
+        Err(refusal) => {
+            tracing::warn!(
+                refusal = refusal.error,
+                route = matched.as_str(),
+                "the settlement site refused a request"
+            );
+            return refusal.answer(StatusCode::FORBIDDEN);
+        }
     };
     let path = request.uri().path().to_owned();
     let answer = next.run(request).await;
