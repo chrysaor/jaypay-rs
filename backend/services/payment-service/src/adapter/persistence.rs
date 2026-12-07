@@ -224,7 +224,7 @@ macro_rules! select_refunds_where {
 macro_rules! stop_columns {
     () => {
         "reason, stopped_at, lifted_by, lift_reason, lifted_at, cause, merchant_id::text AS merchant_id, \
-         stopped_by, reason_code, reference"
+         stopped_by, reason_code, reference, lift_reason_code, lift_reference"
     };
 }
 
@@ -775,6 +775,12 @@ fn payout_stop(row: &PgRow) -> Result<PayoutStop, StoreFailed> {
             lifted_by: row.try_get("lifted_by").map_err(failed)?,
             reason: row.try_get("lift_reason").map_err(failed)?,
             lifted_at,
+            code: row
+                .try_get::<Option<String>, _>("lift_reason_code")
+                .map_err(failed)?
+                .map(|code| ReasonCode::parse(&code).ok_or_else(|| unreadable("lift_reason_code")))
+                .transpose()?,
+            reference: row.try_get("lift_reference").map_err(failed)?,
         }),
         None => None,
     };
@@ -3407,20 +3413,22 @@ impl PayoutStops for PgStore {
     async fn lift(
         &self,
         merchant: Option<&MembershipId>,
-        lifted_by: &str,
-        reason: &str,
+        reason: &Reason,
     ) -> Result<Option<PayoutStop>, StoreFailed> {
         let lifted = self
             .row(
                 sqlx::query(concat!(
-                    "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now() \
+                    "UPDATE payout_stop SET lifted_by = $1, lift_reason = $2, lifted_at = now(), \
+                     lift_reason_code = $4, lift_reference = $5 \
                      WHERE lifted_at IS NULL AND merchant_id IS NOT DISTINCT FROM $3::bigint \
                      RETURNING ",
                     stop_columns!()
                 ))
-                .bind(lifted_by)
-                .bind(reason)
-                .bind(merchant.map(MembershipId::number)),
+                .bind(&reason.staff)
+                .bind(&reason.note)
+                .bind(merchant.map(MembershipId::number))
+                .bind(reason.code.as_str())
+                .bind(&reason.reference),
             )
             .await?
             .as_ref()

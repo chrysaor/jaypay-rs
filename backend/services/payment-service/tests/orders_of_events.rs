@@ -1777,7 +1777,7 @@ impl Stack {
         self.client
             .post(format!("{}/settlement/payout-stop/lift", self.service))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({ "reason": "The ledger was looked at" }))
+            .json(&json!({ "reasonCode": "OTHER", "reason": "The ledger was looked at" }))
             .send()
             .await
             .unwrap()

@@ -32,37 +32,17 @@ function useRefresh() {
 
 function Lift() {
   const refresh = useRefresh()
-  const [reason, setReason] = useState('')
-  const lift = useMutation({
-    mutationFn: liftPayoutStop,
-    onSuccess: () => {
-      setReason('')
-    },
-    onSettled: refresh,
-  })
+  const lift = useMutation({ mutationFn: liftPayoutStop, onSettled: refresh })
   return (
     <div className="stack">
-      <label>
-        Reason for the lift
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <div className="toolbar">
-        <button
-          type="button"
-          disabled={lift.isPending || reason.trim() === ''}
-          onClick={() => {
-            lift.mutate({ reason: reason.trim() })
-          }}
-        >
-          Lift the stop
-        </button>
-      </div>
+      <EvidenceForm
+        subject="lifting the stop"
+        buttons={[{ key: 'lift', label: 'Lift the stop' }]}
+        pending={lift.isPending}
+        onAct={(_, evidence) => {
+          lift.mutate(evidence)
+        }}
+      />
       {lift.data ? (
         <p className="notice notice-success" role="status">
           Payouts run again.
@@ -140,29 +120,17 @@ function StopOneMerchant() {
 
 function LiftMerchant({ merchantId }: { merchantId: string }) {
   const refresh = useRefresh()
-  const [reason, setReason] = useState('')
   const lift = useMutation({ mutationFn: liftPayoutStop, onSettled: refresh })
   return (
     <div className="stack">
-      <label>
-        Reason for the lift of merchant {merchantId}
-        <input
-          value={reason}
-          maxLength={1000}
-          onChange={(event) => {
-            setReason(event.target.value)
-          }}
-        />
-      </label>
-      <button
-        type="button"
-        disabled={lift.isPending || reason.trim() === ''}
-        onClick={() => {
-          lift.mutate({ reason: reason.trim(), merchantId })
+      <EvidenceForm
+        subject={`lifting the stop of merchant ${merchantId}`}
+        buttons={[{ key: 'lift', label: `Lift the stop of merchant ${merchantId}` }]}
+        pending={lift.isPending}
+        onAct={(_, evidence) => {
+          lift.mutate({ ...evidence, merchantId })
         }}
-      >
-        Lift the stop of merchant {merchantId}
-      </button>
+      />
       <ErrorNotice error={lift.error} />
     </div>
   )
@@ -223,8 +191,8 @@ export function PayoutStop() {
       <p className="summary">
         payment-service stops every payout when the ledger does not reconcile, and a settlement manager stops every
         payout or the payouts of one merchant with a reason code, a reason and a reference. Each stop is recorded with
-        when, why and by whom, and payouts stay stopped until a settlement manager lifts the stop with a reason. A
-        reconciliation that balances again does not lift a stop.
+        when, why and by whom, and payouts stay stopped until a settlement manager lifts the stop with a reason code, a
+        reason and a reference. A reconciliation that balances again does not lift a stop.
       </p>
       <ErrorNotice error={stop.error} />
       {stop.data ? (
@@ -249,6 +217,10 @@ export function PayoutStop() {
           <dd>{stop.data.liftedBy ?? '-'}</dd>
           <dt>Reason for the lift</dt>
           <dd>{stop.data.liftReason ?? '-'}</dd>
+          <dt>Reason code of the lift</dt>
+          <dd>{labelOf(reasonCodes, stop.data.liftReasonCode)}</dd>
+          <dt>Reference of the lift</dt>
+          <dd>{stop.data.liftReference ?? '-'}</dd>
         </dl>
       ) : null}
       {stop.data?.stopped && acts ? <Lift /> : null}

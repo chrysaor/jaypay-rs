@@ -22,7 +22,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
-    staff::{SERVICE_NOT_NAMED, STAFF_NOT_NAMED, StaffReason, service_named, staff_named},
+    staff::{SERVICE_NOT_NAMED, StaffReason, service_named, staff_reason},
 };
 use serde::Serialize;
 use serde_json::json;
@@ -54,8 +54,6 @@ pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
 type Service = State<Arc<Money>>;
 
-const LONGEST_REVIEW_REASON: usize = 1000;
-const LONGEST_REVIEW_REFERENCE: usize = 200;
 pub const MERCHANT_LEDGER_PAGE: i64 = 200;
 pub const LARGEST_MERCHANT_LEDGER_PAGE: i64 = 1000;
 
@@ -111,10 +109,10 @@ impl Rejection {
 enum Refused {
     Rejected(Rejection),
     Conflict(Rejection),
-    Forbidden(Rejection),
     Unavailable(Rejection),
     NotYours(NotYourMembership),
     Body(BodyRefused),
+    Answered(Response),
     Failed,
 }
 
@@ -123,7 +121,6 @@ impl Refused {
         match self {
             Self::Rejected(rejection) => (StatusCode::BAD_REQUEST, Json(rejection)).into_response(),
             Self::Conflict(rejection) => (StatusCode::CONFLICT, Json(rejection)).into_response(),
-            Self::Forbidden(rejection) => (StatusCode::FORBIDDEN, Json(rejection)).into_response(),
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
@@ -137,6 +134,7 @@ impl Refused {
                 )),
             )
                 .into_response(),
+            Self::Answered(answer) => answer,
             Self::Failed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
         }
     }
@@ -843,44 +841,14 @@ struct Acting {
 
 fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
     let fields = Fields::json(headers, body)?;
-    let trimmed = |field: &str, longest: usize| {
-        Ok::<_, Refused>(
-            fields
-                .text(field)?
-                .map(|value| value.trim().to_owned())
-                .filter(|value| !value.is_empty() && value.chars().count() <= longest),
-        )
-    };
-    let note = trimmed("reason", LONGEST_REVIEW_REASON)?.ok_or_else(|| {
-        Rejection::new(
-            "REVIEW_REASON_REQUIRED",
-            "Send the reason for this action, 1 to 1000 characters.",
-        )
-    })?;
-    let code = trimmed("reasonCode", 64)?
-        .as_deref()
-        .and_then(ReasonCode::named)
-        .ok_or_else(|| {
-            Rejection::new(
-                "REVIEW_REASON_CODE_UNKNOWN",
-                "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
-            )
-        })?;
-    let reference = trimmed("reference", LONGEST_REVIEW_REFERENCE)?;
-    let staff = staff_named(headers)
-        .ok_or_else(|| {
-            Refused::Forbidden(Rejection::new(
-                STAFF_NOT_NAMED.error,
-                STAFF_NOT_NAMED.message,
-            ))
-        })?
-        .to_owned();
+    let reason = staff_reason(&fields, headers).map_err(|refused| Refused::Answered(*refused))?;
+    let code = ReasonCode::named(reason.code).ok_or(Refused::Failed)?;
     Ok(Acting {
         reason: Reason {
             code,
-            note,
-            reference,
-            staff,
+            note: reason.note,
+            reference: reason.reference,
+            staff: reason.staff,
         },
         fields,
     })

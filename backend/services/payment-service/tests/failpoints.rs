@@ -864,7 +864,10 @@ async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_r
         );
         let (status, _) = stack
             .payment
-            .lift(Some(STAFF), r#"{"reason":"The next point stops again"}"#)
+            .lift(
+                Some(STAFF),
+                r#"{"reasonCode":"OTHER","reason":"The next point stops again"}"#,
+            )
             .await;
         assert_eq!(status, StatusCode::OK, "{point}");
     }

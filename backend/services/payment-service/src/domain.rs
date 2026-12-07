@@ -1876,6 +1876,8 @@ pub struct Lift {
     pub lifted_by: String,
     pub reason: String,
     pub lifted_at: OffsetDateTime,
+    pub code: Option<ReasonCode>,
+    pub reference: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

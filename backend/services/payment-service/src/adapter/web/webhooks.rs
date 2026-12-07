@@ -10,13 +10,13 @@ use axum::{
 use jaypay_common::{
     customer::{MEMBER_HEADER, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
+    staff,
 };
 use serde::Serialize;
 
 use super::{
-    Asked, Fields, LONGEST_REVIEW_REASON, LONGEST_REVIEW_REFERENCE, NOT_YOUR_MERCHANT,
-    STAFF_NOT_NAMED, Web, instant, key_holder, merchant_id, presented_key, reader, rejected,
-    staff_named,
+    Asked, Fields, NOT_YOUR_MERCHANT, STAFF_NOT_NAMED, Web, instant, key_holder, merchant_id,
+    presented_key, reader, rejected, staff_named,
 };
 use crate::{
     adapter::webhook::webhook_url,
@@ -100,7 +100,7 @@ fn change_reason(fields: &Fields, actor: Actor) -> Result<ChangeReason, Box<Resp
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty() && value.chars().count() <= longest)
     };
-    let Some(note) = trimmed("reason", LONGEST_REVIEW_REASON) else {
+    let Some(note) = trimmed("reason", staff::LONGEST_REASON) else {
         return Err(Box::new(
             rejected(
                 "REASON_REQUIRED",
@@ -119,7 +119,7 @@ fn change_reason(fields: &Fields, actor: Actor) -> Result<ChangeReason, Box<Resp
     Ok(ChangeReason {
         code,
         note,
-        reference: trimmed("reference", LONGEST_REVIEW_REFERENCE),
+        reference: trimmed("reference", staff::LONGEST_REFERENCE),
         actor,
     })
 }

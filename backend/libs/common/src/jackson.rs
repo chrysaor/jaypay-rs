@@ -24,6 +24,7 @@ impl BodyRefused {
     }
 }
 
+#[derive(Default)]
 pub struct Fields(HashMap<String, Box<RawValue>>);
 
 impl Fields {

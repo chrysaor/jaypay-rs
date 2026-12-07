@@ -61,12 +61,14 @@ async fn postgres_on_a_network() -> (Postgres, String, String) {
     (postgres, network, name)
 }
 
-const ADDED_TO_THE_PAYOUT_STOP: [&str; 5] = [
+const ADDED_TO_THE_PAYOUT_STOP: [&str; 7] = [
     "cause",
     "merchantId",
     "stoppedBy",
     "reasonCode",
     "reference",
+    "liftReasonCode",
+    "liftReference",
 ];
 
 async fn text(request: reqwest::RequestBuilder) -> (StatusCode, String) {
@@ -146,7 +148,7 @@ async fn takes_over_a_database_the_java_service_created_keeps_its_rows_and_check
         .await,
         [
             "1", "2", "3", "4", "5", "6", "8", "9", "10", "11", "12", "13", "14", "15", "16", "17",
-            "18", "19", "20", "21"
+            "18", "19", "20", "21", "22"
         ]
     );
     assert_eq!(texts(&service, LEFT_OF_JAVA).await, Vec::<String>::new());
@@ -322,36 +324,6 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
             without_timestamp(&rust_answer),
             without_timestamp(&java_answer.replace(HIGHEST_FEE_RATE_OF_JAVA, HIGHEST_FEE_RATE)),
             "{body}"
-        );
-    }
-    for (staff, body) in [
-        (None, r#"{"reason":"checked"}"#.to_owned()),
-        (Some(" "), r#"{"reason":"checked"}"#.to_owned()),
-        (Some("ops-admin"), "{}".to_owned()),
-        (Some("ops-admin"), r#"{"reason":"  "}"#.to_owned()),
-        (
-            Some("ops-admin"),
-            format!(r#"{{"reason":"{}"}}"#, "x".repeat(1001)),
-        ),
-        (Some("ops-admin"), "not json".to_owned()),
-    ] {
-        let send = |base: &str| {
-            let request = client
-                .post(format!("{base}/settlement/payout-stop/lift"))
-                .header("content-type", "application/json")
-                .body(body.clone());
-            match staff {
-                Some(staff) => request.header("X-JayPay-Staff", staff),
-                None => request,
-            }
-        };
-        let (java_status, java_answer) = text(send(&java.url)).await;
-        let (rust_status, rust_answer) = text(send(&service.service)).await;
-        assert_eq!(rust_status, java_status, "{staff:?} {body}: {java_answer}");
-        assert_eq!(
-            without_timestamp(&as_java_answers(&rust_answer)),
-            without_timestamp(&java_answer),
-            "{staff:?} {body}"
         );
     }
     let without_json = |base: &str| {

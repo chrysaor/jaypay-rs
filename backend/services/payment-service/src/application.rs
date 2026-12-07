@@ -684,8 +684,7 @@ pub trait PayoutStops {
     fn lift(
         &self,
         merchant: Option<&MembershipId>,
-        lifted_by: &str,
-        reason: &str,
+        reason: &Reason,
     ) -> impl Future<Output = Result<Option<PayoutStop>, StoreFailed>> + Send;
 }
 
@@ -1078,8 +1077,7 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
     fn lift_payout_stop(
         &self,
         merchant: Option<MembershipId>,
-        lifted_by: &str,
-        reason: &str,
+        reason: Reason,
     ) -> impl Future<Output = Result<PayoutStop, LiftRefused>> + Send;
 }
 
@@ -2692,16 +2690,17 @@ where
     async fn lift_payout_stop(
         &self,
         merchant: Option<MembershipId>,
-        lifted_by: &str,
-        reason: &str,
+        reason: Reason,
     ) -> Result<PayoutStop, LiftRefused> {
         let lifted = self
             .store
-            .lift(merchant.as_ref(), lifted_by, reason)
+            .lift(merchant.as_ref(), &reason)
             .await?
             .ok_or(LiftRefused::NotStopped)?;
+        let lifted_by = reason.staff.as_str();
         info!(
             lifted_by,
+            reason_code = reason.code.as_str(),
             merchant_id = merchant.as_ref().map(MembershipId::as_str),
             cause = lifted.cause().as_str(),
             "{} lifted the payout stop of {}, so the next settlement run pays out",

@@ -1,14 +1,11 @@
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 use time::OffsetDateTime;
 
 use axum::{
     Json, Router,
     body::Bytes,
     extract::{Path, Query, State},
-    http::{
-        HeaderMap, StatusCode, Uri,
-        header::{AUTHORIZATION, CONTENT_TYPE},
-    },
+    http::{HeaderMap, StatusCode, Uri, header::AUTHORIZATION},
     middleware,
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -21,11 +18,11 @@ use jaypay_common::{
     },
     customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
-    java,
+    jackson, java,
     staff::{self, STAFF_HEADER},
 };
 use serde::Serialize;
-use serde_json::{json, value::RawValue};
+use serde_json::json;
 
 use crate::{
     PaymentApprovals,
@@ -58,9 +55,6 @@ use crate::{
 
 mod webhooks;
 
-const LONGEST_LIFT_REASON: usize = 1000;
-const LONGEST_REVIEW_REASON: usize = 1000;
-const LONGEST_REVIEW_REFERENCE: usize = 200;
 const FEE_RATE_MAX: i64 = 1_000;
 const LONGEST_ORDER_NAME: usize = 100;
 const BEARER: &str = "Bearer ";
@@ -456,6 +450,8 @@ struct PayoutStopDetail<'a> {
     stopped_by: Option<&'a str>,
     reason_code: Option<&'static str>,
     reference: Option<&'a str>,
+    lift_reason_code: Option<&'static str>,
+    lift_reference: Option<&'a str>,
 }
 
 impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
@@ -474,6 +470,8 @@ impl<'a> From<Option<&'a PayoutStop>> for PayoutStopDetail<'a> {
             stopped_by: by.map(|by| by.staff.as_str()),
             reason_code: by.map(|by| by.code.as_str()),
             reference: by.and_then(|by| by.reference.as_deref()),
+            lift_reason_code: lift.and_then(|lift| lift.code.map(ReasonCode::as_str)),
+            lift_reference: lift.and_then(|lift| lift.reference.as_deref()),
         }
     }
 }
@@ -981,40 +979,18 @@ async fn retry_review<S: PaymentUseCases>(
 }
 
 fn review_reason(fields: &Fields, headers: &HeaderMap) -> Result<Reason, Box<Response>> {
-    let trimmed = |field: &str, longest: usize| {
-        fields
-            .text(field)
-            .ok()
-            .flatten()
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty() && value.chars().count() <= longest)
-    };
-    let Some(note) = trimmed("reason", LONGEST_REVIEW_REASON) else {
-        return Err(Box::new(
-            rejected(
-                "REVIEW_REASON_REQUIRED",
-                "Send the reason for this action, 1 to 1000 characters.",
-            )
-            .into_response(),
-        ));
-    };
-    let Some(code) = trimmed("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
-        return Err(Box::new(rejected(
-            "REVIEW_REASON_CODE_UNKNOWN",
-            "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
-        )
-        .into_response()));
-    };
-    let Some(staff) = staff::staff_named(headers) else {
-        return Err(Box::new(
-            staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
-        ));
+    let reason = staff::staff_reason(&fields.0, headers)?;
+    let Some(code) = ReasonCode::parse(reason.code) else {
+        return Err(Box::new(default_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "reasonCode",
+        )));
     };
     Ok(Reason {
         code,
-        note,
-        reference: trimmed("reference", LONGEST_REVIEW_REFERENCE),
-        staff: staff.to_owned(),
+        note: reason.note,
+        reference: reason.reference,
+        staff: reason.staff,
     })
 }
 
@@ -2461,35 +2437,16 @@ async fn lift<S: PaymentUseCases>(
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Ok(reason) = fields.text("reason") else {
-        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
-    };
-    let Some(staff) = headers
-        .get(STAFF_HEADER)
-        .and_then(|staff| staff.to_str().ok())
-        .map(java::strip)
-        .filter(|staff| !staff.is_empty())
-    else {
-        return Answer {
-            error: "STAFF_NOT_NAMED",
-            message: "Lift the stop through the settlement site, which names the staff member who lifts it.",
-        }
-        .answer(StatusCode::FORBIDDEN);
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
     };
     let merchant = match stopped_merchant(&fields) {
         Ok(merchant) => merchant,
         Err(refused) => return *refused,
     };
-    let reason = java::strip(reason.as_deref().unwrap_or_default());
-    if reason.is_empty() || java::length(reason) > LONGEST_LIFT_REASON {
-        return rejected(
-            "LIFT_REASON_REQUIRED",
-            "Send the reason for lifting the stop, 1 to 1000 characters.",
-        )
-        .into_response();
-    }
     let whole = merchant.is_none();
-    match web.payments.lift_payout_stop(merchant, staff, reason).await {
+    match web.payments.lift_payout_stop(merchant, reason).await {
         Ok(lifted) => Json(PayoutStopDetail::from(Some(&lifted))).into_response(),
         Err(LiftRefused::NotStopped) => Answer {
             error: "PAYOUTS_NOT_STOPPED",
@@ -2559,14 +2516,6 @@ fn membership_not_confirmed() -> Response {
         message: "A member could not be checked, so nothing changed. Send the same request again.",
     }
     .answer(StatusCode::SERVICE_UNAVAILABLE)
-}
-
-fn is_json(headers: &HeaderMap) -> bool {
-    headers
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.split(';').next())
-        .is_some_and(|essence| essence.trim().eq_ignore_ascii_case("application/json"))
 }
 
 fn member_number(value: &str) -> Option<i64> {
@@ -3347,7 +3296,7 @@ async fn refund_control_changes<S: PaymentUseCases>(
 }
 
 #[derive(Default)]
-struct Fields(HashMap<String, Box<RawValue>>);
+struct Fields(jackson::Fields);
 
 struct Unreadable;
 
@@ -3367,16 +3316,16 @@ impl BodyRefused {
 
 impl Fields {
     fn json(headers: &HeaderMap, body: &[u8]) -> Result<Self, BodyRefused> {
-        if !is_json(headers) {
-            return Err(BodyRefused::NotJson);
-        }
-        serde_json::from_slice(body)
+        jackson::Fields::json(headers, body)
             .map(Self)
-            .map_err(|_| BodyRefused::Unreadable)
+            .map_err(|refused| match refused {
+                jackson::BodyRefused::NotJson => BodyRefused::NotJson,
+                jackson::BodyRefused::Unreadable => BodyRefused::Unreadable,
+            })
     }
 
     fn raw(&self, name: &str) -> Option<&str> {
-        self.0.get(name).map(|raw| raw.get())
+        self.0.raw(name)
     }
 
     fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {

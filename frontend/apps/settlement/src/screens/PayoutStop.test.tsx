@@ -16,6 +16,8 @@ const stopped = {
   liftedAt: null,
   liftedBy: null,
   liftReason: null,
+  liftReasonCode: null,
+  liftReference: null,
   cause: 'LEDGER_DOES_NOT_RECONCILE',
   merchantId: null,
   stoppedBy: null,
@@ -30,6 +32,8 @@ const running = {
   liftedAt: null,
   liftedBy: null,
   liftReason: null,
+  liftReasonCode: null,
+  liftReference: null,
   cause: null,
   merchantId: null,
   stoppedBy: null,
@@ -44,6 +48,8 @@ const merchantStop = {
   liftedAt: null,
   liftedBy: null,
   liftReason: null,
+  liftReasonCode: null,
+  liftReference: null,
   cause: 'STAFF',
   merchantId: '1009001',
   stoppedBy: 'manager-kim',
@@ -83,6 +89,8 @@ describe('the payout stop', () => {
           liftedAt: '2026-12-07T04:00:00.000Z',
           liftedBy: 'manager-lee',
           liftReason: 'The review ended',
+          liftReasonCode: 'CUSTOMER_REQUEST',
+          liftReference: 'CASE-36',
         },
       },
       [merchantStopsRoute]: { body: [] },
@@ -96,10 +104,12 @@ describe('the payout stop', () => {
     expect(screen.getByText('CASE-35')).toBeInTheDocument()
     expect(screen.getByText('manager-lee')).toBeInTheDocument()
     expect(screen.getByText('The review ended')).toBeInTheDocument()
+    expect(screen.getByText('Customer request', { selector: 'dd' })).toBeInTheDocument()
+    expect(screen.getByText('CASE-36')).toBeInTheDocument()
     expect(await screen.findByText('No merchant has its payouts stopped.')).toBeInTheDocument()
   })
 
-  test('a settlement manager lifts the stop with a reason', async () => {
+  test('a settlement manager lifts the stop with a reason code, a reason and a reference', async () => {
     const received = fakeRoutes({
       ...signedInAs('settlement-manager', ['finance']),
       [stopRoute]: { body: stopped },
@@ -113,12 +123,14 @@ describe('the payout stop', () => {
 
     const lift = await screen.findByRole('button', { name: 'Lift the stop' })
     expect(lift).toBeDisabled()
-    await user.type(screen.getByLabelText('Reason for the lift'), ' The entry was fixed ')
+    await user.selectOptions(screen.getByLabelText('Reason code for lifting the stop'), 'OTHER')
+    await user.type(screen.getByLabelText('Reason for lifting the stop'), ' The entry was fixed ')
+    await user.type(screen.getByLabelText('Reference for lifting the stop'), 'CASE-36')
     await user.click(lift)
 
     expect(await screen.findByText('Payouts run again.')).toBeInTheDocument()
     const sent = received.find((request) => `${request.method} ${request.url}` === liftRoute)
-    expect(jsonBody(sent)).toEqual({ reason: 'The entry was fixed' })
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'The entry was fixed', reference: 'CASE-36' })
   })
 
   test('a settlement manager stops every payout with a reason code, a reason and a reference', async () => {
@@ -170,9 +182,9 @@ describe('the payout stop', () => {
     expect(jsonBody(stoppedOne)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'Under review', merchantId: '1009001' })
 
     const merchants = await screen.findByRole('table', { name: 'Merchants whose payouts are stopped' })
-    await user.type(within(merchants).getByLabelText('Reason for the lift of merchant 1009001'), 'Cleared')
+    await user.type(within(merchants).getByLabelText('Reason for lifting the stop of merchant 1009001'), 'Cleared')
     await user.click(within(merchants).getByRole('button', { name: 'Lift the stop of merchant 1009001' }))
     const lifted = received.find((request) => `${request.method} ${request.url}` === liftRoute)
-    expect(jsonBody(lifted)).toEqual({ reason: 'Cleared', merchantId: '1009001' })
+    expect(jsonBody(lifted)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'Cleared', merchantId: '1009001' })
   })
 })

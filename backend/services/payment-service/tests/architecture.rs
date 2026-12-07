@@ -60,3 +60,17 @@ fn the_application_depends_on_no_adapter_and_no_framework() {
         }
     }
 }
+
+#[test]
+fn the_reason_of_an_action_of_staff_is_read_by_the_one_reader_of_jaypay_common() {
+    for file in ["adapter/web.rs", "adapter/approvals.rs"] {
+        let text = source(file);
+        for spelled in [
+            "REVIEW_REASON_REQUIRED",
+            "REVIEW_REASON_CODE_UNKNOWN",
+            "LIFT_REASON_REQUIRED",
+        ] {
+            assert!(!text.contains(spelled), "{file} spells {spelled}");
+        }
+    }
+}

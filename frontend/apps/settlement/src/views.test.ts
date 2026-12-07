@@ -29,7 +29,7 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
     () => payout.findPayoutStop(),
     () => payout.findMerchantPayoutStops(),
     () => payout.stopPayouts({ ...evidence, merchantId: '1009001' }),
-    () => payout.liftPayoutStop({ reason: 'Checked', merchantId: '1009001' }),
+    () => payout.liftPayoutStop({ ...evidence, merchantId: '1009001' }),
   ],
   approvals: [
     () => approval.findApprovals(),

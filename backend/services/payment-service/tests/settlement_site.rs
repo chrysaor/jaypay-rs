@@ -10,6 +10,7 @@ use support::{Payment, error, jaypay::BALANCED};
 const MANAGER: &str = "manager-kim";
 const EVERY_GROUP: &str = "finance,merchant-operations,risk";
 const ACCOUNT: (&str, &str) = ("jaybank", "100-1");
+const LIFTED: &str = r#"{"reasonCode":"CONFIRMED_WITH_THE_OTHER_SIDE","reason":"The review ended","reference":"CASE-36"}"#;
 const EVIDENCE: &str = r#"{"reasonCode":"CONFIRMED_WITH_THE_OTHER_SIDE","reason":"The merchant is under review","reference":"CASE-35"}"#;
 
 fn repository() -> PathBuf {
@@ -315,10 +316,25 @@ async fn a_settlement_manager_stops_every_payout_with_evidence_and_only_a_lift_e
     assert!(service.jaypay.sent().is_empty());
     assert_eq!(service.payout_stop().await["cause"], "STAFF");
 
-    let (status, lifted) = lift(&service, r#"{"reason":"The review ended"}"#).await;
+    for (body, refusal) in [
+        (
+            r#"{"reason":"The review ended"}"#,
+            "REVIEW_REASON_CODE_UNKNOWN",
+        ),
+        (r#"{"reasonCode":"OTHER"}"#, "REVIEW_REASON_REQUIRED"),
+    ] {
+        let (status, refused) = lift(&service, body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}: {refused}");
+        assert_eq!(error(&refused), refusal, "{body}");
+    }
+    let (status, lifted) = lift(&service, LIFTED).await;
     assert_eq!(status, StatusCode::OK, "{lifted}");
     assert_eq!(lifted["liftedBy"], MANAGER);
+    assert_eq!(lifted["liftReason"], "The review ended");
+    assert_eq!(lifted["liftReasonCode"], "CONFIRMED_WITH_THE_OTHER_SIDE");
+    assert_eq!(lifted["liftReference"], "CASE-36");
     assert_eq!(lifted["stoppedBy"], MANAGER);
+    assert_eq!(service.payout_stop().await, lifted);
     service.settle().await;
     assert_eq!(service.status_of(one).await, "SETTLED");
 }
@@ -355,18 +371,10 @@ async fn a_stop_of_one_merchant_holds_only_its_payouts_names_its_cause_and_outli
     assert_eq!(unpaid[0]["paymentId"], held);
     assert_eq!(unpaid[0]["reason"], "MERCHANT_PAYOUTS_STOPPED");
 
-    let (status, not_stopped) = lift(
-        &service,
-        &with_merchant(r#"{"reason":"The review ended"}"#, &other),
-    )
-    .await;
+    let (status, not_stopped) = lift(&service, &with_merchant(LIFTED, &other)).await;
     assert_eq!(status, StatusCode::CONFLICT, "{not_stopped}");
     assert_eq!(error(&not_stopped), "PAYOUTS_NOT_STOPPED");
-    let (status, lifted) = lift(
-        &service,
-        &with_merchant(r#"{"reason":"The review ended"}"#, &stopped_merchant),
-    )
-    .await;
+    let (status, lifted) = lift(&service, &with_merchant(LIFTED, &stopped_merchant)).await;
     assert_eq!(status, StatusCode::OK, "{lifted}");
     assert_eq!(lifted["merchantId"], stopped_merchant.as_str());
     service.settle().await;
@@ -399,7 +407,7 @@ async fn a_stop_needs_a_reason_a_known_code_and_a_merchant_id_that_is_a_number()
 async fn a_stop_is_kept_as_it_was_written_and_gets_its_lift_once() {
     let service = Payment::start().await;
     stop(&service, EVIDENCE).await;
-    lift(&service, r#"{"reason":"The review ended"}"#).await;
+    lift(&service, LIFTED).await;
 
     for change in [
         "UPDATE payout_stop SET reason = 'other'",

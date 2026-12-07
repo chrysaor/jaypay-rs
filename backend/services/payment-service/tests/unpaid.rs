@@ -721,7 +721,7 @@ async fn nothing_is_asked_while_the_payouts_are_stopped_the_ledger_is_off_or_unr
     let (lifted, _) = service
         .lift(
             Some("admin-lee"),
-            r#"{"reason":"The ledger was corrected"}"#,
+            r#"{"reasonCode":"OTHER","reason":"The ledger was corrected"}"#,
         )
         .await;
     switch(service, &merchant.to_string(), "SUSPENDED").await;

@@ -16,7 +16,8 @@ use jaypay_common::{
     },
     customer::may_act_for,
     error::{Refusal as Answer, default_error},
-    staff::{STAFF_NOT_NAMED, staff_named},
+    jackson::Fields,
+    staff::{self, StaffReason},
 };
 use serde::Serialize;
 use serde_json::{json, value::RawValue};
@@ -227,9 +228,6 @@ async fn history<S: RemittanceUseCases>(
     }
 }
 
-const LONGEST_REVIEW_REASON: usize = 1000;
-const LONGEST_REVIEW_REFERENCE: usize = 200;
-
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ReviewDetail<'a> {
@@ -432,31 +430,18 @@ async fn act<S: RemittanceUseCases>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Response {
-    let sent = Body::read(body).ok();
-    let trimmed = |value: Option<&String>, longest: usize| {
-        value
-            .map(|value| value.trim().to_owned())
-            .filter(|value| !value.is_empty() && value.chars().count() <= longest)
+    let fields = Fields::json(headers, body).unwrap_or_default();
+    let StaffReason {
+        code,
+        note,
+        reference,
+        staff,
+    } = match staff::staff_reason(&fields, headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
     };
-    let field = |pick: fn(&Body) -> Option<&String>| sent.as_ref().and_then(pick);
-    let Some(note) = trimmed(field(|body| body.reason.as_ref()), LONGEST_REVIEW_REASON) else {
-        return rejected(
-            "REVIEW_REASON_REQUIRED",
-            "Send the reason for this action, 1 to 1000 characters.",
-        )
-        .into_response();
-    };
-    let Some(code) = trimmed(field(|body| body.reason_code.as_ref()), 64)
-        .and_then(|code| ReasonCode::parse(&code))
-    else {
-        return rejected(
-            "REVIEW_REASON_CODE_UNKNOWN",
-            "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
-        )
-        .into_response();
-    };
-    let Some(staff) = staff_named(headers) else {
-        return STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    let Some(code) = ReasonCode::parse(code) else {
+        return default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path());
     };
     let not_in_review = Answer {
         error: "NOT_IN_REVIEW",
@@ -465,10 +450,6 @@ async fn act<S: RemittanceUseCases>(
     let Ok(id) = uuid::Uuid::parse_str(remittance_id) else {
         return not_in_review.answer(StatusCode::CONFLICT);
     };
-    let reference = trimmed(
-        field(|body| body.reference.as_ref()),
-        LONGEST_REVIEW_REFERENCE,
-    );
     if kind.needs_evidence() && reference.is_none() {
         return rejected(
             "REVIEW_REFERENCE_REQUIRED",
@@ -480,7 +461,7 @@ async fn act<S: RemittanceUseCases>(
         code,
         note,
         reference,
-        staff: staff.to_owned(),
+        staff,
     };
     if kind.needs_approval_by_amount() {
         match gated(web, id, kind, &reason).await {
@@ -661,9 +642,6 @@ struct Body {
     to_bank_name: Option<String>,
     to_bank_account_number: Option<String>,
     amount: Option<Decimal>,
-    reason: Option<String>,
-    reason_code: Option<String>,
-    reference: Option<String>,
 }
 
 struct Unreadable;
@@ -681,9 +659,6 @@ impl Body {
             to_bank_name: text(field("toBankName"))?,
             to_bank_account_number: text(field("toBankAccountNumber"))?,
             amount: decimal(field("amount"))?,
-            reason: text(field("reason")).ok().flatten(),
-            reason_code: text(field("reasonCode")).ok().flatten(),
-            reference: text(field("reference")).ok().flatten(),
         })
     }
 
