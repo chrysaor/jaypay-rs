@@ -126,7 +126,18 @@ The code is in `backend/services/banking-service`. The steps of the top-up saga 
 - The gauge `jaypay_bank_transfers_refused_but_moved` counts the rows stored as `REFUSED_BUT_MOVED`. banking-service reads it at the start and after each inquiry that stores one, and `BankTransferRefusedButMoved` in `infra/docker/prometheus/alerts.yml` fires while it is not 0.
 - In the money top-up saga, `POST /banking/info` checks the account. `POST /banking/firmbanking/recharge` names the member's account and sends the transfer to the company account under the request id `recharge-<rechargeRequestId>`. `POST /banking/firmbanking/recharge/rollback` sends the amount back under `recharge-<rechargeRequestId>-refund` only when the charge landed, and first records the charge id as cancelled, so a charge the bank never confirmed cannot land later. The charge and the refund are each recorded and sent as a firm banking request is, with a row committed before the bank is asked and a lease, so a rollback that stops leaves the row of the transfer it was sending. It answers `FINISHED` when the refund landed or no charge landed, `UNCONFIRMED` when the bank did not answer the refund or still does not answer the charge, or when another request is still sending either of them, and `REFUSED` when the bank refused the refund. A rollback sent again asks the bank again under the same refund id, so the refund lands once, and a refused refund stays refused without asking the bank again. banking-service logs a refused refund as an error.
 - `tests/interrupted.rs` holds the bank until a caller with a timeout of its own has left, lets the bank answer, and finds the answer on the row and the bank asked once after the same request was sent again. It does so for a firm banking request the bank accepts and one it refuses, a charge and a rollback. `tests/failpoints.rs` stops the process, with the Cargo feature `failpoints` that no image is built with, at the fail points of `banking_service::failpoints`: `transfer-before-bank`, `transfer-after-bank` between the answer of the bank and the commit of it, and `transfer-after-settle`. It does so for a firm banking request, a charge and a rollback, and checks that the row is there, that the same request sent again after the lease ends in the right state, and that the bank was asked at most twice, with the same transfer under the same id. It stops an inquiry at `inquiry-before-bank`, `inquiry-after-bank` between the answer of the bank and the commit of it, and `inquiry-after-note`, and checks that the row stays `PENDING` until it is noted, that the next inquiry after the lease settles it without a send, and that a request sent after an inquiry that stopped on `NEVER_RECEIVED` still lands once. `tests/inquiries.rs` checks each answer of the bank, an inquiry the bank does not answer, a settled transfer, an unknown id, an inquiry and a send that hold the lease in turn, a request that reaches the bank after an inquiry heard never received and is refused, one that reaches it between the inquiry and the cancel and is stored as paid, a cancel the bank does not answer, and 50 pairs of an inquiry and a send at once, each ending with the money moved once or the request id closed.
-- `backend/services/banking-service/src/adapter/bank.rs` is the fake bank. It reports every account as valid, refuses a transfer from or to an account number that ends in `-refused` with the code `OTHER`, gives no answer for one that ends in `-processing` or `-uncancellable`, and accepts every other transfer. It writes each transfer it receives and its answer to the table `pretend_bank_received_transfer` in the one statement that stands for moving the money, and answers the same request id again from that row. Asked about a request id, it answers from the table what it did with it: landed, refused, still processing for `-processing`, or never received for an id it was never sent, also after banking-service starts again. A transfer the table could not keep is answered as no answer, and an inquiry it could not read as the bank not answering. Asked to cancel a request id, it answers cancelled when it has not moved the money, and never moves it after that, and applied when it has. It does not answer the cancel of a transfer to an account that ends in `-uncancellable`. It never answers refused but moved; the tests script that answer and each refusal code.
+- `backend/services/banking-service/src/adapter/bank.rs` is the fake bank. It reports every account as valid, refuses a transfer from or to an account number that ends in `-refused` with the code `OTHER`, gives no answer for one that ends in `-processing` or `-uncancellable`, and accepts every other transfer. It writes each transfer it receives and its answer to the table `pretend_bank_received_transfer` in the one statement that stands for moving the money, and answers the same request id again from that row. Asked about a request id, it answers from the table what it did with it: landed, refused, still processing for `-processing`, or never received for an id it was never sent, also after banking-service starts again. A transfer the table could not keep is answered as no answer, and an inquiry it could not read as the bank not answering. Asked to cancel a request id, it answers cancelled when it has not moved the money, and never moves it after that, and applied when it has. It does not answer the cancel of a transfer to an account that ends in `-uncancellable`. Four more endings reach the answers a real bank gives rarely, so that a stack reaches them by the account number alone:
+
+| Account number ends in | At the transfer | Asked about it | Asked to cancel it | What the services make of it |
+| --- | --- | --- | --- | --- |
+| `-refused` | refused with `OTHER` | refused | refused | a failed transfer |
+| `-refused-<code>`, the code in lower case with `-` for `_`, such as `-refused-limit-exceeded` | refused with that code | refused with that code | refused | a failed transfer with the code, a payout `REFUSED` with it |
+| `-processing` | no answer | still processing | cancelled | a transfer the bank keeps processing, `BANK_STILL_PROCESSING`, a payout `NEEDS_REVIEW` |
+| `-uncancellable` | no answer | still processing | no answer | a close without the bank, `CLOSED_WITHOUT_THE_BANK` |
+| `-refused-moved` | no answer | refused but moved | refused but moved | a transfer `REFUSED_BUT_MOVED`, a remittance `COMPLETED` with the review `BANK_ANSWER_MISMATCH`, a payout `PAID_DESPITE_REFUSAL` |
+| `-pays-late` | no answer | still processing until a cancel, then landed | no answer, and it moves the money | a remittance closed as not paid and refunded that becomes `REFUNDED_BUT_PAID`, a payout closed as not paid that becomes `CLOSED_BUT_PAID` |
+
+The column `pays_late` of `pretend_bank_received_transfer`, added by the migration `0011`, keeps which transfers pay late. `tests/pretend_bank_accounts.rs` of banking-service proves the answers of banking-service for each ending, and the tests of remittance-service and payment-service with their stand-in for banking-service prove what each answer becomes.
 
 ### Endpoints
 
@@ -1023,4 +1034,62 @@ Then it makes one request every `TRAFFIC_INTERVAL_SECONDS`, 10 in every environm
 ### When the gateway does not answer
 
 After a request that gets no answer, a 5xx, a 401 or a 429, it waits twice as long before each next attempt, up to 300 seconds, and starts with the sign-up again, so it finds its members again after the data of a stack was removed. The first answer brings the interval back. It logs every request with its outcome and every failure with the wait.
+
+### Traffic that reaches every flow, and the check of the money
+
+traffic-generator keeps a stack busy, but it reaches only the happy paths and one refusal, and checks nothing. `make traffic` runs `scripts/traffic.py` instead: it drives every flow the gateways route for a set time, waits until what is in flight settles, then checks the money and exits non-zero when one check fails. It needs no dependency beyond Python 3, and signs in with `scripts/sign_in.py`.
+
+| Flow | traffic-generator | `make traffic` |
+| --- | --- | --- |
+| Sign-up and a bank account | three fixed members | new members each run, `traffic-<run>-<n>@example.com` |
+| Top-up through the saga | success | success, the bank refuses, the bank does not answer |
+| Remittance to a member | success, more than the wallet holds | the same |
+| Remittance to a bank account | none | success, more than the wallet holds, refused with `OTHER` or a given code, no answer, no answer and no cancel, refused but moved, paid late after a refund |
+| Payment | success | success, more than the wallet holds, a merchant whose account the bank refuses with `OTHER` or a given code, does not answer, refuses but pays, or pays late after a close, a merchant without an account, a switched-off merchant |
+| Settlement and payouts | only what payment-service does by itself | the same, and payouts in each state the fake bank reaches |
+| Reads of a merchant | none | the merchant, its payments, summary, payouts, reconciliation and changes |
+| Lists of the admin console | none | reviews, late work, unpaid payments, payouts, merchant reconciliation, payout stop |
+| Actions of an operator | none | closes a remittance the bank keeps processing as not paid, confirms a bank answer mismatch, acknowledges a remittance refunded but paid, asks the bank again about a payout, closes an unanswered payout as not paid, acknowledges a payout paid despite a refusal or closed but paid, reconciles each merchant again, each with a reason and a reference |
+| Check after the run | none | ledger, merchant reconciliation, each wallet, leftovers |
+
+The faults reach the bank through the endings of account numbers of the fake bank, see the table under banking-service: refused with `OTHER` or with a given code, no answer, no answer and no cancel, refused but moved, and paid late after a close. So a run reaches the transfers `REFUSED_BUT_MOVED`, the remittance reviews `BANK_STILL_PROCESSING`, `BANK_ANSWER_MISMATCH` and `REFUNDED_BUT_PAID`, and the payouts `REFUSED`, `NEEDS_REVIEW`, `PAID_DESPITE_REFUSAL` and `CLOSED_BUT_PAID`, and the operator scenarios close, confirm and acknowledge them with a reason and a reference.
+
+A person closes a remittance or a payout only after `REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS` or `PAYOUT_UNANSWERED_REVIEW_SECONDS`, and a payout is listed as processing too long after `PAYOUT_PROCESSING_ALERT_SECONDS`. Compose sets all three from `REVIEW_SECONDS`, 3600 when it is not set, so a run shorter than an hour leaves those as explained leftovers. To see the operator scenarios close what the faults left, start the stack with `make up REVIEW_SECONDS=300`, which sets the three to 300 seconds, and run longer than that: the 600 seconds of `scripts/traffic.json` reach what the first half of the run left, and the rest stays as explained leftovers. `docker compose ps -q payment-service remittance-service | xargs docker inspect --format '{{.Name}} {{join .Config.Env " "}}' | grep -o '[A-Z_]*_SECONDS=[0-9]*'` in `infra/docker` shows the values the containers run with. A cluster takes the same change in its values, see [Shorter review times for a test](../deploy/README.md#shorter-review-times-for-a-test).
+
+The money check counts these as the services book them. A remittance the bank refused but paid is `COMPLETED`: its sender is expected to have lost the amount, and the ledger holds it as sent, so the ledger has no difference. A remittance refunded before the bank paid it late is `REFUNDED`: its sender is expected to have it back, and the money the bank paid after the refund is outside the ledger, which is why it stays listed as `REFUNDED_BUT_PAID` until an operator acknowledges it with the evidence of the claim. A payout the bank refused but paid, or paid after a close, moved money, so its payment is settled and the merchant's payable cleared. A payment paid twice that way shows as a mismatch of its merchant until the payout is acknowledged, and the check counts a mismatch of a merchant that one of these faults was injected into as explained, any other mismatch as a failure.
+
+`scripts/traffic.json` holds the settings, and the options `--rate`, `--duration`, `--seed`, `--fault-share` and `--settle-timeout` override them:
+
+| Setting | Meaning |
+| --- | --- |
+| `rate` | scenarios a second, 1 by default, because the customer site allows 300 requests a minute from one address and a scenario makes several |
+| `duration` | seconds of traffic |
+| `seed` | the same seed picks the same scenarios in the same order |
+| `fault_share` | the share of scenarios picked from `faults`, from 0 to 1 |
+| `settle_timeout` | seconds to wait after the traffic for what is in flight |
+| `ops_per_member` | requests after which a customer is retired for a new one, under 50 so that each of its lists holds every request |
+| `customers`, `merchants` | members in the pool of customers and of ordinary merchants |
+| `amounts` | the top-up, the remittance to a member and to a bank, the price |
+| `normal`, `faults` | the weight of each scenario |
+
+`python3 scripts/traffic.py --list` names the scenarios. The registry `SCENARIOS` in the script holds each one, `EXPLAINS` the leftovers each fault may leave, and `PLANNED` the ones that cannot run yet with the reason: refunds, refund approvals, webhooks, the settlement site and checkout sessions, whose endpoints the gateway does not route. A weight for one of them is refused with that reason.
+
+After the traffic it checks:
+
+| Check | Fails when |
+| --- | --- |
+| ledger | `GET /ledger/reconciliation` of money-service answers a `difference`, `unbalancedEntries` or `mismatchedWalletCount` other than 0, or cannot be read |
+| merchant reconciliation | after a reconcile-again of each merchant of the run, `GET /settlement/merchant-reconciliation` lists an open mismatch that was first seen after the run started. A mismatch that was open before the run is listed in the report as `open before the run` and counted in the table, and does not fail the run |
+| wallets | a wallet of a customer of the run holds another balance than the one the script adds up from the final state of each of its requests. A customer with a request still `REQUESTED` is listed as not judged |
+| leftovers | a pending top-up, a remittance or payment that is not final, a review, an unpaid payment, a payout `NEEDS_REVIEW`, `PAID_DESPITE_REFUSAL` or `CLOSED_BUT_PAID` not acknowledged, or late work of the run is not explained by the fault injected into its request, or a fault left more than it was injected. Each such leftover is printed with its id |
+| answers | a call answered something the scenario does not expect. A top-up, a remittance or a payment that answers 503 with an `error` is sent again with the same request id, up to 4 times, as the answer asks, and only the last answer is judged. The report counts these as `sentAgain`. A request that still answers 503 with an `error` after that, such as a remittance whose bank keeps processing, is stored and not finished: its answer is not unexpected, and the leftovers check judges where it ended |
+
+The gateway does not route `/ledger/reconciliation`, so the script reads it from money-service directly: in Compose through a curl container on the network `jaypay_default`, `--compose-network` or `TRAFFIC_COMPOSE_NETWORK` to change it, and on a cluster at `--money-url` or `TRAFFIC_MONEY_URL`, a port-forward to money-service. `--web` and `--admin`, or `TRAFFIC_WEB_URL` and `TRAFFIC_ADMIN_URL`, name the gateways, `http://localhost:8090` and `http://localhost:8091` by default. The staff operator comes from `STAFF_OPERATOR_USERNAME` and `STAFF_OPERATOR_PASSWORD`, and `make traffic` also reads those two from `infra/docker/.env`. The passwords of the customers are generated each run. The result is written to `build/traffic/traffic-<run>.json` and `.txt`, and the table is printed.
+
+```
+make traffic
+make traffic TRAFFIC_ARGS="--duration 3600 --rate 0.5 --seed 7"
+kubectl --namespace <namespace> port-forward service/money-service 18080:8080 &
+TRAFFIC_WEB_URL=https://<customer site> TRAFFIC_ADMIN_URL=https://<admin console> TRAFFIC_MONEY_URL=http://localhost:18080 make traffic
+```
 
