@@ -2734,6 +2734,7 @@ spec:
                 values:
                   - finance
                   - merchant-operations
+                  - risk
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -2782,6 +2783,7 @@ spec:
                 values:
                   - finance
                   - merchant-operations
+                  - risk
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -3211,6 +3213,7 @@ spec:
                 values:
                   - finance
                   - merchant-operations
+                  - risk
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -3259,6 +3262,7 @@ spec:
                 values:
                   - finance
                   - merchant-operations
+                  - risk
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

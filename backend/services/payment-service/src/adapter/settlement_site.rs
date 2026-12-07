@@ -76,11 +76,11 @@ pub const VIEWS: [View; 8] = [
     },
     View {
         name: "approvals",
-        groups: &["finance", "merchant-operations"],
+        groups: &["finance", "merchant-operations", "risk"],
     },
     View {
         name: "refunds",
-        groups: &["finance", "merchant-operations"],
+        groups: &["finance", "merchant-operations", "risk"],
     },
     View {
         name: "webhook-deliveries",

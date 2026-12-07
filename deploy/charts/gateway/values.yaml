@@ -190,8 +190,8 @@ settlementSite:
     merchant-reconciliation: [finance, merchant-operations, risk]
     reconciliation-schedule: [finance]
     payout-stop: [finance, risk]
-    approvals: [finance, merchant-operations]
-    refunds: [finance, merchant-operations]
+    approvals: [finance, merchant-operations, risk]
+    refunds: [finance, merchant-operations, risk]
     webhook-deliveries: [merchant-operations]
   routes:
     - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts }

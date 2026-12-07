@@ -577,3 +577,18 @@ fn every_settlement_route_of_payment_service_is_in_the_registry() {
         "a route under /settlement/ is served outside the registry"
     );
 }
+
+#[tokio::test]
+async fn an_operator_in_risk_reads_the_approvals_the_refunds_and_the_negative_balances() {
+    let service = Payment::start().await;
+
+    for path in [
+        "/settlement/approvals",
+        "/settlement/refunds?status=REQUESTED",
+        "/settlement/negative-balances",
+    ] {
+        let (status, answer) =
+            as_staff(&service, "GET", path, "settlement-operator", "risk", None).await;
+        assert_eq!(status, StatusCode::OK, "{path}: {answer}");
+    }
+}

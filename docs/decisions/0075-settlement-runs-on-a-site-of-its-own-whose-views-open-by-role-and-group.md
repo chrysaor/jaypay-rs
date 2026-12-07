@@ -38,12 +38,16 @@ On 2026-11-30 the owner kept the groups as proposed, `finance`, `merchant-operat
 | merchant-reconciliation | settlement-operator | finance, merchant-operations, risk |
 | reconciliation-schedule | settlement-viewer | finance |
 | payout-stop | settlement-viewer | finance, risk |
+| approvals | settlement-operator | finance, merchant-operations, risk |
+| refunds | settlement-operator | finance, merchant-operations, risk |
+| webhook-deliveries | settlement-operator | merchant-operations |
+
+The owner confirmed the groups of each view on 2026-12-07, and added risk to approvals and to refunds, whose view also holds the negative balances.
 
 ## What we gave up
 
 - On Compose `X-JayPay-Service` is a name the caller gives, not a proof of who calls, and a call inside the network that names any service reads the settlement routes with whole member ids. On Kubernetes [0076](0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) proves the name, and no service is listed as a caller of a settlement route, so only the gateway reaches them.
 - On Compose payment-service trusts the roles and groups headers as the gateway wrote them, as it trusts `X-JayPay-Staff`, so a call inside the network that sets them passes. On Kubernetes only the gateway may send them, [0076](0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md).
-- The groups of each view are a proposal of the PR, which the owner confirms.
 - The previous release runs on this schema at a cost. payment-service of the previous release, 0.13.0, and of 0.14.0, whose SQL for `payout_stop` is the same, reads the newest row of `payout_stop` as the stop of every payout, so it holds every payout while one merchant is stopped. Its stop is stored with the cause `LEDGER` and no merchant, which the checks of this schema accept, and its lift lifts every stop in force, a stop of a merchant included. It fails closed and pays nothing it should not.
 - A stop of one merchant does not move `jaypay_settlement_payouts_stopped`, which stays the gauge of every payout. It shows in `jaypay_settlement_unpaid_payments{reason="MERCHANT_PAYOUTS_STOPPED"}` and `PaidPaymentNotPaidOut` after an hour, and no alert of its own fires at once.
 - Overview, Payments, the Ledger and the exports of #35 are not built yet.

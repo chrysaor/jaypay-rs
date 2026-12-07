@@ -103,7 +103,7 @@ describe('the menu that the registry draws', () => {
       ['merchant-operations'],
       ['Payouts', 'Unpaid payments', 'Merchant reconciliation', 'Approvals', 'Refunds', 'Webhook deliveries'],
     ],
-    ['settlement-operator', ['risk'], ['Merchant reconciliation', 'Payout stop']],
+    ['settlement-operator', ['risk'], ['Merchant reconciliation', 'Payout stop', 'Approvals', 'Refunds']],
     ['settlement-viewer', ['merchant-operations'], []],
     ['settlement-viewer', ['risk', 'merchant-operations'], ['Payout stop']],
   ])('a %s in %j sees %j', async (role, held, labels) => {

@@ -43,8 +43,8 @@ export const views: readonly View[] = [
     screen: ReconciliationSchedule,
   },
   { name: 'payout-stop', label: 'Payout stop', groups: ['finance', 'risk'], role: 'settlement-viewer', screen: PayoutStop },
-  { name: 'approvals', label: 'Approvals', groups: ['finance', 'merchant-operations'], role: 'settlement-operator', screen: Approvals },
-  { name: 'refunds', label: 'Refunds', groups: ['finance', 'merchant-operations'], role: 'settlement-operator', screen: Refunds },
+  { name: 'approvals', label: 'Approvals', groups: ['finance', 'merchant-operations', 'risk'], role: 'settlement-operator', screen: Approvals },
+  { name: 'refunds', label: 'Refunds', groups: ['finance', 'merchant-operations', 'risk'], role: 'settlement-operator', screen: Refunds },
   {
     name: 'webhook-deliveries',
     label: 'Webhook deliveries',
