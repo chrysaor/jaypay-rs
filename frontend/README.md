@@ -1,6 +1,6 @@
 # JayPay frontend
 
-Five sites and three packages in one npm workspace:
+Six sites and three packages in one npm workspace:
 
 | Workspace | Path | What it is |
 | --- | --- | --- |
@@ -9,6 +9,7 @@ Five sites and three packages in one npm workspace:
 | `@jaypay/partner` | `apps/partner` | Partner test site: signs a visitor in with their JayPay account over OIDC or over SAML and shows the claims it received |
 | `@jaypay/settlement` | `apps/settlement` | Settlement site for staff: Keycloak sign-in, payouts, unpaid payments, merchant reconciliation and its schedule, and the payout stop, each view open by role and group |
 | `@jaypay/shop` | `apps/shop` | Demo shop: a shelf, a basket, a Pay with JayPay button, the return from the checkout and the orders. It stands for a company outside JayPay, see [Demo shop](#demo-shop) |
+| `@jaypay/developers` | `apps/developers` | Developer site: how a shop takes a payment, API keys, checkout sessions, webhooks, errors and the SDK. It only explains, see [Developer site](#developer-site) |
 | `@jaypay/api` | `packages/api` | Typed fetch client that parses responses with zod, the schemas the sites read, the Keycloak sign-in flow, and the fake server tests use |
 | `@jaypay/ui` | `packages/ui` | Form reader, money and date formatting, and the card and error notice both sites render |
 | `@jaypay/checkout` | `packages/checkout` | The SDK a merchant takes JayPay payments with: the redirect to the checkout screen for the browser, and the checkout sessions for the server that holds the API key. See [its README](packages/checkout/README.md) |
@@ -26,6 +27,7 @@ npm run dev:admin    # http://localhost:5174
 npm run dev:partner  # http://localhost:5175
 npm run dev:settlement  # http://localhost:5176
 npm run dev:shop     # http://localhost:5177
+npm run dev:developers  # http://localhost:5178
 npm run lint
 npm test
 npm run build
@@ -94,6 +96,24 @@ The demo shop, Third Shelf Coffee Goods, stands for a company outside JayPay tha
 The return address only tells the page to ask. Whether the order is paid is decided by the server, which reads the session from JayPay with its API key. The page holds no key. An address without an `orderId` or without a session id asks nothing.
 
 The basket lives in the memory of the page, and the server keeps the orders in memory, so a restart of the server empties the Orders screen. No image of the shop is built and no stack runs it yet: `frontend/Dockerfile` copies the manifests of the other workspaces only, and `make images` does not name it.
+
+## Developer site
+
+The developer site is the documentation a merchant reads to take JayPay payments on its own site. It has no sign-in, calls no API and holds no key.
+
+| Page | Path | What it explains |
+| --- | --- | --- |
+| Take a payment | `/` | The four steps with `curl`, and why the server reads the result and does not trust the return address |
+| API keys | `/api-keys` | A key is shown once and stored as a hash, the scopes, replacing a key without a gap, revoking, and the record of who changed a key |
+| Checkout sessions | `/checkout-sessions` | The two endpoints, the fields of a session and its statuses |
+| Webhooks | `/webhooks` | The events, the signing secret and the five steps that verify a request |
+| Errors | `/errors` | The error codes of the checkout sessions, with the HTTP status and what to do |
+| The SDK | `/sdk` | `@jaypay/checkout`, with the examples of `packages/checkout/src/examples`, which the tests of the package run |
+| Your keys and payments | `/account` | Links to the merchant console of the customer site |
+
+A merchant creates, replaces and revokes its keys and sees its payments in the merchant console of the customer site, `/merchant`, which the customer realm signs in and the gateway routes for the signed-in merchant. The developer site links there and has no such screen of its own, so a key is shown in one place only and the site needs neither a sign-in nor an API route. The links go to `app.<zone>` when the site is served as `developers.<zone>`, and to http://localhost:8090 otherwise.
+
+`src/reference.ts` holds the endpoints, fields, statuses, scopes, error codes and events the pages show. `src/reference.test.ts` fails when a field or a status of the two endpoints differs from `docs/api-contract.md`, when an error code, a scope or an event is not in the source of payment-service, or when the limit differs from `merchantLimit` of the gateway chart. So a release that adds a field to the checkout session fails the test until the page names it.
 
 ## Images
 

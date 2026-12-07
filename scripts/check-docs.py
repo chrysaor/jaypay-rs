@@ -39,7 +39,7 @@ CONSUMERS = {
     "consume_wallet_recharges": "jaypay.wallet.recharged",
 }
 SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site", "frontend-settlement": "settlement site"}
-SITES_NOT_DEPLOYED = {"frontend-shop"}
+SITES_NOT_DEPLOYED = {"frontend-shop", "frontend-developers"}
 GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite", "settlement": "settlementSite"}
