@@ -42,6 +42,9 @@ pub const READ_MODEL_ANSWERS: &str = "jaypay_settlement_read_model_answers";
 pub const READ_MODEL_ANSWERS_HELP: &str =
     "1 when ClickHouse answered the last read of the state of its copies, 0 when it did not";
 pub const COPY_AGE: &str = "jaypay_settlement_copy_age_seconds";
+pub const COPY_DURATION: &str = "jaypay_settlement_copy_duration_seconds";
+pub const COPY_DURATION_HELP: &str =
+    "Seconds the last copy of the table from PostgreSQL that succeeded took, at the last read";
 pub const COPY_AGE_HELP: &str = "Seconds since ClickHouse last copied the table from PostgreSQL, or since ClickHouse started when it has not copied it yet, at the last read";
 
 pub const READ_MODEL_NOT_ANSWERING: Refusal = Refusal {
@@ -129,7 +132,7 @@ pub const REPORTS: [Report; 4] = [
 
 const COPIES_SQL: &str = "SELECT copy, toUnixTimestamp(copied_at) AS copied_at, \
      toUnixTimestamp(last_tried_at) AS last_tried_at, toUnixTimestamp(next_try_at) AS next_try_at, \
-     failure, toUnixTimestamp(read_at) AS read_at, toUnixTimestamp(started_at) AS started_at \
+     failure, copy_took_milliseconds AS took_milliseconds, toUnixTimestamp(read_at) AS read_at, toUnixTimestamp(started_at) AS started_at \
      FROM settlement.copies ORDER BY copy FORMAT JSONEachRow";
 
 pub fn routes_served() -> Vec<(&'static str, &'static str)> {
@@ -164,6 +167,7 @@ struct CopyRow {
     last_tried_at: Option<i64>,
     next_try_at: Option<i64>,
     failure: String,
+    took_milliseconds: Option<u64>,
     read_at: i64,
     started_at: i64,
 }
@@ -186,6 +190,7 @@ impl CopyRow {
             last_tried_at: self.last_tried_at.map(instant_of).transpose()?,
             next_try_at: self.next_try_at.map(instant_of).transpose()?,
             failure: first_line(&self.failure),
+            took_milliseconds: self.took_milliseconds.filter(|_| self.copied_at.is_some()),
             read_at: instant_of(self.read_at)?,
             waiting_since: instant_of(self.started_at)?,
         })
@@ -267,7 +272,7 @@ impl ReadModel {
     }
 }
 
-type AgesOfCopies = Option<Vec<(String, i64)>>;
+type AgesOfCopies = Option<Vec<(String, i64, Option<u64>)>>;
 
 #[derive(Clone, Debug, Default)]
 pub struct CopyGauges(Arc<Mutex<AgesOfCopies>>);
@@ -304,8 +309,23 @@ impl Collector for CopyGauges {
         };
         let mut family =
             encoder.encode_descriptor(COPY_AGE, COPY_AGE_HELP, None, MetricType::Gauge)?;
-        for (copy, age) in ages {
+        for (copy, age, _) in ages {
             ConstGauge::new(*age).encode(family.encode_family(&[("copy", copy.as_str())])?)?;
+        }
+        if ages.iter().all(|(_, _, took)| took.is_none()) {
+            return Ok(());
+        }
+        let mut family = encoder.encode_descriptor(
+            COPY_DURATION,
+            COPY_DURATION_HELP,
+            None,
+            MetricType::Gauge,
+        )?;
+        for (copy, _, took) in ages {
+            if let Some(milliseconds) = took {
+                ConstGauge::new(*milliseconds as f64 / 1000.0)
+                    .encode(family.encode_family(&[("copy", copy.as_str())])?)?;
+            }
         }
         Ok(())
     }
@@ -316,7 +336,13 @@ pub async fn watch_copies_once(read_model: &ReadModel, gauges: &CopyGauges) {
         Ok(copies) => gauges.report(Some(
             copies
                 .iter()
-                .map(|copy| (copy.name.clone(), copy.age_seconds()))
+                .map(|copy| {
+                    (
+                        copy.name.clone(),
+                        copy.age_seconds(),
+                        copy.took_milliseconds,
+                    )
+                })
                 .collect(),
         )),
         Err(error) => {
@@ -342,6 +368,7 @@ fn copy_json(copy: &Copy) -> Value {
         "lastTriedAt": copy.last_tried_at.map(instant::text),
         "nextTryAt": copy.next_try_at.map(instant::text),
         "failure": copy.failure,
+        "tookMilliseconds": copy.took_milliseconds,
     })
 }
 

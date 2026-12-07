@@ -9,6 +9,7 @@ const copySchema = z.object({
   lastTriedAt: z.string().nullable(),
   nextTryAt: z.string().nullable(),
   failure: z.string().nullable(),
+  tookMilliseconds: z.number().nullable(),
 })
 
 function reportOf<Row extends z.ZodType>(row: Row) {

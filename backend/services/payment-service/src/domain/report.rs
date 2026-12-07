@@ -32,6 +32,7 @@ pub struct Copy {
     pub last_tried_at: Option<OffsetDateTime>,
     pub next_try_at: Option<OffsetDateTime>,
     pub failure: Option<String>,
+    pub took_milliseconds: Option<u64>,
     pub read_at: OffsetDateTime,
     pub waiting_since: OffsetDateTime,
 }
@@ -116,7 +117,7 @@ pub fn day_text(day: Date) -> String {
 pub fn merchant_asked(text: Option<&str>) -> Option<String> {
     match text.map(str::trim) {
         None | Some("") => Some(String::new()),
-        Some(id) if id.len() <= 19 && id.bytes().all(|byte| byte.is_ascii_digit()) => {
+        Some(id) if id.bytes().all(|byte| byte.is_ascii_digit()) && id.parse::<i64>().is_ok() => {
             Some(id.to_owned())
         }
         Some(_) => None,
@@ -138,6 +139,7 @@ mod tests {
             last_tried_at: copied_at.map(at),
             next_try_at: None,
             failure: None,
+            took_milliseconds: None,
             read_at: at(read_at),
             waiting_since: at(-500),
         }
@@ -214,6 +216,7 @@ mod tests {
             "2026-2-03",
             "26-02-03",
             "2026-02-03T00:00:00Z",
+            "2026-02-03-04",
             "2026-02-03'",
             "+026-02-03",
             "",
@@ -229,5 +232,11 @@ mod tests {
         assert_eq!(merchant_asked(Some("1000042")), Some("1000042".to_owned()));
         assert_eq!(merchant_asked(Some("10••••42")), None);
         assert_eq!(merchant_asked(Some("1 OR 1")), None);
+        assert_eq!(
+            merchant_asked(Some("9223372036854775807")),
+            Some("9223372036854775807".to_owned())
+        );
+        assert_eq!(merchant_asked(Some("9223372036854775808")), None);
+        assert_eq!(merchant_asked(Some("+1000042")), None);
     }
 }

@@ -19,6 +19,7 @@ function copy(name: string, more: object = {}) {
     lastTriedAt: '2026-12-07T05:00:00Z',
     nextTryAt: '2026-12-07T05:01:00Z',
     failure: null,
+    tookMilliseconds: 1500,
     ...more,
   }
 }
@@ -39,7 +40,10 @@ function report(copies: object[], rows: object[], more: object = {}) {
   }
 }
 
-const everyCopy = ['ledger_entry', 'ledger_line', 'payment', 'payout'].map((name) => copy(name))
+const everyCopy = [
+  ...['ledger_entry', 'ledger_line', 'payment'].map((name) => copy(name)),
+  copy('payout', { tookMilliseconds: null }),
+]
 const sale = {
   merchantId: '1009001',
   day: '2026-12-06',
@@ -111,9 +115,10 @@ describe('reports of the settlement site', () => {
     const copies = within(screen.getByRole('region', { name: 'Copies' }))
     expect(
       await copies.findByRole('row', {
-        name: /ledger_line Current 2026-12-07 05:00:00 UTC under a minute None/,
+        name: /ledger_line Current 2026-12-07 05:00:00 UTC under a minute 1.5 s None/,
       }),
     ).toBeInTheDocument()
+    expect(copies.getByRole('row', { name: /payout Current .* under a minute Unknown None/ })).toBeInTheDocument()
     expect(copies.getByText(/A copy older than 3 min is behind/)).toBeInTheDocument()
 
     const payables = within(screen.getByRole('region', { name: 'Payables over time' }))
@@ -133,6 +138,8 @@ describe('reports of the settlement site', () => {
       state: 'BEHIND',
       ageSeconds: 7500,
       failure: 'column fee does not exist',
+      tookMilliseconds: 24500,
+      copiedAt: '2026-12-07T02:55:00Z',
     })
     fakeRoutes({
       ...signedInAs('settlement-viewer', ['risk']),
@@ -144,7 +151,8 @@ describe('reports of the settlement site', () => {
           copies: [behind],
         },
       },
-      [salesRoute]: report([behind, copy('payout')], [{ ...sale, merchantId: '10••••01' }], {
+      [salesRoute]: report([copy('payout'), behind], [{ ...sale, merchantId: '10••••01' }], {
+        copiedAt: '2026-12-07T02:55:00Z',
         state: 'BEHIND',
         ageSeconds: 7500,
         truncated: true,
@@ -154,7 +162,7 @@ describe('reports of the settlement site', () => {
 
     const sales = within(await screen.findByRole('region', { name: 'Sales, fees and payouts' }))
     const status = await sales.findByRole('status')
-    expect(status).toHaveTextContent('2 h 5 min ago')
+    expect(status).toHaveTextContent('As of 2026-12-07 02:55:00 UTC, 2 h 5 min ago')
     expect(status).toHaveTextContent('The copy is behind, so newer payments are missing.')
     expect(status).toHaveTextContent('The last copy of payment failed.')
     expect(status).toHaveTextContent('Only the newest 1000 rows are shown.')
@@ -162,7 +170,7 @@ describe('reports of the settlement site', () => {
     const copies = within(screen.getByRole('region', { name: 'Copies' }))
     expect(
       await copies.findByRole('row', {
-        name: /payment Behind .* 2 h 5 min column fee does not exist/,
+        name: /payment Behind .* 2 h 5 min 24.5 s column fee does not exist/,
       }),
     ).toBeInTheDocument()
   })

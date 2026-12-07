@@ -935,3 +935,22 @@ tests:
               copy: payment
             exp_annotations:
               summary: 'The copy of payment that the reports of the settlement site read was last made 11m 0s ago, although ClickHouse copies it every minute. GET /settlement/reports/copies shows the failure'
+
+  - name: a copy that takes longer than twenty seconds for five minutes raises the alert and a quick copy does not
+    interval: 15s
+    input_series:
+      - series: 'jaypay_settlement_copy_duration_seconds{copy="payment", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '2.5x8 24.5x40'
+      - series: 'jaypay_settlement_copy_duration_seconds{copy="payout", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '20x48'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SettlementCopySlow
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SettlementCopySlow
+        exp_alerts:
+          - exp_labels:
+              copy: payment
+            exp_annotations:
+              summary: 'The copy of payment for the reports of the settlement site took 24.5 seconds of the minute between two copies. The table has outgrown a whole copy every minute: copy only what changed, as decision 0086 says'

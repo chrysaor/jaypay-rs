@@ -25,6 +25,10 @@ function utc(value: string | null) {
   return value === null ? 'Never' : `${value.slice(0, 19).replace('T', ' ')} UTC`
 }
 
+function took(milliseconds: number | null) {
+  return milliseconds === null ? 'Unknown' : `${String(milliseconds / 1000)} s`
+}
+
 function CopyRows({ copies }: { copies: Copy[] }) {
   return (
     <table>
@@ -34,6 +38,7 @@ function CopyRows({ copies }: { copies: Copy[] }) {
           <th>State</th>
           <th>Copied at</th>
           <th>Age</th>
+          <th>Last copy took</th>
           <th>Last failure</th>
         </tr>
       </thead>
@@ -44,6 +49,7 @@ function CopyRows({ copies }: { copies: Copy[] }) {
             <td>{stateLabels[copy.state] ?? copy.state}</td>
             <td>{utc(copy.copiedAt)}</td>
             <td>{formatWaiting(copy.ageSeconds)}</td>
+            <td>{took(copy.tookMilliseconds)}</td>
             <td>{copy.failure ?? 'None'}</td>
           </tr>
         ))}
@@ -127,7 +133,8 @@ export function Reports() {
           <>
             <p className="summary">
               ClickHouse copies each table every {formatWaiting(copies.data.copiedEverySeconds)}. A copy older than{' '}
-              {formatWaiting(copies.data.behindAfterSeconds)} is behind.
+              {formatWaiting(copies.data.behindAfterSeconds)} is behind. Each copy reads its whole table, so a copy that
+              takes a large part of the minute has outgrown this way of copying.
             </p>
             <CopyRows copies={copies.data.copies} />
           </>

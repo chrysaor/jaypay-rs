@@ -604,9 +604,28 @@ async fn a_copy_that_does_not_succeed_shows_its_failure_and_its_age_and_follows_
         [format!("{} 1", reports::READ_MODEL_ANSWERS)]
     );
     assert_eq!(series(&metrics, reports::COPY_AGE).len(), COPIES.len());
+    assert!(series(&metrics, reports::COPY_DURATION).is_empty());
+    assert!(
+        never
+            .iter()
+            .all(|copy| copy["tookMilliseconds"] == Value::Null)
+    );
 
     may_log_in(&stack.payment, true).await;
-    stack.every_copy_is("CURRENT").await;
+    let current = stack.every_copy_is("CURRENT").await;
+    assert!(
+        current
+            .iter()
+            .all(|copy| copy["tookMilliseconds"].as_u64().is_some()),
+        "{current:?}"
+    );
+    reports::watch_copies_once(&stack.read_model, &gauges).await;
+    let durations = series(&metrics, reports::COPY_DURATION);
+    assert_eq!(durations.len(), COPIES.len(), "{durations:?}");
+    for line in &durations {
+        let seconds: f64 = line.rsplit(' ').next().unwrap().parse().unwrap();
+        assert!((0.0..60.0).contains(&seconds), "{line}");
+    }
     let path = format!("/settlement/reports/failed-payments?{EVERY_DAY}&merchantId=1000044");
     let (status, before) = stack.get(&path).await;
     assert_eq!(status, StatusCode::OK, "{before}");
@@ -744,12 +763,94 @@ async fn without_clickhouse_the_reports_answer_503_and_the_gauge_says_so() {
         assert_eq!(answer["error"], "INVALID_MERCHANT");
     }
 
+    gauges.report(Some(vec![("payment".to_owned(), 5, Some(1500))]));
+    assert_eq!(
+        series(&metrics, reports::READ_MODEL_ANSWERS),
+        [format!("{} 1", reports::READ_MODEL_ANSWERS)]
+    );
+    assert_eq!(
+        series(&metrics, reports::COPY_DURATION),
+        [format!(
+            "{}{{copy=\"payment\"}} 1.5",
+            reports::COPY_DURATION
+        )]
+    );
     reports::watch_copies_once(&read_model, &gauges).await;
     assert_eq!(
         series(&metrics, reports::READ_MODEL_ANSWERS),
         [format!("{} 0", reports::READ_MODEL_ANSWERS)]
     );
     assert!(series(&metrics, reports::COPY_AGE).is_empty());
+    assert!(series(&metrics, reports::COPY_DURATION).is_empty());
+}
+
+const READ_AT: i64 = 1_800_000_000;
+
+fn copy_line(copy: &str, age: i64) -> String {
+    serde_json::json!({
+        "copy": copy,
+        "copied_at": READ_AT - age,
+        "last_tried_at": READ_AT - age,
+        "next_try_at": READ_AT - age + 60,
+        "failure": "",
+        "took_milliseconds": 1500,
+        "read_at": READ_AT,
+        "started_at": READ_AT - 1000,
+    })
+    .to_string()
+}
+
+#[tokio::test]
+async fn a_report_over_two_copies_is_as_of_the_older_one_and_ignores_the_copies_it_does_not_read() {
+    let copies = [
+        copy_line("ledger_entry", 30),
+        copy_line("ledger_line", 20),
+        copy_line("payment", 10),
+        copy_line("payout", 200),
+    ]
+    .join("\n");
+    let clickhouse = axum::Router::new().route(
+        "/",
+        axum::routing::post(move |asked: String| async move {
+            if asked.contains("settlement.copies") {
+                copies
+            } else {
+                String::new()
+            }
+        }),
+    );
+    let read_model = payment_service::read_model(
+        &Metrics::default(),
+        Url::parse(&format!("http://{}", serve(clickhouse).await)).unwrap(),
+        &generated(),
+    )
+    .unwrap();
+    let router =
+        reports::routes(read_model).route_layer(axum::middleware::from_fn(settlement_site::admit));
+    let service = format!("http://{}", serve(router).await);
+
+    for (path, copied_at, age, state, read) in [
+        ("sales", "2027-01-15T07:56:40Z", 200, "BEHIND", 2),
+        ("settlement-times", "2027-01-15T07:59:50Z", 10, "CURRENT", 1),
+        ("payables", "2027-01-15T07:59:30Z", 30, "CURRENT", 2),
+        ("failed-payments", "2027-01-15T07:59:50Z", 10, "CURRENT", 1),
+    ] {
+        let answer = reqwest::Client::new()
+            .get(format!("{service}/settlement/reports/{path}"))
+            .header("x-jaypay-staff", "kim")
+            .header("x-jaypay-staff-roles", VIEWER.0)
+            .header("x-jaypay-staff-groups", VIEWER.1)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(answer.status(), StatusCode::OK, "{path}");
+        let answer: Value = answer.json().await.unwrap();
+        assert_eq!(answer["copiedAt"], copied_at, "{path}");
+        assert_eq!(answer["ageSeconds"], age, "{path}");
+        assert_eq!(answer["state"], state, "{path}");
+        assert_eq!(answer["copies"].as_array().unwrap().len(), read, "{path}");
+        assert_eq!(answer["rows"], serde_json::json!([]), "{path}");
+    }
 }
 
 async fn as_role(postgres: &Postgres, role: &str, database: &str) -> PgPool {
