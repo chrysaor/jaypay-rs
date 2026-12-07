@@ -506,8 +506,9 @@ impl Transfers for PgBanking {
         .map_err(failed)?;
         sqlx::query(
             "INSERT INTO bank_transfer_closing \
-             (request_id, action, transfer_status, changed_by, staff, reason_code, reason, reference, service) \
-             SELECT $1, $2, status, $3, $4, $5, $6, $7, $8 FROM bank_transfer WHERE request_id = $1 \
+             (request_id, action, transfer_status, changed_by, staff, reason_code, reason, reference, service, \
+             service_proof) \
+             SELECT $1, $2, status, $3, $4, $5, $6, $7, $8, $9 FROM bank_transfer WHERE request_id = $1 \
              ON CONFLICT (request_id, action) DO NOTHING",
         )
         .bind(request_id)
@@ -518,6 +519,7 @@ impl Transfers for PgBanking {
         .bind(by.reason())
         .bind(by.staff.as_ref().and_then(|staff| staff.reference.as_deref()))
         .bind(&by.service)
+        .bind(by.proof)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;

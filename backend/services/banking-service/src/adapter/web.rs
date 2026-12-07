@@ -591,6 +591,7 @@ fn closed_by(
     };
     Ok(ClosedBy {
         service: service.to_owned(),
+        proof: service_identity::proof(headers).as_str(),
         staff,
     })
 }

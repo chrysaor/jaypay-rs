@@ -446,10 +446,11 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
         let before = recorded(&banking).await;
         let request = banking.client().post(format!("{}{path}", banking.service));
         let request = if path.starts_with("/banking/firmbanking/") {
-            request.header("x-jaypay-staff", STAFF).json(&json!({
+            request.json(&json!({
                 "requestId": support::new_request_id(),
                 "reasonCode": "OTHER",
                 "reason": "The bank cannot find the transfer",
+                "staff": STAFF,
             }))
         } else {
             request

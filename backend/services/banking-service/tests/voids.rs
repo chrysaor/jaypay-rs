@@ -586,3 +586,43 @@ async fn a_record_of_a_closed_transfer_is_neither_changed_nor_deleted() {
     assert!(deleted.is_err());
     assert_eq!(closings(&banking).await.len(), 1);
 }
+
+#[tokio::test]
+async fn a_closing_keeps_whether_the_service_that_sent_it_proved_its_name() {
+    let banking = Banking::start().await;
+    let proven = new_request_id();
+    let declared = new_request_id();
+
+    let by_a_proven_service = banking
+        .send(
+            banking
+                .client()
+                .post(format!("{}{VOID}", banking.service))
+                .header("x-jaypay-service-proof", "PROVEN")
+                .json(&json!({ "requestId": proven })),
+        )
+        .await;
+    let by_a_declared_service = void(&banking, &declared).await;
+
+    assert_eq!(
+        by_a_proven_service.0,
+        StatusCode::OK,
+        "{}",
+        by_a_proven_service.1
+    );
+    assert_eq!(
+        by_a_declared_service.0,
+        StatusCode::OK,
+        "{}",
+        by_a_declared_service.1
+    );
+    assert_eq!(
+        banking
+            .rows(
+                "SELECT concat_ws(' ', request_id, service_proof) \
+                 FROM bank_transfer_closing ORDER BY closing_id"
+            )
+            .await,
+        [format!("{proven} PROVEN"), format!("{declared} DECLARED")]
+    );
+}

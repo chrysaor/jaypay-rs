@@ -622,6 +622,7 @@ impl Closing {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ClosedBy {
     pub service: String,
+    pub proof: &'static str,
     pub staff: Option<StaffReason>,
 }
 
