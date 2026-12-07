@@ -571,6 +571,19 @@ impl Transfers for PgBanking {
         .map(drop)
         .map_err(failed)
     }
+
+    async fn cancel_unsent(&self, request_id: &str) -> Result<bool, StoreFailed> {
+        let cancelled = sqlx::query(
+            "UPDATE bank_transfer SET status = 'CANCELLED' \
+             WHERE request_id = $1 AND status = 'PENDING' AND asks = 0 \
+             AND (sending_until IS NULL OR sending_until <= now())",
+        )
+        .bind(request_id)
+        .execute(self.database.pool())
+        .await
+        .map_err(failed)?;
+        Ok(cancelled.rows_affected() > 0)
+    }
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {

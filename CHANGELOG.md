@@ -88,6 +88,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Opening a checkout session again with an `orderId` the merchant already used compares the whole order. Another `orderName` or `returnUrl` is refused with 409 `ORDER_ID_REUSED` instead of answering the first session, and a session that expired is answered as `EXPIRED`, so the merchant opens a new one under another `orderId` ([#328](https://github.com/chrysaor/jaypay-rs/issues/328))
 - A member whose sign-up stopped after the member was stored and before the sign-in service confirmed the account is no longer left without a trace. It is `PENDING` until membership-service finds the account, which completes the sign-up, or finds none, which undoes it, the alert `MemberAccountNotSettled` fires when the checks are used up, and the Reviews page of the admin console lists it and lets an operator ask again with a reason. Membership migration `0005` adds the columns and `member_account_action`, and the release before runs on it ([#329](https://github.com/chrysaor/jaypay-rs/issues/329))
 - An edit of a member keeps its stored `valid` and answers it, where it wrote `valid` true with every change, so a change of a name would have lifted a member that is not valid ([#330](https://github.com/chrysaor/jaypay-rs/issues/330))
+- A rollback of a top-up whose charge was stored and never sent to the bank cancels the charge and sends nothing, where it sent the charge and then its refund, so the bank saw two transfers ([#331](https://github.com/chrysaor/jaypay-rs/issues/331))
 
 ### Security
 

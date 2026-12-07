@@ -265,6 +265,44 @@ async fn a_rollback_before_the_charge_stops_the_charge_from_being_sent() {
     );
 }
 
+#[tokio::test]
+async fn a_rollback_of_a_charge_stored_and_never_sent_cancels_it_and_sends_nothing_to_the_bank() {
+    let banking = Banking::start().await;
+    let recharge_id = new_request_id();
+    sqlx::query(
+        "INSERT INTO bank_transfer (request_id, from_bank_name, from_bank_account_number, to_bank_name, \
+         to_bank_account_number, amount, status, requested_at) \
+         VALUES ($1, 'Woori bank', '904', $2, $3, 4000, 'PENDING', now())",
+    )
+    .bind(charge_id(&recharge_id))
+    .bind(COMPANY_BANK_NAME)
+    .bind(COMPANY_BANK_ACCOUNT_NUMBER)
+    .execute(banking.database.pool())
+    .await
+    .unwrap();
+
+    assert_eq!(rolled_back(&banking, &recharge_id).await, "FINISHED");
+    assert_eq!(
+        charged(&banking, &recharge_id, "904", 4000).await["status"],
+        REFUSED
+    );
+
+    assert!(
+        banking.bank.delivered().is_empty(),
+        "{:?}",
+        banking.bank.delivered()
+    );
+    assert_eq!(
+        banking.status_of(&charge_id(&recharge_id)).await.as_deref(),
+        Some("CANCELLED")
+    );
+    assert_eq!(banking.status_of(&refund_id(&recharge_id)).await, None);
+    assert_eq!(
+        banking.asks_of(&charge_id(&recharge_id)).await,
+        Some((0, false))
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_charges_and_rollbacks_of_one_recharge_move_the_money_at_most_once_each_way() {
     let banking = Arc::new(Banking::start().await);
