@@ -119,7 +119,7 @@ services:
   postgres:
     labels:
       jaypay.logs: component
-    image: postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+    image: postgres:19.0-alpine3.24@sha256:cac45fb483caee3668946088a1c0532db89d5285c28dbfeac889b4068296e06f
     <<: *hardened
     user: "70:70"
     tmpfs:
@@ -248,7 +248,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.5.8-alpine@sha256:34a6a965dee7da10002a122de2f6488032f4da55d68f5b0dbfdadbccf1e925e2
+    image: clickhouse/clickhouse-server:26.11.7.10-alpine@sha256:e8e184170e393f00de823d2d39ac01b24f763d62fe71bd1f2a20ece92df13dbf
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
