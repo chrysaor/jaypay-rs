@@ -32,7 +32,7 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The `libs/durably-*` crates are an outbox, an inbox, deadlines and sagas on PostgreSQL, which money-service runs its top-up saga on, see [backend/libs/durably/README.md](backend/libs/durably/README.md) |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [durably](https://github.com/chrysaor/durably) on crates.io, at the version `backend/Cargo.toml` names |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |

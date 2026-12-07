@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use durably_outbox::{BoxError, Message, Transport};
+use durably::outbox::{BoxError, Message, Transport};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
@@ -110,7 +110,7 @@ pub(super) async fn publish_refund_event(
             },
         },
     });
-    durably_outbox::publish(
+    durably::outbox::publish(
         &mut **transaction,
         &merchant_webhook_key(&refund.merchant),
         kind.as_str(),

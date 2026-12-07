@@ -11,7 +11,7 @@ base64.workspace = true
 http-body-util.workspace = true
 hyper-rustls.workspace = true
 hyper-util.workspace = true
-durably-core.workspace = true
+durably = { workspace = true, features = ["outbox"] }
 opentelemetry.workspace = true
 opentelemetry-http.workspace = true
 opentelemetry-otlp.workspace = true

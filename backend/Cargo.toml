@@ -9,13 +9,7 @@ publish = false
 
 [workspace.dependencies]
 banking-service = { path = "services/banking-service" }
-durably-core = { path = "libs/durably-core", version = "0.1.0" }
-durably-deadline = { path = "libs/durably-deadline", version = "0.1.0" }
-durably-events = { path = "libs/durably-events", version = "0.1.0" }
-durably-inbox = { path = "libs/durably-inbox", version = "0.1.0" }
-durably-outbox = { path = "libs/durably-outbox", version = "0.1.0" }
-durably-saga = { path = "libs/durably-saga", version = "0.1.0" }
-durably-testkit = { path = "libs/durably-testkit", version = "0.1.0" }
+durably = { version = "0.1.0", default-features = false }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
 payment-service = { path = "services/payment-service" }
