@@ -824,3 +824,23 @@ async fn creating_member_money_links_an_aggregate_to_the_wallet_a_top_up_opened_
     assert_eq!(aggregate().await, linked);
     assert_eq!(money.balance_of(&member).await, 700);
 }
+
+#[tokio::test]
+async fn a_change_holds_no_transaction_while_membership_service_checks_the_member() {
+    let money = Money::start().await;
+    for path in [INCREASE, DECREASE] {
+        let member = money.member_with_balance(5000).await;
+        let request_id = new_request_id();
+
+        let (_, held) = money
+            .transactions_held_while_membership_service_answers(
+                &member,
+                money.post_json(path, &change_body(&request_id, &member, "1000")),
+            )
+            .await;
+
+        assert_eq!(held, 0, "{path}");
+        let answered = money.change(path, &request_id, &member, 1000).await;
+        assert_eq!(answered["moneyChangingResultStatus"], 1, "{path}");
+    }
+}

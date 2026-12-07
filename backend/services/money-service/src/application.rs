@@ -437,6 +437,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         membership_id: &str,
         amount: i64,
     ) -> Result<WalletChange, ChangeFailed> {
+        let pending =
+            WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
+        let valid = match self.member_checked(&pending).await? {
+            Checked::Stored(stored) => return Ok(stored),
+            Checked::Valid(valid) => valid,
+        };
         let mut work = self.store.begin().await?;
         let books = work.books();
         let credit_of_a_remittance = match debit_of_the_remittance(request_id) {
@@ -464,9 +470,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 },
             )
         };
-        let pending =
-            WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
-        let changed = self.change(books, &pending, &entry, &event).await?;
+        let changed = self.change(books, &pending, &entry, &event, valid).await?;
         work.commit().await?;
         Ok(changed)
     }
@@ -538,12 +542,28 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         entry: Entry,
         event: WalletEvent,
     ) -> Result<WalletChange, ChangeFailed> {
-        let mut work = self.store.begin().await?;
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Decrease, amount);
-        let changed = self.change(work.books(), &pending, &entry, &event).await?;
+        let valid = match self.member_checked(&pending).await? {
+            Checked::Stored(stored) => return Ok(stored),
+            Checked::Valid(valid) => valid,
+        };
+        let mut work = self.store.begin().await?;
+        let changed = self
+            .change(work.books(), &pending, &entry, &event, valid)
+            .await?;
         work.commit().await?;
         Ok(changed)
+    }
+
+    async fn member_checked(&self, pending: &WalletChange) -> Result<Checked, ChangeFailed> {
+        match self.store.find_change(&pending.request_id).await? {
+            Some(stored) if stored.same_change_as(pending) => Ok(Checked::Stored(stored)),
+            Some(_) => Err(ChangeFailed::RequestIdReused),
+            None => Ok(Checked::Valid(
+                self.members.is_valid(&pending.membership_id).await?,
+            )),
+        }
     }
 
     async fn change<B: Books>(
@@ -552,12 +572,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         pending: &WalletChange,
         entry: &Entry,
         event: &WalletEvent,
+        valid: bool,
     ) -> Result<WalletChange, ChangeFailed> {
         if let Some(earlier) = earlier(books, pending).await? {
             return Ok(earlier);
         }
-        let applied = self.members.is_valid(&pending.membership_id).await?
-            && books.apply(&pending.membership_id, event).await?;
+        let applied = valid && books.apply(&pending.membership_id, event).await?;
         if applied {
             books.record(entry).await?;
         }
@@ -762,6 +782,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     }
 
     pub async fn record_refund(&self, asked: &PaymentRefund) -> Result<(), RefundFailed> {
+        let payer_valid = self.members.is_valid(&asked.payer_id).await;
         let mut work = self.store.begin().await?;
         let books = work.books();
         books.find_for_update(&asked.debit_request_id).await?;
@@ -802,7 +823,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         if let Err(mismatch) = debit.backs_the_refund(&earlier, asked) {
             return refused(RefundFailed::Mismatch(mismatch));
         }
-        if !self.members.is_valid(&asked.payer_id).await? {
+        if !payer_valid? {
             return refused(RefundFailed::NoWalletToReceive);
         }
         let event = WalletEvent::Refunded {
@@ -1032,6 +1053,11 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     ) -> Result<MerchantLedgers, StoreFailed> {
         self.store.merchant_ledgers(page).await
     }
+}
+
+enum Checked {
+    Stored(WalletChange),
+    Valid(bool),
 }
 
 async fn earlier<B: Books>(

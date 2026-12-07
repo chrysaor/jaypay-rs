@@ -699,3 +699,23 @@ async fn the_ledger_of_each_merchant_counts_its_refunds() {
     assert_eq!(page["merchants"][0]["payables"], 4850);
     assert_eq!(page["merchants"][0]["refunds"], 2);
 }
+
+#[tokio::test]
+async fn a_refund_holds_no_transaction_while_membership_service_checks_the_payer() {
+    let money = Money::start().await;
+    let paid = paid(&money, 10000, 300).await;
+
+    let (_, held) = money
+        .transactions_held_while_membership_service_answers(
+            &paid.payer,
+            money.post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30)),
+        )
+        .await;
+
+    assert_eq!(held, 0);
+    let (status, recorded) = money
+        .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{recorded}");
+    assert_eq!(money.balance_of(&paid.payer).await, 1000);
+}

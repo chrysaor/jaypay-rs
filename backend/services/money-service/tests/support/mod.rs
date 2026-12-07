@@ -580,6 +580,29 @@ impl Money {
             .unwrap()
     }
 
+    pub async fn transactions_held_while_membership_service_answers<F: Future>(
+        &self,
+        member: &str,
+        request: F,
+    ) -> (F::Output, i64) {
+        let asked_before = self.members.asked(member);
+        self.members.silent(member);
+        let held = async {
+            while self.members.asked(member) == asked_before {
+                sleep(Duration::from_millis(10)).await;
+            }
+            self.count(
+                "SELECT count(*) FROM pg_stat_activity \
+                 WHERE datname = current_database() AND state = 'idle in transaction' AND query <> $1",
+                "",
+            )
+            .await
+        };
+        let answered = tokio::join!(request, held);
+        self.members.recover(member);
+        answered
+    }
+
     pub async fn execute(&self, sql: &str) {
         sqlx::raw_sql(sqlx::AssertSqlSafe(sql.to_owned()))
             .execute(self.database.pool())
