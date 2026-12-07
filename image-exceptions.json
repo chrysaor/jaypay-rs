@@ -430,6 +430,19 @@
       ]
     },
     {
+      "image": "prom/alertmanager",
+      "severity": "HIGH",
+      "reason": "Alertmanager v0.35.1 is the newest release, so the Go modules of its binaries stay until upstream publishes a release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/27",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        }
+      ]
+    },
+    {
       "image": "prom/prometheus",
       "severity": "HIGH",
       "reason": "prom/prometheus v3.16.0 is the newest Prometheus release and no later 3.x tag exists, so the Go module of its binary stays until upstream publishes a release.",
