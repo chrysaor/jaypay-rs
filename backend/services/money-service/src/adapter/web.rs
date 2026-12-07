@@ -932,7 +932,7 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     let incident = acting.fields.text("incident").ok().flatten();
     let Some(adjustment) = acting
         .fields
-        .raw("lines")
+        .written("lines")
         .and_then(|lines| Adjustment::read(lines, incident))
     else {
         return Refused::Rejected(Rejection::new(
@@ -1044,7 +1044,7 @@ async fn answer_bank_claim(
     let answer = async {
         let fields = Fields::json(&headers, &body)?;
         let debit = request_id(fields.text("requestId")?)?;
-        let bank_paid = match fields.raw("bankPaid").map(str::trim) {
+        let bank_paid = match fields.written("bankPaid").map(str::trim) {
             Some("true") => true,
             Some("false") => false,
             _ => {

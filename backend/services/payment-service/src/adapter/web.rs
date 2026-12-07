@@ -3324,7 +3324,7 @@ impl Fields {
     }
 
     fn raw(&self, name: &str) -> Option<&str> {
-        self.0.raw(name)
+        self.0.written(name)
     }
 
     fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {

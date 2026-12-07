@@ -573,7 +573,7 @@ fn closed_by(
         .map(|staff| staff.trim().to_owned())
         .filter(|staff| !staff.is_empty() && staff.chars().count() <= staff::LONGEST_STAFF);
     let staff = match (named, voids) {
-        (None, Voids::WithTheBank) if fields.raw("staff").is_none() => None,
+        (None, Voids::WithTheBank) if fields.written("staff").is_none() => None,
         (None, _) => {
             return Err(Box::new(
                 staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
