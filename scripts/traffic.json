@@ -21,7 +21,11 @@
     "merchant_reads": 2,
     "operator_reads": 1,
     "operator_closes_stuck_remittance": 1,
-    "operator_asks_payout_again": 1
+    "operator_asks_payout_again": 1,
+    "operator_confirms_bank_mismatch": 1,
+    "operator_acknowledges_refunded_but_paid": 1,
+    "operator_closes_unanswered_payout": 1,
+    "operator_acknowledges_payouts": 1
   },
   "faults": {
     "top_up_bank_refuses": 1,
@@ -34,6 +38,12 @@
     "pay_refused_payout_account": 1,
     "pay_unanswered_payout_account": 1,
     "pay_merchant_without_account": 1,
-    "pay_switched_off_merchant": 1
+    "pay_switched_off_merchant": 1,
+    "send_to_bank_refused_with_code": 1,
+    "send_to_bank_refused_but_moved": 1,
+    "send_to_bank_paid_late": 1,
+    "pay_refused_with_code_payout_account": 1,
+    "pay_refused_but_moved_payout_account": 1,
+    "pay_late_paid_payout_account": 1
   }
 }

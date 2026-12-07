@@ -7,6 +7,7 @@ import unittest
 from traffic import (
     PLANNED,
     SCENARIOS,
+    EXPLAINS,
     ConfigError,
     Op,
     expected_balances,
@@ -120,6 +121,15 @@ class ExpectedBalancesTest(unittest.TestCase):
         self.assertEqual(uncertain, {"1": ["r1"], "2": ["r1"], "3": ["p1"]})
         self.assertEqual(balances["4"], 0)
 
+    def test_a_transfer_the_bank_refused_but_moved_costs_the_sender_and_one_it_paid_after_the_refund_does_not(self):
+        ops = [
+            op("remittance", "r1", "1", 700, to_bank="9-refused-moved", fault="send_to_bank_refused_but_moved"),
+            op("remittance", "r2", "1", 300, to_bank="9-pays-late", fault="send_to_bank_paid_late"),
+            op("payment", "p1", "2", 500, merchant="5", fault="pay_refused_but_moved_payout_account"),
+        ]
+        balances, uncertain = expected_balances(ops, {"r1": "COMPLETED", "r2": "REFUNDED", "p1": "SETTLED"})
+        self.assertEqual((balances, uncertain), ({"1": -700, "2": -500, "5": 0}, {}))
+
     def test_a_request_that_was_refused_before_it_was_stored_moves_nothing(self):
         ops = [op("payment", "p1", "3", 100, merchant="5", answer="MERCHANT_SUSPENDED")]
         balances, uncertain = expected_balances(ops, {})
@@ -158,6 +168,43 @@ class ExplainTest(unittest.TestCase):
         ops = [op("top_up", "t1", "1", 100, fault="top_up_bank_refuses")]
         _, unexplained = explain([{"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"}], ops)
         self.assertEqual(len(unexplained), 1)
+
+    def test_a_mismatch_of_a_merchant_is_explained_only_by_a_fault_of_a_payment_to_that_merchant(self):
+        ops = [
+            op("payment", "p1", "2", 100, merchant="5", fault="pay_late_paid_payout_account"),
+            op("payment", "p2", "2", 100, merchant="6", fault="pay_merchant_without_account"),
+        ]
+        leftovers = [
+            {"kind": "merchant_mismatch", "id": "9", "merchant": "5", "state": "SETTLED_PAYOUTS"},
+            {"kind": "merchant_mismatch", "id": "10", "merchant": "6", "state": "SETTLED_PAYOUTS"},
+            {"kind": "merchant_mismatch", "id": "11", "merchant": "7", "state": "FEES"},
+        ]
+        explained, unexplained = explain(leftovers, ops)
+        self.assertEqual([item["id"] for item in explained], ["9"])
+        self.assertEqual([item["id"] for item in unexplained], ["10", "11"])
+
+    def test_the_states_the_fake_bank_reaches_by_an_account_number_are_explained_by_their_faults(self):
+        ops = [
+            op("remittance", "r1", "1", 100, to_bank="9-refused-moved", fault="send_to_bank_refused_but_moved"),
+            op("remittance", "r2", "1", 100, to_bank="9-pays-late", fault="send_to_bank_paid_late"),
+            op("payment", "p1", "2", 100, merchant="5", fault="pay_refused_but_moved_payout_account"),
+            op("payment", "p2", "2", 100, merchant="6", fault="pay_late_paid_payout_account"),
+            op("remittance", "r3", "1", 100, to_bank="9-refused-limit-exceeded", fault="send_to_bank_refused_with_code"),
+        ]
+        leftovers = [
+            {"kind": "remittance_review", "id": "40", "request_id": "r1", "state": "BANK_ANSWER_MISMATCH"},
+            {"kind": "remittance_review", "id": "41", "request_id": "r2", "state": "REFUNDED_BUT_PAID"},
+            {"kind": "payout", "id": "70", "request_id": "p1", "state": "PAID_DESPITE_REFUSAL"},
+            {"kind": "payout", "id": "71", "request_id": "p2", "state": "CLOSED_BUT_PAID"},
+            {"kind": "remittance_review", "id": "42", "request_id": "r3", "state": "BANK_ANSWER_MISMATCH"},
+        ]
+        explained, unexplained = explain(leftovers, ops)
+        self.assertEqual([item["id"] for item in explained], ["40", "41", "70", "71"])
+        self.assertEqual([item["id"] for item in unexplained], ["42"])
+
+    def test_every_fault_with_a_weight_by_default_has_its_explanation(self):
+        config = default_config()
+        self.assertEqual(sorted(name for name in config.faults if name not in EXPLAINS), [])
 
 
 LEDGER = {"difference": 0, "unbalancedEntries": 0, "mismatchedWalletCount": 0, "mismatchedWallets": []}

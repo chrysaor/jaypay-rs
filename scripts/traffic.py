@@ -24,6 +24,9 @@ THROTTLE_TRIES = 6
 LONGEST_RUN_SECONDS = 7 * 86400
 FASTEST_RATE = 50
 REVIEW_REASON_CODE = "CONFIRMED_WITH_THE_OTHER_SIDE"
+REFUSAL_CODES = ("NO_SUCH_ACCOUNT", "ACCOUNT_SUSPENDED", "LIMIT_EXCEEDED", "HOLDER_MISMATCH", "BANK_ERROR", "OTHER")
+REFUSED_BUT_MOVED = "-refused-moved"
+PAYS_LATE = "-pays-late"
 
 TOP_UP_STATES = {0: "PENDING", 1: "SUCCEEDED", 2: "FAILED", 3: "ROLLBACK_UNCONFIRMED"}
 STORED_STATES = {
@@ -47,6 +50,7 @@ PAYER_PAID = {"PAID", "SETTLED"}
 UNKNOWN_EFFECT = {"REQUESTED"}
 
 ANY = None
+PAYOUTS_TO_HANDLE = ("NEEDS_REVIEW", "PAID_DESPITE_REFUSAL", "CLOSED_BUT_PAID")
 EXPLAINS = {
     "top_up_bank_refuses": {},
     "top_up_bank_no_answer": {"top_up": OPEN_TOP_UP, "money_review": ANY, "late_deadline": ANY, "late_message": ANY},
@@ -55,8 +59,14 @@ EXPLAINS = {
     "send_to_bank_no_answer": {"remittance": OPEN_REMITTANCE, "remittance_review": ANY, "late_deadline": ANY, "late_message": ANY},
     "send_to_bank_uncancellable": {"remittance": OPEN_REMITTANCE, "remittance_review": ANY, "late_deadline": ANY, "late_message": ANY},
     "pay_more_than_held": {},
+    "send_to_bank_refused_with_code": {},
+    "send_to_bank_refused_but_moved": {"remittance": OPEN_REMITTANCE, "remittance_review": {"BANK_ANSWER_MISMATCH"}, "late_deadline": ANY, "late_message": ANY},
+    "send_to_bank_paid_late": {"remittance": OPEN_REMITTANCE, "remittance_review": ANY, "late_deadline": ANY, "late_message": ANY},
     "pay_refused_payout_account": {"unpaid_payment": ANY},
-    "pay_unanswered_payout_account": {"unpaid_payment": ANY},
+    "pay_refused_with_code_payout_account": {"unpaid_payment": ANY},
+    "pay_unanswered_payout_account": {"unpaid_payment": ANY, "payout": {"NEEDS_REVIEW"}},
+    "pay_refused_but_moved_payout_account": {"unpaid_payment": ANY, "payout": {"PAID_DESPITE_REFUSAL"}, "merchant_mismatch": ANY},
+    "pay_late_paid_payout_account": {"unpaid_payment": ANY, "payout": {"NEEDS_REVIEW", "CLOSED_BUT_PAID"}, "merchant_mismatch": ANY},
     "pay_merchant_without_account": {"unpaid_payment": ANY},
     "pay_switched_off_merchant": {"unpaid_payment": ANY},
 }
@@ -202,14 +212,24 @@ def expected_balances(ops, statuses):
     return balances, uncertain
 
 
+def fits(leftover, fault):
+    allowed = EXPLAINS.get(fault, {}) if fault else {}
+    kind = leftover["kind"]
+    return kind in allowed and (allowed[kind] is ANY or leftover.get("state") in allowed[kind])
+
+
 def explain(leftovers, ops):
     by_request = {op.request_id: op for op in ops}
     explained, unexplained = [], []
     for leftover in leftovers:
-        op = by_request.get(leftover.get("request_id"))
-        allowed = EXPLAINS.get(op.fault, {}) if op is not None and op.fault else {}
-        if leftover["kind"] in allowed and (allowed[leftover["kind"]] is ANY or leftover.get("state") in allowed[leftover["kind"]]):
-            explained.append({**leftover, "fault": op.fault})
+        if "merchant" in leftover:
+            candidates = [op.fault for op in ops if op.merchant == leftover["merchant"] and op.fault]
+        else:
+            op = by_request.get(leftover.get("request_id"))
+            candidates = [op.fault] if op is not None and op.fault else []
+        fault = next((fault for fault in candidates if fits(leftover, fault)), None)
+        if fault:
+            explained.append({**leftover, "fault": fault})
         else:
             unexplained.append(leftover)
     return explained, unexplained
@@ -413,7 +433,15 @@ class Traffic:
             raise ConfigError(f"{email} could not sign in: {refusal}")
         member = Member(claim(tokens["access_token"], "membership_id"), email, kind, tokens, time.monotonic())
         self.members[member.membership_id] = member
-        suffix = {"refused": "-refused", "processing": "-processing", "merchant_refused": "-refused", "merchant_processing": "-processing"}.get(kind, "")
+        suffix = {
+            "refused": "-refused",
+            "processing": "-processing",
+            "merchant_refused": "-refused",
+            "merchant_processing": "-processing",
+            "merchant_refused_code": self.refused_with_a_code(),
+            "merchant_refused_moved": REFUSED_BUT_MOVED,
+            "merchant_pays_late": PAYS_LATE,
+        }.get(kind, "")
         if kind != "merchant_without_account":
             account = {"membershipId": member.membership_id, "bankName": BANK, "bankAccountNumber": f"TRF-{self.run_id}-{self.joined}{suffix}", "valid": True}
             status, reply = self.as_member(member, "POST", "/banking/banking/account/register", account)
@@ -515,6 +543,9 @@ class Traffic:
             self.unexpected("the payment", status, reply)
         return op
 
+    def refused_with_a_code(self):
+        return f"-refused-{self.rng.choice(REFUSAL_CODES).lower().replace('_', '-')}"
+
     def bank_account(self, suffix=""):
         return f"TRF-{self.run_id}-out-{secrets.token_hex(3)}{suffix}"
 
@@ -570,7 +601,7 @@ class Traffic:
         return reply
 
     def gather(self):
-        statuses, leftovers = {}, []
+        statuses, leftovers, payments = {}, [], {}
         mine = set(self.members)
         requests = {op.request_id for op in self.ops}
         customers = {op.member for op in self.ops} | {op.to_member for op in self.ops if op.to_member}
@@ -585,6 +616,7 @@ class Traffic:
                     leftovers.append({"kind": "remittance", "id": item["remittanceId"], "request_id": item["requestId"], "state": item["remittanceStatus"]})
             for item in self.listed(f"/payment/payment/history/{member}") or []:
                 statuses[item["requestId"]] = item["paymentStatus"]
+                payments[str(item["paymentId"])] = item["requestId"]
                 if item["requestId"] in requests and item["paymentStatus"] == "REQUESTED":
                     leftovers.append({"kind": "payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": "REQUESTED"})
         for item in self.listed("/money/money/reviews") or []:
@@ -599,6 +631,10 @@ class Traffic:
         for item in self.listed("/payment/settlement/unpaid-payments") or []:
             if item.get("franchiseId") in mine:
                 leftovers.append({"kind": "unpaid_payment", "id": str(item["paymentId"]), "request_id": item["requestId"], "state": item["reason"]})
+        for status_name in PAYOUTS_TO_HANDLE:
+            for item in self.listed(f"/payment/settlement/payouts?status={status_name}") or []:
+                if item.get("merchantId") in mine and item.get("lastAttempt", True) and not item.get("acknowledgedAt"):
+                    leftovers.append({"kind": "payout", "id": str(item["payoutId"]), "request_id": payments.get(str(item["paymentId"])), "state": item["payoutStatus"]})
         late = self.listed("/money/money/late-work") or {}
         for kind, rows, key in (("late_deadline", late.get("deadlines", []), "deadlineId"), ("late_message", late.get("messages", []), "messageId")):
             for item in rows:
@@ -631,6 +667,11 @@ class Traffic:
         listed = self.listed("/payment/settlement/merchant-reconciliation")
         if isinstance(listed, dict):
             mismatches = listed.get("mismatches", [])
+            ours = [{"kind": "merchant_mismatch", "id": str(item.get("mismatchId")), "merchant": item.get("merchantId"), "state": item.get("equation")} for item in mismatches if item.get("merchantId") in self.members]
+            held, _ = explain(ours, self.ops)
+            explained += held
+            excused = {item["id"] for item in held}
+            mismatches = [item for item in mismatches if str(item.get("mismatchId")) not in excused]
         status, ledger = self.internal("/ledger/reconciliation")
         if status != 200 or not isinstance(ledger, dict):
             self.unexpected("GET /ledger/reconciliation", status, ledger)
@@ -677,6 +718,41 @@ def operator_asks_payout_again(traffic):
                 if status not in (200, 409):
                     traffic.unexpected("asking the bank again about a payout", status, reply)
                 return
+
+
+def act_on_remittance_reviews(reason, action, what):
+    def scenario(traffic):
+        mine = set(traffic.members)
+        for item in traffic.listed("/remittance/remittance/reviews") or []:
+            if item.get("fromMembershipId") in mine and item.get("reviewReason") == reason:
+                status, reply = traffic.as_staff("POST", f"/remittance/remittance/reviews/{item['remittanceId']}/{action}", traffic.reason(what))
+                if status not in (200, 409):
+                    traffic.unexpected(f"{action} of a remittance", status, reply)
+                return
+
+    return scenario
+
+
+def act_on_payouts(status_name, action, what):
+    def scenario(traffic):
+        mine = set(traffic.members)
+        for item in traffic.listed(f"/payment/settlement/payouts?status={status_name}") or []:
+            if item.get("merchantId") in mine and item.get("lastAttempt", True) and not item.get("acknowledgedAt"):
+                status, reply = traffic.as_staff("POST", f"/payment/settlement/payouts/{item['payoutId']}/{action}", traffic.reason(what))
+                if status not in (200, 409):
+                    traffic.unexpected(f"{action} of a payout", status, reply)
+                return
+
+    return scenario
+
+
+def operator_acknowledges_payouts(traffic):
+    act_on_payouts("PAID_DESPITE_REFUSAL", "acknowledge", "acknowledges a payout the bank refused but paid")(traffic)
+    act_on_payouts("CLOSED_BUT_PAID", "acknowledge-closed-but-paid", "claims back a payout the bank paid after it was closed")(traffic)
+
+
+def send_to_bank_refused_with_code(traffic):
+    send_to_bank(traffic.refused_with_a_code(), "send_to_bank_refused_with_code")(traffic)
 
 
 def merchant_reads(traffic):
@@ -755,6 +831,10 @@ SCENARIOS = {
     "operator_reads": Scenario(False, operator_reads),
     "operator_closes_stuck_remittance": Scenario(False, operator_closes_stuck_remittance),
     "operator_asks_payout_again": Scenario(False, operator_asks_payout_again),
+    "operator_confirms_bank_mismatch": Scenario(False, act_on_remittance_reviews("BANK_ANSWER_MISMATCH", "confirm-bank-mismatch", "confirms a transfer the bank refused but paid")),
+    "operator_acknowledges_refunded_but_paid": Scenario(False, act_on_remittance_reviews("REFUNDED_BUT_PAID", "acknowledge-refunded-but-paid", "claims back a transfer the bank paid after the refund")),
+    "operator_closes_unanswered_payout": Scenario(False, act_on_payouts("NEEDS_REVIEW", "close-as-not-paid", "closes a payout the bank does not answer")),
+    "operator_acknowledges_payouts": Scenario(False, operator_acknowledges_payouts),
     "top_up_bank_refuses": Scenario(True, faulty_top_up("refused", "top_up_bank_refuses")),
     "top_up_bank_no_answer": Scenario(True, faulty_top_up("processing", "top_up_bank_no_answer")),
     "send_more_than_held": Scenario(True, send_more_than_held),
@@ -766,6 +846,12 @@ SCENARIOS = {
     "pay_unanswered_payout_account": Scenario(True, pay_at("merchant_processing", "pay_unanswered_payout_account")),
     "pay_merchant_without_account": Scenario(True, pay_at("merchant_without_account", "pay_merchant_without_account")),
     "pay_switched_off_merchant": Scenario(True, pay_at("merchant_switched_off", "pay_switched_off_merchant")),
+    "send_to_bank_refused_with_code": Scenario(True, send_to_bank_refused_with_code),
+    "send_to_bank_refused_but_moved": Scenario(True, send_to_bank(REFUSED_BUT_MOVED, "send_to_bank_refused_but_moved")),
+    "send_to_bank_paid_late": Scenario(True, send_to_bank(PAYS_LATE, "send_to_bank_paid_late")),
+    "pay_refused_with_code_payout_account": Scenario(True, pay_at("merchant_refused_code", "pay_refused_with_code_payout_account")),
+    "pay_refused_but_moved_payout_account": Scenario(True, pay_at("merchant_refused_moved", "pay_refused_but_moved_payout_account")),
+    "pay_late_paid_payout_account": Scenario(True, pay_at("merchant_pays_late", "pay_late_paid_payout_account")),
 }
 
 

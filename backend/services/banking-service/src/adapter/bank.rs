@@ -10,8 +10,14 @@ use crate::{
 pub const REFUSED_ACCOUNT_SUFFIX: &str = "-refused";
 pub const PROCESSING_ACCOUNT_SUFFIX: &str = "-processing";
 pub const UNCANCELLABLE_ACCOUNT_SUFFIX: &str = "-uncancellable";
+pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
+pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
+
+pub fn refused_as_account_suffix(code: RefusalCode) -> String {
+    format!("-refused-{}", code.name().to_lowercase().replace('_', "-"))
+}
 
 const ACCEPTED: &str = "ACCEPTED";
 const REFUSED: &str = "REFUSED";
@@ -28,11 +34,12 @@ struct Received {
     refusal_message: Option<String>,
     cancelled: bool,
     answers_cancel: bool,
+    pays_late: bool,
 }
 
 macro_rules! received {
     () => {
-        "bank_decision, money_moved, refusal_code, refusal_message, cancelled, answers_cancel"
+        "bank_decision, money_moved, refusal_code, refusal_message, cancelled, answers_cancel, pays_late"
     };
 }
 
@@ -50,6 +57,7 @@ impl Received {
             refusal_message: refusal.map(|refusal| refusal.message.clone()),
             cancelled: false,
             answers_cancel,
+            pays_late: false,
         }
     }
 
@@ -89,6 +97,10 @@ impl Received {
                 message: CANCELLED_MESSAGE.to_owned(),
             }),
             BankLookup::Received {
+                decision: BankDecision::Refused(_),
+                money_moved: true,
+            } => BankAnswer::NoAnswer,
+            BankLookup::Received {
                 decision: BankDecision::Refused(refusal),
                 ..
             } => BankAnswer::Refused(refusal),
@@ -126,8 +138,39 @@ impl PretendBank {
         .any(|number| number.ends_with(suffix))
     }
 
+    fn refusal_named(transfer: &BankTransfer) -> Option<RefusalCode> {
+        RefusalCode::ALL
+            .into_iter()
+            .find(|code| Self::ends_in(transfer, &refused_as_account_suffix(*code)))
+    }
+
+    fn received_for(transfer: &BankTransfer) -> Received {
+        let pays_late = Self::ends_in(transfer, PAYS_LATE_ACCOUNT_SUFFIX);
+        let mut received = Received::of(
+            &Self::decides(transfer),
+            !Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX) && !pays_late,
+        );
+        received.pays_late = pays_late;
+        if Self::ends_in(transfer, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX) {
+            received.bank_decision = REFUSED.to_owned();
+            received.money_moved = true;
+            received.refusal_code = Some(RefusalCode::Other.name().to_owned());
+            received.refusal_message = Some(REFUSAL_MESSAGE.to_owned());
+        }
+        received
+    }
+
     pub fn decides(transfer: &BankTransfer) -> BankAnswer {
-        if Self::ends_in(transfer, REFUSED_ACCOUNT_SUFFIX) {
+        if let Some(code) = Self::refusal_named(transfer) {
+            BankAnswer::Refused(Refusal {
+                code,
+                message: REFUSAL_MESSAGE.to_owned(),
+            })
+        } else if Self::ends_in(transfer, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX)
+            || Self::ends_in(transfer, PAYS_LATE_ACCOUNT_SUFFIX)
+        {
+            BankAnswer::NoAnswer
+        } else if Self::ends_in(transfer, REFUSED_ACCOUNT_SUFFIX) {
             BankAnswer::Refused(Refusal {
                 code: RefusalCode::Other,
                 message: REFUSAL_MESSAGE.to_owned(),
@@ -156,14 +199,11 @@ impl Bank for PretendBank {
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
-        let decided = Received::of(
-            &Self::decides(transfer),
-            !Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX),
-        );
+        let decided = Self::received_for(transfer);
         let received = sqlx::query_as::<_, Received>(concat!(
             "INSERT INTO pretend_bank_received_transfer \
-             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel, pays_late) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
              ON CONFLICT (request_id) DO UPDATE SET request_id = EXCLUDED.request_id \
              RETURNING ",
             received!()
@@ -174,6 +214,7 @@ impl Bank for PretendBank {
         .bind(&decided.refusal_code)
         .bind(&decided.refusal_message)
         .bind(decided.answers_cancel)
+        .bind(decided.pays_late)
         .fetch_one(self.database.pool())
         .await;
         match received {
@@ -213,8 +254,20 @@ impl Bank for PretendBank {
             error!(request_id, error = %failure, "The pretend bank did not cancel a transfer");
             return None;
         }
+        let paid = sqlx::query(
+            "UPDATE pretend_bank_received_transfer SET money_moved = true \
+             WHERE request_id = $1 AND pays_late AND bank_decision = $2 AND NOT cancelled",
+        )
+        .bind(request_id)
+        .bind(ACCEPTED)
+        .execute(self.database.pool())
+        .await;
+        if let Err(failure) = paid {
+            error!(request_id, error = %failure, "The pretend bank did not pay a transfer late");
+            return None;
+        }
         match self.received(request_id).await {
-            Ok(Some(received)) if received.ignores_a_cancel() => None,
+            Ok(Some(received)) if received.pays_late || received.ignores_a_cancel() => None,
             Ok(Some(received)) => Some(received.lookup()),
             Ok(None) => None,
             Err(failure) => {
