@@ -48,6 +48,20 @@ struct Reason {
     reason: &'static str,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Step {
+    flow_type: &'static str,
+    step: &'static str,
+    outcome: &'static str,
+    reason: &'static str,
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Repeated {
+    request: &'static str,
+    answer: &'static str,
+}
+
 #[derive(Clone)]
 pub struct Metrics {
     registry: Arc<Mutex<Registry>>,
@@ -58,6 +72,8 @@ pub struct Metrics {
     produced: Family<Topic, Counter>,
     dropped: Family<Reason, Counter>,
     refused_callers: Family<Reason, Counter>,
+    steps: Family<Step, Counter>,
+    repeats: Family<Repeated, Counter>,
     database: Arc<OnceLock<Database>>,
     gauges: Gauges,
     workers: Workers,
@@ -128,6 +144,8 @@ impl Default for Metrics {
         let produced = Family::<Topic, Counter>::default();
         let dropped = Family::<Reason, Counter>::default();
         let refused_callers = Family::<Reason, Counter>::default();
+        let steps = Family::<Step, Counter>::default();
+        let repeats = Family::<Repeated, Counter>::default();
         let database = Arc::new(OnceLock::new());
         let gauges = Gauges::default();
         let workers = Workers::default();
@@ -170,6 +188,16 @@ impl Default for Metrics {
             "Requests this service refused because the caller did not prove its name or may not call the route",
             refused_callers.clone(),
         );
+        registry.register(
+            "jaypay_flow_steps",
+            "Flow steps this service reached, by flow, step, outcome and reason",
+            steps.clone(),
+        );
+        registry.register(
+            "jaypay_repeated_requests",
+            "Requests this service received again under a request id it already held, by request and answer",
+            repeats.clone(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
@@ -179,6 +207,8 @@ impl Default for Metrics {
             produced,
             dropped,
             refused_callers,
+            steps,
+            repeats,
             database,
             gauges,
             workers,
@@ -247,6 +277,29 @@ impl Metrics {
 
     pub(crate) fn refused_caller(&self, reason: &'static str) {
         self.refused_callers.get_or_create(&Reason { reason }).inc();
+    }
+
+    pub(crate) fn stepped(
+        &self,
+        flow_type: &'static str,
+        step: &'static str,
+        outcome: &'static str,
+        reason: Option<&'static str>,
+    ) {
+        self.steps
+            .get_or_create(&Step {
+                flow_type,
+                step,
+                outcome,
+                reason: reason.unwrap_or_default(),
+            })
+            .inc();
+    }
+
+    pub(crate) fn repeated(&self, request: &'static str, answer: &'static str) {
+        self.repeats
+            .get_or_create(&Repeated { request, answer })
+            .inc();
     }
 
     pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {

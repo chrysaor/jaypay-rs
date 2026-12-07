@@ -46,6 +46,10 @@ On Kubernetes a service proves its name to the service it calls with a token of 
 - A request that passes carries the proven name in `X-JayPay-Service` and `X-JayPay-Service-Proof: PROVEN`, which both modes remove from what a caller sends. A change record keeps it in `service_proof`, see [docs/change-records.md](change-records.md).
 - `make k8s-smoke` sends its direct calls to banking-service and money-service with a token of the gateway's account that `kubectl create token` makes, and checks that banking-service refuses a token of payment-service that names remittance-service, a call without a token, a token of money-query-service on a route it may not call, and a token of payment-service that names a staff member.
 
+## Alerts
+
+Prometheus scrapes `/metrics` on the management port 9080 of every service, evaluates the rules of `infra/docker/prometheus/alerts.yml` and sends each firing alert to Alertmanager on `alertmanager:9093`. Alertmanager groups the alerts, holds back the ones that another alert explains, and posts them to the Slack and Discord webhooks in `ALERT_SLACK_WEBHOOK_URL` and `ALERT_DISCORD_WEBHOOK_URL`, critical ones every hour and warnings every 12 hours until they resolve. Grafana reads Prometheus and Alertmanager. No service calls Alertmanager or the webhooks itself. [alerts.md](alerts.md) lists every alert with its severity, its meaning and what to do.
+
 ## membership-service
 
 Members of the customer site: sign up, look-up, edits and the customer tokens.
@@ -930,6 +934,86 @@ Each service that takes part in a flow writes one JSON record to `jaypay.flow.ev
 | `PAYMENT_SETTLED` | succeeded once payment-service marked the payment settled, which ends the flow |
 
 money-service publishes every top-up step, remittance-service every remittance step and payment-service every payment and settlement step. A step whose call got no answer publishes nothing until the retry gets one.
+
+Before a step goes to Kafka, `FlowEvents` counts it in `jaypay_flow_steps_total{flow_type, step, outcome, reason}` of the service that reached it, so the count holds when Kafka does not take the step. The reason is the fixed sentence of the step and never an id or an amount. The recording rules of the group `flows` in `infra/docker/prometheus/alerts.yml` sort the steps that end a flow into `jaypay:flow_endings_total{ending}`:
+
+| Ending | Steps |
+| --- | --- |
+| `finished` | succeeded `WALLET_INCREASED`, `RECEIVER_CREDITED`, `BANK_TRANSFERRED`, `PAYER_DEBITED` and `PAYMENT_SETTLED` |
+| `refused` | failed `RECHARGE_REQUESTED`, `REMITTANCE_REQUESTED`, `SENDER_DEBITED`, `PAYMENT_REQUESTED` and `PAYER_DEBITED`, and `RECHARGE_FAILED` for any reason but its deadline: the flow ended before money moved |
+| `failed` | failed `RECEIVER_CREDITED`, `BANK_TRANSFERRED` and `MERCHANT_PAID_OUT`, and `RECHARGE_FAILED` because of its deadline: the flow ended after it was accepted |
+
+The rules give the share of each ending over 30 minutes and over a day, which the dashboard JayPay flows shows with the reasons, and the alerts `FlowRefusalRateAboveUsual`, `FlowFailureRateHigh` and `FlowsNotFinishing` of [docs/alerts.md](alerts.md) watch.
+
+#### The series of jaypay_flow_steps_total
+
+Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an id, an amount or a text from a request, so the series are the combinations that the flow adapters `backend/services/<service>/src/adapter/flow.rs` publish: at most 63 series in each environment, 22 from money-service, 11 from remittance-service and 30 from payment-service. A service that runs more than one replica multiplies its share by its replicas, because Prometheus scrapes each through its Service and keeps one `instance`. `scripts/check-docs.py` reads the step names and reasons of those adapters, of `RechargeFailure` in money-service and of `RefundRefusal` in payment-service and fails when this table misses one or lists one the code no longer publishes, and when the number above differs from its rows. The reason is `""` where the table says none.
+
+| Flow | Step | Outcome | Reason |
+| --- | --- | --- | --- |
+| `RECHARGE` | `RECHARGE_REQUESTED` | `SUCCEEDED` | none |
+| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The member has no registered bank account |
+| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | membership-service did not confirm the member |
+| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The bank did not confirm the account |
+| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The bank refused the charge |
+| `RECHARGE` | `RECHARGE_REQUESTED` | `FAILED` | The recharge did not finish before its deadline |
+| `RECHARGE` | `MEMBERSHIP_CHECKED` | `SUCCEEDED` | none |
+| `RECHARGE` | `MEMBERSHIP_CHECKED` | `FAILED` | The member does not exist or is not valid |
+| `RECHARGE` | `BANK_ACCOUNT_CHECKED` | `SUCCEEDED` | none |
+| `RECHARGE` | `BANK_ACCOUNT_CHECKED` | `FAILED` | The bank did not confirm the account |
+| `RECHARGE` | `BANK_CHARGED` | `SUCCEEDED` | none |
+| `RECHARGE` | `BANK_CHARGED` | `IN_PROGRESS` | The bank has not confirmed the charge yet |
+| `RECHARGE` | `BANK_CHARGED` | `FAILED` | The bank refused the charge |
+| `RECHARGE` | `WALLET_INCREASED` | `SUCCEEDED` | none |
+| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The member has no registered bank account |
+| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | membership-service did not confirm the member |
+| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The bank did not confirm the account |
+| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The bank refused the charge |
+| `RECHARGE` | `RECHARGE_FAILED` | `FAILED` | The recharge did not finish before its deadline |
+| `RECHARGE` | `CHARGE_ROLLED_BACK` | `SUCCEEDED` | none |
+| `RECHARGE` | `CHARGE_ROLLED_BACK` | `IN_PROGRESS` | The bank has not confirmed the refund yet |
+| `RECHARGE` | `CHARGE_ROLLED_BACK` | `FAILED` | The bank refused the refund |
+| `REMITTANCE` | `REMITTANCE_REQUESTED` | `SUCCEEDED` | none |
+| `REMITTANCE` | `REMITTANCE_REQUESTED` | `FAILED` | The sender does not exist or is not valid |
+| `REMITTANCE` | `REMITTANCE_REQUESTED` | `FAILED` | The receiver does not exist or is not valid |
+| `REMITTANCE` | `REMITTANCE_REQUESTED` | `FAILED` | The bank did not confirm the receiving account |
+| `REMITTANCE` | `SENDER_DEBITED` | `SUCCEEDED` | none |
+| `REMITTANCE` | `SENDER_DEBITED` | `FAILED` | money-service refused to take the amount from the sender's wallet |
+| `REMITTANCE` | `RECEIVER_CREDITED` | `SUCCEEDED` | none |
+| `REMITTANCE` | `RECEIVER_CREDITED` | `FAILED` | money-service refused to add the amount to the receiver's wallet |
+| `REMITTANCE` | `BANK_TRANSFERRED` | `SUCCEEDED` | none |
+| `REMITTANCE` | `BANK_TRANSFERRED` | `FAILED` | The bank refused the transfer |
+| `REMITTANCE` | `SENDER_REFUNDED` | `SUCCEEDED` | none |
+| `PAYMENT` | `PAYMENT_REQUESTED` | `SUCCEEDED` | none |
+| `PAYMENT` | `PAYMENT_REQUESTED` | `FAILED` | The payer does not exist or is not valid |
+| `PAYMENT` | `PAYMENT_REQUESTED` | `FAILED` | The merchant does not exist, is not valid or is not a corporate member |
+| `PAYMENT` | `PAYMENT_REQUESTED` | `FAILED` | The merchant is switched off |
+| `PAYMENT` | `PAYER_DEBITED` | `SUCCEEDED` | none |
+| `PAYMENT` | `PAYER_DEBITED` | `FAILED` | money-service refused to take the price from the payer's wallet |
+| `SETTLEMENT` | `SETTLEMENT_STARTED` | `SUCCEEDED` | none |
+| `SETTLEMENT` | `SETTLEMENT_STARTED` | `IN_PROGRESS` | The merchant has no registered bank account, so the payment waits for a later run |
+| `SETTLEMENT` | `SETTLEMENT_STARTED` | `IN_PROGRESS` | The bank account of the merchant is not valid, so nothing is sent and the payment waits for a later run |
+| `SETTLEMENT` | `MERCHANT_PAID_OUT` | `SUCCEEDED` | none |
+| `SETTLEMENT` | `MERCHANT_PAID_OUT` | `FAILED` | The bank refused the payout to the merchant |
+| `SETTLEMENT` | `PAYMENT_SETTLED` | `SUCCEEDED` | none |
+| `REFUND` | `REFUND_REQUESTED` | `SUCCEEDED` | none |
+| `REFUND` | `PAYER_REFUNDED` | `SUCCEEDED` | none |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `PAYMENT_NOT_PAID` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `PAYOUT_STARTED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUND_WINDOW_EXPIRED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUND_LIMIT_REACHED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUND_OVER_THE_PAYMENT` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUNDABLE_AMOUNT_CHANGED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `PAYMENT_DEBIT_NOT_IN_LEDGER` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `PAYMENT_DEBIT_OF_ANOTHER_PAYER` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `PAYMENT_REFUNDED_OTHERWISE` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `LEDGER_REFUSED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `CLOSED_BY_STAFF` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUNDS_DISABLED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUND_EVIDENCE_REQUIRED` |
+| `REFUND` | `PAYER_REFUNDED` | `FAILED` | `REFUSED_BY_APPROVER` |
+| `REFUND` | `PAYER_REFUNDED` | `IN_PROGRESS` | The payer has no wallet to receive the refund, so it waits for staff |
 
 The service stores each step once per flow and step. A record that Kafka delivers again keeps the first copy, and a record that is not a well formed step is logged at `WARN` and skipped: a record that is not JSON, a flow type, step or outcome it does not know, a step that belongs to another type of flow, a missing time, a blank flow id or service, and a value longer than its column. After each step it recomputes the flow from all its steps in the same transaction, under a PostgreSQL advisory lock on the flow, so steps of one flow that arrive at once leave a summary of all of them: failed once any step failed, succeeded once its last step succeeded (`WALLET_INCREASED`, `RECEIVER_CREDITED`, `BANK_TRANSFERRED`, `PAYER_DEBITED` or `PAYMENT_SETTLED`), in progress otherwise.
 

@@ -1,0 +1,10 @@
+{{ define "jaypay.title" }}[{{ .Status | toUpper }}{{ if eq .Status "firing" }}:{{ .Alerts.Firing | len }}{{ end }}] {{ .CommonLabels.alertname }}{{ with .CommonLabels.service }} on {{ . }}{{ end }}{{ with .CommonLabels.namespace }} in {{ . }}{{ end }}{{ end }}
+
+{{ define "jaypay.color" }}{{ if eq .Status "resolved" }}good{{ else if eq .CommonLabels.severity "critical" }}danger{{ else }}warning{{ end }}{{ end }}
+
+{{ define "jaypay.dashboard" }}{{ template "jaypay.grafana" }}/d/{{ or .CommonAnnotations.dashboard "jaypay-flows" }}{{ with .CommonLabels.namespace }}?var-env={{ . }}{{ end }}{{ end }}
+
+{{ define "jaypay.text" }}{{ range .Alerts }}{{ if eq .Status "resolved" }}Resolved: {{ end }}{{ .Annotations.summary }}
+{{ range .Labels.SortedPairs }}{{ .Name }}={{ .Value }} {{ end }}
+Since {{ .StartsAt.Format "2006-01-02 15:04:05 MST" }}{{ if eq .Status "resolved" }}, until {{ .EndsAt.Format "2006-01-02 15:04:05 MST" }}{{ end }}
+{{ end }}What each alert means and what to do: docs/alerts.md. Dashboard: {{ template "jaypay.dashboard" . }}{{ end }}

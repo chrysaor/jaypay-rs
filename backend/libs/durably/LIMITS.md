@@ -105,7 +105,7 @@ What the source says before any measurement:
 These limits and assumptions are read from the source. No test shows them.
 
 - The clock of the database is never moved in a test, forward or back.
-- The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.4 and no other version. No test runs against a replica or through a failover.
+- The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
 - No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
 - No test builds with `panic = "abort"`.

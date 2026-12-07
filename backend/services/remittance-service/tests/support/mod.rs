@@ -40,7 +40,7 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
@@ -188,7 +188,7 @@ impl Remittance {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
-        let (flow, steps) = FlowEvents::waiting();
+        let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let failpoints = Arc::<FailPointRegistry>::default();
         let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
@@ -242,6 +242,17 @@ impl Remittance {
 
     pub fn client(&self) -> &reqwest::Client {
         &self.client
+    }
+
+    pub async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.management))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {

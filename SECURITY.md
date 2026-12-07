@@ -12,7 +12,8 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | Dependency review | `security.yml` | PR |
 | Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. | `security.yml` | PR, push to a long-lived branch, weekly |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
-| Trivy image scan of every image this repository builds, fails on HIGH or CRITICAL. | `release.yml` | Push to `release/**`, push of a `v*` tag |
+| Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**`, push of a `v*` tag |
+| Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
@@ -20,7 +21,22 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 Long-lived branches are `master`, `develop` and `release/**`.
 
-The weekly run is Monday 03:00 KST.
+The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
+
+## Image findings
+
+`scripts/image_scan.py` runs Trivy on each image and decides. The images this repository builds come from the local Docker. The third-party images come straight from their registries, as `linux/amd64` unless `THIRD_PARTY_PLATFORM` names another platform, so the scan pulls none of them into Docker and gives the same result on every machine. `make third-party-images` lists them: every image that `infra/docker/compose.yaml` runs and does not build as `jaypay/<name>`, the image of the last `FROM` of a Compose build that is not one of ours, such as the Collector, and every image in the rendered charts and installs of `build/charts` that is not `ghcr.io/chrysaor/jaypay-rs-*` or `localhost/jaypay-rs-*`. Nobody writes the list by hand.
+
+- A CRITICAL or HIGH finding with a fixed version fails the scan, unless `image-exceptions.json` accepts it. Such a finding means a newer package exists that the image does not ship yet.
+- A CRITICAL or HIGH finding without a fixed version does not fail the scan. Nobody can fix it by updating, so failing on it would only teach people to add exceptions. The output lists each one with the day it was published, and the summary of the workflow run lists all of them. Once a fix is published, the same finding fails the scan like any other.
+- A finding without a fix that waits more than 30 days if CRITICAL or 90 days if HIGH is marked as past its limit in the output and the summary, and the workflow shows it as a warning. It still does not fail the scan: the owner decides whether to replace the image or accept it.
+- MEDIUM, LOW and UNKNOWN findings are counted in the output and do not fail it.
+- An exception names an image as a repository without tag or digest, a severity, the reason, the issue that tracks it, the day it expires, and the findings it accepts, each as a finding id and a package. It holds for that image, those packages and every tag of the image, so an update that still has the finding keeps it.
+- An exception for CRITICAL findings lasts at most 30 days, for HIGH findings at most 90 days, so the riskier ones come back first. It accepts a finding of its severity or lower, so a finding that is rescored from HIGH to CRITICAL fails again.
+- An expired exception no longer accepts its findings, which fails the scan again. An exception that lists a finding the scan of its image no longer reports with a fixed version, because the image is fixed or the finding has no fix, fails the scan too, so the exception is removed once nobody needs it.
+- The `scripts` step of `make verify` checks the file: every field, a link to an issue, a severity, a date within its limit, no finding twice.
+
+Fix a finding by moving to an image that has the fix, the next release of the upstream image or, for an image of ours, a base image or a package update in its Dockerfile. Write an exception only when no such image exists, and say in its reason why the finding stays.
 
 ## Admin console access
 
@@ -87,4 +103,4 @@ docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --re
 
 The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/develop..HEAD` to scan only your branch, like a PR run.
 
-`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`.
+`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.

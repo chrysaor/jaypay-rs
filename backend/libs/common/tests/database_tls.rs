@@ -21,7 +21,7 @@ use tokio::time::{sleep, timeout};
 
 const POSTGRES: &str = "postgres";
 const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 const ONLY_TLS: &str = "local all all trust\nhostssl all all all trust\n";
 const START: &str = "cp /certs/server.pem /server.pem && cp /certs/server-private.pem /server-private.pem \
      && chown postgres /server.pem /server-private.pem && chmod 600 /server-private.pem \
