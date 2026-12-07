@@ -839,7 +839,7 @@ async fn a_change_holds_no_transaction_while_membership_service_checks_the_membe
             )
             .await;
 
-        assert_eq!(held, 0, "{path}");
+        assert_eq!(held, Vec::<String>::new(), "{path}");
         let answered = money.change(path, &request_id, &member, 1000).await;
         assert_eq!(answered["moneyChangingResultStatus"], 1, "{path}");
     }
