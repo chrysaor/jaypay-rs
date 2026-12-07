@@ -1,6 +1,6 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 434" width="1536" height="434" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1536 540" width="1536" height="540" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <title id="title">JayPay request path</title>
-<desc id="desc">The gateway serves the customer site from frontend-web on port 8090, passes the sign-in of the realm customer to Keycloak, checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to banking-service, membership-service, money-service, payment-service, remittance-service. On port 8091 it serves the admin console from frontend-admin, passes the sign-in of the realm staff to Keycloak, checks the staff token and the role of every call against the realm keys, and then forwards to banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service. On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak. On port 8097 it serves the settlement site from frontend-settlement, passes the sign-in of the realm staff to Keycloak, checks the staff token, its role and its groups for the view of every call, and then forwards to payment-service.</desc>
+<desc id="desc">The gateway serves the customer site from frontend-web on port 8090, passes the sign-in of the realm customer to Keycloak, checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to banking-service, membership-service, money-service, payment-service, remittance-service. On port 8091 it serves the admin console from frontend-admin, passes the sign-in of the realm staff to Keycloak, checks the staff token and the role of every call against the realm keys, and then forwards to banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service. On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak. On port 8097 it serves the settlement site from frontend-settlement, passes the sign-in of the realm staff to Keycloak, checks the staff token, its role and its groups for the view of every call, and then forwards to payment-service. On port 8098 it serves the demo shop from frontend-shop and forwards /api/ to shop-server, which stands for the server of a company outside JayPay: it opens and reads checkout sessions on port 8090 with its API key. On port 8099 it serves the developer site from frontend-developers. Neither of the two has a sign-in.</desc>
 <style>
 .bg{fill:#ffffff}
 .box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
@@ -26,7 +26,7 @@
 .green{stroke:#3fb950}.greenf{fill:#3fb950}.greenbox{fill:#04260f;stroke:#3fb950}
 .gray{stroke:#8b949e}.grayf{fill:#9198a1}}
 </style>
-<rect class="bg" x="0" y="0" width="1536" height="434" rx="12"/>
+<rect class="bg" x="0" y="0" width="1536" height="540" rx="12"/>
 <rect class="bluebox" x="290" y="48" width="200" height="52" rx="8"/>
 <text class="t" x="390" y="71">gateway</text>
 <text class="s" x="390" y="87">customer site, port 8090</text>
@@ -137,4 +137,29 @@
 <path class="green" d="M1528 88 H1520"/>
 <path class="greenf" d="M1528 93 L1528 83 L1520 88 Z"/>
 <text class="l greenf" text-anchor="end" x="1520" y="412">sign-in and keys, /realms/staff/</text>
+<rect class="box" x="16" y="458" width="150" height="48" rx="8"/>
+<text class="t" x="91" y="479">frontend-shop</text>
+<text class="s" x="91" y="495">static files</text>
+<rect class="box" x="206" y="458" width="200" height="48" rx="8"/>
+<text class="t" x="306" y="479">gateway</text>
+<text class="s" x="306" y="495">demo shop, port 8098</text>
+<path class="gray" d="M206 482 H166"/>
+<path class="grayf" d="M174 487 L174 477 L166 482 Z"/>
+<text class="l grayf" text-anchor="middle" x="186" y="474">site</text>
+<rect class="box" x="466" y="458" width="210" height="48" rx="8"/>
+<text class="t" x="571" y="479">shop-server</text>
+<text class="s" x="571" y="495">holds the API key of the shop</text>
+<path class="gray" d="M406 482 H466"/>
+<path class="grayf" d="M458 477 L458 487 L466 482 Z"/>
+<text class="l grayf" text-anchor="middle" x="436" y="474">/api/</text>
+<text class="l grayf" text-anchor="start" x="466" y="524">opens and reads checkout sessions on port 8090, as a company outside JayPay does</text>
+<rect class="box" x="756" y="458" width="200" height="48" rx="8"/>
+<text class="t" x="856" y="479">gateway</text>
+<text class="s" x="856" y="495">developer site, port 8099</text>
+<rect class="box" x="996" y="458" width="170" height="48" rx="8"/>
+<text class="t" x="1081" y="479">frontend-developers</text>
+<text class="s" x="1081" y="495">static files</text>
+<path class="gray" d="M956 482 H996"/>
+<path class="grayf" d="M988 477 L988 487 L996 482 Z"/>
+<text class="l grayf" text-anchor="middle" x="976" y="474">site</text>
 </svg>

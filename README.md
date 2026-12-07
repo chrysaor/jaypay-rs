@@ -51,6 +51,8 @@ Then open these. Every host port binds to `127.0.0.1`.
 | Admin console | http://localhost:8091 |
 | Partner test site | http://localhost:8094 |
 | Settlement site | http://localhost:8097 |
+| Demo shop | http://localhost:8098 |
+| Developer site | http://localhost:8099 |
 | Grafana | http://localhost:3030 |
 | Keycloak admin console | http://localhost:8092 |
 
@@ -62,7 +64,7 @@ Sign in to the customer site with an address that `make seed` prints and `SEED_C
 
 The browser calls only its own site, and each site is a port of the gateway. The gateway checks the Keycloak token and forwards `/api/<service>/...` to the service. The services call each other over HTTP, and Kafka carries the steps of each money flow to the admin console.
 
-![A browser opens one of the 4 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.](docs/diagrams/overview.svg)
+![A browser opens one of the 6 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097, the demo shop on port 8098, the developer site on port 8099. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.](docs/diagrams/overview.svg)
 
 [docs/architecture.md](docs/architecture.md) has the request path of each site, the calls between services, messaging, storage and the components the stack runs.
 
@@ -83,7 +85,10 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [frontend-admin](docs/services.md#frontend-admin) | Admin console | none |
 | [frontend-partner](docs/services.md#frontend-partner) | Partner test site, signs in with a JayPay account over OIDC or SAML | none |
 | [frontend-settlement](docs/services.md#frontend-settlement) | Settlement site, payouts, reconciliation and the payout stop by role and group | none |
-| [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097 |
+| [frontend-shop](docs/services.md#frontend-shop) | Demo shop, the site of a company outside JayPay that takes JayPay payments | none |
+| [shop-server](docs/services.md#shop-server) | The server of the demo shop: holds its API key, opens a checkout session for each order and reads the result | none |
+| [frontend-developers](docs/services.md#frontend-developers) | Developer site, the documentation a merchant takes payments with | none |
+| [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097, 8098, 8099 |
 
 [docs/services.md](docs/services.md) has a section for each with its endpoints, data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
 

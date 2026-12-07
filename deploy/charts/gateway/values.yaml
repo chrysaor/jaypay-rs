@@ -12,6 +12,8 @@ listeners:
   admin: 8091
   partner: 8094
   settlement: 8097
+  shop: 8098
+  developers: 8099
 nodePorts: {}
 backendPort: 8080
 connectTimeout: 5s
@@ -179,6 +181,13 @@ partnerSite:
   identity:
     backend: keycloak
     paths: [/realms/partner/, /resources/]
+shopSite:
+  site: frontend-shop
+  server: shop-server
+  serverPath: /api/
+  limit: { requests: 60, unit: Minute }
+developersSite:
+  site: frontend-developers
 settlementSite:
   site: frontend-settlement
   audience: jaypay-settlement-site

@@ -493,6 +493,21 @@ services:
       otel-collector:
         condition: service_healthy
 
+  shop-server:
+    <<: *service
+    extends:
+      file: service-images.yaml
+      service: shop-server
+    environment:
+      <<: *service-env
+      JAYPAY_API_URL: http://gateway:8090/api/payment
+      JAYPAY_SITE_URL: http://localhost:8090
+      SHOP_URL: http://localhost:8098
+      JAYPAY_API_KEY: ${SHOP_JAYPAY_API_KEY}
+    depends_on:
+      otel-collector:
+        condition: service_healthy
+
   money-query-service:
     <<: *service
     extends:
@@ -590,6 +605,42 @@ services:
     mem_limit: 64m
     logging: *logging
 
+  frontend-shop:
+    labels:
+      jaypay.logs: component
+    image: jaypay/frontend-shop
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: shop
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
+  frontend-developers:
+    labels:
+      jaypay.logs: component
+    image: jaypay/frontend-developers
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: developers
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
   gateway-certificates:
     labels:
       jaypay.logs: component
@@ -623,6 +674,8 @@ services:
       - "127.0.0.1:8091:8091"
       - "127.0.0.1:8094:8094"
       - "127.0.0.1:8097:8097"
+      - "127.0.0.1:8098:8098"
+      - "127.0.0.1:8099:8099"
     volumes:
       - gateway-state:/home/nonroot
     depends_on:

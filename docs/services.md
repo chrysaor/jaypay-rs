@@ -1081,16 +1081,62 @@ The site signs staff in to the realm `staff` as the public client `jaypay-settle
 
 Every action takes a reason code, a reason and, when there is one, a reference, and payment-service records them with the staff member as it did for the admin console. Below the settlement manager the member id of a merchant shows as its first two and last two digits around `••••`, such as `10••••42`, and as `••••` when it has four digits or fewer. payment-service masks it in its answers by the role in `X-JayPay-Staff-Roles`, in `merchantId`, `franchiseId`, `requestMembershipId` and `membershipId`, and the site masks it again.
 
-## gateway
+## frontend-shop
 
-Envoy Gateway, the one entry of the four sites. It holds the route tables, checks the customer token on the customer API, checks the staff token and the role each route of the admin console needs, checks the staff token, the role and the groups each route of the settlement site needs, limits the request rate of the customer API in the cluster, and forwards. Decision [0040](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0040-gateway-api-with-envoy-gateway.md).
+The demo shop, Third Shelf Coffee Goods, a React app that nginx serves as static files. It stands for the site of a company outside JayPay that takes JayPay payments. The browser reaches it and [shop-server](#shop-server) through the [gateway](#gateway), on a listener that reaches no JayPay service.
 
 | | |
 | --- | --- |
-| Host port | `8090`, `8091`, `8094`, `8097` |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Other stores | The basket in the memory of the page |
+| Configuration | none |
+
+### What it does
+
+The page uses `@jaypay/checkout` and nothing else of JayPay: not the client of `@jaypay/api`, no sign-in and no API key. It calls only `/api/` of its own origin, which the gateway forwards to shop-server.
+
+- `/` lists the products and keeps a basket. Pay with JayPay sends the product ids and quantities to `POST /api/orders`, never a price, and goes to the checkout address the server answered, `/checkout/<sessionId>` of the customer site.
+- `/orders/return` is where JayPay sends the member back. The page asks `POST /api/orders/{orderId}/confirm` and shows what the server answered. The address alone completes nothing, because anyone can type it.
+- `/orders` lists the orders the server remembers.
+
+[frontend/README.md](../frontend/README.md#demo-shop) has the screens in detail.
+
+## frontend-developers
+
+The developer site, a React app that nginx serves as static files: the documentation a merchant reads to take JayPay payments on its own site. The browser reaches it through the [gateway](#gateway), on a listener that reaches no service at all.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Other stores | none |
+| Configuration | none |
+
+### What it does
+
+It explains the four steps of a payment, the API keys, the two endpoints of the checkout sessions, the webhooks and how to verify one, the error codes and the SDK. It has no sign-in, calls no API and holds no key. For the keys, payments, refunds and webhooks of a merchant it links to the merchant console of the customer site, `/merchant`, which is the only place that shows a key. Decision [0091](decisions/0091-the-developer-site-only-explains-and-keys-and-payments-stay-in-the-merchant-console.md).
+
+`src/reference.test.ts` of the app fails when a field, a status, an error code, a scope or an event on its pages differs from `docs/api-contract.md` or from the source of payment-service. [frontend/README.md](../frontend/README.md#developer-site) has the pages.
+
+## gateway
+
+Envoy Gateway, the one entry of the six sites. It holds the route tables, checks the customer token on the customer API, checks the staff token and the role each route of the admin console needs, checks the staff token, the role and the groups each route of the settlement site needs, limits the request rate of the customer API in the cluster, and forwards. Decision [0040](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0040-gateway-api-with-envoy-gateway.md).
+
+| | |
+| --- | --- |
+| Host port | `8090`, `8091`, `8094`, `8097`, `8098`, `8099` |
 | Memory limit | `384m` |
 | Database | none |
-| Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `frontend-settlement`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
+| Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `frontend-settlement`, `frontend-shop`, `frontend-developers`, `shop-server`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
 | Called by | the browser, and in the cluster Prometheus, which scrapes the rate limit counters of every proxy on port 19001 |
 | Kafka | none |
 | Other stores | Its own certificates in the volume `gateway-state`, written by `gateway-certificates` before it starts |
@@ -1195,6 +1241,16 @@ On the listener `settlement`, port 8097:
 | `POST /api/payment/settlement/payout-stop` | payout-stop | settlement-manager |
 | `POST /api/payment/settlement/payout-stop/lift` | payout-stop | settlement-manager |
 
+On the listener `shop`, port 8098:
+
+- `/api/` goes to shop-server, with the path as it is. At most 60 requests a minute from one address are taken in the cluster, because every new order opens a checkout session at JayPay and nobody signs in to the shop.
+- Everything else goes to frontend-shop.
+- No JayPay service and no realm of Keycloak is reachable, and the gateway checks no token here. It removes the headers `X-JayPay-Staff`, `X-JayPay-Staff-Roles`, `X-JayPay-Staff-Groups` and `X-JayPay-Service` that the client sent.
+
+On the listener `developers`, port 8099:
+
+- Everything goes to frontend-developers. No service and no realm is reachable.
+
 | View | Groups |
 | --- | --- |
 | payouts | finance, merchant-operations |
@@ -1241,3 +1297,36 @@ Then it makes one request every `TRAFFIC_INTERVAL_SECONDS`, 10 in every environm
 
 After a request that gets no answer, a 5xx, a 401 or a 429, it waits twice as long before each next attempt, up to 300 seconds, and starts with the sign-up again, so it finds its members again after the data of a stack was removed. The first answer brings the interval back. It logs every request with its outcome and every failure with the wait.
 
+## shop-server
+
+The server of the demo shop. It stands for the server of a company outside JayPay: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after it read the paid session from JayPay. It runs in Compose and in every environment.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Other stores | The newest 500 orders in its memory |
+| Configuration | `JAYPAY_API_URL`, `JAYPAY_SITE_URL`, `SHOP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `SERVICE_IDENTITY`, `RUST_LOG`. Secrets: `JAYPAY_API_KEY` from `SHOP_JAYPAY_API_KEY`. |
+
+shop-server calls no service. It asks `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` at the listener of the customer site, `/api/payment/` on port 8090 of the gateway, with `Authorization: Bearer <key>`, which is the only way in that a company outside JayPay has. So it is no caller in `backend/libs/common/callers.json`, no NetworkPolicy lets it reach a service, and in a cluster it runs with `SERVICE_IDENTITY: declared`, because it holds no service token and checks none: its callers are browsers.
+
+[backend/services/shop-server/README.md](../backend/services/shop-server/README.md) has its endpoints, how it decides that an order is paid, and its limits.
+
+### The API key
+
+The key of a stack exists only after a merchant of that stack created it, so shop-server starts without one. Without `JAYPAY_API_KEY`, or with an empty one, it warns in its log, serves the products and the orders, and answers every new order 502 `CHECKOUT_NOT_OPENED` without asking JayPay.
+
+In Compose `make shop-key` gives it a key, with `scripts/shop_key.py`:
+
+1. It signs up the member `third-shelf@example.com`, or signs in when the member exists, and makes it a corporate account as the staff operator.
+2. As that merchant it creates a key with the scope `CHECKOUT` through the customer site, as the merchant console does, and writes it to `SHOP_JAYPAY_API_KEY` in `infra/docker/.env`. It prints the first characters and the id of the key, never the key.
+3. It starts shop-server again with the new key.
+4. It revokes every other key of the merchant that is still valid, after it checked that the key in `.env` is one of the valid keys. A key that the shop no longer uses does not stay valid.
+
+Running it again replaces the key the same way: the new key works before the old one is revoked. `make e2e` runs it first. `scripts/init-env.py` keeps the value over a `make up`. After `make seed` or any other removal of the database of payment-service the key in `.env` names a key that no longer exists, JayPay answers 401 `INVALID_API_KEY`, and `make shop-key` creates a new one.
+
+In a cluster nothing creates the key. A merchant of the environment creates one in the merchant console, the Secret `jaypay` takes it under `SHOP_JAYPAY_API_KEY`, and the pods of shop-server are restarted. `make k8s-up` copies `infra/docker/.env` into the Secret, so the local cluster starts with the key of the Compose stack, which its own payment-service does not know.

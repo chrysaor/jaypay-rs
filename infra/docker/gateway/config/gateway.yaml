@@ -44,6 +44,20 @@ spec:
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: Backend
 metadata:
+  name: frontend-developers
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  endpoints:
+    - fqdn:
+        hostname: frontend-developers
+        port: 8080
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
   name: frontend-partner
   labels:
     app.kubernetes.io/name: gateway
@@ -66,6 +80,20 @@ spec:
   endpoints:
     - fqdn:
         hostname: frontend-settlement
+        port: 8080
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: frontend-shop
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  endpoints:
+    - fqdn:
+        hostname: frontend-shop
         port: 8080
 
 ---
@@ -178,6 +206,20 @@ spec:
   endpoints:
     - fqdn:
         hostname: remittance-service
+        port: 8080
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: Backend
+metadata:
+  name: shop-server
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  endpoints:
+    - fqdn:
+        hostname: shop-server
         port: 8080
 
 ---
@@ -357,6 +399,24 @@ spec:
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
 metadata:
+  name: developers-site
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: developers-site
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: 5s
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
   name: gateway
   labels:
     app.kubernetes.io/name: gateway
@@ -496,6 +556,42 @@ spec:
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: shop-site
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: shop-site
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: 5s
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: shop-server
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: shop-server
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: 5s
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: ClientTrafficPolicy
 metadata:
   name: admin
@@ -565,6 +661,28 @@ spec:
         - X-JayPay-Service
 
 ---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: shop
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: gateway
+      sectionName: shop
+  headers:
+    earlyRequestHeaders:
+      remove:
+        - X-JayPay-Staff
+        - X-JayPay-Staff-Roles
+        - X-JayPay-Staff-Groups
+        - X-JayPay-Service
+
+---
 apiVersion: gateway.networking.k8s.io/v1
 kind: Gateway
 metadata:
@@ -581,6 +699,12 @@ spec:
       allowedRoutes:
         namespaces:
           from: Same
+    - name: developers
+      protocol: HTTP
+      port: 8099
+      allowedRoutes:
+        namespaces:
+          from: Same
     - name: partner
       protocol: HTTP
       port: 8094
@@ -590,6 +714,12 @@ spec:
     - name: settlement
       protocol: HTTP
       port: 8097
+      allowedRoutes:
+        namespaces:
+          from: Same
+    - name: shop
+      protocol: HTTP
+      port: 8098
       allowedRoutes:
         namespaces:
           from: Same
@@ -1684,6 +1814,35 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: developers-site
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: developers
+  rules:
+    - filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Content-Security-Policy
+                value: "default-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'"
+              - name: Referrer-Policy
+                value: no-referrer
+              - name: X-Content-Type-Options
+                value: nosniff
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: frontend-developers
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: partner-identity
   labels:
     app.kubernetes.io/name: gateway
@@ -2329,6 +2488,58 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: frontend-settlement
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-server
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: shop
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /api/
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: shop-server
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-site
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: shop
+  rules:
+    - filters:
+        - type: ResponseHeaderModifier
+          responseHeaderModifier:
+            set:
+              - name: Content-Security-Policy
+                value: "default-src 'self'; connect-src 'self'; base-uri 'none'; object-src 'none'; form-action 'self'; frame-ancestors 'none'"
+              - name: Referrer-Policy
+                value: no-referrer
+              - name: X-Content-Type-Options
+                value: nosniff
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: frontend-shop
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

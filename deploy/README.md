@@ -370,6 +370,7 @@ customerSite:
 - With `nodePorts` the Service of the gateway has the type `NodePort` and each listener the given port on every node. They are the ports that `sites` of the Terraform module names. Without it the Service stays `ClusterIP`, as in the local cluster, where `make k8s-smoke` fails on any other type.
 - `dependency/keycloak.yaml` sets `KC_HOSTNAME` to `https://admin.<zone>`, and `CUSTOMER_SITE_URL`, `PARTNER_SITE_URL` and `SETTLEMENT_SITE_URL`, in `env` and in `realmConfig.env`, to `https://app.<zone>`, `https://partner.<zone>` and `https://settlement.<zone>`. Keycloak then names those addresses in its tokens and redirects, whatever the request looks like behind the load balancer.
 - `service/traffic-generator.yaml` sets `CUSTOMER_SITE_URL` and `ADMIN_CONSOLE_URL` to the same addresses. It still calls the gateway inside the cluster.
+- `service/shop-server.yaml` sets `JAYPAY_SITE_URL` to the address of the customer site and `SHOP_URL` to the address of the demo shop, because the browser of the member follows both. It still calls the gateway inside the cluster. Its key is the Secret key `SHOP_JAYPAY_API_KEY`: a merchant of the environment creates a key with the scope `CHECKOUT` in the merchant console, someone stores it under that name, and the pods of shop-server are restarted. Until then the shop runs and opens no checkout.
 
 `make cluster-down` removes what `make cluster-up` put there, in the order that leaves nothing behind outside the cluster:
 
@@ -411,7 +412,7 @@ dev/
   charts.yaml              chartRevision: the full commit of this repository whose charts dev runs
                            chartVersion: the version under which the registry holds those charts
   service.yaml             image.tag and image.digests of the eight services
-  frontend.yaml            image.tag and image.digests of the four sites
+  frontend.yaml            image.tag and image.digests of the six sites
   dependency.yaml, gateway.yaml, network-policy.yaml
   service/, frontend/, dependency/, gateway/, network-policy/
 prod/

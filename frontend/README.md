@@ -95,7 +95,7 @@ The demo shop, Third Shelf Coffee Goods, stands for a company outside JayPay tha
 
 The return address only tells the page to ask. Whether the order is paid is decided by the server, which reads the session from JayPay with its API key. The page holds no key. An address without an `orderId` or without a session id asks nothing.
 
-The basket lives in the memory of the page, and the server keeps the orders in memory, so a restart of the server empties the Orders screen. No image of the shop is built and no stack runs it yet: `frontend/Dockerfile` copies the manifests of the other workspaces only, and `make images` does not name it.
+The basket lives in the memory of the page, and the server keeps the orders in memory, so a restart of the server empties the Orders screen. The stack serves the shop at http://localhost:8098 from the image `jaypay/frontend-shop`, and the gateway forwards its `/api/` to shop-server.
 
 ## Developer site
 
@@ -111,7 +111,7 @@ The developer site is the documentation a merchant reads to take JayPay payments
 | The SDK | `/sdk` | `@jaypay/checkout`, with the examples of `packages/checkout/src/examples`, which the tests of the package run |
 | Your keys and payments | `/account` | Links to the merchant console of the customer site |
 
-A merchant creates, replaces and revokes its keys and sees its payments in the merchant console of the customer site, `/merchant`, which the customer realm signs in and the gateway routes for the signed-in merchant. The developer site links there and has no such screen of its own, so a key is shown in one place only and the site needs neither a sign-in nor an API route. The links go to `app.<zone>` when the site is served as `developers.<zone>`, and to http://localhost:8090 otherwise.
+A merchant creates, replaces and revokes its keys and sees its payments in the merchant console of the customer site, `/merchant`, which the customer realm signs in and the gateway routes for the signed-in merchant. The developer site links there and has no such screen of its own, so a key is shown in one place only and the site needs neither a sign-in nor an API route. The links go to `app.<zone>` when the site is served as `developers.<zone>`, and to http://localhost:8090 otherwise. The stack serves the site at http://localhost:8099 from the image `jaypay/frontend-developers`.
 
 `src/reference.ts` holds the endpoints, fields, statuses, scopes, error codes and events the pages show. `src/reference.test.ts` fails when a field or a status of the two endpoints differs from `docs/api-contract.md`, when an error code, a scope or an event is not in the source of payment-service, or when the limit differs from `merchantLimit` of the gateway chart. So a release that adds a field to the checkout session fails the test until the page names it.
 

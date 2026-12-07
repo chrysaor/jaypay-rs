@@ -15,6 +15,7 @@ PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
 IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service")
 SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner", "SETTLEMENT_SITE_URL": "settlement"}
+SHOP_URLS = {"JAYPAY_SITE_URL": "web", "SHOP_URL": "shop"}
 ENVIRONMENT_VARIABLE = {"name": "env", "multi": False, "includeAll": True, "allValue": ".*"}
 ENVIRONMENT_FILTERS = {
     "prometheus": 'namespace=~"$env"',
@@ -440,11 +441,14 @@ def site_urls(root, services, local):
     containers = rendered_containers(local, "StatefulSet")
     deployed_env = {entry["name"]: entry.get("value") for entry in containers.get("keycloak", {}).get("env") or []}
     compose_env = services.get("keycloak", {}).get("environment") or {}
+    shop_env = {entry["name"]: entry.get("value") for entry in rendered_containers(local, "Deployment").get("shop-server", {}).get("env") or []}
     partner = re.search(r"^const jayPayUrl = '([^']*)'$", read(os.path.join(root, "frontend", "apps", "partner", "src", "keycloak.ts")), re.MULTILINE)
     return [
         ("frontend/apps/partner/src/keycloak.ts: jayPayUrl", partner.group(1) if partner else None, "web"),
         *((f"compose.yaml: keycloak {key}", compose_env.get(key), listener) for key, listener in SITE_URLS.items()),
         *((f"deploy/envs/local: keycloak {key}", deployed_env.get(key), listener) for key, listener in SITE_URLS.items()),
+        *((f"compose.yaml: shop-server {key}", (services.get("shop-server", {}).get("environment") or {}).get(key), listener) for key, listener in SHOP_URLS.items()),
+        *((f"deploy/envs/local: shop-server {key}", shop_env.get(key), listener) for key, listener in SHOP_URLS.items()),
     ]
 
 

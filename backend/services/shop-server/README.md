@@ -1,6 +1,6 @@
 # shop-server
 
-The server of the demo shop, Third Shelf Coffee Goods. It stands for a company outside JayPay that takes JayPay payments on its own site: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after JayPay says its session is paid. The page of the shop is `frontend/apps/shop`. Neither runs in the Compose stack or in a cluster yet, see [#201](https://github.com/chrysaor/jaypay-rs/issues/201).
+The server of the demo shop, Third Shelf Coffee Goods. It stands for a company outside JayPay that takes JayPay payments on its own site: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after JayPay says its session is paid. The page of the shop is `frontend/apps/shop`. Both run in the Compose stack and in every environment: the shop is http://localhost:8098, and `make shop-key` gives the server its key, see [docs/services.md](../../../docs/services.md#shop-server).
 
 The SDK of the same flow for a server in TypeScript is `@jaypay/checkout/server` in `frontend/packages/checkout`. This server is written in Rust, like every service of the repository, so it calls the two endpoints itself and does not use the SDK.
 
@@ -37,7 +37,7 @@ The key is sent only as `Authorization: Bearer <key>` to `JAYPAY_API_URL`. It is
 ## Limits
 
 - The orders live in memory. A restart forgets them, a second instance does not see the orders of the first, and only the newest 500 are kept. An order that was forgotten cannot be confirmed, though its payment stands at JayPay.
-- Nobody signs in. Every visitor sees every order, and anyone can place an order, which opens a session at JayPay. The route of the gateway needs a rate limit.
+- Nobody signs in. Every visitor sees every order, and anyone can place an order, which opens a session at JayPay. The gateway takes at most 60 requests a minute from one address on `/api/` of the shop in a cluster, and has no limit in Compose.
 - An order is confirmed only when its page returns and asks. A member who pays and closes the browser leaves an order that stays `PENDING`. The webhooks of [#201](https://github.com/chrysaor/jaypay-rs/issues/201) are the answer to that.
 - The prices are constants in `src/domain.rs`.
 
@@ -45,7 +45,7 @@ The key is sent only as `Authorization: Bearer <key>` to `JAYPAY_API_URL`. It is
 
 ```sh
 cd backend
-JAYPAY_API_URL=<payment-service> JAYPAY_SITE_URL=<customer site> SHOP_URL=http://localhost:5176 JAYPAY_API_KEY=<the key> cargo run -p shop-server
+JAYPAY_API_URL=<payment-service> JAYPAY_SITE_URL=<customer site> SHOP_URL=http://localhost:5177 SERVICE_IDENTITY=declared JAYPAY_API_KEY=<the key> cargo run -p shop-server
 cd ../frontend && npm run dev:shop
 ```
 

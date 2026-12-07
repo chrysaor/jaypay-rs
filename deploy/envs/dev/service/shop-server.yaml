@@ -1,0 +1,13 @@
+env:
+  JAYPAY_API_URL: http://gateway-dev.envoy-gateway-system:8090/api/payment
+  JAYPAY_SITE_URL: http://localhost:8090
+  SHOP_URL: http://localhost:8098
+  SERVICE_IDENTITY: declared
+secretEnv:
+  JAYPAY_API_KEY: SHOP_JAYPAY_API_KEY
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    memory: 64Mi
