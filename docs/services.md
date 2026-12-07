@@ -1241,7 +1241,7 @@ On the listener `settlement`, port 8097:
 | `POST /api/payment/settlement/payout-stop` | payout-stop | settlement-manager |
 | `POST /api/payment/settlement/payout-stop/lift` | payout-stop | settlement-manager |
 
-On the listener `shop`, port 8098:
+On the listener `shop`, port 8098, which prod does not have:
 
 - `/api/` goes to shop-server, with the path as it is. At most 60 requests a minute from one address are taken in the cluster, because every new order opens a checkout session at JayPay and nobody signs in to the shop.
 - Everything else goes to frontend-shop.
@@ -1299,7 +1299,7 @@ After a request that gets no answer, a 5xx, a 401 or a 429, it waits twice as lo
 
 ## shop-server
 
-The server of the demo shop. It stands for the server of a company outside JayPay: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after it read the paid session from JayPay. It runs in Compose and in every environment.
+The server of the demo shop. It stands for the server of a company outside JayPay: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after it read the paid session from JayPay. It runs in Compose and in the environments local and dev, not in prod, and neither does [frontend-shop](#frontend-shop): the owner decided on 2026-12-07 that production runs no demo shop.
 
 | | |
 | --- | --- |

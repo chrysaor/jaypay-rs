@@ -5,7 +5,6 @@ gateway:
   frontend-developers: [http]
   frontend-partner: [http]
   frontend-settlement: [http]
-  frontend-shop: [http]
   frontend-web: [http]
   keycloak: [http]
   membership-service: [http]
@@ -14,7 +13,6 @@ gateway:
   money-service: [http]
   payment-service: [http]
   remittance-service: [http]
-  shop-server: [http]
 calls:
   banking-service:
     http: [money-service, payment-service, remittance-service]

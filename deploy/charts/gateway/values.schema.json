@@ -633,12 +633,16 @@
       "type": "object",
       "additionalProperties": false,
       "required": [
+        "enabled",
         "site",
         "server",
         "serverPath",
         "limit"
       ],
       "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
         "site": {
           "$ref": "#/definitions/name"
         },

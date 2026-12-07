@@ -1,4 +1,5 @@
 {{- $site := .Values.shopSite }}
+{{- if $site.enabled }}
 {{- $parent := dict "name" .Release.Name "sectionName" "shop" }}
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
@@ -97,3 +98,4 @@ spec:
         - {{ .Values.staff.rolesHeader }}
         - {{ .Values.staff.groupsHeader }}
         - {{ .Values.serviceHeader }}
+{{- end }}

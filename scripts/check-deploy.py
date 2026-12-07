@@ -25,6 +25,11 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("local", "platform")
+DEMO_SHOP = {"frontend-shop", "shop-server"}
+DEMO_SHOP_LISTENER = "shop"
+DEMO_SHOP_NAMES = DEMO_SHOP | {DEMO_SHOP_LISTENER, "shop-site"}
+DEMO_SHOP_SECRET_KEY = "SHOP_JAYPAY_API_KEY"
+ENVS_WITHOUT_DEMO_SHOP = ("prod",)
 AUTHORITY_DIR = "/etc/jaypay/authority"
 DOCKER_LOGS = "/var/lib/docker/containers"
 COLLECTOR_PLACE = "/var/lib/otelcol"
@@ -351,6 +356,24 @@ def limits_that_miss_query_strings(local):
     return problems
 
 
+def demo_shop_where_none_runs(rendered_dir):
+    problems = []
+    for env in ENVS_WITHOUT_DEMO_SHOP:
+        for manifest in network_policy.load(os.path.join(rendered_dir, f"{env}.json")):
+            kind, name = manifest.get("kind"), manifest["metadata"]["name"]
+            text = json.dumps(manifest)
+            if kind == "Gateway":
+                if any(listener["name"] == DEMO_SHOP_LISTENER for listener in manifest["spec"]["listeners"]):
+                    problems.append(f"{env}: the Gateway {name} has the listener {DEMO_SHOP_LISTENER}, but {env} runs no demo shop")
+            elif name in DEMO_SHOP_NAMES:
+                problems.append(f"{env}: renders the {kind} {name}, but {env} runs no demo shop")
+            elif any(f'"{part}"' in text for part in DEMO_SHOP_NAMES):
+                problems.append(f"{env}: the {kind} {name} names a part of the demo shop, but {env} runs no demo shop")
+            if DEMO_SHOP_SECRET_KEY in text:
+                problems.append(f"{env}: the {kind} {name} reads {DEMO_SHOP_SECRET_KEY}, but {env} runs no demo shop")
+    return problems
+
+
 def listeners_that_keep_identity_headers(local):
     problems = []
     for policy in network_policy.load(local):
@@ -534,6 +557,7 @@ def main():
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
+    problems += demo_shop_where_none_runs(rendered_dir)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)

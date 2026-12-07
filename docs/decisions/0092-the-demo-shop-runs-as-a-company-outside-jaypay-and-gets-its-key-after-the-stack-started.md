@@ -29,28 +29,29 @@ For the way shop-server reaches JayPay:
 
 ## Decision
 
-The agent that built the step chose the third option for the key and the second for the calls. The owner has not reviewed the choices.
+The agent that built the step chose the third option for the key and the second for the calls. The owner has not reviewed those two choices. The owner decided on 2026-12-07 that production runs no demo shop.
 
 - Without `JAYPAY_API_KEY`, or with an empty one, shop-server starts, warns, and answers every new order 502 `CHECKOUT_NOT_OPENED` without asking JayPay. A key that a header cannot carry still stops the start.
 - Compose passes `SHOP_JAYPAY_API_KEY` of `.env`, which is empty in `.env.example`. `make shop-key` runs `scripts/shop_key.py`: it signs up the merchant `third-shelf@example.com`, creates a key with the scope `CHECKOUT` through the customer site, writes it to `.env` without printing it, starts shop-server again, and then revokes every other valid key of that merchant. So each run replaces the key without a gap, the way a merchant does. `make e2e` runs the same steps first.
 - In a cluster the key is the key `SHOP_JAYPAY_API_KEY` of the Secret `jaypay`. Nothing creates it there: a person creates the key in the merchant console and stores it.
 - shop-server calls `/api/payment/checkout/sessions` on the listener of the customer site. It is no caller in `callers.json`, no NetworkPolicy lets it reach a service, and it runs with `SERVICE_IDENTITY: declared` in every environment, because it holds no service token and its callers are browsers. Prometheus does not scrape it.
 - The listener `shop` of the gateway, port 8098, sends `/api/` to shop-server, at most 60 requests a minute from one address in a cluster, and the rest to `frontend-shop`. It reaches no JayPay service and no realm.
-- `frontend-shop`, `shop-server` and `frontend-developers` run in Compose and in local, dev and prod, with 64 MiB each.
+- `frontend-shop` and `shop-server` run in Compose and in local and dev, with 64 MiB each. Prod has neither: `shopSite.enabled: false` in its `gateway.yaml` leaves out the listener `shop`, its routes and its backends, no NetworkPolicy names the two, and its Secret needs no `SHOP_JAYPAY_API_KEY`. `scripts/check-deploy.py` fails when prod renders a part of the shop.
+- `frontend-developers` runs in Compose and in local, dev and prod, with 64 MiB.
 
 ## What we gave up
 
 - A new stack takes no payment on the shop until someone runs `make shop-key`. After the database of payment-service was emptied, the key in `.env` is refused until the command runs again.
 - `make k8s-up` copies `.env` into the Secret, so the local cluster starts with the key of the Compose stack, which its payment-service does not know. No command creates a key in a cluster.
-- The Secret `jaypay` of every environment needs the key `SHOP_JAYPAY_API_KEY`, even empty, or the pods of shop-server do not start.
+- The Secret `jaypay` of local and dev needs the key `SHOP_JAYPAY_API_KEY`, even empty, or the pods of shop-server do not start.
 - The metrics of shop-server are in no dashboard and no alert.
 - The Terraform module `sites` still names four sites, so an environment on AWS has no `shop.<zone>` and no `developers.<zone>` yet.
-- The demo shop runs in prod as well, where it is a shop anyone can order on.
+- Prod differs from dev by two workloads and a listener, so a payment on a shop is tried in dev and not in prod.
 
 ## When to decide again
 
 - When the shop should take payments right after `make up`, or in a cluster without a person.
-- When prod should not run the demo shop.
+- When production needs a shop to check a payment end to end after a release.
 - When the sites get their addresses on AWS.
 
 ## Links

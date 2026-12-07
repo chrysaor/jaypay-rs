@@ -182,6 +182,7 @@ partnerSite:
     backend: keycloak
     paths: [/realms/partner/, /resources/]
 shopSite:
+  enabled: true
   site: frontend-shop
   server: shop-server
   serverPath: /api/

@@ -1,6 +1,6 @@
 # shop-server
 
-The server of the demo shop, Third Shelf Coffee Goods. It stands for a company outside JayPay that takes JayPay payments on its own site: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after JayPay says its session is paid. The page of the shop is `frontend/apps/shop`. Both run in the Compose stack and in every environment: the shop is http://localhost:8098, and `make shop-key` gives the server its key, see [docs/services.md](../../../docs/services.md#shop-server).
+The server of the demo shop, Third Shelf Coffee Goods. It stands for a company outside JayPay that takes JayPay payments on its own site: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after JayPay says its session is paid. The page of the shop is `frontend/apps/shop`. Both run in the Compose stack and in the environments local and dev, not in prod: the shop is http://localhost:8098, and `make shop-key` gives the server its key, see [docs/services.md](../../../docs/services.md#shop-server).
 
 The SDK of the same flow for a server in TypeScript is `@jaypay/checkout/server` in `frontend/packages/checkout`. This server is written in Rust, like every service of the repository, so it calls the two endpoints itself and does not use the SDK.
 
