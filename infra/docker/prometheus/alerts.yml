@@ -139,6 +139,10 @@ groups:
         expr: max by (namespace) (jaypay_remittance_refunded_but_paid) > 0
         annotations:
           summary: '{{ $value }} remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence'
+      - alert: RemittanceRefundRefused
+        expr: max by (namespace) (jaypay_remittance_refunds_refused) > 0
+        annotations:
+          summary: '{{ $value }} remittances wait for a refund of the sender that money-service refuses. An operator tries them again or closes the refused refund from the review list with the evidence of what was done for the sender'
       - alert: PaymentSweepGaveUp
         expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0
         annotations:

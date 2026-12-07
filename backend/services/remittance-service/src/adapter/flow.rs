@@ -60,6 +60,11 @@ fn report(from: Status, to: Status) -> Option<(&'static str, FlowOutcome, Option
             Some("The bank refused the transfer"),
         ),
         (Refunding, Refunded) => ("SENDER_REFUNDED", Succeeded, None),
+        (Refunding, Status::RefundClosed) => (
+            "SENDER_REFUNDED",
+            Failed,
+            Some("money-service refused the refund of the sender and a person closed it"),
+        ),
         _ => return None,
     })
 }

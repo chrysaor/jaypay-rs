@@ -106,6 +106,16 @@ impl Rejection {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NotRefundableDetail<'a> {
+    error: &'static str,
+    message: &'static str,
+    reason: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refunded_by: Option<&'a str>,
+}
+
 enum Refused {
     Rejected(Rejection),
     Conflict(Rejection),
@@ -177,9 +187,17 @@ impl From<ChangeFailed> for Refused {
                 "REQUEST_ID_REUSED",
                 "This requestId was already used for a different change.",
             )),
-            ChangeFailed::NotRefundable => Self::Conflict(Rejection::new(
-                "NOT_REFUNDABLE",
-                "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+            ChangeFailed::NotRefundable(why) => Self::Answered(Box::new(
+                (
+                    StatusCode::CONFLICT,
+                    Json(NotRefundableDetail {
+                        error: "NOT_REFUNDABLE",
+                        message: "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+                        reason: why.name(),
+                        refunded_by: why.refunded_by(),
+                    }),
+                )
+                    .into_response(),
             )),
             ChangeFailed::MembershipNotConfirmed => Self::Unavailable(Rejection::new(
                 "MEMBERSHIP_NOT_CONFIRMED",

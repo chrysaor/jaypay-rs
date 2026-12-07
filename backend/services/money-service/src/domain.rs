@@ -112,6 +112,34 @@ impl ChangeStatus {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRefundable {
+    NoDecrease,
+    DecreaseNotApplied,
+    AlreadyRefunded { refunded_by: String },
+    RefundedInPart,
+    NotWaitingForTheBank,
+}
+
+impl NotRefundable {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::NoDecrease => "NO_DECREASE",
+            Self::DecreaseNotApplied => "DECREASE_NOT_APPLIED",
+            Self::AlreadyRefunded { .. } => "ALREADY_REFUNDED",
+            Self::RefundedInPart => "REFUNDED_IN_PART",
+            Self::NotWaitingForTheBank => "NOT_WAITING_FOR_THE_BANK",
+        }
+    }
+
+    pub fn refunded_by(&self) -> Option<&str> {
+        match self {
+            Self::AlreadyRefunded { refunded_by } => Some(refunded_by),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Voiding {
     Voided,

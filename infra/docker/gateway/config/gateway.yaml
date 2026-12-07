@@ -830,6 +830,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/close-refused-refund
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/remittance/remittance/approvals/[0-9]+/approve
         - method: POST
           path:

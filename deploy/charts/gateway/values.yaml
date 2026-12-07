@@ -76,6 +76,7 @@ adminConsole:
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-paid" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-not-paid" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/acknowledge-refunded-but-paid" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-refused-refund" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/approvals }
     - { role: operator, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/approve" }
     - { role: admin, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/approve-as-admin" }

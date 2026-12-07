@@ -86,7 +86,10 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'confirm-bank-mismatch' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-paid' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-not-paid' }).catch(() => undefined)
-    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'acknowledge-refunded-but-paid' })
+    await remittanceReview
+      .actOnRemittanceReview({ ...reason, action: 'acknowledge-refunded-but-paid' })
+      .catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-refused-refund' })
   },
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
@@ -184,6 +187,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/reviews/[^/]+/close-as-paid',
       'operator POST /remittance/reviews/[^/]+/close-as-not-paid',
       'operator POST /remittance/reviews/[^/]+/acknowledge-refunded-but-paid',
+      'operator POST /remittance/reviews/[^/]+/close-refused-refund',
       'operator POST /remittance/approvals/[0-9]+/approve',
       'admin POST /remittance/approvals/[0-9]+/approve-as-admin',
       'operator POST /remittance/approvals/[0-9]+/refuse',
