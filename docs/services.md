@@ -137,7 +137,7 @@ The code is in `backend/services/banking-service`. The steps of the top-up saga 
 | `-refused-moved` | no answer | refused but moved | refused but moved | a transfer `REFUSED_BUT_MOVED`, a remittance `COMPLETED` with the review `BANK_ANSWER_MISMATCH`, a payout `PAID_DESPITE_REFUSAL` |
 | `-pays-late` | no answer | still processing until a cancel, then landed | no answer, and it moves the money | a remittance closed as not paid and refunded that becomes `REFUNDED_BUT_PAID`, a payout closed as not paid that becomes `CLOSED_BUT_PAID` |
 
-The column `pays_late` of `pretend_bank_received_transfer`, added by the migration `0009`, keeps which transfers pay late. `tests/pretend_bank_accounts.rs` of banking-service proves the answers of banking-service for each ending, and the tests of remittance-service and payment-service with their stand-in for banking-service prove what each answer becomes.
+The column `pays_late` of `pretend_bank_received_transfer`, added by the migration `0011`, keeps which transfers pay late. `tests/pretend_bank_accounts.rs` of banking-service proves the answers of banking-service for each ending, and the tests of remittance-service and payment-service with their stand-in for banking-service prove what each answer becomes.
 
 ### Endpoints
 
