@@ -865,7 +865,7 @@ fn session_refused(refused: SessionRefused, path: &str) -> Response {
         .answer(StatusCode::BAD_REQUEST),
         SessionRefused::OrderIdReused => Answer {
             error: "ORDER_ID_REUSED",
-            message: "This orderId already has a checkout session with another amount.",
+            message: "This orderId already has a checkout session with another amount, orderName or returnUrl.",
         }
         .answer(StatusCode::CONFLICT),
         SessionRefused::StoreFailed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),

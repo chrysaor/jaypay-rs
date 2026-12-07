@@ -2350,7 +2350,7 @@ where
             .store
             .open(&id, &order, CheckoutSession::LIFETIME)
             .await?;
-        if session.order.price != order.price {
+        if session.order != order {
             return Err(SessionRefused::OrderIdReused);
         }
         Ok(self.checkout(session).await?)
