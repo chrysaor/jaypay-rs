@@ -37,3 +37,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-07 | [The image build could not find the example of durably-saga](2026-12-07-the-image-build-could-not-find-an-example.md) | [#302](https://github.com/chrysaor/jaypay-rs/issues/302) |
 
 | 2026-12-07 | [The settlement site refused every request that came through the gateway](2026-12-07-the-settlement-site-refused-every-request-that-came-through-the-gateway.md) | [#35](https://github.com/chrysaor/jaypay-rs/issues/35) |
+| 2026-12-07 | [Vault lost the token of membership-service after a restart](2026-12-07-vault-lost-the-token-of-membership-service-after-a-restart.md) | [#340](https://github.com/chrysaor/jaypay-rs/issues/340) |
