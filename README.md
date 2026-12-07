@@ -102,7 +102,7 @@ Every service writes JSON logs, sends traces over OpenTelemetry and serves metri
 | --- | --- |
 | `make build`, `make test` | Builds and tests the backend and the frontend |
 | `make verify` | Runs the gate that CI runs. Docker must be running |
-| `make e2e` | Drives the three sites of the running stack in a browser |
+| `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
 | `make` | Lists every target |
 
 A change goes from `feature/<issue>-<name>` through a pull request into `develop`, and a release from `release/X.Y.Z` into `master`. One maintainer develops JayPay with coding agents that follow [CLAUDE.md](CLAUDE.md). [CONTRIBUTING.md](CONTRIBUTING.md) has every command, the layout of the repository, the steps for a change and a release, and how the agents work.
