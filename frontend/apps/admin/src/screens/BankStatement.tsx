@@ -2,10 +2,12 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useQuery } from '@tanstack/react-query'
 import { useState } from 'react'
-import { actOnDifference, findDifferenceChanges, findStatementDifferences, findStatementRuns, type StatementDifference } from '../api/bankStatement'
+import { actOnDifference, findDifferenceChanges, findStatementDifferences, findStatementRuns, type StatementDifference, type StatementRun } from '../api/bankStatement'
 import { useAccess } from '../permissions'
 import { BankBalance } from './BankBalance'
-import { DifferenceAct, DifferenceHistory, differenceStates } from './DifferenceActions'
+import { DifferenceAct, DifferenceHistory } from './DifferenceActions'
+import { differenceStates } from './differenceStates'
+import { StatementRevisions } from './StatementRevisions'
 
 const kinds: Record<string, string> = {
   ONLY_AT_THE_BANK: 'Only at the bank',
@@ -33,6 +35,18 @@ function ours(difference: StatementDifference) {
   return `${amount(difference.ourAmount)}, ${difference.ourStatus}`
 }
 
+function foundIn(difference: StatementDifference) {
+  const revision = `Revision ${String(difference.revision)}`
+  return difference.followsDifferenceId === null ? revision : `${revision}, after difference ${String(difference.followsDifferenceId)}`
+}
+
+function revisionOf(run: StatementRun) {
+  if (run.revision === null) return 'None'
+  if (run.rechecks === 0) return String(run.revision)
+  const times = run.rechecks === 1 ? '1 time' : `${String(run.rechecks)} times`
+  return `${String(run.revision)}, checked again ${times}`
+}
+
 function bank(difference: StatementDifference) {
   if (difference.bankLines === 0) return 'No line'
   const lines = difference.bankLines === 1 ? '1 line' : `${String(difference.bankLines)} lines`
@@ -43,6 +57,7 @@ export function BankStatement() {
   const { editMembers } = useAccess()
   const [done, setDone] = useState('')
   const [shown, setShown] = useState<number | null>(null)
+  const [revisionsOf, setRevisionsOf] = useState<string | null>(null)
   const differences = useQuery({ queryKey: ['bank-statement', 'differences'], queryFn: findStatementDifferences })
   const runs = useQuery({ queryKey: ['bank-statement', 'runs'], queryFn: findStatementRuns })
   const open = differences.data?.differences ?? []
@@ -54,7 +69,9 @@ export function BankStatement() {
         Once a day banking-service reads the statement of the company account at the bank for the day before and
         matches each line with the transfer of the same request id. A transfer the bank booked after midnight is
         matched on the next day. Nothing is corrected by itself: a difference stays until a later statement answers it
-        or a person resolves it with a reason and the evidence, and every change of it is kept.
+        or a person resolves it with a reason and the evidence, and every change of it is kept. A reconciled day is asked
+        for again once a day for a few days: when the bank corrects its statement, the correction is kept as a new
+        revision beside the old one and the day is reconciled again with it.
       </p>
       {done === '' ? null : (
         <p className="notice notice-success" role="status">
@@ -71,6 +88,7 @@ export function BankStatement() {
               <th>Transfer</th>
               <th>Kind</th>
               <th>Found on</th>
+              <th>Statement</th>
               <th>Our record</th>
               <th>The bank</th>
               <th>State</th>
@@ -84,6 +102,7 @@ export function BankStatement() {
                 <td>{difference.requestId}</td>
                 <td>{kinds[difference.kind] ?? difference.kind}</td>
                 <td>{difference.day}</td>
+                <td>{foundIn(difference)}</td>
                 <td>{ours(difference)}</td>
                 <td>{bank(difference)}</td>
                 <td>{states[difference.state] ?? difference.state}</td>
@@ -135,6 +154,8 @@ export function BankStatement() {
               <th>Differences</th>
               <th>Attempts</th>
               <th>Reconciled at</th>
+              <th>Revision</th>
+              <th>Revisions</th>
             </tr>
           </thead>
           <tbody>
@@ -146,11 +167,31 @@ export function BankStatement() {
                 <td>{run.differences}</td>
                 <td>{run.attempts}</td>
                 <td>{run.reconciledAt === null ? 'Not yet' : formatDateTime(run.reconciledAt)}</td>
+                <td>{revisionOf(run)}</td>
+                <td>
+                  {run.revision === null ? null : (
+                    <button
+                      type="button"
+                      className="link-button"
+                      onClick={() => {
+                        setRevisionsOf(run.day)
+                      }}
+                    >
+                      Show revisions
+                    </button>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>
         </table>
       ) : null}
+      {revisionsOf === null ? null : (
+        <>
+          <h2>Revisions of {revisionsOf}</h2>
+          <StatementRevisions day={revisionsOf} />
+        </>
+      )}
       <BankBalance onDone={setDone} />
     </>
   )

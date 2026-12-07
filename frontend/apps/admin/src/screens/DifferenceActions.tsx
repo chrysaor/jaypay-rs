@@ -134,9 +134,3 @@ export function DifferenceHistory({ queryKey, load }: HistoryProps) {
     </>
   )
 }
-
-export const differenceStates: Record<string, string> = {
-  OPEN: 'Open',
-  INVESTIGATING: 'Investigating',
-  RESOLVED: 'Resolved',
-}

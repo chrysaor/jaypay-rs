@@ -10,7 +10,8 @@ import {
   type BalanceComparison,
 } from '../api/bankBalance'
 import { useAccess } from '../permissions'
-import { DifferenceAct, DifferenceHistory, differenceStates } from './DifferenceActions'
+import { DifferenceAct, DifferenceHistory } from './DifferenceActions'
+import { differenceStates } from './differenceStates'
 
 const outcomes: Record<string, string> = {
   STATEMENT_NOT_RECONCILED: 'Statement not reconciled yet',

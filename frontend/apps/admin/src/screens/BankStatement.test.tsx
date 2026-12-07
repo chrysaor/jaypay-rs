@@ -20,6 +20,8 @@ const difference = {
   ourAmount: -600,
   bankAmount: -600,
   bankLines: 1,
+  revision: 1,
+  followsDifferenceId: null,
   foundAt: '2026-12-06T21:00:00.000Z',
   resolution: null,
   resolvedAt: null,
@@ -35,6 +37,9 @@ const run = {
   firstTriedAt: '2026-12-06T21:00:00.000Z',
   lastTriedAt: '2026-12-06T21:00:00.000Z',
   reconciledAt: '2026-12-06T21:00:00.000Z',
+  revision: 1,
+  rechecks: 0,
+  lastRecheckedAt: null,
 }
 
 describe('the bank statement', () => {
@@ -150,6 +155,66 @@ describe('the bank statement', () => {
 
     expect(await screen.findByText(/INVESTIGATE by operator-kim: Asked the bank/)).toBeInTheDocument()
     expect(screen.getByText(/FOUND by System \(banking-service\)/)).toBeInTheDocument()
+  })
+
+  test('shows the revisions of a corrected statement and what each changed', async () => {
+    const line = (transactionNumber: number, requestId: string, amount: number) => ({
+      transactionNumber,
+      requestId,
+      amount,
+      bookedAt: '2026-12-05T03:00:00.000Z',
+    })
+    fakeRoutes({
+      ...signedInAs('VIEWER'),
+      [differencesRoute]: {
+        body: { differences: [{ ...difference, revision: 2, followsDifferenceId: 5 }], nextBefore: null },
+      },
+      [runsRoute]: { body: { runs: [{ ...run, revision: 2, rechecks: 2, lastRecheckedAt: '2026-12-08T21:00:00.000Z' }], nextBefore: null } },
+      ['GET /api/banking/banking/statement-reconciliation/statements/2026-12-05']: {
+        body: {
+          day: '2026-12-05',
+          revisions: [
+            {
+              revision: 2,
+              receivedAt: '2026-12-07T21:00:00.000Z',
+              inForce: true,
+              openingBalance: 1000,
+              closingBalance: 690,
+              lines: [line(3, 'r-3', -310)],
+              changes: {
+                openingBalance: null,
+                closingBalance: { before: 1300, after: 690 },
+                linesAdded: [],
+                linesRemoved: [line(2, 'r-2', 400)],
+                amountsChanged: [{ transactionNumber: 3, requestId: 'r-3', before: -300, after: -310 }],
+              },
+            },
+            {
+              revision: 1,
+              receivedAt: '2026-12-06T21:00:00.000Z',
+              inForce: false,
+              openingBalance: 1000,
+              closingBalance: 1300,
+              lines: [line(2, 'r-2', 400), line(3, 'r-3', -300)],
+              changes: null,
+            },
+          ],
+        },
+      },
+    })
+    renderApp('/bank-statement')
+    const user = userEvent.setup()
+
+    expect(within(await screen.findByRole('row', { name: /r-7/ })).getByText('Revision 2, after difference 5')).toBeInTheDocument()
+    const day = within(screen.getByRole('row', { name: /Differences found/ }))
+    expect(day.getByText('2, checked again 2 times')).toBeInTheDocument()
+    await user.click(day.getByRole('button', { name: 'Show revisions' }))
+
+    const corrected = within(await screen.findByRole('row', { name: /In force/ }))
+    expect(corrected.getByText('Closing balance ₩1,300 to ₩690')).toBeInTheDocument()
+    expect(corrected.getByText('Removed r-2 ₩400')).toBeInTheDocument()
+    expect(corrected.getByText('r-3 -₩300 to -₩310')).toBeInTheDocument()
+    expect(within(screen.getByRole('row', { name: /Replaced/ })).getByText('First revision')).toBeInTheDocument()
   })
 })
 

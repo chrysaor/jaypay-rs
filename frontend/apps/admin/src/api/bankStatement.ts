@@ -14,6 +14,9 @@ const runSchema = z.object({
   firstTriedAt: z.string(),
   lastTriedAt: z.string(),
   reconciledAt: z.string().nullable(),
+  revision: z.number().nullable(),
+  rechecks: z.number(),
+  lastRecheckedAt: z.string().nullable(),
 })
 
 const differenceSchema = z.object({
@@ -26,6 +29,8 @@ const differenceSchema = z.object({
   ourAmount: z.number().nullable(),
   bankAmount: z.number().nullable(),
   bankLines: z.number(),
+  revision: z.number(),
+  followsDifferenceId: z.number().nullable(),
   foundAt: z.string(),
   resolution: z.string().nullable(),
   resolvedAt: z.string().nullable(),
@@ -44,12 +49,44 @@ const changeSchema = z.object({
   changedAt: z.string(),
 })
 
+const lineSchema = z.object({
+  transactionNumber: z.number(),
+  requestId: z.string(),
+  amount: z.number(),
+  bookedAt: z.string(),
+})
+
+const movedSchema = z.object({ before: z.number(), after: z.number() }).nullable()
+
+const revisionSchema = z.object({
+  revision: z.number(),
+  receivedAt: z.string(),
+  inForce: z.boolean(),
+  openingBalance: z.number(),
+  closingBalance: z.number(),
+  lines: z.array(lineSchema),
+  changes: z
+    .object({
+      openingBalance: movedSchema,
+      closingBalance: movedSchema,
+      linesAdded: z.array(lineSchema),
+      linesRemoved: z.array(lineSchema),
+      amountsChanged: z.array(z.object({ transactionNumber: z.number(), requestId: z.string(), before: z.number(), after: z.number() })),
+    })
+    .nullable(),
+})
+
+export type StatementRevision = z.output<typeof revisionSchema>
 export type StatementRun = z.output<typeof runSchema>
 export type StatementDifference = z.output<typeof differenceSchema>
 export type DifferenceChange = z.output<typeof changeSchema>
 
 export function findStatementRuns() {
   return call('banking', `${base}/runs`, z.object({ runs: z.array(runSchema) }))
+}
+
+export function findStatementRevisions(day: string) {
+  return call('banking', `${base}/statements/${day}`, z.object({ day: z.string(), revisions: z.array(revisionSchema) }))
 }
 
 export function findStatementDifferences() {

@@ -58,6 +58,7 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findLateWork: () => lateWork.findLateWork(),
   findStatementRuns: () => bankStatement.findStatementRuns(),
   findStatementDifferences: () => bankStatement.findStatementDifferences(),
+  findStatementRevisions: () => bankStatement.findStatementRevisions('2026-12-05'),
   findBalanceComparisons: () => bankBalance.findBalanceComparisons(),
   findBalanceDifferences: () => bankBalance.findBalanceDifferences(),
   findBalanceDifferenceChanges: () => bankBalance.findBalanceDifferenceChanges(4),

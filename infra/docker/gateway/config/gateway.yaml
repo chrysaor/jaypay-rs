@@ -739,6 +739,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/statements/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/banking/banking/statement-reconciliation/differences/[0-9]+/changes
       filters:
         - type: ExtensionRef

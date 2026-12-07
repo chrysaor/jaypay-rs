@@ -49,6 +49,7 @@ adminConsole:
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
     - { role: viewer, service: banking, method: GET, path: /banking/statement-reconciliation/runs }
     - { role: viewer, service: banking, method: GET, path: /banking/statement-reconciliation/differences }
+    - { role: viewer, service: banking, method: GET, path: "/banking/statement-reconciliation/statements/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
     - { role: viewer, service: banking, method: GET, path: "/banking/statement-reconciliation/differences/[0-9]+/changes" }
     - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/investigate" }
     - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/resolve" }
