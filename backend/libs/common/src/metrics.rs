@@ -48,6 +48,14 @@ struct Dropped {
     reason: &'static str,
 }
 
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+struct Step {
+    flow_type: &'static str,
+    step: &'static str,
+    outcome: &'static str,
+    reason: &'static str,
+}
+
 #[derive(Clone)]
 pub struct Metrics {
     registry: Arc<Mutex<Registry>>,
@@ -57,6 +65,7 @@ pub struct Metrics {
     behind: Family<Partition, Gauge>,
     produced: Family<Topic, Counter>,
     dropped: Family<Dropped, Counter>,
+    steps: Family<Step, Counter>,
     database: Arc<OnceLock<Database>>,
     gauges: Gauges,
 }
@@ -125,6 +134,7 @@ impl Default for Metrics {
         let behind = Family::<Partition, Gauge>::default();
         let produced = Family::<Topic, Counter>::default();
         let dropped = Family::<Dropped, Counter>::default();
+        let steps = Family::<Step, Counter>::default();
         let database = Arc::new(OnceLock::new());
         let gauges = Gauges::default();
         let mut registry = Registry::default();
@@ -160,6 +170,11 @@ impl Default for Metrics {
             "Flow steps this service did not send to Kafka",
             dropped.clone(),
         );
+        registry.register(
+            "jaypay_flow_steps",
+            "Flow steps this service reached, by flow, step, outcome and reason",
+            steps.clone(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
@@ -168,6 +183,7 @@ impl Default for Metrics {
             behind,
             produced,
             dropped,
+            steps,
             database,
             gauges,
         }
@@ -227,6 +243,23 @@ impl Metrics {
 
     pub(crate) fn dropped(&self, reason: &'static str) {
         self.dropped.get_or_create(&Dropped { reason }).inc();
+    }
+
+    pub(crate) fn stepped(
+        &self,
+        flow_type: &'static str,
+        step: &'static str,
+        outcome: &'static str,
+        reason: Option<&'static str>,
+    ) {
+        self.steps
+            .get_or_create(&Step {
+                flow_type,
+                step,
+                outcome,
+                reason: reason.unwrap_or_default(),
+            })
+            .inc();
     }
 
     pub(crate) fn answered(&self, method: &Method, uri: &str, status: StatusCode, took: Duration) {

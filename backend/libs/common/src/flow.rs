@@ -31,6 +31,16 @@ pub enum FlowOutcome {
     Failed,
 }
 
+impl FlowOutcome {
+    fn name(self) -> &'static str {
+        match self {
+            Self::InProgress => "IN_PROGRESS",
+            Self::Succeeded => "SUCCEEDED",
+            Self::Failed => "FAILED",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowStepEvent {
@@ -78,6 +88,12 @@ impl FlowEvents {
     }
 
     pub fn publish(&self, event: FlowStepEvent) {
+        self.metrics.stepped(
+            event.flow_type,
+            event.step,
+            event.outcome.name(),
+            event.reason,
+        );
         if let Err(failure) = self.steps.try_send((event, trace_context::carried())) {
             let ((event, _), reason) = match failure {
                 mpsc::error::TrySendError::Full(step) => (step, QUEUE_FULL),
@@ -159,6 +175,36 @@ mod tests {
                 .contains(r#"flow_steps_dropped_total{reason="queue_full"} 2"#),
             "{}",
             metrics.encode()
+        );
+    }
+
+    #[test]
+    fn counts_each_step_by_flow_step_outcome_and_reason_whether_kafka_takes_it_or_not() {
+        let metrics = Metrics::default();
+        let (events, waiting) = FlowEvents::queue(&metrics);
+        drop(waiting);
+
+        events.publish(step("r-1"));
+        events.publish(step("r-2"));
+        events.publish(FlowStepEvent {
+            step: "BANK_TRANSFERRED",
+            outcome: FlowOutcome::Failed,
+            reason: Some("The bank refused the transfer"),
+            ..step("r-3")
+        });
+
+        let text = metrics.encode();
+        assert!(
+            text.contains(
+                r#"jaypay_flow_steps_total{flow_type="REMITTANCE",step="REMITTANCE_REQUESTED",outcome="SUCCEEDED",reason=""} 2"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"jaypay_flow_steps_total{flow_type="REMITTANCE",step="BANK_TRANSFERRED",outcome="FAILED",reason="The bank refused the transfer"} 1"#
+            ),
+            "{text}"
         );
     }
 
