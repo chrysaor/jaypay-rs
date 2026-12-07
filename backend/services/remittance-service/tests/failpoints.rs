@@ -5,12 +5,18 @@ use remittance_service::failpoints::{
     CONFIRMATION_BEFORE_CALL, CREDIT_BEFORE_CALL, OF_A_CLOSING_BY_HAND, OF_A_REVIEW, OF_A_VOID,
     OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT,
     OF_THE_RECEIVER_CHECK, OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER,
-    REVIEW_AFTER_COMMIT, REVIEW_BEFORE_COMMIT, SWEEP_AFTER_COMMIT, TRANSFER_AFTER_COMMIT,
-    TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
+    REVIEW_AFTER_COMMIT, REVIEW_BEFORE_COMMIT, SWEEP_AFTER_COMMIT, SWEEP_BEFORE_COMMIT,
+    TRANSFER_AFTER_COMMIT, TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
 };
 use reqwest::StatusCode;
 use serde_json::json;
-use std::sync::{Arc, Barrier};
+use std::{
+    sync::{Arc, Barrier},
+    time::Duration,
+};
+
+use jaypay_common::metrics::Metrics;
+use remittance_service::run_in_background;
 use support::{Remittance, request_id, status, to_bank, to_member};
 
 const OPENING: i64 = 10_000;
@@ -852,4 +858,44 @@ fn every_fail_point_is_stopped_at_by_a_test() {
     for point in all() {
         assert!(stopped_at.contains(&point), "{point}");
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sweep_that_panics_once_runs_again_and_is_counted() {
+    let remittance = Remittance::start().await;
+    let waiting = waits_for_its_credit(&remittance, 0).await;
+    the_credit_answers_again(&remittance, &waiting);
+    fail_parallel::cfg(
+        remittance.failpoints.clone(),
+        SWEEP_BEFORE_COMMIT,
+        "1*panic",
+    )
+    .unwrap();
+    let metrics = Metrics::default();
+
+    run_in_background(
+        &remittance.remittances,
+        &metrics,
+        Duration::from_millis(50),
+        Duration::from_millis(10),
+    );
+
+    let mut left = None;
+    for _ in 0..300 {
+        left = stored(&remittance, &waiting.asked.request_id).await;
+        if left.as_deref() == Some("COMPLETED") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let served = metrics.encode();
+    assert_eq!(
+        left.as_deref(),
+        Some("COMPLETED"),
+        "the sweep never ran again"
+    );
+    assert!(
+        served.contains("\njaypay_worker_panics_total{worker=\"sweep\"} 1\n"),
+        "{served}"
+    );
 }

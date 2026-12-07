@@ -15,3 +15,4 @@ pub mod producer;
 pub mod server;
 pub mod staff;
 pub mod trace_context;
+pub mod workers;

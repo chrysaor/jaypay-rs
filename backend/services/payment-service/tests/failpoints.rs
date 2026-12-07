@@ -1,13 +1,20 @@
 mod support;
 
-use std::sync::{Arc, Barrier};
+use std::{
+    sync::{Arc, Barrier},
+    time::Duration,
+};
+
+use jaypay_common::metrics::Metrics;
 
 use payment_service::failpoints::{
     ACTION_BEFORE_NOTE, FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT,
     OF_A_PAYOUT_STOP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_INQUIRY,
     PAYMENT_BEFORE_CLAIM, PAYMENT_BEFORE_DEBIT, REVIEW_BEFORE_NOTE, SETTLEMENT_AFTER_CLOSE_BY_HAND,
-    SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM, SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
+    SETTLEMENT_AFTER_VOID, SETTLEMENT_BEFORE_CONFIRM, SETTLEMENT_BEFORE_RECONCILIATION,
+    SWEEP_AFTER_PICK, SWEEP_BEFORE_PICK,
 };
+use payment_service::{Background, run_in_background};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{Payment, TEST_SWEEP, payment, request_id};
@@ -987,4 +994,69 @@ async fn a_close_as_not_paid_whose_process_dies_after_the_bank_closed_it_leaves_
             "{point}"
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_sweep_and_the_settlement_that_panic_once_run_again_and_are_counted() {
+    let stack = Stack::start().await;
+    let asked = stack.asked_with_balance(PRICE + 500);
+    stack
+        .payment
+        .jaypay
+        .with(|ledger| ledger.money_silent.insert(asked.payer.clone()));
+    let (status, _) = stack.ask(&asked).await.unwrap();
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    stack
+        .payment
+        .jaypay
+        .with(|ledger| ledger.money_silent.remove(&asked.payer));
+    stack.payment.requests_grow_a_second_older().await;
+    let merchant = stack
+        .payment
+        .jaypay
+        .merchant_with_account("jay-bank", "100-77");
+    let paid = stack.payment.paid(&merchant, PAYOUT).await;
+    fail_parallel::cfg(stack.failpoints.clone(), SWEEP_BEFORE_PICK, "1*panic").unwrap();
+    fail_parallel::cfg(
+        stack.failpoints.clone(),
+        SETTLEMENT_BEFORE_RECONCILIATION,
+        "1*panic",
+    )
+    .unwrap();
+    let metrics = Metrics::default();
+
+    run_in_background(
+        &stack.payment.payments,
+        &metrics,
+        Background {
+            sweep_every: Duration::from_millis(50),
+            settle_every: Duration::from_millis(50),
+            merchant_reconcile_check_every: Duration::from_secs(3600),
+            restart_after: Duration::from_millis(10),
+        },
+    );
+
+    let swept = stack.id_of(&asked).await;
+    let mut statuses = (String::new(), String::new());
+    for _ in 0..300 {
+        statuses = (
+            stack.payment.status_of(swept).await,
+            stack.payment.status_of(paid).await,
+        );
+        if statuses.0 != "REQUESTED" && statuses.1 == "SETTLED" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let served = metrics.encode();
+    assert_ne!(statuses.0, "REQUESTED", "the sweep never ran again");
+    assert_eq!(statuses.1, "SETTLED", "the settlement never ran again");
+    assert!(
+        served.contains("\njaypay_worker_panics_total{worker=\"sweep\"} 1\n"),
+        "{served}"
+    );
+    assert!(
+        served.contains("\njaypay_worker_panics_total{worker=\"settle\"} 1\n"),
+        "{served}"
+    );
 }

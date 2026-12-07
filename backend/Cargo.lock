@@ -1603,6 +1603,7 @@ name = "jaypay-common"
 version = "0.0.0"
 dependencies = [
  "axum",
+ "durably-core",
  "opentelemetry",
  "opentelemetry-http",
  "opentelemetry-otlp",

@@ -166,6 +166,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::{Gauge, Metrics},
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 use tokio::time::sleep;
 use tracing::{error, warn};
@@ -314,16 +315,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             ..Policy::default()
         },
     )?);
-    tokio::spawn(sweep_every(
-        payments.clone(),
-        metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
-        SWEEP_EVERY,
-    ));
-    tokio::spawn(settle_every(payments.clone(), SETTLE_EVERY));
-    tokio::spawn(reconcile_merchants_on_schedule(
-        payments.clone(),
-        MERCHANT_RECONCILE_DUE_CHECK_EVERY,
-    ));
+    run_in_background(&payments, &metrics, BACKGROUND);
     Ok(App::with_database(
         router(payments, AMOUNT_MAX),
         metrics,
@@ -366,6 +358,40 @@ pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
     if let Ok(count) = payments.given_up().await {
         given_up.set(count);
     }
+}
+
+pub struct Background {
+    pub sweep_every: Duration,
+    pub settle_every: Duration,
+    pub merchant_reconcile_check_every: Duration,
+    pub restart_after: Duration,
+}
+
+pub const BACKGROUND: Background = Background {
+    sweep_every: SWEEP_EVERY,
+    settle_every: SETTLE_EVERY,
+    merchant_reconcile_check_every: MERCHANT_RECONCILE_DUE_CHECK_EVERY,
+    restart_after: RESTART_AFTER,
+};
+
+pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background: Background) {
+    let workers = Workers::new(metrics);
+    let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
+    let sweeping = payments.clone();
+    workers.start("sweep", background.restart_after, move || {
+        sweep_every(sweeping.clone(), given_up.clone(), background.sweep_every)
+    });
+    let settling = payments.clone();
+    workers.start("settle", background.restart_after, move || {
+        settle_every(settling.clone(), background.settle_every)
+    });
+    let reconciling = payments.clone();
+    workers.start("reconcile-merchants", background.restart_after, move || {
+        reconcile_merchants_on_schedule(
+            reconciling.clone(),
+            background.merchant_reconcile_check_every,
+        )
+    });
 }
 
 async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) {

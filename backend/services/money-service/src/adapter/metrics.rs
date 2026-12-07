@@ -5,13 +5,13 @@ use std::{
 };
 
 use durably_deadline::Overdue;
-use durably_outbox::{Panics, Waiting};
+use durably_outbox::Waiting;
 
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
-    metrics::{MetricType, counter::ConstCounter, gauge::ConstGauge},
+    metrics::{MetricType, gauge::ConstGauge},
 };
 
 use sqlx::PgPool;
@@ -204,52 +204,5 @@ impl Collector for GaveUpGauges {
             "Time since the oldest deadline that can still run was first due, which a retry does not reset, 0 when none was due yet",
             seconds(found.deadlines.oldest),
         )
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct WorkerPanics(Arc<Mutex<Vec<(&'static str, Panics)>>>);
-
-impl WorkerPanics {
-    pub fn new(metrics: &Metrics) -> Self {
-        let panics = Self::default();
-        metrics.collect(panics.clone());
-        panics
-    }
-
-    pub fn watch(&self, worker: &'static str, panics: Panics) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push((worker, panics));
-    }
-}
-
-impl Collector for WorkerPanics {
-    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
-        let watched = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut workers: Vec<(&str, u64)> = Vec::new();
-        for (worker, panics) in watched.iter() {
-            match workers.iter_mut().find(|(name, _)| name == worker) {
-                Some((_, count)) => *count += panics.count(),
-                None => workers.push((worker, panics.count())),
-            }
-        }
-        if workers.is_empty() {
-            return Ok(());
-        }
-        let mut family = encoder.encode_descriptor(
-            "jaypay_worker_panics",
-            "Panics a background worker of this process outlived since the process started",
-            None,
-            MetricType::Counter,
-        )?;
-        for (worker, count) in workers {
-            ConstCounter::new(count).encode(family.encode_family(&[("worker", worker)])?)?;
-        }
-        Ok(())
     }
 }

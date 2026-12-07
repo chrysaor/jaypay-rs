@@ -19,7 +19,7 @@ use prometheus_client::{
 
 pub use prometheus_client::metrics::gauge::Gauge;
 
-use crate::database::Database;
+use crate::{database::Database, workers::Workers};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct Exchange {
@@ -59,6 +59,7 @@ pub struct Metrics {
     dropped: Family<Dropped, Counter>,
     database: Arc<OnceLock<Database>>,
     gauges: Gauges,
+    workers: Workers,
 }
 
 type Gauges = Arc<Mutex<Vec<(&'static str, &'static str, Gauge)>>>;
@@ -127,7 +128,9 @@ impl Default for Metrics {
         let dropped = Family::<Dropped, Counter>::default();
         let database = Arc::new(OnceLock::new());
         let gauges = Gauges::default();
+        let workers = Workers::default();
         let mut registry = Registry::default();
+        registry.register_collector(Box::new(workers.clone()));
         registry.register_collector(Box::new(PoolGauges(database.clone())));
         registry.register_collector(Box::new(ServiceGauges(gauges.clone())));
         registry.register(
@@ -170,6 +173,7 @@ impl Default for Metrics {
             dropped,
             database,
             gauges,
+            workers,
         }
     }
 }
@@ -192,6 +196,10 @@ impl Metrics {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .push((name, help, gauge.clone()));
         gauge
+    }
+
+    pub fn workers(&self) -> Workers {
+        self.workers.clone()
     }
 
     pub fn collect(&self, collector: impl Collector) {
