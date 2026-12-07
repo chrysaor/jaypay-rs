@@ -2019,6 +2019,7 @@ pub struct MerchantPayments {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaymentBooks {
     pub up_to: i64,
+    pub read_at: Option<OffsetDateTime>,
     pub merchants: BTreeMap<i64, MerchantPayments>,
     pub fees: i64,
     pub requested_fees: i64,
@@ -2881,6 +2882,7 @@ mod tests {
     fn settled_books() -> (PaymentBooks, LedgerBooks) {
         let payments = PaymentBooks {
             up_to: 9,
+            read_at: None,
             merchants: BTreeMap::from([(
                 7,
                 MerchantPayments {

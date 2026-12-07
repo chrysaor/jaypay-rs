@@ -2235,10 +2235,12 @@ impl MerchantReconciliations for PgStore {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        let up_to: i64 = sqlx::query_scalar("SELECT coalesce(max(payment_id), 0) FROM payment")
-            .fetch_one(&mut *transaction)
-            .await
-            .map_err(failed)?;
+        let (up_to, read_at): (i64, OffsetDateTime) = sqlx::query_as(
+            "SELECT coalesce(max(payment_id), 0), statement_timestamp() FROM payment",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
         let rows = sqlx::query(
             "SELECT franchise_id, \
                     coalesce(sum(request_price) FILTER (WHERE paid), 0)::bigint AS sales, \
@@ -2310,6 +2312,7 @@ impl MerchantReconciliations for PgStore {
         transaction.commit().await.map_err(failed)?;
         let mut books = PaymentBooks {
             up_to,
+            read_at: Some(read_at),
             ..PaymentBooks::default()
         };
         for row in rows {
@@ -2343,13 +2346,27 @@ impl MerchantReconciliations for PgStore {
         Ok(books)
     }
 
-    async fn note_reconciliation(&self, up_to: i64, found: &[Mismatch]) -> Result<(), StoreFailed> {
+    async fn note_reconciliation(
+        &self,
+        books: &PaymentBooks,
+        found: &[Mismatch],
+    ) -> Result<bool, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(MERCHANT_RECONCILIATION_LOCK)
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
+        let superseded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM merchant_reconciliation_run WHERE snapshot_at > $1)",
+        )
+        .bind(books.read_at)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        if superseded {
+            return Ok(false);
+        }
         for mismatch in found {
             sqlx::query(
                 "INSERT INTO merchant_reconciliation_mismatch \
@@ -2391,14 +2408,18 @@ impl MerchantReconciliations for PgStore {
         .await
         .map_err(failed)?;
         sqlx::query(
-            "INSERT INTO merchant_reconciliation_run (run, checked_at, up_to) VALUES (true, now(), $1) \
-             ON CONFLICT (run) DO UPDATE SET checked_at = EXCLUDED.checked_at, up_to = EXCLUDED.up_to",
+            "INSERT INTO merchant_reconciliation_run (run, checked_at, up_to, snapshot_at) \
+             VALUES (true, now(), $1, $2) \
+             ON CONFLICT (run) DO UPDATE SET checked_at = EXCLUDED.checked_at, up_to = EXCLUDED.up_to, \
+             snapshot_at = EXCLUDED.snapshot_at",
         )
-        .bind(up_to)
+        .bind(books.up_to)
+        .bind(books.read_at)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        transaction.commit().await.map_err(failed)
+        transaction.commit().await.map_err(failed)?;
+        Ok(true)
     }
 
     async fn merchant_reconciliation(

@@ -1,5 +1,13 @@
 mod support;
 
+use jaypay_common::metrics::Gauge;
+use payment_service::{
+    adapter::{
+        metrics::{MerchantReconciliationGauges, UnpaidGauges},
+        persistence::PgStore,
+    },
+    application::MerchantReconciliations,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::Payment;
@@ -530,6 +538,35 @@ async fn reconciling_again_answers_503_while_the_ledger_does_not_answer() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "LEDGER_NOT_READ", "{body}");
+    merchants.service.settle().await;
+    assert_eq!(
+        merchants.service.status_of(merchants.off_payment).await,
+        "PAID"
+    );
+}
+
+#[tokio::test]
+async fn a_run_that_read_an_older_snapshot_and_commits_later_leaves_the_newer_run_as_it_is() {
+    let merchants = Merchants::paid().await;
+    let store = PgStore::new(
+        merchants.service.database.clone(),
+        Gauge::default(),
+        UnpaidGauges::default(),
+        MerchantReconciliationGauges::default(),
+    );
+    let older = store.payment_books().await.unwrap();
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [-1, 0, 0]);
+    let newer = merchants.reconciled().await;
+    assert_eq!(newer["mismatches"][0]["equation"], "PAYABLES", "{newer}");
+
+    assert!(!store.note_reconciliation(&older, &[]).await.unwrap());
+
+    let listed = merchants.mismatches().await;
+    assert_eq!(listed["mismatches"], newer["mismatches"], "{listed}");
+    assert_eq!(listed["checkedAt"], newer["checkedAt"], "{listed}");
     merchants.service.settle().await;
     assert_eq!(
         merchants.service.status_of(merchants.off_payment).await,

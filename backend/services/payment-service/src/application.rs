@@ -537,9 +537,9 @@ pub trait MerchantReconciliations {
 
     fn note_reconciliation(
         &self,
-        up_to: i64,
+        books: &PaymentBooks,
         found: &[Mismatch],
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn merchant_reconciliation(
         &self,
@@ -1499,9 +1499,12 @@ where
                 mismatch.found
             );
         }
-        self.store
-            .note_reconciliation(payments.up_to, &found)
-            .await?;
+        if !self.store.note_reconciliation(&payments, &found).await? {
+            warn!(
+                up_to = payments.up_to,
+                "A reconciliation of the merchants read the payments before the run stored last, so it wrote nothing"
+            );
+        }
         Ok(Some(self.store.merchant_reconciliation(None).await?))
     }
 
