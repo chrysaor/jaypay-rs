@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use jaypay_common::database::{Database, HibernateIds};
 use sqlx::{FromRow, PgConnection, migrate::Migrator};
 use time::OffsetDateTime;
@@ -6,8 +8,8 @@ use tracing::error;
 use crate::{
     application::{Members, StoreFailed},
     domain::{
-        ChangedBy, Field, FieldChange, Membership, MembershipId, PageRequest, RecordedChange,
-        StoredMember,
+        AccountAction, AccountCheck, ChangedBy, Field, FieldChange, Membership, MembershipId,
+        PageRequest, PendingAccount, RecordedChange, StoredMember,
     },
 };
 
@@ -138,8 +140,9 @@ impl Members for PgMembers {
         let id = MembershipId::new(self.ids.next(&self.database).await.map_err(failed)?);
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
         sqlx::query(
-            "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token) \
-             VALUES ($1, $2, $3, $4, $5, $6, '')",
+            "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token, \
+             account_state, account_pending_since) \
+             VALUES ($1, $2, $3, $4, $5, $6, '', 'PENDING', now())",
         )
         .bind(id.number())
         .bind(&member.name)
@@ -297,6 +300,124 @@ impl Members for PgMembers {
         .await
         .map_err(failed)?;
         Ok((members, total))
+    }
+
+    async fn account_made(&self, id: MembershipId) -> Result<(), StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE membership SET account_state = 'CREATED' \
+             WHERE membership_id = $1 AND account_state = 'PENDING'",
+        )
+        .bind(id.number())
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn pending(&self, id: MembershipId) -> Result<Option<Membership>, StoreFailed> {
+        let found = self
+            .members(
+                sqlx::query_as(select_where!(
+                    "membership_id = $1 AND account_state = 'PENDING'"
+                ))
+                .bind(id.number()),
+            )
+            .await?;
+        Ok(found.into_iter().next())
+    }
+
+    async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows: Vec<(i64, Option<String>, OffsetDateTime, i32)> = sqlx::query_as(
+            "SELECT membership_id, name, account_pending_since, account_checks FROM membership \
+             WHERE account_state = 'PENDING' ORDER BY account_pending_since, membership_id",
+        )
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(rows
+            .into_iter()
+            .map(|(id, name, pending_since, checks)| PendingAccount {
+                id: MembershipId::new(id),
+                name,
+                pending_since,
+                checks,
+            })
+            .collect())
+    }
+
+    async fn due_pending_accounts(
+        &self,
+        after: Duration,
+        attempts: i32,
+    ) -> Result<Vec<MembershipId>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let ids: Vec<i64> = sqlx::query_scalar(
+            "SELECT membership_id FROM membership \
+             WHERE account_state = 'PENDING' AND account_checks < $2 \
+               AND account_pending_since <= now() - make_interval(secs => $1) \
+             ORDER BY account_pending_since, membership_id",
+        )
+        .bind(after.as_secs_f64())
+        .bind(attempts)
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(ids.into_iter().map(MembershipId::new).collect())
+    }
+
+    async fn settle_pending(
+        &self,
+        id: MembershipId,
+        action: AccountAction,
+        check: AccountCheck,
+        undone: &[FieldChange],
+        by: &ChangedBy,
+    ) -> Result<bool, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let settled = match check {
+            AccountCheck::Created => {
+                "UPDATE membership SET account_state = 'CREATED' \
+                 WHERE membership_id = $1 AND account_state = 'PENDING'"
+            }
+            AccountCheck::Missing => {
+                "DELETE FROM membership WHERE membership_id = $1 AND account_state = 'PENDING'"
+            }
+            AccountCheck::NotAnswered => {
+                "UPDATE membership SET account_checks = account_checks + 1 \
+                 WHERE membership_id = $1 AND account_state = 'PENDING'"
+            }
+        };
+        let changed = sqlx::query(settled)
+            .bind(id.number())
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        if changed.rows_affected() == 0 {
+            return Ok(false);
+        }
+        if check == AccountCheck::Missing {
+            record(&mut transaction, id, undone, by).await?;
+        }
+        sqlx::query(
+            "INSERT INTO member_account_action \
+             (membership_id, action, outcome, acted_by, staff, reason_code, reason, reference) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(id.number())
+        .bind(action.as_str())
+        .bind(check.as_str())
+        .bind(by.kind())
+        .bind(by.staff())
+        .bind(by.reason_code())
+        .bind(by.reason())
+        .bind(by.reference())
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(true)
     }
 }
 

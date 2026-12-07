@@ -8,6 +8,7 @@ const reviews = {
   'GET /api/money/money/reviews': { body: [] },
   'GET /api/remittance/remittance/reviews': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/membership/memberships/pending-accounts': { body: [] },
 }
 const listRoute = 'GET /api/money/money/late-work'
 const runAgainRoute = 'POST /api/money/money/late-work/deadlines/d-2/run-again'

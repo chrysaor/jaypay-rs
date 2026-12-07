@@ -6,7 +6,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
@@ -24,14 +24,19 @@ use crate::{
     Memberships,
     application::{AccountsFailed, Failed, StoreFailed, signed_up_inside},
     domain::{
-        ChangedBy, Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest, RecordedChange,
-        SIGNED_UP_INSIDE, Search, SignUp, StaffReason, well_formed_email,
+        AccountCheck, ChangedBy, Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest,
+        RecordedChange, SIGNED_UP_INSIDE, Search, SignUp, StaffReason, well_formed_email,
     },
 };
 
 const CORPORATE_BY_STAFF: Refusal = Refusal {
     error: "CORPORATE_BY_STAFF",
     message: "Sign up without the corporate flag. The staff makes a member corporate.",
+};
+
+const PENDING_ACCOUNT_NOT_FOUND: Refusal = Refusal {
+    error: "PENDING_ACCOUNT_NOT_FOUND",
+    message: "No member with this id waits for its account. Its sign-up finished or was undone.",
 };
 
 const DEFAULT_PAGE: i32 = 0;
@@ -43,6 +48,11 @@ pub fn routes(memberships: Arc<Memberships>) -> Router {
     Router::new()
         .route("/memberships", get(list).post(register))
         .route("/memberships/merchants", get(merchants).put(modify))
+        .route("/memberships/pending-accounts", get(pending_accounts))
+        .route(
+            "/memberships/pending-accounts/{id}/check-again",
+            post(check_account_again),
+        )
         .route("/memberships/address/{address}", get(at_address))
         .route("/memberships/{id}", get(find).put(modify))
         .route("/memberships/{id}/name", get(public))
@@ -207,6 +217,77 @@ async fn modify(
             address: Some(&edit.address),
             valid: true,
             corp: edit.corp,
+        })
+        .into_response(),
+        Err(failed) => failed_answer(failed, path),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingAccountView {
+    membership_id: String,
+    name: Option<String>,
+    pending_since: String,
+    checks: i32,
+    given_up: bool,
+}
+
+async fn pending_accounts(State(memberships): Service, uri: Uri, headers: HeaderMap) -> Response {
+    if !staff::names_staff(&headers) {
+        return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    }
+    match memberships.pending_accounts().await {
+        Ok(pending) => Json(
+            pending
+                .into_iter()
+                .map(|pending| PendingAccountView {
+                    membership_id: pending.id.to_string(),
+                    given_up: pending.given_up(),
+                    name: pending.name,
+                    pending_since: instant::text(pending.pending_since),
+                    checks: pending.checks,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountChecked {
+    membership_id: String,
+    outcome: &'static str,
+}
+
+async fn check_account_again(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(path),
+    };
+    let by = match staff_changed(&fields, &headers) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
+    let Some(member) = MembershipId::parse(&id) else {
+        return failed_answer(Failed::NotPending, path);
+    };
+    match memberships.check_account_again(member, by).await {
+        Ok(check) => Json(AccountChecked {
+            membership_id: member.to_string(),
+            outcome: match check {
+                AccountCheck::Missing => "SIGN_UP_UNDONE",
+                AccountCheck::Created | AccountCheck::NotAnswered => check.as_str(),
+            },
         })
         .into_response(),
         Err(failed) => failed_answer(failed, path),
@@ -452,6 +533,7 @@ fn failed_answer(failed: Failed, path: &str) -> Response {
     match failed {
         Failed::Accounts(failed) => accounts_failed(failed),
         Failed::CorporateByStaff => CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN),
+        Failed::NotPending => PENDING_ACCOUNT_NOT_FOUND.answer(StatusCode::NOT_FOUND),
         Failed::StoreFailed | Failed::EmailUnreadable | Failed::NothingToChange => {
             store_failed(path)
         }

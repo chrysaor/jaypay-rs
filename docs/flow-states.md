@@ -148,6 +148,14 @@ remittance-service, payment-service and money-service, decision [0077](decisions
 
 The total a staff member acted on alone in a day, Asia/Seoul, is kept by money-service in `staff_alone_action`, for all three services together. remittance-service and payment-service ask it through `POST /ledger/staff-alone-actions` before they act alone, and an action whose call fails waits for a second person.
 
+## Sign-up of a member
+
+membership-service, `POST /memberships`. No money moves, but a member without an account can never sign in, so the state is traced since [#329](https://github.com/chrysaor/jaypay-rs/issues/329). The truth is the `membership` row and the account in the Keycloak realm `customer`.
+
+| State | Row | What moves it on | When recovery gives up | What a person can do | Missing |
+| --- | --- | --- | --- | --- | --- |
+| Account pending | `membership.account_state = 'PENDING'` with `account_pending_since` and `account_checks`, written in the transaction that stores the member before Keycloak is asked | The answer of Keycloak to the sign-up, then every 30 seconds a check that asks Keycloak about the member 5 minutes after its sign-up, up to 5 times. An account makes it `CREATED`, a missing account undoes the sign-up | `MemberAccountNotSettled` while `jaypay_member_accounts_given_up` is above 0. Listed under Pending accounts on the Reviews page, with its checks and whether they are used up | Ask Keycloak again, `POST /memberships/pending-accounts/{membershipId}/check-again`, which completes or undoes the sign-up. Each check, by the service or by a person, writes a row of `member_account_action` with the outcome, and a person's with the reason code, the reason, the reference and the staff member. An undone sign-up writes rows of `membership_change` | None |
+
 ## Gaps
 
 | Gap | What is missing | Where it goes |
@@ -176,3 +184,4 @@ Can a process stop between two writes so that money moved and no row says so? Re
 - A bank transfer commits its row as `PENDING` before the bank is asked, takes a lease on it, and commits the answer after. A stop after the bank was asked leaves the row with `asks` above 0, and the repeat asks the bank again under the same request id once the lease of 60 seconds ran out. A caller that leaves does not stop the request: it goes on to the answer of the bank and stores it. That the money moves once then still rests on the bank remembering the request id. An inquiry takes the same lease and stores the answer of the bank in one `UPDATE` that only changes the row while that lease is still its own. A stop between the answer and that `UPDATE` leaves the row `PENDING` with a lease that runs out, and the next inquiry or request decides. The Toxiproxy tests of #209 found that the row was missing before [#244](https://github.com/chrysaor/jaypay-rs/issues/244).
 - The saga writes the wallet change, the saga and the first call in one transaction, and each answer moves the saga in the transaction that writes the next call. Before that transaction `POST /money/increase-eda` asks banking-service for the registered account, which only reads: a stop there leaves no row and moved no money, and the same request sent again starts from the beginning.
 - A wallet change of money-service writes the balance and the ledger entry in one transaction.
+- A sign-up commits the member as `PENDING` before it asks Keycloak for the account, and a stop after that leaves the member `PENDING` until the check completes or undoes it. `tests/pending_accounts.rs` reads the member while Keycloak holds the request.

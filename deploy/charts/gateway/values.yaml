@@ -51,6 +51,7 @@ adminConsole:
     - { role: viewer, service: membership, method: GET, path: "/memberships/[^/]+" }
     - { role: operator, service: membership, method: PUT, path: "/memberships/[^/]+" }
     - { role: viewer, service: membership, method: GET, path: "/memberships/[0-9]+/changes" }
+    - { role: operator, service: membership, method: POST, path: "/memberships/pending-accounts/[0-9]+/check-again" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }

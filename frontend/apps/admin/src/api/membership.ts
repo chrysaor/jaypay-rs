@@ -54,3 +54,33 @@ export function modifyMembership({ reference, ...edit }: MembershipEdit) {
 export function findMembershipChanges(membershipId: string) {
   return call('membership', `${membershipPath(membershipId)}/changes`, membershipChangesSchema)
 }
+
+const pendingAccountSchema = z.object({
+  membershipId: z.string(),
+  name: z.string().nullable(),
+  pendingSince: z.string(),
+  checks: z.number(),
+  givenUp: z.boolean(),
+})
+
+const accountCheckedSchema = z.object({
+  membershipId: z.string(),
+  outcome: z.enum(['ACCOUNT_CREATED', 'SIGN_UP_UNDONE']),
+})
+
+export type PendingAccount = z.output<typeof pendingAccountSchema>
+export type PendingAccountCheck = { membershipId: string; reasonCode: ReasonCode; reason: string; reference: string }
+
+export function findPendingAccounts() {
+  return call('membership', '/memberships/pending-accounts', z.array(pendingAccountSchema))
+}
+
+export function checkPendingAccountAgain({ membershipId, reasonCode, reason, reference }: PendingAccountCheck) {
+  const body = reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
+  return call(
+    'membership',
+    `/memberships/pending-accounts/${encodeURIComponent(membershipId)}/check-again`,
+    accountCheckedSchema,
+    postJson(body),
+  )
+}

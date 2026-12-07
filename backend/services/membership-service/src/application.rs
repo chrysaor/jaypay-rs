@@ -1,7 +1,10 @@
+use std::time::Duration;
+
 use crate::domain::{
-    BY_THIS_SERVICE, ChangedBy, Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage,
-    Membership, MembershipId, PageRequest, Profile, RecordedChange, SIGN_UP_UNDONE,
-    SIGN_UP_UNDONE_REASON, Search, SignUp, StoredMember,
+    ACCOUNT_CHECK, ACCOUNT_CHECK_REASON, AccountAction, AccountCheck, BY_THIS_SERVICE, ChangedBy,
+    Edit, Field, FieldChange, INSIDE_THE_NETWORK, MemberPage, Membership, MembershipId,
+    PageRequest, PendingAccount, Profile, RecordedChange, SIGN_UP_UNDONE, SIGN_UP_UNDONE_REASON,
+    Search, SignUp, StoredMember,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -25,6 +28,7 @@ pub enum Failed {
     EmailUnreadable,
     NothingToChange,
     CorporateByStaff,
+    NotPending,
 }
 
 impl From<StoreFailed> for Failed {
@@ -88,6 +92,35 @@ pub trait Members {
         name: &str,
         page: PageRequest,
     ) -> impl Future<Output = Result<(Vec<Membership>, i64), StoreFailed>> + Send;
+
+    fn account_made(
+        &self,
+        id: MembershipId,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn pending(
+        &self,
+        id: MembershipId,
+    ) -> impl Future<Output = Result<Option<Membership>, StoreFailed>> + Send;
+
+    fn pending_accounts(
+        &self,
+    ) -> impl Future<Output = Result<Vec<PendingAccount>, StoreFailed>> + Send;
+
+    fn due_pending_accounts(
+        &self,
+        after: Duration,
+        attempts: i32,
+    ) -> impl Future<Output = Result<Vec<MembershipId>, StoreFailed>> + Send;
+
+    fn settle_pending(
+        &self,
+        id: MembershipId,
+        action: AccountAction,
+        check: AccountCheck,
+        undone: &[FieldChange],
+        by: &ChangedBy,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 }
 
 pub trait Encryption {
@@ -114,6 +147,15 @@ pub trait CustomerAccounts {
         email: &str,
         name: &str,
     ) -> impl Future<Output = Result<(), AccountsFailed>> + Send;
+}
+
+fn checked_by_this_service() -> ChangedBy {
+    ChangedBy::System {
+        code: ACCOUNT_CHECK,
+        reason: ACCOUNT_CHECK_REASON,
+        service: crate::NAME.to_owned(),
+        proof: BY_THIS_SERVICE,
+    }
 }
 
 fn undone_by_this_service() -> ChangedBy {
@@ -211,6 +253,7 @@ where
                 return Err(failed.into());
             }
         }
+        self.members.account_made(id).await?;
         Ok(Membership {
             id,
             name: Some(sign_up.name),
@@ -219,6 +262,75 @@ where
             valid: true,
             corp: sign_up.corp,
         })
+    }
+
+    pub async fn pending_accounts(&self) -> Result<Vec<PendingAccount>, StoreFailed> {
+        self.members.pending_accounts().await
+    }
+
+    pub async fn check_pending_accounts(
+        &self,
+        after: Duration,
+        attempts: i32,
+    ) -> Result<usize, StoreFailed> {
+        for id in self.members.due_pending_accounts(after, attempts).await? {
+            if let Err(Failed::StoreFailed) = self
+                .check_account(id, AccountAction::Check, &checked_by_this_service())
+                .await
+            {
+                return Err(StoreFailed);
+            }
+        }
+        Ok(self
+            .members
+            .pending_accounts()
+            .await?
+            .iter()
+            .filter(|pending| pending.checks >= attempts)
+            .count())
+    }
+
+    pub async fn check_account_again(
+        &self,
+        id: MembershipId,
+        by: ChangedBy,
+    ) -> Result<AccountCheck, Failed> {
+        self.check_account(id, AccountAction::CheckAgain, &by).await
+    }
+
+    async fn check_account(
+        &self,
+        id: MembershipId,
+        action: AccountAction,
+        by: &ChangedBy,
+    ) -> Result<AccountCheck, Failed> {
+        let member = self.members.pending(id).await?.ok_or(Failed::NotPending)?;
+        let check = match self.accounts.has_account(&id.to_string()).await {
+            Ok(true) => AccountCheck::Created,
+            Ok(false) => AccountCheck::Missing,
+            Err(_) => AccountCheck::NotAnswered,
+        };
+        let undone = profile_of_membership(&member).removed();
+        let undone_by = match by {
+            ChangedBy::System { .. } => undone_by_this_service(),
+            _ => by.clone(),
+        };
+        let by = if check == AccountCheck::Missing {
+            &undone_by
+        } else {
+            by
+        };
+        if !self
+            .members
+            .settle_pending(id, action, check, &undone, by)
+            .await?
+        {
+            return Err(Failed::NotPending);
+        }
+        if check == AccountCheck::NotAnswered {
+            return Err(AccountsFailed::NotAvailable.into());
+        }
+        Ok(check)
     }
 
     pub async fn modify(&self, edit: Edit, by: ChangedBy) -> Result<Edit, Failed> {

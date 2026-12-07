@@ -236,6 +236,56 @@ pub const SIGN_UP_UNDONE: &str = "SIGN_UP_UNDONE";
 pub const SIGN_UP_UNDONE_REASON: &str =
     "The sign-in service did not create the account, so the sign-up was undone";
 pub const BY_THIS_SERVICE: &str = "SELF";
+pub const ACCOUNT_CHECK: &str = "ACCOUNT_CHECK";
+pub const ACCOUNT_CHECK_REASON: &str =
+    "Asked the sign-in service whether it holds the account of a sign-up that did not finish";
+pub const ACCOUNT_CHECK_ATTEMPTS: i32 = 5;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountAction {
+    Check,
+    CheckAgain,
+}
+
+impl AccountAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "CHECK",
+            Self::CheckAgain => "CHECK_AGAIN",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountCheck {
+    Created,
+    Missing,
+    NotAnswered,
+}
+
+impl AccountCheck {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "ACCOUNT_CREATED",
+            Self::Missing => "ACCOUNT_MISSING",
+            Self::NotAnswered => "NOT_ANSWERED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAccount {
+    pub id: MembershipId,
+    pub name: Option<String>,
+    pub pending_since: OffsetDateTime,
+    pub checks: i32,
+}
+
+impl PendingAccount {
+    pub fn given_up(&self) -> bool {
+        self.checks >= ACCOUNT_CHECK_ATTEMPTS
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaffReason {

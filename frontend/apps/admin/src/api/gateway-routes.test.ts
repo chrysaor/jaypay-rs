@@ -42,6 +42,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
       reference: '',
     }),
   findMembershipChanges: () => membership.findMembershipChanges('12'),
+  findPendingAccounts: () => membership.findPendingAccounts(),
+  checkPendingAccountAgain: () =>
+    membership.checkPendingAccountAgain({ membershipId: '12', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findWallet: () => member.findWallet('12'),
   findBankAccount: () => member.findBankAccount('12'),
   findBankAccountChanges: () => member.findBankAccountChanges('12'),
@@ -165,6 +168,7 @@ describe('the admin console routes of the gateway', () => {
     expect(table.filter((route) => route.key.includes(' /settlement/'))).toEqual([])
     expect(table.filter((route) => route.role !== 'viewer').map((route) => `${route.role} ${route.key}`)).toEqual([
       'operator PUT /memberships/[^/]+',
+      'operator POST /memberships/pending-accounts/[0-9]+/check-again',
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustments',

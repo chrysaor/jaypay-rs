@@ -669,6 +669,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/membership/memberships/[^/]+
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/pending-accounts/[0-9]+/check-again
       filters:
         - type: ExtensionRef
           extensionRef:
