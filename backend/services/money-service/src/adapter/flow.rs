@@ -1,4 +1,4 @@
-use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
+use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent, Repeat};
 use time::OffsetDateTime;
 
 use crate::{
@@ -7,7 +7,7 @@ use crate::{
         banking::{ChargeAnswer, RefundAnswer},
         recharge::RechargeOrder,
     },
-    application::RechargeSteps,
+    application::{RechargeSteps, Repeatable, RepeatedRequests},
     domain::{RechargeFailure, WalletChange},
 };
 
@@ -137,5 +137,15 @@ impl RechargeSteps for Flow {
             FlowOutcome::Failed,
             Some(failure.reason()),
         );
+    }
+}
+
+impl RepeatedRequests for Flow {
+    fn same_request(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::SameRequest);
+    }
+
+    fn other_content(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::OtherContent);
     }
 }

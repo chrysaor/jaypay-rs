@@ -223,6 +223,25 @@ pub trait Wallet {
     fn confirm_transfer(&self, debit_request_id: &str) -> impl Future<Output = bool> + Send;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeatable {
+    Remittance,
+}
+
+impl Repeatable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Remittance => "REMITTANCE",
+        }
+    }
+}
+
+pub trait RepeatedRequests {
+    fn same_request(&self, request: Repeatable);
+
+    fn other_content(&self, request: Repeatable);
+}
+
 pub trait FlowSteps {
     fn requested(&self, remittance: &Remittance);
 
@@ -281,7 +300,7 @@ where
     M: Members + Sync,
     W: Wallet + Sync,
     B: Bank + Sync,
-    F: FlowSteps + Sync,
+    F: FlowSteps + RepeatedRequests + Sync,
 {
     pub fn new(
         remittances: R,
@@ -316,16 +335,20 @@ where
         &self,
         requested: NewRemittance,
     ) -> Result<Remittance, RemittanceRefused> {
-        let remittance = match self
+        let (remittance, earlier) = match self
             .remittances
             .find_by_request_id(&requested.request_id)
             .await?
         {
-            Some(remittance) => remittance,
+            Some(remittance) => (remittance, true),
             None => self.claim(&requested).await?,
         };
         if !remittance.same_request_as(&requested) {
+            self.flow.other_content(Repeatable::Remittance);
             return Err(RemittanceRefused::RequestIdReused);
+        }
+        if earlier {
+            self.flow.same_request(Repeatable::Remittance);
         }
         let reached = self.drive(remittance).await?;
         if !reached.status.finished() {
@@ -411,7 +434,10 @@ where
         }
     }
 
-    async fn claim(&self, requested: &NewRemittance) -> Result<Remittance, RemittanceRefused> {
+    async fn claim(
+        &self,
+        requested: &NewRemittance,
+    ) -> Result<(Remittance, bool), RemittanceRefused> {
         if let Some(refusal) = self.refusal(requested).await? {
             self.flow.refused(requested, refusal);
             return Err(RemittanceRefused::Refused(refusal));
@@ -422,7 +448,7 @@ where
         if claimed.stored_by_this_claim {
             self.flow.requested(&claimed.remittance);
         }
-        Ok(claimed.remittance)
+        Ok((claimed.remittance, !claimed.stored_by_this_claim))
     }
 
     async fn refusal(
@@ -733,7 +759,7 @@ where
     M: Members + Send + Sync + 'static,
     W: Wallet + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
-    F: FlowSteps + Send + Sync + 'static,
+    F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
 {
     async fn request(&self, requested: NewRemittance) -> Result<Remittance, RemittanceRefused> {
         self.request_once(requested).await

@@ -41,6 +41,21 @@ impl FlowOutcome {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    SameRequest,
+    OtherContent,
+}
+
+impl Repeat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SameRequest => "SAME_REQUEST",
+            Self::OtherContent => "OTHER_CONTENT",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowStepEvent {
@@ -79,6 +94,14 @@ impl FlowEvents {
 
     pub fn waiting() -> (Self, WaitingSteps) {
         Self::queue(&Metrics::default())
+    }
+
+    pub fn waiting_on(metrics: &Metrics) -> (Self, WaitingSteps) {
+        Self::queue(metrics)
+    }
+
+    pub fn repeated(&self, request: &'static str, repeat: Repeat) {
+        self.metrics.repeated(request, repeat.name());
     }
 
     fn queue(metrics: &Metrics) -> (Self, WaitingSteps) {
@@ -226,6 +249,30 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&event).unwrap(),
             r#"{"flowType":"REMITTANCE","flowId":"r-1","step":"REMITTANCE_REQUESTED","service":"remittance-service","outcome":"SUCCEEDED","reason":null,"occurredAt":"2026-05-28T20:26:40.120Z","membershipId":"7","amount":3000}"#
+        );
+    }
+
+    #[test]
+    fn counts_each_repeated_request_by_request_and_answer_on_the_metrics_it_was_given() {
+        let metrics = Metrics::default();
+        let (events, _waiting) = FlowEvents::waiting_on(&metrics);
+
+        events.repeated("PAYMENT", Repeat::SameRequest);
+        events.repeated("PAYMENT", Repeat::SameRequest);
+        events.repeated("PAYMENT", Repeat::OtherContent);
+
+        let text = metrics.encode();
+        assert!(
+            text.contains(
+                r#"jaypay_repeated_requests_total{request="PAYMENT",answer="SAME_REQUEST"} 2"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"jaypay_repeated_requests_total{request="PAYMENT",answer="OTHER_CONTENT"} 1"#
+            ),
+            "{text}"
         );
     }
 }

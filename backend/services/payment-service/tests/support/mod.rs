@@ -190,7 +190,7 @@ impl Payment {
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         jaypay.settles_through(database.pool().clone());
-        let (flow, steps) = FlowEvents::waiting();
+        let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),

@@ -1,8 +1,8 @@
-use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
+use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent, Repeat};
 use time::OffsetDateTime;
 
 use crate::{
-    application::FlowSteps,
+    application::{FlowSteps, Repeatable, RepeatedRequests},
     domain::{NewPayment, Payment, PaymentStatus, PayoutStatus, Refusal},
 };
 
@@ -144,5 +144,15 @@ impl FlowSteps for Flow {
 
     fn settled(&self, payment: &Payment) {
         self.settlement(payment, "PAYMENT_SETTLED", FlowOutcome::Succeeded, None);
+    }
+}
+
+impl RepeatedRequests for Flow {
+    fn same_request(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::SameRequest);
+    }
+
+    fn other_content(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::OtherContent);
     }
 }
