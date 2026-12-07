@@ -285,9 +285,17 @@ up() {
   log "dependencies ready after $((SECONDS - started))s"
   until_true "every application is synced and healthy" converged "" "${envs[@]}"
   wait
+  until_true "the gateway accepted every policy" policies_accepted
   log "$(cat "$state/last") after $((SECONDS - started))s, the local mirror at ${published:0:12}"
   report_restarts
   log "KUBECONFIG=$KUBECONFIG kubectl --namespace $namespace get pods"
+}
+
+policies_accepted() {
+  cluster get envoyextensionpolicy,securitypolicy,backendtrafficpolicy,clienttrafficpolicy --all-namespaces --output json |
+    python3 "$root/scripts/gateway_policies.py" >"$state/refused-policies" && return 0
+  head -c 600 "$state/refused-policies" >"$state/last"
+  return 1
 }
 
 forwards=()

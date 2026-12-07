@@ -363,6 +363,17 @@ def listeners_that_keep_identity_headers(local):
     return problems
 
 
+def lua_policies_the_gateway_skips(root, local):
+    names = [policy["metadata"]["name"] for policy in network_policy.load(local) if policy.get("kind") == "EnvoyExtensionPolicy" and policy["spec"].get("lua")]
+    if not names:
+        return []
+    problems = []
+    for path in sorted(glob.glob(os.path.join(root, "deploy", "envoy-gateway", "*", "envoy-gateway-config.yaml"))):
+        if not re.search(r"^\s+enableLua: true$", read(path), re.MULTILINE):
+            problems.append(f"{os.path.relpath(path, root)}: extensionApis.enableLua is not true, so Envoy Gateway skips {', '.join(names)} and answers 500 on every route of its gateway")
+    return problems
+
+
 def password_lists_too_short(root):
     keycloak = os.path.join(root, "infra", "docker", "keycloak")
     problems = []
@@ -530,6 +541,7 @@ def main():
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
+    problems += lua_policies_the_gateway_skips(root, local)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
