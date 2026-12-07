@@ -424,13 +424,45 @@ const RECORDED: &[(&str, &str)] = &[
     ("POST", "/banking/account/register-eda"),
     ("POST", "/banking/firmbanking/void"),
     ("POST", "/banking/firmbanking/close-as-not-paid"),
+    (
+        "POST",
+        "/banking/statement-reconciliation/differences/{differenceId}/investigate",
+    ),
+    (
+        "POST",
+        "/banking/statement-reconciliation/differences/{differenceId}/resolve",
+    ),
 ];
+
+async fn a_difference(banking: &Banking) -> i64 {
+    let day: time::Date = sqlx::query_scalar(
+        "INSERT INTO pretend_bank_received_transfer \
+         (request_id, bank_decision, money_moved, amount, from_account, to_account, received_at) \
+         SELECT $1, 'ACCEPTED', true, 400, '300-1', $2, now() - interval '1 day' * (2 + kept.days) \
+         FROM (SELECT count(*)::int AS days FROM bank_statement) kept \
+         RETURNING (received_at AT TIME ZONE $3)::date",
+    )
+    .bind(support::new_request_id())
+    .bind(support::COMPANY_BANK_ACCOUNT_NUMBER)
+    .bind(support::BUSINESS_DAY_ZONE)
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap();
+    banking.statements.reconcile(day).await.unwrap();
+    sqlx::query_scalar(
+        "SELECT max(difference_id) FROM bank_statement_difference WHERE state = 'OPEN'",
+    )
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap()
+}
 
 async fn recorded(banking: &Banking) -> usize {
     banking
         .rows(
             "SELECT ((SELECT count(*) FROM bank_account_change) \
-             + (SELECT count(*) FROM bank_transfer_closing))::text",
+             + (SELECT count(*) FROM bank_transfer_closing) \
+             + (SELECT count(*) FROM bank_statement_difference_change WHERE changed_by = 'STAFF'))::text",
         )
         .await[0]
         .parse()
@@ -443,9 +475,20 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
     banking.members.answer("1", Reply::member(true));
 
     for (method, path) in RECORDED {
+        let path = if path.contains("{differenceId}") {
+            path.replace("{differenceId}", &a_difference(&banking).await.to_string())
+        } else {
+            (*path).to_owned()
+        };
         let before = recorded(&banking).await;
         let request = banking.client().post(format!("{}{path}", banking.service));
-        let request = if path.starts_with("/banking/firmbanking/") {
+        let request = if path.starts_with("/banking/statement-reconciliation/") {
+            request.header("x-jaypay-staff", STAFF).json(&json!({
+                "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
+                "reason": "The bank confirmed the line",
+                "reference": "BANK-CASE-1",
+            }))
+        } else if path.starts_with("/banking/firmbanking/") {
             request.json(&json!({
                 "requestId": support::new_request_id(),
                 "reasonCode": "OTHER",

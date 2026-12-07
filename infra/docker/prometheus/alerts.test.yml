@@ -641,6 +641,66 @@ tests:
           - exp_annotations:
               summary: 2 bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid
 
+  - name: an unresolved difference of the bank statement raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_statement_differences_unresolved{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x5 3x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankStatementDifferencesUnresolved
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankStatementDifferencesUnresolved
+        exp_alerts:
+          - exp_annotations:
+              summary: 3 differences between the statement of the bank and the bank transfers are unresolved, and the Bank statement page of the admin console lists them
+
+  - name: a closed day without a reconciled statement raises the alert after 6 hours
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_statement_days_not_reconciled{instance="banking-service:9080", job="jaypay", service="banking-service"}'
+        values: '0x10 1x400'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: BankStatementNotReconciled
+        exp_alerts: []
+      - eval_time: 6h20m
+        alertname: BankStatementNotReconciled
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up
+
+  - name: an unresolved difference of the bank balance raises the alert at once
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_differences_unresolved{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: BankBalanceDifferencesUnresolved
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: BankBalanceDifferencesUnresolved
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 differences between the BANK account of the ledger and the balance of the bank are unresolved, and the Bank statement page of the admin console lists them
+
+  - name: a day whose bank balance is not compared raises the alert after 6 hours
+    interval: 1m
+    input_series:
+      - series: 'jaypay_bank_balance_days_not_compared{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 1x400'
+    alert_rule_test:
+      - eval_time: 5h
+        alertname: BankBalanceNotCompared
+        exp_alerts: []
+      - eval_time: 6h20m
+        alertname: BankBalanceNotCompared
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer
+
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m
     input_series:
