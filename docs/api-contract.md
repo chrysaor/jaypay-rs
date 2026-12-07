@@ -1712,6 +1712,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
@@ -1984,6 +1985,7 @@ Response body: `object`
 | `refunds[].memo` | `string` |
 | `refunds[].merchantId` | `string` |
 | `refunds[].merchantShare` | `int64` |
+| `refunds[].orderId` | `string` |
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -2020,6 +2022,7 @@ Response body: `object`
 | `lines[].feeBack` | `int64` |
 | `lines[].kind` | `one of SALE, REFUND` |
 | `lines[].net` | `int64` |
+| `lines[].orderId` | `string` |
 | `lines[].paymentId` | `int64` |
 | `lines[].refundId` | `int64` |
 | `merchantId` | `string` |
@@ -2177,6 +2180,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
@@ -2266,6 +2270,7 @@ Response body: `object`
 | `refunds[].memo` | `string` |
 | `refunds[].merchantId` | `string` |
 | `refunds[].merchantShare` | `int64` |
+| `refunds[].orderId` | `string` |
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -2574,6 +2579,7 @@ Response body: `object`
 | `refunds[].memo` | `string` |
 | `refunds[].merchantId` | `string` |
 | `refunds[].merchantShare` | `int64` |
+| `refunds[].orderId` | `string` |
 | `refunds[].payerId` | `string` |
 | `refunds[].paymentId` | `int64` |
 | `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -2696,6 +2702,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
@@ -2840,6 +2847,7 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
@@ -2965,6 +2973,7 @@ Response body: `object`
 | `memo` | `string` |
 | `merchantId` | `string` |
 | `merchantShare` | `int64` |
+| `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -3455,6 +3464,7 @@ Response body: `object`
 | `memo` | `string` |
 | `merchantId` | `string` |
 | `merchantShare` | `int64` |
+| `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -3489,6 +3499,7 @@ Response body: `object`
 | `memo` | `string` |
 | `merchantId` | `string` |
 | `merchantShare` | `int64` |
+| `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -3523,6 +3534,7 @@ Response body: `object`
 | `memo` | `string` |
 | `merchantId` | `string` |
 | `merchantShare` | `int64` |
+| `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
@@ -3557,6 +3569,7 @@ Response body: `object`
 | `memo` | `string` |
 | `merchantId` | `string` |
 | `merchantShare` | `int64` |
+| `orderId` | `string` |
 | `payerId` | `string` |
 | `paymentId` | `int64` |
 | `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |

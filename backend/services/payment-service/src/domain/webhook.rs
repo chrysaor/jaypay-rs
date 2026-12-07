@@ -7,7 +7,7 @@ use hmac::{Hmac, KeyInit, Mac};
 use sha2::Sha256;
 use time::OffsetDateTime;
 
-use super::{MembershipId, ReasonCode, Refund, RefundStatus};
+use super::{MembershipId, OrderId, ReasonCode, Refund, RefundStatus};
 
 pub const SIGNATURE_TOLERANCE: Duration = Duration::from_secs(300);
 pub const LONGEST_WEBHOOK_URL: usize = 2048;
@@ -268,6 +268,7 @@ pub struct StatementLine {
     pub at: OffsetDateTime,
     pub amount: i64,
     pub fee: i64,
+    pub order_id: Option<OrderId>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -543,6 +544,7 @@ mod tests {
             at,
             amount,
             fee,
+            order_id: None,
         };
         let statement = Statement::of(vec![
             line(StatementLineKind::Sale, 10_000, 250),

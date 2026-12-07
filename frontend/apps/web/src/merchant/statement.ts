@@ -38,8 +38,8 @@ export function statementProblems(statement: Statement) {
 
 export function statementCsv(statement: Statement) {
   const lines = [
-    row(['kind', 'paymentId', 'refundId', 'at', 'amount', 'fee', 'feeBack', 'net']),
-    ...statement.lines.map((line) => row([line.kind, line.paymentId, line.refundId, line.at, line.amount, line.fee, line.feeBack, line.net])),
+    row(['kind', 'paymentId', 'refundId', 'at', 'amount', 'fee', 'feeBack', 'net', 'orderId']),
+    ...statement.lines.map((line) => row([line.kind, line.paymentId, line.refundId, line.at, line.amount, line.fee, line.feeBack, line.net, line.orderId ?? null])),
     '',
     row(['merchantId', statement.merchantId]),
     row(['from', statement.from]),
