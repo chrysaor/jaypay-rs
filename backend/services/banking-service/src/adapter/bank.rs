@@ -245,9 +245,15 @@ struct Booked {
 
 macro_rules! of_the_account {
     () => {
-        "FROM pretend_bank_received_transfer \
-         WHERE money_moved AND NOT cancelled AND amount IS NOT NULL \
-           AND (to_account = $1 OR from_account = $1)"
+        "FROM (SELECT received.transaction_number, received.request_id, received.received_at, \
+                 received.to_account, received.from_account, \
+                 CASE WHEN correction.transaction_number IS NULL THEN received.amount \
+                      ELSE correction.amount END AS amount \
+               FROM pretend_bank_received_transfer received \
+               LEFT JOIN pretend_bank_booking_correction correction \
+                 ON correction.transaction_number = received.transaction_number \
+               WHERE received.money_moved AND NOT received.cancelled) booked \
+         WHERE amount IS NOT NULL AND (to_account = $1 OR from_account = $1)"
     };
 }
 
@@ -255,6 +261,23 @@ macro_rules! signed {
     () => {
         "CASE WHEN to_account = $1 THEN amount ELSE -amount END"
     };
+}
+
+impl PretendBank {
+    pub async fn correct_booking(&self, request_id: &str, amount: Option<i64>) {
+        let corrected = sqlx::query(
+            "INSERT INTO pretend_bank_booking_correction (transaction_number, amount) \
+             SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1 \
+             ON CONFLICT (transaction_number) DO UPDATE SET amount = EXCLUDED.amount, corrected_at = now()",
+        )
+        .bind(request_id)
+        .bind(amount)
+        .execute(self.database.pool())
+        .await;
+        if let Err(failure) = corrected {
+            error!(request_id, error = %failure, "The pretend bank did not correct its booking");
+        }
+    }
 }
 
 impl PretendBank {

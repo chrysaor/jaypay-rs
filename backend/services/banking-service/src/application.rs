@@ -10,8 +10,8 @@ use crate::domain::{
     ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
     DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal,
     RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
-    Statement, StatementRun, TransferStatus, Voiding, charge_request_id, judge, last_due_day,
-    refund_request_id,
+    Statement, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
+    last_due_day, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -641,6 +641,7 @@ pub enum Fetched {
 pub enum Asked {
     BySchedule,
     ByAPerson,
+    ToRecheck,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -706,6 +707,17 @@ pub trait StatementBooks: Send + Sync {
 
     fn first_day(&self) -> impl Future<Output = Result<Option<Date>, StoreFailed>> + Send;
 
+    fn days_to_recheck(
+        &self,
+        last_due: Date,
+        days: u32,
+    ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+
+    fn revisions(
+        &self,
+        day: Date,
+    ) -> impl Future<Output = Result<Vec<StatementRevision>, StoreFailed>> + Send;
+
     fn outcome_of(
         &self,
         day: Date,
@@ -722,6 +734,7 @@ pub trait StatementBooks: Send + Sync {
 pub struct StatementSchedule {
     pub reconcile_at: Time,
     pub bank_answer: Duration,
+    pub recheck_days: u32,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -793,6 +806,15 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 runs.push(run);
             }
         }
+        for day in self
+            .store
+            .days_to_recheck(last_due, self.schedule.recheck_days)
+            .await?
+        {
+            if let Some(run) = self.reconcile_day(day, Asked::ToRecheck).await? {
+                runs.push(run);
+            }
+        }
         self.store.recount(last_due).await?;
         Ok(runs)
     }
@@ -802,7 +824,7 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         day: Date,
         asked: Asked,
     ) -> Result<Option<StatementRun>, StoreFailed> {
-        let fetched = if self.store.has_statement(day).await? {
+        let fetched = if asked != Asked::ToRecheck && self.store.has_statement(day).await? {
             Fetched::Kept
         } else {
             let answer = timeout(
@@ -829,6 +851,12 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
                 StatementAnswer::NoAnswer => Fetched::Missing(RunOutcome::BankDidNotAnswer),
             }
         };
+        if asked == Asked::ToRecheck
+            && let Fetched::Missing(outcome) = fetched
+        {
+            warn!(day = %day, outcome = outcome.name(), "The bank gave no statement to check a reconciled day again, so it is asked again later");
+            return Ok(None);
+        }
         let run = self
             .store
             .reconcile_day(day, fetched, &self.account, asked, judge)
@@ -843,6 +871,10 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
             );
         }
         Ok(run)
+    }
+
+    pub async fn revisions(&self, day: Date) -> Result<Vec<StatementRevision>, StoreFailed> {
+        self.store.revisions(day).await
     }
 
     pub async fn runs(

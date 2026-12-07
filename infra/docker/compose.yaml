@@ -391,6 +391,7 @@ services:
       BANKING_TRANSFER_LEASE_SECONDS: "60"
       BANKING_STATEMENT_RECONCILE_AT: "06:00"
       BANKING_STATEMENT_TIME_ZONE: Asia/Seoul
+      BANKING_STATEMENT_RECHECK_DAYS: "5"
     depends_on: *database-depends-on
 
   money-service:

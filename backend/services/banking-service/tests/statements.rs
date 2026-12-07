@@ -68,6 +68,7 @@ impl Books {
             PretendBank::new(database.clone()),
             BUSINESS_DAY_ZONE,
             Time::MIDNIGHT,
+            banking_service::STATEMENT_RECHECK_DAYS_UNSET,
             metrics,
         )
     }
@@ -890,6 +891,7 @@ async fn the_balance_of_a_reconciled_day_says_what_explains_the_gap_between_our_
             "state": "RECONCILED",
             "day": day.to_string(),
             "outcome": null,
+            "revision": 1,
             "cutOff": balance["cutOff"],
             "closingBalance": 1550,
             "statementDifferences": -50,
@@ -933,4 +935,216 @@ async fn the_balance_names_a_day_not_reconciled_not_due_or_not_begun() {
     assert_eq!(not_due["state"], "NOT_DUE_YET");
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"], "INVALID_DAY");
+}
+
+impl Books {
+    async fn reconciled_a_day_ago(&self, day: Date) {
+        self.sql(&format!(
+            "UPDATE bank_statement_run SET reconciled_at = reconciled_at - interval '1 day', \
+               last_rechecked_at = last_rechecked_at - interval '1 day' WHERE day = '{day}'"
+        ))
+        .await;
+    }
+
+    async fn run_of(&self, day: Date) -> Value {
+        let (_, runs) = self.get("/banking/statement-reconciliation/runs").await;
+        runs["runs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|run| run["day"] == day.to_string())
+            .cloned()
+            .unwrap()
+    }
+
+    async fn revisions(&self, day: Date) -> Value {
+        let (status, body) = self
+            .get(&format!(
+                "/banking/statement-reconciliation/statements/{day}"
+            ))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body
+    }
+
+    async fn all_differences(&self) -> Vec<Value> {
+        let (_, body) = self
+            .get("/banking/statement-reconciliation/differences?state=all")
+            .await;
+        body["differences"].as_array().unwrap().clone()
+    }
+}
+
+#[tokio::test]
+async fn a_corrected_statement_is_kept_as_a_new_revision_and_what_it_took_away_is_closed_by_the_correction()
+ {
+    let books = Books::start().await;
+    let day = books.day(3).await;
+    let paid = books.paid_on(day, 300).await;
+    let unknown = books.only_the_bank_booked(day, 400).await;
+    books.reconcile(day).await;
+    let bank = PretendBank::new(books.database.clone());
+    bank.correct_booking(&unknown, None).await;
+    bank.correct_booking(&paid, Some(310)).await;
+    books.reconciled_a_day_ago(day).await;
+
+    books.reconciliation.reconcile_due_days().await.unwrap();
+
+    let revisions = books.revisions(day).await;
+    let listed = revisions["revisions"].as_array().unwrap();
+    assert_eq!(listed.len(), 2, "{revisions}");
+    assert_eq!(listed[0]["revision"], 2);
+    assert_eq!(listed[0]["inForce"], true);
+    assert_eq!(listed[1]["inForce"], false);
+    assert_eq!(listed[1]["changes"], Value::Null);
+    let changes = &listed[0]["changes"];
+    assert_eq!(
+        changes["closingBalance"],
+        json!({ "before": 100, "after": -310 })
+    );
+    assert_eq!(changes["linesRemoved"][0]["requestId"], unknown.as_str());
+    assert_eq!(changes["amountsChanged"][0]["requestId"], paid.as_str());
+    assert_eq!(changes["amountsChanged"][0]["before"], -300);
+    assert_eq!(changes["amountsChanged"][0]["after"], -310);
+    assert_eq!(changes["linesAdded"], json!([]));
+    let run = books.run_of(day).await;
+    assert_eq!(run["revision"], 2);
+    assert_eq!(run["rechecks"], 1);
+    let by_request: Vec<(String, String, Value, Value)> = books
+        .all_differences()
+        .await
+        .iter()
+        .map(|difference| {
+            (
+                difference["requestId"].as_str().unwrap().to_owned(),
+                difference["kind"].as_str().unwrap().to_owned(),
+                difference["revision"].clone(),
+                difference["resolution"].clone(),
+            )
+        })
+        .collect();
+    assert!(
+        by_request.contains(&(
+            unknown.clone(),
+            "ONLY_AT_THE_BANK".to_owned(),
+            json!(1),
+            json!("CORRECTED_BY_THE_BANK")
+        )),
+        "{by_request:?}"
+    );
+    assert!(
+        by_request.contains(&(
+            paid.clone(),
+            "AMOUNT_DIFFERS".to_owned(),
+            json!(2),
+            Value::Null
+        )),
+        "{by_request:?}"
+    );
+    let corrected: Vec<(String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT d.request_id, c.action, c.revision FROM bank_statement_difference_change c \
+         JOIN bank_statement_difference d USING (difference_id) \
+         WHERE c.changed_by = 'SYSTEM' ORDER BY d.request_id = $1 DESC, c.change_id",
+    )
+    .bind(&unknown)
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        corrected,
+        [
+            (unknown.clone(), "FOUND".to_owned(), Some(1)),
+            (unknown.clone(), "CORRECTED_BY_THE_BANK".to_owned(), Some(2)),
+            (paid.clone(), "FOUND".to_owned(), Some(2)),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_correction_that_changes_what_a_person_resolved_shows_it_to_a_person_again() {
+    let books = Books::start().await;
+    let day = books.day(3).await;
+    let unknown = books.only_the_bank_booked(day, 400).await;
+    books.reconcile(day).await;
+    let first = books.all_differences().await[0]["differenceId"].clone();
+    let (status, _) = books
+        .post(
+            &format!("/banking/statement-reconciliation/differences/{first}/resolve"),
+            json!({ "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "A deposit of a customer", "reference": "BANK-CASE-1" }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    PretendBank::new(books.database.clone())
+        .correct_booking(&unknown, Some(450))
+        .await;
+    books.reconciled_a_day_ago(day).await;
+
+    books.reconciliation.reconcile_due_days().await.unwrap();
+
+    let open: Vec<Value> = books
+        .all_differences()
+        .await
+        .into_iter()
+        .filter(|difference| difference["state"] == "OPEN")
+        .collect();
+    assert_eq!(open.len(), 1, "{open:?}");
+    assert_eq!(open[0]["requestId"], unknown.as_str());
+    assert_eq!(open[0]["bankAmount"], 450);
+    assert_eq!(open[0]["revision"], 2);
+    assert_eq!(open[0]["followsDifferenceId"], first);
+}
+
+#[tokio::test]
+async fn a_reconciled_day_is_asked_again_once_a_day_within_the_set_days_and_an_unchanged_statement_is_kept_once()
+ {
+    let books = Books::start().await;
+    let day = books.day(3).await;
+    let long_ago = books
+        .day(3 + i64::from(banking_service::STATEMENT_RECHECK_DAYS_UNSET) + 2)
+        .await;
+    books.paid_on(day, 300).await;
+    books.paid_on(long_ago, 100).await;
+    books.reconcile(long_ago).await;
+    books.reconcile(day).await;
+    books.reconciled_a_day_ago(day).await;
+    books.reconciled_a_day_ago(long_ago).await;
+
+    books.reconciliation.reconcile_due_days().await.unwrap();
+    books.reconciliation.reconcile_due_days().await.unwrap();
+
+    let run = books.run_of(day).await;
+    assert_eq!(run["rechecks"], 1);
+    assert_eq!(run["revision"], 1);
+    assert_ne!(run["lastRecheckedAt"], Value::Null);
+    assert_eq!(
+        books.revisions(day).await["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(books.run_of(long_ago).await["rechecks"], 0);
+}
+
+#[tokio::test]
+async fn the_balance_of_a_corrected_day_is_the_closing_balance_of_the_revision_in_force() {
+    let books = Books::start().await;
+    let day = books.day(3).await;
+    let unknown = books.only_the_bank_booked(day, 400).await;
+    books.reconcile(day).await;
+    PretendBank::new(books.database.clone())
+        .correct_booking(&unknown, Some(450))
+        .await;
+    books.reconciled_a_day_ago(day).await;
+    books.reconciliation.reconcile_due_days().await.unwrap();
+
+    let (_, balance) = books
+        .get(&format!(
+            "/banking/statement-reconciliation/balance?after={}",
+            day - Days::days(1)
+        ))
+        .await;
+
+    assert_eq!(balance["closingBalance"], 450, "{balance}");
+    assert_eq!(balance["revision"], 2);
 }

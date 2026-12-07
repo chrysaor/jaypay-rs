@@ -690,6 +690,82 @@ impl Statement {
             })
             == Some(self.closing_balance)
     }
+
+    pub fn same_as(&self, other: &Statement) -> bool {
+        self.opening_balance == other.opening_balance
+            && self.closing_balance == other.closing_balance
+            && by_transaction(&self.lines) == by_transaction(&other.lines)
+    }
+}
+
+fn by_transaction(lines: &[StatementLine]) -> Vec<&StatementLine> {
+    let mut sorted: Vec<&StatementLine> = lines.iter().collect();
+    sorted.sort_by_key(|line| line.transaction_number);
+    sorted
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementRevision {
+    pub day: Date,
+    pub revision: i32,
+    pub received_at: OffsetDateTime,
+    pub in_force: bool,
+    pub statement: Statement,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LineChange {
+    pub transaction_number: i64,
+    pub request_id: String,
+    pub before: i64,
+    pub after: i64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RevisionChanges {
+    pub opening_balance: Option<(i64, i64)>,
+    pub closing_balance: Option<(i64, i64)>,
+    pub lines_added: Vec<StatementLine>,
+    pub lines_removed: Vec<StatementLine>,
+    pub amounts_changed: Vec<LineChange>,
+}
+
+pub fn revision_changes(previous: &Statement, current: &Statement) -> RevisionChanges {
+    let moved = |before: i64, after: i64| (before != after).then_some((before, after));
+    let before = by_transaction(&previous.lines);
+    let after = by_transaction(&current.lines);
+    let find = |lines: &[&StatementLine], number: i64| {
+        lines
+            .iter()
+            .find(|line| line.transaction_number == number)
+            .map(|line| (*line).clone())
+    };
+    RevisionChanges {
+        opening_balance: moved(previous.opening_balance, current.opening_balance),
+        closing_balance: moved(previous.closing_balance, current.closing_balance),
+        lines_added: after
+            .iter()
+            .filter(|line| find(&before, line.transaction_number).is_none())
+            .map(|line| (*line).clone())
+            .collect(),
+        lines_removed: before
+            .iter()
+            .filter(|line| find(&after, line.transaction_number).is_none())
+            .map(|line| (*line).clone())
+            .collect(),
+        amounts_changed: after
+            .iter()
+            .filter_map(|line| {
+                let was = find(&before, line.transaction_number)?;
+                (was.amount != line.amount).then(|| LineChange {
+                    transaction_number: line.transaction_number,
+                    request_id: line.request_id.clone(),
+                    before: was.amount,
+                    after: line.amount,
+                })
+            })
+            .collect(),
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -901,6 +977,9 @@ pub struct StatementRun {
     pub first_tried_at: OffsetDateTime,
     pub last_tried_at: OffsetDateTime,
     pub reconciled_at: Option<OffsetDateTime>,
+    pub revision: Option<i32>,
+    pub rechecks: i32,
+    pub last_rechecked_at: Option<OffsetDateTime>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -914,6 +993,8 @@ pub struct Difference {
     pub our_amount: Option<i64>,
     pub bank_amount: Option<i64>,
     pub bank_lines: i32,
+    pub revision: i32,
+    pub follows: Option<i64>,
     pub found_at: OffsetDateTime,
     pub resolution: Option<String>,
     pub resolved_at: Option<OffsetDateTime>,
@@ -932,11 +1013,13 @@ pub struct DifferenceChange {
     pub reason: String,
     pub reference: Option<String>,
     pub service: Option<String>,
+    pub revision: Option<i32>,
     pub changed_at: OffsetDateTime,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct BankBalance {
+    pub revision: i32,
     pub cut_off: OffsetDateTime,
     pub closing_balance: i64,
     pub statement_differences: i64,
@@ -958,6 +1041,76 @@ pub enum BalanceOfADay {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn booked(transaction_number: i64, request_id: &str, amount: i64) -> StatementLine {
+        StatementLine {
+            transaction_number,
+            request_id: request_id.to_owned(),
+            amount,
+            booked_at: OffsetDateTime::UNIX_EPOCH,
+        }
+    }
+
+    fn issued(opening_balance: i64, lines: Vec<StatementLine>) -> Statement {
+        let closing_balance = opening_balance + lines.iter().map(|line| line.amount).sum::<i64>();
+        Statement {
+            opening_balance,
+            closing_balance,
+            lines,
+        }
+    }
+
+    #[test]
+    fn a_revision_tells_the_lines_it_added_removed_and_changed_and_the_balances_it_moved() {
+        let previous = issued(
+            1000,
+            vec![
+                booked(1, "kept", 100),
+                booked(2, "dropped", -50),
+                booked(3, "fixed", 30),
+            ],
+        );
+        let current = issued(
+            1000,
+            vec![
+                booked(3, "fixed", 40),
+                booked(1, "kept", 100),
+                booked(4, "new", 7),
+            ],
+        );
+
+        let changes = revision_changes(&previous, &current);
+
+        assert_eq!(changes.opening_balance, None);
+        assert_eq!(changes.closing_balance, Some((1080, 1147)));
+        assert_eq!(changes.lines_added, vec![booked(4, "new", 7)]);
+        assert_eq!(changes.lines_removed, vec![booked(2, "dropped", -50)]);
+        assert_eq!(
+            changes.amounts_changed,
+            vec![LineChange {
+                transaction_number: 3,
+                request_id: "fixed".to_owned(),
+                before: 30,
+                after: 40,
+            }]
+        );
+        assert!(!previous.same_as(&current));
+    }
+
+    #[test]
+    fn a_statement_sent_again_in_another_order_is_the_same_revision() {
+        let first = issued(500, vec![booked(1, "a", 10), booked(2, "b", -5)]);
+        let again = issued(500, vec![booked(2, "b", -5), booked(1, "a", 10)]);
+        let other_opening = issued(400, vec![booked(1, "a", 10), booked(2, "b", -5)]);
+
+        assert!(first.same_as(&again));
+        assert_eq!(revision_changes(&first, &again), RevisionChanges::default());
+        assert!(!first.same_as(&other_opening));
+        assert_eq!(
+            revision_changes(&first, &other_opening).opening_balance,
+            Some((500, 400))
+        );
+    }
 
     fn evidence(
         ours: Option<(TransferStatus, i64)>,

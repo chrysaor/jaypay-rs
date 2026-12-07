@@ -78,6 +78,9 @@ pub const STATEMENT_RECONCILE_AT: &str = "BANKING_STATEMENT_RECONCILE_AT";
 pub const STATEMENT_TIME_ZONE: &str = "BANKING_STATEMENT_TIME_ZONE";
 pub const STATEMENT_RECONCILE_AT_UNSET: &str = "06:00";
 pub const STATEMENT_TIME_ZONE_UNSET: &str = "Asia/Seoul";
+pub const STATEMENT_RECHECK_DAYS: &str = "BANKING_STATEMENT_RECHECK_DAYS";
+pub const STATEMENT_RECHECK_DAYS_UNSET: u32 = 5;
+pub const STATEMENT_RECHECK_DAYS_MOST: u32 = 31;
 pub const STATEMENT_DUE_CHECK_EVERY: Duration = Duration::from_secs(60);
 pub const DIFFERENCES_UNRESOLVED: &str = "jaypay_bank_statement_differences_unresolved";
 pub const DIFFERENCES_UNRESOLVED_HELP: &str =
@@ -135,11 +138,26 @@ pub fn reconcile_at(set: Option<&str>) -> Result<Time, String> {
     })
 }
 
+pub fn recheck_days(set: Option<&str>) -> Result<u32, String> {
+    let Some(set) = set else {
+        return Ok(STATEMENT_RECHECK_DAYS_UNSET);
+    };
+    set.parse::<u32>()
+        .ok()
+        .filter(|days| *days <= STATEMENT_RECHECK_DAYS_MOST)
+        .ok_or_else(|| {
+            format!(
+                "{STATEMENT_RECHECK_DAYS} is {set}, not a whole number of days from 0 to {STATEMENT_RECHECK_DAYS_MOST}"
+            )
+        })
+}
+
 pub fn reconciliation<T: Statements>(
     database: Database,
     bank: T,
     zone: &str,
     reconcile_at: Time,
+    recheck_days: u32,
     metrics: &Metrics,
 ) -> web::Reconciliation<T> {
     StatementReconciliation::new(
@@ -157,6 +175,7 @@ pub fn reconciliation<T: Statements>(
         StatementSchedule {
             reconcile_at,
             bank_answer: SendTiming::default().bank_answer,
+            recheck_days,
         },
     )
 }
@@ -196,6 +215,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         env::var(TRANSFER_LEASE_SECONDS).ok().as_deref(),
     )?;
     let reconcile_at = reconcile_at(env::var(STATEMENT_RECONCILE_AT).ok().as_deref())?;
+    let recheck_days = recheck_days(env::var(STATEMENT_RECHECK_DAYS).ok().as_deref())?;
     let zone =
         env::var(STATEMENT_TIME_ZONE).unwrap_or_else(|_| STATEMENT_TIME_ZONE_UNSET.to_owned());
     let database = Database::from_env(&metrics).await?;
@@ -206,6 +226,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         PretendBank::new(database.clone()),
         &zone,
         reconcile_at,
+        recheck_days,
         &metrics,
     ));
     tokio::spawn(reconcile_statements_on_schedule(
@@ -268,6 +289,21 @@ mod tests {
                     .to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_reconciled_day_is_asked_again_for_5_days_unless_set_from_0_to_31() {
+        assert_eq!(recheck_days(None), Ok(5));
+        assert_eq!(recheck_days(Some("0")), Ok(0));
+        assert_eq!(recheck_days(Some("31")), Ok(31));
+        assert_eq!(
+            recheck_days(Some("32")),
+            Err(
+                "BANKING_STATEMENT_RECHECK_DAYS is 32, not a whole number of days from 0 to 31"
+                    .to_owned()
+            )
+        );
+        assert!(recheck_days(Some("a week")).is_err());
     }
 
     #[test]

@@ -20,24 +20,49 @@ CREATE TABLE pretend_bank_statement_hold (
     PRIMARY KEY (account, day)
 );
 
+CREATE TABLE pretend_bank_booking_correction (
+    transaction_number bigint PRIMARY KEY
+        REFERENCES pretend_bank_received_transfer (transaction_number),
+    amount bigint,
+    corrected_at timestamptz NOT NULL DEFAULT now()
+);
+
 CREATE TABLE bank_statement (
-    day date PRIMARY KEY,
+    day date NOT NULL,
+    revision integer NOT NULL CHECK (revision >= 1),
     account text NOT NULL,
     opening_balance bigint NOT NULL,
     closing_balance bigint NOT NULL,
     line_count integer NOT NULL,
-    received_at timestamptz NOT NULL DEFAULT now()
+    received_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (day, revision)
 );
 
 CREATE TABLE bank_statement_line (
-    transaction_number bigint PRIMARY KEY,
-    day date NOT NULL REFERENCES bank_statement,
+    day date NOT NULL,
+    revision integer NOT NULL,
+    transaction_number bigint NOT NULL,
     request_id text NOT NULL,
     amount bigint NOT NULL,
-    booked_at timestamptz NOT NULL
+    booked_at timestamptz NOT NULL,
+    PRIMARY KEY (day, revision, transaction_number),
+    FOREIGN KEY (day, revision) REFERENCES bank_statement (day, revision)
 );
 
 CREATE INDEX bank_statement_line_of_request ON bank_statement_line (request_id);
+
+CREATE VIEW bank_statement_in_force AS
+    SELECT DISTINCT ON (day) day, revision, account, opening_balance, closing_balance, line_count,
+        received_at
+    FROM bank_statement
+    ORDER BY day, revision DESC;
+
+CREATE VIEW bank_statement_line_in_force AS
+    SELECT line.day, line.revision, line.transaction_number, line.request_id, line.amount,
+        line.booked_at
+    FROM bank_statement_line line
+    JOIN bank_statement_in_force statement
+        ON statement.day = line.day AND statement.revision = line.revision;
 
 CREATE TABLE bank_statement_run (
     run_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -52,8 +77,12 @@ CREATE TABLE bank_statement_run (
     first_tried_at timestamptz NOT NULL DEFAULT now(),
     last_tried_at timestamptz NOT NULL DEFAULT now(),
     reconciled_at timestamptz,
+    revision integer,
+    rechecks integer NOT NULL DEFAULT 0,
+    last_rechecked_at timestamptz,
     CONSTRAINT bank_statement_run_reconciled_when_matched CHECK (
         (outcome IN ('MATCHED', 'DIFFERENCES_FOUND')) = (reconciled_at IS NOT NULL)
+        AND (reconciled_at IS NOT NULL) = (revision IS NOT NULL)
     )
 );
 
@@ -74,8 +103,12 @@ CREATE TABLE bank_statement_difference (
     our_amount bigint,
     bank_amount bigint,
     bank_lines integer NOT NULL,
+    revision integer NOT NULL,
+    follows_difference_id bigint REFERENCES bank_statement_difference,
     found_at timestamptz NOT NULL DEFAULT now(),
-    resolution text CHECK (resolution IN ('MATCHED_LATER', 'SUPERSEDED', 'RESOLVED_BY_STAFF')),
+    resolution text CHECK (resolution IN (
+        'MATCHED_LATER', 'SUPERSEDED', 'CORRECTED_BY_THE_BANK', 'RESOLVED_BY_STAFF'
+    )),
     resolved_at timestamptz,
     CONSTRAINT bank_statement_difference_resolved_with_a_resolution CHECK (
         (state = 'RESOLVED') = (resolution IS NOT NULL AND resolved_at IS NOT NULL)
@@ -91,8 +124,9 @@ CREATE TABLE bank_statement_difference_change (
     change_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
     difference_id bigint NOT NULL REFERENCES bank_statement_difference,
     action text NOT NULL CHECK (action IN (
-        'FOUND', 'INVESTIGATE', 'RESOLVE', 'MATCHED_LATER', 'SUPERSEDED'
+        'FOUND', 'INVESTIGATE', 'RESOLVE', 'MATCHED_LATER', 'SUPERSEDED', 'CORRECTED_BY_THE_BANK'
     )),
+    revision integer,
     state_before text,
     state_after text NOT NULL,
     changed_by text NOT NULL CHECK (changed_by IN ('STAFF', 'SYSTEM')),
@@ -103,10 +137,11 @@ CREATE TABLE bank_statement_difference_change (
     service text,
     changed_at timestamptz NOT NULL DEFAULT now(),
     CONSTRAINT bank_statement_difference_change_names_who_changed_it CHECK (
-        (changed_by = 'STAFF' AND staff IS NOT NULL AND service IS NULL
+        (changed_by = 'STAFF' AND staff IS NOT NULL AND service IS NULL AND revision IS NULL
             AND action IN ('INVESTIGATE', 'RESOLVE'))
         OR (changed_by = 'SYSTEM' AND staff IS NULL AND reference IS NULL AND service IS NOT NULL
-            AND action IN ('FOUND', 'MATCHED_LATER', 'SUPERSEDED'))
+            AND revision IS NOT NULL
+            AND action IN ('FOUND', 'MATCHED_LATER', 'SUPERSEDED', 'CORRECTED_BY_THE_BANK'))
     ),
     CONSTRAINT bank_statement_difference_change_resolved_with_evidence CHECK (
         action <> 'RESOLVE' OR reference IS NOT NULL
@@ -132,9 +167,10 @@ BEGIN
         RAISE EXCEPTION 'A row of bank_statement_difference is not deleted';
     END IF;
     IF (NEW.request_id, NEW.kind, NEW.day, NEW.our_status, NEW.our_amount, NEW.bank_amount,
-            NEW.bank_lines, NEW.found_at)
+            NEW.bank_lines, NEW.revision, NEW.follows_difference_id, NEW.found_at)
         IS DISTINCT FROM (OLD.request_id, OLD.kind, OLD.day, OLD.our_status, OLD.our_amount,
-            OLD.bank_amount, OLD.bank_lines, OLD.found_at) THEN
+            OLD.bank_amount, OLD.bank_lines, OLD.revision, OLD.follows_difference_id,
+            OLD.found_at) THEN
         RAISE EXCEPTION 'What a bank statement difference found is not changed';
     END IF;
     IF OLD.state = 'RESOLVED' THEN
@@ -150,7 +186,7 @@ CREATE TRIGGER bank_statement_difference_keeps_its_facts
 
 CREATE FUNCTION bank_statement_is_kept() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
-    RAISE EXCEPTION 'A bank statement and its lines are neither changed nor deleted';
+    RAISE EXCEPTION 'A revision of a bank statement and its lines are neither changed nor deleted';
 END;
 $$;
 

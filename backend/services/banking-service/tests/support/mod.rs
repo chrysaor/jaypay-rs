@@ -730,6 +730,7 @@ impl Banking {
             PretendBank::new(database.clone()),
             BUSINESS_DAY_ZONE,
             time::Time::MIDNIGHT,
+            banking_service::STATEMENT_RECHECK_DAYS_UNSET,
             &metrics,
         ));
         let callers_left = Arc::<AtomicUsize>::default();

@@ -30,8 +30,9 @@ use crate::{
         AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
         CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
         LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
-        RegisteredBankAccount, Registration, Settlement, StaffReason, StatementRun, TransferStatus,
-        day_named, day_text, masked, well_formed_request_id,
+        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
+        StatementLine, StatementRevision, StatementRun, TransferStatus, day_named, day_text,
+        masked, revision_changes, well_formed_request_id,
     },
 };
 
@@ -816,6 +817,10 @@ pub fn statement_routes<T: Statements + 'static>(reconciliation: Arc<Reconciliat
             get(statement_balance::<T>),
         )
         .route(
+            "/banking/statement-reconciliation/statements/{day}",
+            get(statement_revisions::<T>),
+        )
+        .route(
             "/banking/statement-reconciliation/differences",
             get(statement_differences::<T>),
         )
@@ -846,6 +851,9 @@ struct RunView {
     first_tried_at: String,
     last_tried_at: String,
     reconciled_at: Option<String>,
+    revision: Option<i32>,
+    rechecks: i32,
+    last_rechecked_at: Option<String>,
 }
 
 impl From<&StatementRun> for RunView {
@@ -860,6 +868,9 @@ impl From<&StatementRun> for RunView {
             first_tried_at: instant::text(run.first_tried_at),
             last_tried_at: instant::text(run.last_tried_at),
             reconciled_at: run.reconciled_at.map(instant::text),
+            revision: run.revision,
+            rechecks: run.rechecks,
+            last_rechecked_at: run.last_rechecked_at.map(instant::text),
         }
     }
 }
@@ -883,6 +894,8 @@ struct DifferenceView<'a> {
     our_amount: Option<i64>,
     bank_amount: Option<i64>,
     bank_lines: i32,
+    revision: i32,
+    follows_difference_id: Option<i64>,
     found_at: String,
     resolution: Option<&'a str>,
     resolved_at: Option<String>,
@@ -900,6 +913,8 @@ impl<'a> From<&'a Difference> for DifferenceView<'a> {
             our_amount: difference.our_amount,
             bank_amount: difference.bank_amount,
             bank_lines: difference.bank_lines,
+            revision: difference.revision,
+            follows_difference_id: difference.follows,
             found_at: instant::text(difference.found_at),
             resolution: difference.resolution.as_deref(),
             resolved_at: difference.resolved_at.map(instant::text),
@@ -928,6 +943,7 @@ struct DifferenceChangeView<'a> {
     reason: &'a str,
     reference: Option<&'a str>,
     service: Option<&'a str>,
+    revision: Option<i32>,
     changed_at: String,
 }
 
@@ -945,6 +961,7 @@ impl<'a> DifferenceChangeView<'a> {
             reason: &change.reason,
             reference: change.reference.as_deref(),
             service: change.service.as_deref(),
+            revision: change.revision,
             changed_at: instant::text(change.changed_at),
         }
     }
@@ -1000,6 +1017,7 @@ struct BalanceView {
     state: &'static str,
     day: Option<String>,
     outcome: Option<&'static str>,
+    revision: Option<i32>,
     cut_off: Option<String>,
     closing_balance: Option<i64>,
     statement_differences: Option<i64>,
@@ -1016,6 +1034,7 @@ impl BalanceView {
             state,
             day: day.map(day_text),
             outcome: None,
+            revision: None,
             cut_off: None,
             closing_balance: None,
             statement_differences: None,
@@ -1039,6 +1058,7 @@ impl From<BalanceOfADay> for BalanceView {
             },
             BalanceOfADay::Reconciled(day, balance) => Self {
                 outcome: None,
+                revision: Some(balance.revision),
                 cut_off: Some(instant::text(balance.cut_off)),
                 closing_balance: Some(balance.closing_balance),
                 statement_differences: Some(balance.statement_differences),
@@ -1050,6 +1070,161 @@ impl From<BalanceOfADay> for BalanceView {
                 ..Self::of("RECONCILED", Some(day))
             },
         }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LineView<'a> {
+    transaction_number: i64,
+    request_id: &'a str,
+    amount: i64,
+    booked_at: String,
+}
+
+impl<'a> From<&'a StatementLine> for LineView<'a> {
+    fn from(line: &'a StatementLine) -> Self {
+        Self {
+            transaction_number: line.transaction_number,
+            request_id: &line.request_id,
+            amount: line.amount,
+            booked_at: instant::text(line.booked_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Moved {
+    before: i64,
+    after: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AmountChangeView {
+    transaction_number: i64,
+    request_id: String,
+    before: i64,
+    after: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionChangesView {
+    opening_balance: Option<Moved>,
+    closing_balance: Option<Moved>,
+    lines_added: Vec<OwnedLineView>,
+    lines_removed: Vec<OwnedLineView>,
+    amounts_changed: Vec<AmountChangeView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnedLineView {
+    transaction_number: i64,
+    request_id: String,
+    amount: i64,
+    booked_at: String,
+}
+
+impl From<StatementLine> for OwnedLineView {
+    fn from(line: StatementLine) -> Self {
+        Self {
+            transaction_number: line.transaction_number,
+            request_id: line.request_id,
+            amount: line.amount,
+            booked_at: instant::text(line.booked_at),
+        }
+    }
+}
+
+impl From<RevisionChanges> for RevisionChangesView {
+    fn from(changes: RevisionChanges) -> Self {
+        let moved = |pair: Option<(i64, i64)>| pair.map(|(before, after)| Moved { before, after });
+        Self {
+            opening_balance: moved(changes.opening_balance),
+            closing_balance: moved(changes.closing_balance),
+            lines_added: changes
+                .lines_added
+                .into_iter()
+                .map(OwnedLineView::from)
+                .collect(),
+            lines_removed: changes
+                .lines_removed
+                .into_iter()
+                .map(OwnedLineView::from)
+                .collect(),
+            amounts_changed: changes
+                .amounts_changed
+                .into_iter()
+                .map(|change| AmountChangeView {
+                    transaction_number: change.transaction_number,
+                    request_id: change.request_id,
+                    before: change.before,
+                    after: change.after,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionView<'a> {
+    revision: i32,
+    received_at: String,
+    in_force: bool,
+    opening_balance: i64,
+    closing_balance: i64,
+    lines: Vec<LineView<'a>>,
+    changes: Option<RevisionChangesView>,
+}
+
+#[derive(Serialize)]
+struct RevisionList<'a> {
+    day: String,
+    revisions: Vec<RevisionView<'a>>,
+}
+
+fn revision_views(revisions: &[StatementRevision]) -> Vec<RevisionView<'_>> {
+    revisions
+        .iter()
+        .enumerate()
+        .map(|(at, kept)| RevisionView {
+            revision: kept.revision,
+            received_at: instant::text(kept.received_at),
+            in_force: kept.in_force,
+            opening_balance: kept.statement.opening_balance,
+            closing_balance: kept.statement.closing_balance,
+            lines: kept.statement.lines.iter().map(LineView::from).collect(),
+            changes: revisions
+                .get(at + 1)
+                .map(|previous| revision_changes(&previous.statement, &kept.statement).into()),
+        })
+        .collect()
+}
+
+async fn statement_revisions<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Path(sent): Path<String>,
+) -> Response {
+    let Some(day) = day_named(&sent) else {
+        return Rejection::new("INVALID_DAY", "Send the day as YYYY-MM-DD.")
+            .answer(StatusCode::BAD_REQUEST);
+    };
+    match reconciliation.revisions(day).await {
+        Ok(revisions) if revisions.is_empty() => Rejection::new(
+            "STATEMENT_NOT_FOUND",
+            "No statement of the bank is kept for this day.",
+        )
+        .answer(StatusCode::NOT_FOUND),
+        Ok(revisions) => Json(RevisionList {
+            day: day_text(day),
+            revisions: revision_views(&revisions),
+        })
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
     }
 }
 
