@@ -47,6 +47,11 @@ adminConsole:
     - { role: viewer, service: membership, method: GET, path: "/memberships/[0-9]+/changes" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
+    - { role: viewer, service: banking, method: GET, path: /banking/statement-reconciliation/runs }
+    - { role: viewer, service: banking, method: GET, path: /banking/statement-reconciliation/differences }
+    - { role: viewer, service: banking, method: GET, path: "/banking/statement-reconciliation/differences/[0-9]+/changes" }
+    - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/investigate" }
+    - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/resolve" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: viewer, service: money, method: GET, path: /money/reviews }
