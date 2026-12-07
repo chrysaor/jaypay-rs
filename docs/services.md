@@ -1024,3 +1024,57 @@ Then it makes one request every `TRAFFIC_INTERVAL_SECONDS`, 10 in every environm
 
 After a request that gets no answer, a 5xx, a 401 or a 429, it waits twice as long before each next attempt, up to 300 seconds, and starts with the sign-up again, so it finds its members again after the data of a stack was removed. The first answer brings the interval back. It logs every request with its outcome and every failure with the wait.
 
+### Traffic that reaches every flow, and the check of the money
+
+traffic-generator keeps a stack busy, but it reaches only the happy paths and one refusal, and checks nothing. `make traffic` runs `scripts/traffic.py` instead: it drives every flow the gateways route for a set time, waits until what is in flight settles, then checks the money and exits non-zero when one check fails. It needs no dependency beyond Python 3, and signs in with `scripts/sign_in.py`.
+
+| Flow | traffic-generator | `make traffic` |
+| --- | --- | --- |
+| Sign-up and a bank account | three fixed members | new members each run, `traffic-<run>-<n>@example.com` |
+| Top-up through the saga | success | success, the bank refuses, the bank does not answer |
+| Remittance to a member | success, more than the wallet holds | the same |
+| Remittance to a bank account | none | success, more than the wallet holds, refused, no answer, no answer and no cancel |
+| Payment | success | success, more than the wallet holds, a merchant whose account the bank refuses or does not answer, a merchant without an account, a switched-off merchant |
+| Settlement and payouts | only what payment-service does by itself | the same, and payouts in each state the fake bank reaches |
+| Reads of a merchant | none | the merchant, its payments, summary, payouts, reconciliation and changes |
+| Lists of the admin console | none | reviews, late work, unpaid payments, payouts, merchant reconciliation, payout stop |
+| Actions of an operator | none | closes a remittance the bank keeps processing as not paid, asks the bank again about a payout, reconciles each merchant again, each with a reason and a reference |
+| Check after the run | none | ledger, merchant reconciliation, each wallet, leftovers |
+
+The fake bank of banking-service fails by the end of an account number: `-refused` refuses, `-processing` does not answer and a cancel succeeds, `-uncancellable` does not answer and ignores the cancel. It cannot refuse with a given code, refuse and still move the money, or pay late after a close, so the states `PAID_DESPITE_REFUSAL` and `CLOSED_BUT_PAID` and the review `BANK_ANSWER_MISMATCH` are not reached.
+
+`scripts/traffic.json` holds the settings, and the options `--rate`, `--duration`, `--seed`, `--fault-share` and `--settle-timeout` override them:
+
+| Setting | Meaning |
+| --- | --- |
+| `rate` | scenarios a second, 1 by default, because the customer site allows 300 requests a minute from one address and a scenario makes several |
+| `duration` | seconds of traffic |
+| `seed` | the same seed picks the same scenarios in the same order |
+| `fault_share` | the share of scenarios picked from `faults`, from 0 to 1 |
+| `settle_timeout` | seconds to wait after the traffic for what is in flight |
+| `ops_per_member` | requests after which a customer is retired for a new one, under 50 so that each of its lists holds every request |
+| `customers`, `merchants` | members in the pool of customers and of ordinary merchants |
+| `amounts` | the top-up, the remittance to a member and to a bank, the price |
+| `normal`, `faults` | the weight of each scenario |
+
+`python3 scripts/traffic.py --list` names the scenarios. The registry `SCENARIOS` in the script holds each one, `EXPLAINS` the leftovers each fault may leave, and `PLANNED` the ones that cannot run yet with the reason: refunds, refund approvals, webhooks, the settlement site and checkout sessions, whose endpoints the gateway does not route. A weight for one of them is refused with that reason.
+
+After the traffic it checks:
+
+| Check | Fails when |
+| --- | --- |
+| ledger | `GET /ledger/reconciliation` of money-service answers a `difference`, `unbalancedEntries` or `mismatchedWalletCount` other than 0, or cannot be read |
+| merchant reconciliation | after a reconcile-again of each merchant of the run, `GET /settlement/merchant-reconciliation` lists any open mismatch |
+| wallets | a wallet of a customer of the run holds another balance than the one the script adds up from the final state of each of its requests. A customer with a request still `REQUESTED` is listed as not judged |
+| leftovers | a pending top-up, a remittance or payment that is not final, a review, an unpaid payment or late work of the run is not explained by the fault injected into its request, or a fault left more than it was injected. Each such leftover is printed with its id |
+| answers | a call answered something the scenario does not expect |
+
+The gateway does not route `/ledger/reconciliation`, so the script reads it from money-service directly: in Compose through a curl container on the network `jaypay_default`, `--compose-network` or `TRAFFIC_COMPOSE_NETWORK` to change it, and on a cluster at `--money-url` or `TRAFFIC_MONEY_URL`, a port-forward to money-service. `--web` and `--admin`, or `TRAFFIC_WEB_URL` and `TRAFFIC_ADMIN_URL`, name the gateways, `http://localhost:8090` and `http://localhost:8091` by default. The staff operator comes from `STAFF_OPERATOR_USERNAME` and `STAFF_OPERATOR_PASSWORD`, and `make traffic` also reads those two from `infra/docker/.env`. The passwords of the customers are generated each run. The result is written to `build/traffic/traffic-<run>.json` and `.txt`, and the table is printed.
+
+```
+make traffic
+make traffic TRAFFIC_ARGS="--duration 3600 --rate 0.5 --seed 7"
+kubectl --namespace <namespace> port-forward service/money-service 18080:8080 &
+TRAFFIC_WEB_URL=https://<customer site> TRAFFIC_ADMIN_URL=https://<admin console> TRAFFIC_MONEY_URL=http://localhost:18080 make traffic
+```
+

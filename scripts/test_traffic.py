@@ -1,0 +1,243 @@
+import json
+import os
+import random
+import tempfile
+import unittest
+
+from traffic import (
+    PLANNED,
+    SCENARIOS,
+    ConfigError,
+    Op,
+    expected_balances,
+    explain,
+    load_config,
+    pick,
+    render,
+    verdict,
+)
+
+SCRIPTS = os.path.dirname(os.path.abspath(__file__))
+
+
+def default_config(**overrides):
+    with open(os.path.join(SCRIPTS, "traffic.json")) as file:
+        return load_config(json.load(file), overrides)
+
+
+class ConfigTest(unittest.TestCase):
+    def test_the_default_configuration_is_valid_and_names_only_scenarios_that_exist(self):
+        config = default_config()
+        self.assertGreater(config.rate, 0)
+        self.assertTrue(set(config.normal) <= set(SCENARIOS))
+        self.assertTrue(set(config.faults) <= set(SCENARIOS))
+        self.assertTrue(all(SCENARIOS[name].fault for name in config.faults))
+        self.assertTrue(all(not SCENARIOS[name].fault for name in config.normal))
+
+    def test_the_command_line_overrides_the_file(self):
+        config = default_config(rate=0.5, duration=30, seed=7, fault_share=0.25)
+        self.assertEqual((config.rate, config.duration, config.seed, config.fault_share), (0.5, 30, 7, 0.25))
+
+    def test_refuses_a_rate_a_duration_or_a_share_out_of_range(self):
+        for bad in ({"rate": 0}, {"rate": 51}, {"duration": 0}, {"fault_share": 1.5}, {"fault_share": -0.1}, {"settle_timeout": 0}):
+            with self.subTest(bad=bad), self.assertRaises(ConfigError):
+                default_config(**bad)
+
+    def test_refuses_an_unknown_scenario_and_names_why_a_planned_one_cannot_run_yet(self):
+        with open(os.path.join(SCRIPTS, "traffic.json")) as file:
+            raw = json.load(file)
+        raw["normal"]["dance"] = 1
+        with self.assertRaisesRegex(ConfigError, "dance"):
+            load_config(raw, {})
+        raw["normal"].pop("dance")
+        planned = next(iter(PLANNED))
+        raw["faults"][planned] = 1
+        with self.assertRaisesRegex(ConfigError, PLANNED[planned]):
+            load_config(raw, {})
+
+    def test_refuses_a_fault_among_the_normal_scenarios(self):
+        with open(os.path.join(SCRIPTS, "traffic.json")) as file:
+            raw = json.load(file)
+        fault = next(name for name, scenario in SCENARIOS.items() if scenario.fault)
+        raw["normal"][fault] = 1
+        with self.assertRaisesRegex(ConfigError, fault):
+            load_config(raw, {})
+
+
+class PickTest(unittest.TestCase):
+    def test_the_same_seed_picks_the_same_scenarios(self):
+        config = default_config(seed=42)
+        first = [pick(random.Random(config.seed), config) for _ in range(1)]
+        rng_a, rng_b = random.Random(42), random.Random(42)
+        self.assertEqual([pick(rng_a, config) for _ in range(200)], [pick(rng_b, config) for _ in range(200)])
+        self.assertEqual(len(first), 1)
+
+    def test_the_share_of_faults_follows_the_configuration(self):
+        config = default_config(fault_share=0.2)
+        rng = random.Random(1)
+        picks = [pick(rng, config) for _ in range(5000)]
+        faults = sum(1 for name in picks if SCENARIOS[name].fault)
+        self.assertAlmostEqual(faults / len(picks), 0.2, delta=0.03)
+
+    def test_no_fault_is_picked_at_a_share_of_zero(self):
+        config = default_config(fault_share=0)
+        rng = random.Random(3)
+        self.assertFalse(any(SCENARIOS[pick(rng, config)].fault for _ in range(500)))
+
+
+def op(kind, request_id, member, amount, **fields):
+    return Op(kind=kind, request_id=request_id, member=member, amount=amount, **fields)
+
+
+class ExpectedBalancesTest(unittest.TestCase):
+    def test_sums_the_effects_of_the_final_states(self):
+        ops = [
+            op("top_up", "t1", "1", 50000),
+            op("top_up", "t2", "1", 50000),
+            op("remittance", "r1", "1", 3000, to_member="2"),
+            op("remittance", "r2", "1", 2000, to_bank="1-refused"),
+            op("remittance", "r3", "1", 1000, to_bank="9"),
+            op("payment", "p1", "2", 4500, merchant="5"),
+            op("payment", "p2", "2", 99999, merchant="5"),
+        ]
+        statuses = {"t1": "SUCCEEDED", "t2": "FAILED", "r1": "COMPLETED", "r2": "FAILED", "r3": "TRANSFERRING", "p1": "PAID", "p2": "FAILED"}
+        balances, uncertain = expected_balances(ops, statuses)
+        self.assertEqual(balances, {"1": 50000 - 3000 - 1000, "2": 3000 - 4500, "5": 0})
+        self.assertEqual(uncertain, {})
+
+    def test_a_refunded_transfer_gives_the_money_back_and_a_debited_one_to_a_member_keeps_it_away(self):
+        ops = [op("remittance", "r1", "1", 700, to_bank="9"), op("remittance", "r2", "1", 300, to_member="2")]
+        balances, _ = expected_balances(ops, {"r1": "REFUNDED", "r2": "DEBITED"})
+        self.assertEqual(balances, {"1": -300, "2": 0})
+
+    def test_a_request_whose_state_cannot_tell_the_wallet_makes_its_members_uncertain(self):
+        ops = [
+            op("remittance", "r1", "1", 700, to_member="2"),
+            op("payment", "p1", "3", 100, merchant="5"),
+            op("top_up", "t1", "4", 100),
+        ]
+        balances, uncertain = expected_balances(ops, {"r1": "REQUESTED", "p1": "REQUESTED", "t1": "PENDING"})
+        self.assertEqual(uncertain, {"1": ["r1"], "2": ["r1"], "3": ["p1"]})
+        self.assertEqual(balances["4"], 0)
+
+    def test_a_request_that_was_refused_before_it_was_stored_moves_nothing(self):
+        ops = [op("payment", "p1", "3", 100, merchant="5", answer="MERCHANT_SUSPENDED")]
+        balances, uncertain = expected_balances(ops, {})
+        self.assertEqual((balances, uncertain), ({"3": 0, "5": 0}, {}))
+
+    def test_a_stored_request_that_is_missing_from_the_lists_is_uncertain(self):
+        ops = [op("remittance", "r1", "1", 700, to_member="2", answer="COMPLETED")]
+        _, uncertain = expected_balances(ops, {})
+        self.assertEqual(uncertain, {"1": ["r1"], "2": ["r1"]})
+
+
+class ExplainTest(unittest.TestCase):
+    def test_a_leftover_of_an_injected_fault_is_explained_and_any_other_is_not(self):
+        ops = [
+            op("top_up", "t1", "1", 100, fault="top_up_bank_no_answer"),
+            op("remittance", "r1", "1", 100, to_bank="9-processing", fault="send_to_bank_no_answer"),
+            op("payment", "p1", "2", 100, merchant="5", fault="pay_merchant_without_account"),
+            op("payment", "p2", "2", 100, merchant="6"),
+            op("remittance", "r2", "1", 100, to_member="2"),
+        ]
+        leftovers = [
+            {"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"},
+            {"kind": "money_review", "id": "d1", "request_id": "t1", "state": "DEADLINE_FAILED"},
+            {"kind": "remittance_review", "id": "40", "request_id": "r1", "state": "BANK_STILL_PROCESSING"},
+            {"kind": "unpaid_payment", "id": "71", "request_id": "p1", "state": "NO_BANK_ACCOUNT"},
+            {"kind": "unpaid_payment", "id": "72", "request_id": "p2", "state": "NOT_TRIED"},
+            {"kind": "remittance", "id": "41", "request_id": "r2", "state": "DEBITED"},
+            {"kind": "late_message", "id": "m9", "request_id": "unknown", "state": "UNPUBLISHED"},
+        ]
+        explained, unexplained = explain(leftovers, ops)
+        self.assertEqual([item["id"] for item in explained], ["t1", "d1", "40", "71"])
+        self.assertEqual([item["id"] for item in unexplained], ["72", "41", "m9"])
+        self.assertEqual([item["fault"] for item in explained], ["top_up_bank_no_answer", "top_up_bank_no_answer", "send_to_bank_no_answer", "pay_merchant_without_account"])
+
+    def test_a_fault_explains_only_the_leftovers_it_can_leave(self):
+        ops = [op("top_up", "t1", "1", 100, fault="top_up_bank_refuses")]
+        _, unexplained = explain([{"kind": "top_up", "id": "t1", "request_id": "t1", "state": "PENDING"}], ops)
+        self.assertEqual(len(unexplained), 1)
+
+
+LEDGER = {"difference": 0, "unbalancedEntries": 0, "mismatchedWalletCount": 0, "mismatchedWallets": []}
+
+
+class VerdictTest(unittest.TestCase):
+    def passing(self, **changes):
+        inputs = {
+            "ledger": LEDGER,
+            "mismatches": [],
+            "wallets": {"1": 100, "2": 0},
+            "expected": {"1": 100, "2": 0},
+            "uncertain": {},
+            "explained": [{"kind": "top_up", "id": "t1", "fault": "top_up_bank_no_answer"}],
+            "unexplained": [],
+            "injected": {"top_up_bank_no_answer": 1},
+            "members": {"1", "2"},
+        }
+        inputs.update(changes)
+        return verdict(**inputs)
+
+    def failed(self, report):
+        return [check["name"] for check in report["checks"] if not check["ok"]]
+
+    def test_passes_when_every_equation_holds(self):
+        report = self.passing()
+        self.assertTrue(report["ok"])
+        self.assertEqual(self.failed(report), [])
+        self.assertEqual(report["leftovers"]["explained"], 1)
+
+    def test_fails_on_a_ledger_that_does_not_reconcile(self):
+        for ledger in ({**LEDGER, "difference": 5}, {**LEDGER, "unbalancedEntries": 1}, {**LEDGER, "mismatchedWalletCount": 1}):
+            with self.subTest(ledger=ledger):
+                self.assertEqual(self.failed(self.passing(ledger=ledger)), ["ledger"])
+
+    def test_fails_on_a_ledger_it_could_not_read(self):
+        self.assertEqual(self.failed(self.passing(ledger=None)), ["ledger"])
+
+    def test_fails_on_an_open_mismatch_of_a_merchant_and_names_it(self):
+        report = self.passing(mismatches=[{"merchantId": "5", "equation": "FEES", "expected": 3, "found": 2, "mismatchId": 9}])
+        self.assertEqual(self.failed(report), ["merchant reconciliation"])
+        self.assertIn("5", json.dumps(report["checks"]))
+
+    def test_fails_on_a_wallet_that_holds_another_balance_and_names_the_member(self):
+        report = self.passing(wallets={"1": 90, "2": 0})
+        self.assertEqual(self.failed(report), ["wallets"])
+        detail = next(check for check in report["checks"] if check["name"] == "wallets")["detail"]
+        self.assertEqual(detail["differ"], [{"membershipId": "1", "expected": 100, "found": 90}])
+
+    def test_a_member_whose_balance_cannot_be_told_is_listed_but_does_not_fail(self):
+        report = self.passing(wallets={"1": 90, "2": 0}, uncertain={"1": ["r1"]})
+        self.assertEqual(self.failed(report), [])
+        detail = next(check for check in report["checks"] if check["name"] == "wallets")["detail"]
+        self.assertEqual(detail["not judged"], {"1": ["r1"]})
+
+    def test_fails_on_a_leftover_no_injected_fault_explains_and_lists_its_id(self):
+        report = self.passing(unexplained=[{"kind": "remittance", "id": "41", "request_id": "r2", "state": "DEBITED"}])
+        self.assertEqual(self.failed(report), ["leftovers"])
+        self.assertIn("41", render(report))
+
+    def test_fails_when_explained_leftovers_outnumber_the_injected_faults(self):
+        explained = [{"kind": "top_up", "id": f"t{n}", "fault": "top_up_bank_no_answer"} for n in range(2)]
+        self.assertEqual(self.failed(self.passing(explained=explained)), ["leftovers"])
+
+    def test_renders_a_table_with_one_line_per_check(self):
+        text = render(self.passing(wallets={"1": 90, "2": 0}))
+        self.assertRegex(text, r"FAIL\s+wallets")
+        self.assertRegex(text, r"ok\s+ledger")
+
+
+class ReportFileTest(unittest.TestCase):
+    def test_the_report_is_json(self):
+        report = verdict(LEDGER, [], {}, {}, {}, [], [], {}, set())
+        with tempfile.TemporaryDirectory() as directory:
+            path = os.path.join(directory, "report.json")
+            with open(path, "w") as file:
+                json.dump(report, file)
+            with open(path) as file:
+                self.assertTrue(json.load(file)["ok"])
+
+
+if __name__ == "__main__":
+    unittest.main()

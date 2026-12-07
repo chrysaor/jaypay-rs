@@ -8,6 +8,7 @@ ENV_REPO_DIR ?=
 CHART_REVISION ?=
 VERSION ?=
 STEPS ?=
+TRAFFIC_ARGS ?=
 
 TRIVY_IMAGE := aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
@@ -16,7 +17,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down
+.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke traffic e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -36,6 +37,7 @@ help:
 	@echo "make up | down                 start or stop the local stack in infra/docker"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
 	@echo "make smoke                     drive the running stack end to end"
+	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/traffic.json, then check the money"
 	@echo "make e2e                       drive the three sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
@@ -143,6 +145,9 @@ seed: infra/docker/.env
 
 smoke:
 	scripts/smoke.sh
+
+traffic:
+	python3 scripts/traffic.py --env-file infra/docker/.env $(TRAFFIC_ARGS)
 
 e2e: $(FRONTEND_DEPS)
 	scripts/e2e.sh
