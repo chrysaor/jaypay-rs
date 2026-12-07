@@ -24,7 +24,6 @@ impl BodyRefused {
     }
 }
 
-#[derive(Default)]
 pub struct Fields(HashMap<String, Box<RawValue>>);
 
 impl Fields {
@@ -35,6 +34,10 @@ impl Fields {
         serde_json::from_slice(body)
             .map(Self)
             .map_err(|_| BodyRefused::Unreadable)
+    }
+
+    pub fn none() -> Self {
+        Self(HashMap::new())
     }
 
     pub fn raw(&self, name: &str) -> Option<&str> {
