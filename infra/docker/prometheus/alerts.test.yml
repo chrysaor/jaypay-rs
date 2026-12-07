@@ -695,7 +695,10 @@ tests:
       - eval_time: 8m
         alertname: MemberAccountNotSettled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: membership-service
+            exp_annotations:
               summary: 2 members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page
 
   - name: a bank transfer refused although its money moved raises the alert
@@ -728,7 +731,10 @@ tests:
       - eval_time: 8m
         alertname: BankStatementDifferencesUnresolved
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: banking-service
+            exp_annotations:
               summary: 3 differences between the statement of the bank and the bank transfers are unresolved, and the Bank statement page of the admin console lists them
 
   - name: a closed day without a reconciled statement raises the alert after 6 hours
@@ -743,7 +749,10 @@ tests:
       - eval_time: 6h20m
         alertname: BankStatementNotReconciled
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: banking-service
+            exp_annotations:
               summary: 1 closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up
 
   - name: an unresolved difference of the bank balance raises the alert at once
@@ -758,7 +767,10 @@ tests:
       - eval_time: 8m
         alertname: BankBalanceDifferencesUnresolved
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: critical
+              service: money-service
+            exp_annotations:
               summary: 2 differences between the BANK account of the ledger and the balance of the bank are unresolved, and the Bank statement page of the admin console lists them
 
   - name: a day whose bank balance is not compared raises the alert after 6 hours
@@ -773,7 +785,10 @@ tests:
       - eval_time: 6h20m
         alertname: BankBalanceNotCompared
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
               summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer
 
   - name: dropped flow steps raise the alert for ten minutes after the last drop
@@ -846,7 +861,10 @@ tests:
       - eval_time: 6m
         alertname: RefundNotRecorded
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: A refund has waited 16m 0s for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
 
   - name: a refund that waits for approval for more than an hour raises the alert
@@ -861,7 +879,10 @@ tests:
       - eval_time: 6m
         alertname: RefundAwaitingApprovalTooLong
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: A refund over the limit of a day of its merchant has waited 1h 1m 0s for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
 
   - name: a refund to a payer without a wallet raises the alert
@@ -876,7 +897,10 @@ tests:
       - eval_time: 3m
         alertname: RefundHasNoWalletToReceiveIt
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
 
   - name: a webhook delivery that failed after its last attempt raises the alert
@@ -891,7 +915,10 @@ tests:
       - eval_time: 3m
         alertname: WebhookDeliveriesFailed
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 2 webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED
 
   - name: a merchant whose balance stays negative longer than allowed raises the alert
@@ -906,7 +933,10 @@ tests:
       - eval_time: 3m
         alertname: MerchantBalanceNegativeTooLong
         exp_alerts:
-          - exp_annotations:
+          - exp_labels:
+              severity: warning
+              service: payment-service
+            exp_annotations:
               summary: 1 merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them
 
   - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its schedule
@@ -1008,6 +1038,7 @@ tests:
         alertname: ApprovalWaitsLong
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: remittance-service
             exp_annotations:
               summary: An action of staff on money in remittance-service has waited 5h 0m 0s for approval. Approve, refuse or cancel it on the Approvals page before it expires
@@ -1028,6 +1059,7 @@ tests:
         alertname: ApprovalNotCarriedOut
         exp_alerts:
           - exp_labels:
+              severity: warning
               service: payment-service
             exp_annotations:
               summary: An approved action of staff on money in payment-service was approved 11m 0s ago and has not run, because the sweep that carries it out keeps failing
@@ -1045,9 +1077,10 @@ tests:
         alertname: BankClaimsDoNotReconcile
         exp_alerts:
           - exp_labels:
+              severity: critical
+              service: money-service
               instance: money-service:9080
               job: jaypay
-              service: money-service
             exp_annotations:
               summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
 
