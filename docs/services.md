@@ -779,6 +779,16 @@ Each service that takes part in a flow writes one JSON record to `jaypay.flow.ev
 
 money-service publishes every top-up step, remittance-service every remittance step and payment-service every payment and settlement step. A step whose call got no answer publishes nothing until the retry gets one.
 
+Before a step goes to Kafka, `FlowEvents` counts it in `jaypay_flow_steps_total{flow_type, step, outcome, reason}` of the service that reached it, so the count holds when Kafka does not take the step. The reason is the fixed sentence of the step and never an id or an amount. The recording rules of the group `flows` in `infra/docker/prometheus/alerts.yml` sort the steps that end a flow into `jaypay:flow_endings_total{ending}`:
+
+| Ending | Steps |
+| --- | --- |
+| `finished` | succeeded `WALLET_INCREASED`, `RECEIVER_CREDITED`, `BANK_TRANSFERRED`, `PAYER_DEBITED` and `PAYMENT_SETTLED` |
+| `refused` | failed `RECHARGE_REQUESTED`, `REMITTANCE_REQUESTED`, `SENDER_DEBITED`, `PAYMENT_REQUESTED` and `PAYER_DEBITED`, and `RECHARGE_FAILED` for any reason but its deadline: the flow ended before money moved |
+| `failed` | failed `RECEIVER_CREDITED`, `BANK_TRANSFERRED` and `MERCHANT_PAID_OUT`, and `RECHARGE_FAILED` because of its deadline: the flow ended after it was accepted |
+
+The rules give the share of each ending over 30 minutes and over a day, which the dashboard JayPay flows shows with the reasons, and the alerts `FlowRefusalRateAboveUsual`, `FlowFailureRateHigh` and `FlowsNotFinishing` of [docs/alerts.md](alerts.md) watch.
+
 The service stores each step once per flow and step. A record that Kafka delivers again keeps the first copy, and a record that is not a well formed step is logged at `WARN` and skipped: a record that is not JSON, a flow type, step or outcome it does not know, a step that belongs to another type of flow, a missing time, a blank flow id or service, and a value longer than its column. After each step it recomputes the flow from all its steps in the same transaction, under a PostgreSQL advisory lock on the flow, so steps of one flow that arrive at once leave a summary of all of them: failed once any step failed, succeeded once its last step succeeded (`WALLET_INCREASED`, `RECEIVER_CREDITED`, `BANK_TRANSFERRED`, `PAYER_DEBITED` or `PAYMENT_SETTLED`), in progress otherwise.
 
 The steps of a flow are in the order their flow type defines, the order `FlowStep` in `backend/services/event-flow-service/src/domain.rs` declares them, and not in the order of `occurredAt`. Each `occurredAt` comes from the clock of the service that reported the step, and a clock can step back, so the times of two steps can run backwards. The last step and the first failed step follow the same order. The start time of a flow is its earliest `occurredAt` and its last time the latest. Times are kept to the microsecond, rounded half up, and answered like `Instant.toString` of Java, so a time with milliseconds shows three digits.
