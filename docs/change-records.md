@@ -33,7 +33,7 @@ A member who reads its own history through the customer site gets every row with
 | banking-service | `POST /banking/firmbanking/close-as-not-paid` | Recorded | `bank_transfer_closing`, action `CLOSE_AS_NOT_PAID`, in the transaction that sets `closed_as_not_paid_at`, with the staff member, the reason and the service. Without a staff member it is refused. A repeated close writes no row |
 | banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` and `inquiry_answer` |
 | banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/investigate` | Recorded | `bank_statement_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
-| banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/resolve` | Recorded | `bank_statement_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
+| banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/resolve` | Recorded | `bank_statement_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires. A change the system makes names the revision of the statement behind it |
 | payment-service | `POST /merchants/{merchantId}/api-keys` | Recorded | `merchant_api_key_change`, action `ISSUED`. The key and its hash are never copied into the row |
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
 | payment-service | `PUT /merchants/{merchantId}` | Exempt | Already recorded in `merchant_term_change` by decision 0066 |
@@ -66,6 +66,8 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
+| money-service | `POST /ledger/bank-balance/differences/{differenceId}/investigate` | Exempt | Already recorded in `bank_balance_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
+| money-service | `POST /ledger/bank-balance/differences/{differenceId}/resolve` | Exempt | Already recorded in `bank_balance_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
 | money-aggregation-service | `POST /money/aggregation/get-money-sum-by-address` | Exempt | Reads a sum and changes nothing |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -82,6 +84,7 @@ A member who reads its own history through the customer site gets every row with
 | `GET /memberships/{id}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
 | `GET /banking/account/{membershipId}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
 | `GET /banking/statement-reconciliation/differences/{differenceId}/changes` | A viewer, an operator or an admin | The admin console gateway |
+| `GET /ledger/bank-balance/differences/{differenceId}/changes` | A viewer, an operator or an admin | The admin console gateway |
 | `GET /merchants/{merchantId}/api-key-changes` | A viewer, an operator or an admin; the merchant itself, as the signed-in member or with its API key, without the staff names | The admin console gateway, the customer site gateway, or payment-service directly with the API key, as decision 0064 reads |
 
 The history of a bank account shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. The stored rows hold no number, only the ids of the accounts.
