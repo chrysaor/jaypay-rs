@@ -105,6 +105,26 @@ dir=$(copy_repo docs-memory)
 perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    mem_limit:) 64m/$1 48m/' "$dir/infra/docker/compose.yaml"
 expect docs fail "$dir" "frontend-web: Memory limit says"
 
+dir=$(copy_repo docs-volume-row)
+perl -ni -e 'print unless /^\| `local`, `dev`, `prod` \| `kafka` \| `data` \|/' "$dir/docs/cluster-state.md"
+expect docs fail "$dir" "docs/cluster-state.md: no row for the volume data of kafka in dev"
+
+dir=$(copy_repo docs-volume-new)
+printf 'scratch:\n  - /tmp\n' >>"$dir/deploy/envs/platform/dependency/prometheus.yaml"
+expect docs fail "$dir" "docs/cluster-state.md: no row for the volume scratch of prometheus in platform"
+
+dir=$(copy_repo docs-volume-gone)
+rm "$dir/deploy/envs/platform/dependency/grafana.yaml"
+expect docs fail "$dir" "docs/cluster-state.md: the row of the volume data of grafana in platform names no volume"
+
+dir=$(copy_repo docs-volume-empty-cell)
+perl -pi -e 's/^(\| `platform` \| `prometheus` \| `data` \| .*\| )Nothing( \| \[#\d+\])/$1$2/' "$dir/docs/cluster-state.md"
+expect docs fail "$dir" "the row of the volume data of prometheus in platform leaves Protected today by empty"
+
+dir=$(copy_repo docs-volume-claim)
+printf -- '---\napiVersion: v1\nkind: PersistentVolumeClaim\nmetadata:\n  name: planted\n' >>"$dir/deploy/charts/service/templates/service.yaml"
+expect docs fail "$dir" "deploy/charts/service/templates/service.yaml claims a volume outside dependency.dataClaim"
+
 dir=$(copy_repo images-released)
 perl -0pi -e 's/(\n  banking-service:\n    image: )\S+\n    pull_policy: never\n/$1ghcr.io\/chrysaor\/jaypay-rs-banking-service:v0.10.0\n    pull_policy: missing\n/' "$dir/infra/docker/service-images.yaml"
 expect docs fail "$dir" "every entry must be"
