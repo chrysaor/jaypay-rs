@@ -8,7 +8,7 @@ use axum::{
     Router,
     body::Bytes,
     extract::{Path, Query, State},
-    http::StatusCode,
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -66,6 +66,7 @@ pub struct Ledger {
     pub cancels_unanswered: bool,
     pub voids_failing: bool,
     pub voids: Vec<String>,
+    pub closings: Vec<String>,
     pub transfers: HashMap<String, (Value, String)>,
     pub sent: Vec<String>,
     pub asked: Vec<Value>,
@@ -526,20 +527,45 @@ async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     })
 }
 
-async fn void(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    cancelled(&jaypay, &body, "void")
+async fn void(State(jaypay): State<JayPay>, headers: HeaderMap, body: Bytes) -> Response {
+    cancelled(&jaypay, &headers, &body, "void")
 }
 
-async fn close_as_not_paid(State(jaypay): State<JayPay>, body: Bytes) -> Response {
-    cancelled(&jaypay, &body, "close-as-not-paid")
+async fn close_as_not_paid(
+    State(jaypay): State<JayPay>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    cancelled(&jaypay, &headers, &body, "close-as-not-paid")
 }
 
-fn cancelled(jaypay: &JayPay, body: &Bytes, call: &str) -> Response {
-    let id = text(&read(body)["requestId"]);
+fn cancelled(jaypay: &JayPay, headers: &HeaderMap, body: &Bytes, call: &str) -> Response {
+    let request = read(body);
+    let id = text(&request["requestId"]);
+    let staff = headers
+        .get("x-jaypay-staff")
+        .and_then(|staff| staff.to_str().ok())
+        .map(str::to_owned);
     jaypay.with(|ledger| {
         ledger.voids.push(format!("{call} {id}"));
         if ledger.voids_failing {
             return respond(503, r#"{"status":503}"#);
+        }
+        if call == "close-as-not-paid" && staff.is_none() {
+            return respond(403, r#"{"error":"STAFF_NOT_NAMED"}"#);
+        }
+        let closed = format!("{call} {id} ");
+        if !ledger
+            .closings
+            .iter()
+            .any(|closing| closing.starts_with(&closed))
+        {
+            ledger.closings.push(format!(
+                "{closed}{} {} {}",
+                staff.as_deref().unwrap_or("SYSTEM"),
+                text(&request["reasonCode"]),
+                text(&request["reason"])
+            ));
         }
         let Some((transfer, status)) = ledger.transfers.get(&id).cloned() else {
             return respond(500, r#"{"status":500}"#);

@@ -105,14 +105,29 @@ async fn the_debit_names_the_merchant_and_the_fee_so_that_the_ledger_splits_the_
     assert_eq!(debits[0]["amount"], 3000);
 }
 
-#[tokio::test]
-async fn settling_a_payment_records_its_payout_to_its_merchant_once() {
-    let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+async fn paid_out_and_not_confirmed(service: &Payment) -> i64 {
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
     let payer = service.jaypay.member_with_balance(10000);
     let payment_id = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await);
+    service
+        .jaypay
+        .with(|ledger| ledger.confirmations_lost.insert(payment_id.to_string()));
+    service.settle().await;
+    assert_eq!(service.status_of(payment_id).await, "PAID");
+    assert_eq!(
+        service.payouts().await,
+        [format!("settlement-{payment_id} 1 100-1 PAID")]
+    );
+    payment_id
+}
+
+#[tokio::test]
+async fn finishing_a_payment_the_bank_paid_out_settles_it_once_without_recording_its_payout_again()
+{
+    let service = Payment::start().await;
+    let payment_id = paid_out_and_not_confirmed(&service).await;
 
     let first = service.finish(payment_id).await;
     let second = service.finish(payment_id).await;
@@ -121,34 +136,49 @@ async fn settling_a_payment_records_its_payout_to_its_merchant_once() {
     assert_eq!(first.1["paymentId"], payment_id);
     assert_eq!(first.1["paymentStatus"], "SETTLED");
     assert_eq!(first.1["alreadySettled"], false);
+    assert_eq!(second.0, StatusCode::OK, "{}", second.1);
+    assert_eq!(second.1["paymentStatus"], "SETTLED");
     assert_eq!(second.1["alreadySettled"], true);
-    let recorded = service
-        .jaypay
-        .with(|ledger| ledger.recorded_payouts.clone());
-    assert_eq!(recorded.len(), 1);
-    let record = &recorded[&payment_id.to_string()];
-    assert_eq!(record["merchantId"], merchant.as_str());
     assert_eq!(
-        record["debitRequestId"],
-        format!("payment-{payment_id}-decrease")
+        service.jaypay.payout_records(),
+        vec![payment_id.to_string()]
     );
-    assert_eq!(record["amount"], 2925);
-    assert_eq!(record["fee"], 75);
     assert_eq!(
         service.jaypay.confirmed_payouts(),
         vec![payment_id.to_string()]
     );
+    assert_eq!(service.jaypay.sent(), ["100-1:2925 SUCCEEDED"]);
 }
 
 #[tokio::test]
-async fn a_payout_the_ledger_did_not_confirm_leaves_the_payment_paid_until_the_settlement_comes_again()
- {
+async fn finishing_a_paid_payment_the_bank_has_not_paid_out_is_refused_and_changes_nothing() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();
     let payer = service.jaypay.member_with_balance(10000);
     let payment_id = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await);
+
+    let (refused, answer) = service.finish(payment_id).await;
+
+    assert_eq!(refused, StatusCode::CONFLICT, "{answer}");
+    assert_eq!(error(&answer), "PAYOUT_NOT_PAID");
+    assert_eq!(
+        answer["message"],
+        "The bank has not paid this payment out, so only the settlement run settles it."
+    );
+    assert_eq!(service.status_of(payment_id).await, "PAID");
+    assert!(service.payable_ids().await.contains(&payment_id));
+    assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
+    assert_eq!(service.jaypay.confirmed_payouts(), Vec::<String>::new());
+    assert_eq!(service.payouts().await, Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_payout_the_ledger_did_not_confirm_leaves_the_payment_paid_until_the_settlement_comes_again()
+ {
+    let service = Payment::start().await;
+    let payment_id = paid_out_and_not_confirmed(&service).await;
     service
         .jaypay
         .with(|ledger| ledger.confirmations_lost.insert(payment_id.to_string()));
@@ -168,31 +198,6 @@ async fn a_payout_the_ledger_did_not_confirm_leaves_the_payment_paid_until_the_s
         service.jaypay.confirmed_payouts(),
         vec![payment_id.to_string()]
     );
-}
-
-#[tokio::test]
-async fn a_payout_the_ledger_did_not_record_leaves_the_payment_paid_until_the_settlement_comes_again()
- {
-    let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
-    let payer = service.jaypay.member_with_balance(10000);
-    let payment_id = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "3000"))
-        .await);
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.insert(merchant.clone()));
-
-    let (unrecorded, answer) = service.finish(payment_id).await;
-
-    assert_eq!(unrecorded, StatusCode::SERVICE_UNAVAILABLE);
-    assert_eq!(error(&answer), "PAYOUT_NOT_RECORDED");
-    assert!(service.payable_ids().await.contains(&payment_id));
-    service
-        .jaypay
-        .with(|ledger| ledger.ledger_silent.remove(&merchant));
-    assert_eq!(service.finish(payment_id).await.1["alreadySettled"], false);
-    assert!(!service.payable_ids().await.contains(&payment_id));
 }
 
 #[tokio::test]
@@ -814,11 +819,13 @@ async fn lists_only_paid_payments_for_settlement() {
     let failed = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "3000"))
         .await);
+    let paid_out = service.jaypay.merchant_with_account("jaybank", "100-1");
     let settled = id(&service
-        .pay(&payment(&request_id(), &payer, &merchant, "1000"))
+        .pay(&payment(&request_id(), &payer, &paid_out, "1000"))
         .await);
-    service.finish(settled).await;
+    service.settle().await;
 
+    assert_eq!(service.status_of(settled).await, "SETTLED");
     assert_eq!(service.payable_ids().await, [paid]);
     assert_eq!(service.status_of(failed).await, "FAILED");
 }
@@ -827,11 +834,7 @@ async fn lists_only_paid_payments_for_settlement() {
 async fn concurrent_settlements_of_one_payment_settle_it_once() {
     for _ in 0..3 {
         let service = Arc::new(Payment::start().await);
-        let payer = service.jaypay.member_with_balance(5000);
-        let merchant = service.jaypay.merchant();
-        let payment_id = id(&service
-            .pay(&payment(&request_id(), &payer, &merchant, "3000"))
-            .await);
+        let payment_id = paid_out_and_not_confirmed(&service).await;
 
         let results = concurrently(&service, move |service, _| async move {
             Some(service.finish(payment_id).await.1)

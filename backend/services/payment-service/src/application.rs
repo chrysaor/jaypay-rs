@@ -118,6 +118,7 @@ impl From<MembershipNotConfirmed> for PaymentRefused {
 pub enum SettlementRefused {
     PaymentNotFound,
     PaymentNotPaid,
+    PayoutNotPaid,
     PayoutNotRecorded,
     StoreFailed,
 }
@@ -572,11 +573,16 @@ pub trait Bank {
 
     fn inquire(&self, request_id: &str) -> impl Future<Output = BankAnswer> + Send;
 
-    fn void(&self, request_id: &str) -> impl Future<Output = Option<TransferCancel>> + Send;
+    fn void(
+        &self,
+        request_id: &str,
+        reason: &Reason,
+    ) -> impl Future<Output = Option<TransferCancel>> + Send;
 
     fn close_as_not_paid(
         &self,
         request_id: &str,
+        reason: &Reason,
     ) -> impl Future<Output = Option<TransferCancel>> + Send;
 }
 
@@ -1471,11 +1477,18 @@ where
             .find(payment_id)
             .await?
             .ok_or(SettlementRefused::PaymentNotFound)?;
-        if paid.status == PaymentStatus::Paid
-            && !(self.wallet.record_payout(&paid).await == LedgerAnswer::Recorded
-                && self.wallet.confirm_payout(&paid).await)
-        {
-            return Err(SettlementRefused::PayoutNotRecorded);
+        if paid.status == PaymentStatus::Paid {
+            let paid_out = self
+                .store
+                .last_attempt(payment_id)
+                .await?
+                .is_some_and(|(_, status)| status.moved_money());
+            if !paid_out {
+                return Err(SettlementRefused::PayoutNotPaid);
+            }
+            if !self.wallet.confirm_payout(&paid).await {
+                return Err(SettlementRefused::PayoutNotRecorded);
+            }
         }
         let settled_now = self.store.settle(payment_id).await?;
         let payment = self
@@ -1597,12 +1610,12 @@ where
         let mut outcome = None;
         if closed_as == PayoutStatus::ClosedAsNotPaid {
             failpoint!(self, SETTLEMENT_BEFORE_VOID);
-            let voided = self.bank.void(&request_id).await;
+            let voided = self.bank.void(&request_id, &reason).await;
             failpoint!(self, SETTLEMENT_AFTER_VOID);
             let cancel = match voided {
                 Some(TransferCancel::BankAnswerUnknown) => {
                     failpoint!(self, SETTLEMENT_BEFORE_CLOSE_BY_HAND);
-                    let closed = self.bank.close_as_not_paid(&request_id).await;
+                    let closed = self.bank.close_as_not_paid(&request_id, &reason).await;
                     failpoint!(self, SETTLEMENT_AFTER_CLOSE_BY_HAND);
                     closed
                 }

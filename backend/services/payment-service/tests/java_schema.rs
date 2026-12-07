@@ -184,17 +184,18 @@ async fn the_java_service_runs_on_the_schema_rust_0_10_0_left_and_answers_like_r
     let poor = service.jaypay.member_with_balance(0);
     let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
     let suspended = service.jaypay.merchant();
-    let finished_by_hand = service.jaypay.merchant_with_account("otherbank", "200-2");
+    let paid_out = service.jaypay.merchant_with_account("otherbank", "200-2");
     let settled = id(&service
-        .pay(&payment(&request_id(), &payer, &finished_by_hand, "3000"))
+        .pay(&payment(&request_id(), &payer, &paid_out, "3000"))
         .await);
+    service.settle().await;
+    assert_eq!(service.status_of(settled).await, "SETTLED");
     let paid = id(&service
         .pay(&payment(&request_id(), &payer, &merchant, "1000"))
         .await);
     let failed = id(&service
         .pay(&payment(&request_id(), &poor, &merchant, "1000"))
         .await);
-    service.finish(settled).await;
     service
         .change_merchant(
             &format!("/merchants/{suspended}"),

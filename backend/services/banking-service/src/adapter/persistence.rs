@@ -11,9 +11,9 @@ use tracing::error;
 use crate::{
     application::{Accounts, Lease, StoreFailed, Taken, Transfers},
     domain::{
-        AccountChange, BankDecision, BankLookup, BankTransfer, ChangedBy, FailureReason,
-        RecordedTransfer, Refusal, RefusalCode, RegisteredBankAccount, Registration, Settlement,
-        TransferStatus,
+        AccountChange, BankDecision, BankLookup, BankTransfer, ChangedBy, ClosedBy, Closing,
+        FailureReason, RecordedTransfer, Refusal, RefusalCode, RegisteredBankAccount, Registration,
+        Settlement, TransferStatus,
     },
 };
 
@@ -467,48 +467,63 @@ impl Transfers for PgBanking {
         Ok(count)
     }
 
-    async fn cancel_unasked(&self, request_id: &str) -> Result<TransferStatus, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
+    async fn close(
+        &self,
+        request_id: &str,
+        closing: Closing,
+        by: &ClosedBy,
+    ) -> Result<TransferStatus, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO bank_transfer (request_id, amount, status, requested_at) \
+             VALUES ($1, 0, 'CANCELLED', now()) ON CONFLICT (request_id) DO NOTHING",
+        )
+        .bind(request_id)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
         sqlx::query(
             "UPDATE bank_transfer SET status = 'CANCELLED' \
              WHERE request_id = $1 AND status = 'PENDING' AND asks = 0 \
              AND (sending_until IS NULL OR sending_until <= now())",
         )
         .bind(request_id)
-        .execute(&mut *connection)
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
-        let status: String =
-            sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
-                .bind(request_id)
-                .fetch_one(&mut *connection)
-                .await
-                .map_err(failed)?;
-        TransferStatus::named(&status).ok_or_else(|| {
-            error!(
-                request_id,
-                status, "A bank transfer has a status nobody knows"
-            );
-            StoreFailed
-        })
-    }
-
-    async fn close_as_not_paid(&self, request_id: &str) -> Result<TransferStatus, StoreFailed> {
-        let mut connection = self.database.acquire().await.map_err(failed)?;
         sqlx::query(
             "UPDATE bank_transfer SET closed_as_not_paid_at = coalesce(closed_as_not_paid_at, now()) \
-             WHERE request_id = $1 AND status = 'PENDING'",
+             WHERE request_id = $1 AND status = 'PENDING' AND $2",
         )
         .bind(request_id)
-        .execute(&mut *connection)
+        .bind(closing == Closing::CloseAsNotPaid)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        sqlx::query(
+            "INSERT INTO bank_transfer_closing \
+             (request_id, action, transfer_status, changed_by, staff, reason_code, reason, reference, service) \
+             SELECT $1, $2, status, $3, $4, $5, $6, $7, $8 FROM bank_transfer WHERE request_id = $1 \
+             ON CONFLICT (request_id, action) DO NOTHING",
+        )
+        .bind(request_id)
+        .bind(closing.name())
+        .bind(by.kind())
+        .bind(by.staff.as_ref().map(|staff| staff.staff.as_str()))
+        .bind(by.reason_code())
+        .bind(by.reason())
+        .bind(by.staff.as_ref().and_then(|staff| staff.reference.as_deref()))
+        .bind(&by.service)
+        .execute(&mut *transaction)
         .await
         .map_err(failed)?;
         let status: String =
             sqlx::query_scalar("SELECT status FROM bank_transfer WHERE request_id = $1")
                 .bind(request_id)
-                .fetch_one(&mut *connection)
+                .fetch_one(&mut *transaction)
                 .await
                 .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
         TransferStatus::named(&status).ok_or_else(|| {
             error!(
                 request_id,

@@ -1,11 +1,12 @@
 mod support;
 
 use remittance_service::failpoints::{
-    CLAIM_BEFORE_COMMIT, CONFIRMATION_AFTER_CALL, CONFIRMATION_BEFORE_CALL, CREDIT_BEFORE_CALL,
-    OF_A_CLOSING_BY_HAND, OF_A_REVIEW, OF_A_VOID, OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK,
-    OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT, OF_THE_RECEIVER_CHECK, OF_THE_REFUND,
-    OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER, REVIEW_AFTER_COMMIT, SWEEP_AFTER_COMMIT,
-    TRANSFER_AFTER_COMMIT, TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
+    CLAIM_BEFORE_COMMIT, CLOSE_BY_HAND_AFTER_CALL, CONFIRMATION_AFTER_CALL,
+    CONFIRMATION_BEFORE_CALL, CREDIT_BEFORE_CALL, OF_A_CLOSING_BY_HAND, OF_A_REVIEW, OF_A_VOID,
+    OF_AN_INQUIRY, OF_THE_ACCOUNT_CHECK, OF_THE_CLAIM, OF_THE_CREDIT, OF_THE_DEBIT,
+    OF_THE_RECEIVER_CHECK, OF_THE_REFUND, OF_THE_SENDER_CHECK, OF_THE_SWEEP, OF_THE_TRANSFER,
+    REVIEW_AFTER_COMMIT, REVIEW_BEFORE_COMMIT, SWEEP_AFTER_COMMIT, TRANSFER_AFTER_COMMIT,
+    TRANSFER_BEFORE_COMMIT, VOID_AFTER_CALL, all,
 };
 use reqwest::StatusCode;
 use serde_json::json;
@@ -702,57 +703,112 @@ async fn a_sweep_whose_process_dies_around_an_inquiry_or_between_its_answer_and_
     }
 }
 
+async fn waits_to_be_closed_by_hand(remittance: &Remittance) -> (String, String, String, String) {
+    let sender = remittance.jaypay.member_with_balance(OPENING);
+    let account = format!("1002-{}", request_id());
+    remittance.jaypay.with(|ledger| {
+        ledger
+            .accounts_the_bank_is_silent_about
+            .insert(account.clone());
+        ledger.cancels_unanswered = true;
+    });
+    remittance
+        .jaypay
+        .answers_inquiries_about(&account, "STILL_PROCESSING");
+    let asked = request_id();
+    remittance
+        .post(&to_bank(
+            &asked,
+            &sender,
+            BANK,
+            &account,
+            &AMOUNT.to_string(),
+        ))
+        .await;
+    let id = remittance.stored_remittance_id(&asked).await;
+    remittance.sweep().await;
+    sqlx::query(
+        "UPDATE remittance SET bank_processing_since = bank_processing_since - interval '2 hours' \
+         WHERE request_id = $1",
+    )
+    .bind(&asked)
+    .execute(remittance.database.pool())
+    .await
+    .unwrap();
+    (sender, account, asked, id)
+}
+
+fn closes_as_not_paid(
+    remittance: &Remittance,
+    id: &str,
+) -> impl Future<Output = reqwest::Result<reqwest::Response>> {
+    remittance
+        .client()
+        .post(format!(
+            "{}/remittance/reviews/{id}/close-as-not-paid",
+            remittance.service
+        ))
+        .header("content-type", "application/json")
+        .header("x-jaypay-staff", STAFF)
+        .body(
+            json!({"reasonCode": "OTHER", "reason": "the bank does not answer", "reference": "CALL-1"})
+                .to_string(),
+        )
+        .send()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_closing_whose_process_dies_after_the_bank_closed_it_leaves_who_closed_it_and_why_with_banking()
+ {
+    let remittance = Remittance::start().await;
+    for (point, calls) in [
+        (VOID_AFTER_CALL, &["void"][..]),
+        (CLOSE_BY_HAND_AFTER_CALL, &["void", "close-as-not-paid"][..]),
+        (REVIEW_BEFORE_COMMIT, &["void", "close-as-not-paid"][..]),
+    ] {
+        let (_, _, _, id) = waits_to_be_closed_by_hand(&remittance).await;
+
+        fail_parallel::cfg(remittance.failpoints.clone(), point, "panic").unwrap();
+        let died = closes_as_not_paid(&remittance, &id).await;
+        fail_parallel::remove(remittance.failpoints.clone(), point);
+
+        assert!(died.is_err(), "the process did not die at {point}");
+        let (transfer, outcome): (String, String) = sqlx::query_as(
+            "SELECT voided_request_id, outcome FROM review_action WHERE remittance_id = $1::uuid",
+        )
+        .bind(&id)
+        .fetch_one(remittance.database.pool())
+        .await
+        .unwrap();
+        assert_eq!(outcome, "STARTED", "{point}");
+        let recorded: Vec<String> = remittance.jaypay.with(|ledger| {
+            ledger
+                .closings
+                .iter()
+                .filter(|closing| closing.contains(&transfer))
+                .cloned()
+                .collect()
+        });
+        assert_eq!(
+            recorded,
+            calls
+                .iter()
+                .map(|call| format!(
+                    "{call} {transfer} {STAFF} OTHER the bank does not answer CALL-1"
+                ))
+                .collect::<Vec<_>>(),
+            "{point}"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_closing_without_the_bank_whose_process_dies_around_its_call_refunds_once_when_it_is_sent_again()
  {
     let remittance = Remittance::start().await;
     for point in OF_A_CLOSING_BY_HAND.iter().copied() {
-        let sender = remittance.jaypay.member_with_balance(OPENING);
-        let account = format!("1002-{}", request_id());
-        remittance.jaypay.with(|ledger| {
-            ledger
-                .accounts_the_bank_is_silent_about
-                .insert(account.clone());
-            ledger.cancels_unanswered = true;
-        });
-        remittance
-            .jaypay
-            .answers_inquiries_about(&account, "STILL_PROCESSING");
-        let asked = request_id();
-        remittance
-            .post(&to_bank(
-                &asked,
-                &sender,
-                BANK,
-                &account,
-                &AMOUNT.to_string(),
-            ))
-            .await;
-        let id = remittance.stored_remittance_id(&asked).await;
-        remittance.sweep().await;
-        sqlx::query(
-            "UPDATE remittance SET bank_processing_since = bank_processing_since - interval '2 hours' \
-             WHERE request_id = $1",
-        )
-        .bind(&asked)
-        .execute(remittance.database.pool())
-        .await
-        .unwrap();
-        let close = || {
-            remittance
-                .client()
-                .post(format!(
-                    "{}/remittance/reviews/{id}/close-as-not-paid",
-                    remittance.service
-                ))
-                .header("content-type", "application/json")
-                .header("x-jaypay-staff", STAFF)
-                .body(
-                    json!({"reasonCode": "OTHER", "reason": "the bank does not answer", "reference": "CALL-1"})
-                        .to_string(),
-                )
-                .send()
-        };
+        let (sender, account, asked, id) = waits_to_be_closed_by_hand(&remittance).await;
+        let close = || closes_as_not_paid(&remittance, &id);
 
         fail_parallel::cfg(remittance.failpoints.clone(), point, "panic").unwrap();
         let died = close().await;

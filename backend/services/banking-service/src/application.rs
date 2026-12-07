@@ -4,9 +4,10 @@ use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
 use crate::domain::{
-    AccountChange, BankLookup, BankTransfer, ChangedBy, ChargeStatus, CompanyAccount,
-    ExternalBankingInfo, Inquiry, RecordedTransfer, Refusal, RegisteredBankAccount, Registration,
-    RollbackOutcome, Settlement, TransferStatus, Voiding, charge_request_id, refund_request_id,
+    AccountChange, BankLookup, BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing,
+    CompanyAccount, ExternalBankingInfo, Inquiry, RecordedTransfer, Refusal, RegisteredBankAccount,
+    Registration, RollbackOutcome, Settlement, TransferStatus, Voiding, charge_request_id,
+    refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -140,14 +141,11 @@ pub trait Transfers: Send + Sync {
 
     fn recount_refused_but_moved(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 
-    fn cancel_unasked(
+    fn close(
         &self,
         request_id: &str,
-    ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
-
-    fn close_as_not_paid(
-        &self,
-        request_id: &str,
+        closing: Closing,
+        by: &ClosedBy,
     ) -> impl Future<Output = Result<TransferStatus, StoreFailed>> + Send;
 
     fn settle(
@@ -314,8 +312,8 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         Ok(self.sent(recorded).await?)
     }
 
-    pub async fn void(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
-        let status = self.cancelled_unless_asked(request_id).await?;
+    pub async fn void(&self, request_id: &str, by: &ClosedBy) -> Result<Voiding, StoreFailed> {
+        let status = self.store.close(request_id, Closing::Void, by).await?;
         let voiding = if status == TransferStatus::Pending {
             self.cancel_with_the_bank(request_id).await?
         } else {
@@ -324,44 +322,35 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         info!(
             request_id,
             outcome = voiding.name(),
+            closed_by = by.kind(),
+            service = by.service,
+            staff = by.staff.as_ref().map(|staff| staff.staff.as_str()),
             "A transfer was asked to be void"
         );
         Ok(voiding)
     }
 
-    pub async fn close_as_not_paid(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
-        let status = match self.cancelled_unless_asked(request_id).await? {
-            TransferStatus::Pending => self.store.close_as_not_paid(request_id).await?,
-            settled => settled,
-        };
-        let voiding = match status {
+    pub async fn close_as_not_paid(
+        &self,
+        request_id: &str,
+        by: &ClosedBy,
+    ) -> Result<Voiding, StoreFailed> {
+        let voiding = match self
+            .store
+            .close(request_id, Closing::CloseAsNotPaid, by)
+            .await?
+        {
             TransferStatus::Pending => Voiding::ClosedAsNotPaid,
             settled => Voiding::of(settled),
         };
         warn!(
             request_id,
             outcome = voiding.name(),
+            service = by.service,
+            staff = by.staff.as_ref().map(|staff| staff.staff.as_str()),
             "A person closed a transfer as not paid without an answer of the bank"
         );
         Ok(voiding)
-    }
-
-    async fn cancelled_unless_asked(
-        &self,
-        request_id: &str,
-    ) -> Result<TransferStatus, StoreFailed> {
-        let recorded = self
-            .store
-            .record(
-                &BankTransfer::cancelled(request_id),
-                TransferStatus::Cancelled,
-            )
-            .await?;
-        if recorded.is_final() {
-            Ok(recorded.status())
-        } else {
-            self.store.cancel_unasked(request_id).await
-        }
     }
 
     async fn cancel_with_the_bank(&self, request_id: &str) -> Result<Voiding, StoreFailed> {
@@ -480,7 +469,11 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             .ok()
             .flatten();
         failpoint!(self, INQUIRY_AFTER_BANK);
-        let Some(lookup) = answer else {
+        let lookup = match answer {
+            Some(BankLookup::NeverReceived) => self.cancel_what_never_arrived(request_id).await,
+            answered => answered,
+        };
+        let Some(lookup) = lookup else {
             warn!(request_id, "the bank did not answer an inquiry");
             self.store.release(request_id, lease).await?;
             return Ok(Some(Inquired {
@@ -508,6 +501,31 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
             inquiry: Inquiry::of(&settlement),
             settlement: Some(settlement),
         }))
+    }
+
+    async fn cancel_what_never_arrived(&self, request_id: &str) -> Option<BankLookup> {
+        let cancelled = timeout(self.timing.bank_answer, self.bank.cancel(request_id))
+            .await
+            .ok()
+            .flatten();
+        match cancelled {
+            Some(BankLookup::Cancelled) => Some(BankLookup::NeverReceived),
+            Some(arrived) => {
+                warn!(
+                    request_id,
+                    outcome = arrived.name(),
+                    "A transfer the bank had not received reached it before the cancel"
+                );
+                Some(arrived)
+            }
+            None => {
+                warn!(
+                    request_id,
+                    "the bank did not answer the cancel of a transfer it had not received"
+                );
+                None
+            }
+        }
     }
 
     pub async fn charge(&self, recharge: &Recharge) -> Result<Charge, TransferFailed> {

@@ -178,9 +178,17 @@ pub trait Bank {
 
     fn inquire(&self, request_id: &str) -> impl Future<Output = BankAnswer> + Send;
 
-    fn void_transfer(&self, request_id: &str) -> impl Future<Output = Voiding> + Send;
+    fn void_transfer(
+        &self,
+        request_id: &str,
+        reason: &Reason,
+    ) -> impl Future<Output = Voiding> + Send;
 
-    fn close_transfer_as_not_paid(&self, request_id: &str) -> impl Future<Output = Voiding> + Send;
+    fn close_transfer_as_not_paid(
+        &self,
+        request_id: &str,
+        reason: &Reason,
+    ) -> impl Future<Output = Voiding> + Send;
 }
 
 pub trait Wallet {
@@ -600,6 +608,7 @@ where
         waiting: &Remittance,
         arrival: Arrival<'_>,
         request_id: &str,
+        reason: &Reason,
     ) -> Result<ReviewOutcome, StoreFailed> {
         if arrival == Arrival::Transfer {
             let answer = self.inquire(waiting).await;
@@ -614,7 +623,7 @@ where
             }
         }
         Ok(ReviewOutcome::of_a_refund(
-            self.void(waiting, arrival, request_id).await,
+            self.void(waiting, arrival, request_id, reason).await,
         ))
     }
 
@@ -622,6 +631,7 @@ where
         &self,
         waiting: &Remittance,
         kind: ReviewActionKind,
+        reason: &Reason,
     ) -> Result<ReviewOutcome, StoreFailed> {
         let answer = self.inquire(waiting).await;
         self.remittances
@@ -642,7 +652,7 @@ where
                 completes(ReviewOutcome::Accepted).await
             }
             _ => match ReviewOutcome::of_closing_as_not_paid(
-                self.void_or_close_by_hand(waiting).await,
+                self.void_or_close_by_hand(waiting, reason).await,
             ) {
                 ReviewOutcome::BankSaidPaid => completes(ReviewOutcome::BankSaidPaid).await,
                 outcome => outcome,
@@ -650,12 +660,18 @@ where
         })
     }
 
-    async fn void_or_close_by_hand(&self, waiting: &Remittance) -> Voiding {
+    async fn void_or_close_by_hand(&self, waiting: &Remittance, reason: &Reason) -> Voiding {
         let request_id = waiting.transfer_request_id();
-        match self.void(waiting, Arrival::Transfer, &request_id).await {
+        match self
+            .void(waiting, Arrival::Transfer, &request_id, reason)
+            .await
+        {
             Voiding::BankAnswerUnknown => {
                 failpoint!(self, CLOSE_BY_HAND_BEFORE_CALL);
-                let closed = self.bank.close_transfer_as_not_paid(&request_id).await;
+                let closed = self
+                    .bank
+                    .close_transfer_as_not_paid(&request_id, reason)
+                    .await;
                 failpoint!(self, CLOSE_BY_HAND_AFTER_CALL);
                 closed
             }
@@ -663,7 +679,13 @@ where
         }
     }
 
-    async fn void(&self, waiting: &Remittance, arrival: Arrival<'_>, request_id: &str) -> Voiding {
+    async fn void(
+        &self,
+        waiting: &Remittance,
+        arrival: Arrival<'_>,
+        request_id: &str,
+        reason: &Reason,
+    ) -> Voiding {
         failpoint!(self, VOID_BEFORE_CALL);
         let voiding = match arrival {
             Arrival::Credit(member) => {
@@ -671,7 +693,7 @@ where
                     .void_increase(request_id, member, waiting.request.amount)
                     .await
             }
-            Arrival::Transfer => self.bank.void_transfer(request_id).await,
+            Arrival::Transfer => self.bank.void_transfer(request_id, reason).await,
         };
         failpoint!(self, VOID_AFTER_CALL);
         voiding
@@ -772,9 +794,10 @@ where
                 return Err(ReviewRefused::NotInReview);
             }
             action.outcome = match (kind.closes(), arrival, action.voided_request_id.clone()) {
-                (true, _, _) => self.closing_outcome(&waiting, kind).await?,
+                (true, _, _) => self.closing_outcome(&waiting, kind, &action.reason).await?,
                 (false, Some(arrival), Some(request_id)) => {
-                    self.refund_outcome(&waiting, arrival, &request_id).await?
+                    self.refund_outcome(&waiting, arrival, &request_id, &action.reason)
+                        .await?
                 }
                 _ => ReviewOutcome::Accepted,
             };

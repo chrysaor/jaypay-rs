@@ -13,6 +13,7 @@ SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
+IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service")
 SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner"}
 ENVIRONMENT_VARIABLE = {"name": "env", "multi": False, "includeAll": True, "allValue": ".*"}
 ENVIRONMENT_FILTERS = {
@@ -346,6 +347,19 @@ def limits_that_miss_query_strings(local):
     return problems
 
 
+def listeners_that_keep_identity_headers(local):
+    problems = []
+    for policy in network_policy.load(local):
+        if policy.get("kind") != "ClientTrafficPolicy":
+            continue
+        removed = {header.lower() for header in policy["spec"].get("headers", {}).get("earlyRequestHeaders", {}).get("remove", [])}
+        for target in policy["spec"].get("targetRefs", []):
+            for header in IDENTITY_HEADERS:
+                if header.lower() not in removed:
+                    problems.append(f"{policy['metadata']['name']}: the listener {target.get('sectionName')} passes {header} from the client, so a request could name who acts")
+    return problems
+
+
 def password_lists_too_short(root):
     keycloak = os.path.join(root, "infra", "docker", "keycloak")
     problems = []
@@ -512,6 +526,7 @@ def main():
     problems += gateway_config(root, rendered_dir, write=False)
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
+    problems += listeners_that_keep_identity_headers(local)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)

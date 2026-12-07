@@ -15,7 +15,10 @@ use serde::{Serialize, de::DeserializeOwned};
 use tracing::{Instrument, Span, field::Empty, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
-use crate::{metrics::Metrics, staff::SERVICE_HEADER};
+use crate::{
+    metrics::Metrics,
+    staff::{SERVICE_HEADER, STAFF_HEADER},
+};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -94,7 +97,7 @@ impl HttpClient {
         route: &'static str,
         variables: &[&str],
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::GET, base, route, variables, None::<&()>)
+        self.send(Method::GET, base, route, variables, None::<&()>, None)
             .await
     }
 
@@ -105,8 +108,27 @@ impl HttpClient {
         variables: &[&str],
         body: &B,
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::POST, base, route, variables, Some(body))
+        self.send(Method::POST, base, route, variables, Some(body), None)
             .await
+    }
+
+    pub async fn post_as_staff<B: Serialize, T: DeserializeOwned>(
+        &self,
+        base: &Url,
+        route: &'static str,
+        variables: &[&str],
+        staff: &str,
+        body: &B,
+    ) -> Result<Reply<T>, Unanswered> {
+        self.send(
+            Method::POST,
+            base,
+            route,
+            variables,
+            Some(body),
+            Some(staff),
+        )
+        .await
     }
 
     async fn send<B: Serialize, T: DeserializeOwned>(
@@ -116,11 +138,18 @@ impl HttpClient {
         route: &'static str,
         variables: &[&str],
         body: Option<&B>,
+        staff: Option<&str>,
     ) -> Result<Reply<T>, Unanswered> {
         let raw = self
-            .exchange(method, base, route, variables, |request| match body {
-                Some(body) => request.json(body),
-                None => request,
+            .exchange(method, base, route, variables, |request| {
+                let request = match staff {
+                    Some(staff) => request.header(STAFF_HEADER, staff),
+                    None => request,
+                };
+                match body {
+                    Some(body) => request.json(body),
+                    None => request,
+                }
             })
             .await?;
         let body = if raw.status.is_success() && !raw.body.trim_ascii().is_empty() {

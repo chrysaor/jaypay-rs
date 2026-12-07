@@ -656,7 +656,7 @@ async fn a_merchant_reads_only_its_own_sessions() {
 #[tokio::test]
 async fn an_approved_session_takes_the_price_once_and_reads_paid() {
     let service = Payment::start().await;
-    let merchant = service.jaypay.merchant();
+    let merchant = service.jaypay.merchant_with_account("jaybank", "100-1");
     let payer = service.jaypay.member_with_balance(10000);
     let credential = credential(&service, &merchant).await;
     let session = open(&service, &credential, "3000").await;
@@ -696,7 +696,8 @@ async fn an_approved_session_takes_the_price_once_and_reads_paid() {
         "PAID"
     );
     assert_eq!(approve(&service, id, &payer).await.1["status"], "PAID");
-    assert_eq!(service.finish(payment_id).await.0, StatusCode::OK);
+    service.settle().await;
+    assert_eq!(service.status_of(payment_id).await, "SETTLED");
     assert_eq!(
         status_for_merchant(&service, &credential, id).await["status"],
         "PAID"

@@ -5,7 +5,9 @@ use tracing::{info, warn};
 
 use crate::{
     application::{Bank, BankNotAnswered},
-    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId, TransferCancel},
+    domain::{
+        AccountOnFile, BankAccount, BankAnswer, BankRefusal, MembershipId, Reason, TransferCancel,
+    },
 };
 
 pub struct BankingService {
@@ -74,6 +76,15 @@ struct InquiryRequest<'a> {
     request_id: &'a str,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CancelRequest<'a> {
+    request_id: &'a str,
+    reason_code: &'static str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+}
+
 impl BankingService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self { client, base }
@@ -81,10 +92,21 @@ impl BankingService {
 }
 
 impl BankingService {
-    async fn cancel(&self, path: &'static str, request_id: &str) -> Option<TransferCancel> {
+    async fn cancel(
+        &self,
+        path: &'static str,
+        request_id: &str,
+        reason: &Reason,
+    ) -> Option<TransferCancel> {
+        let request = CancelRequest {
+            request_id,
+            reason_code: reason.code.as_str(),
+            reason: &reason.note,
+            reference: reason.reference.as_deref(),
+        };
         let reply = match self
             .client
-            .post::<_, TransferResult>(&self.base, path, &[], &InquiryRequest { request_id })
+            .post_as_staff::<_, TransferResult>(&self.base, path, &[], &reason.staff, &request)
             .await
         {
             Ok(reply) => reply,
@@ -245,12 +267,13 @@ impl Bank for BankingService {
         }
     }
 
-    async fn void(&self, request_id: &str) -> Option<TransferCancel> {
-        self.cancel("/banking/firmbanking/void", request_id).await
+    async fn void(&self, request_id: &str, reason: &Reason) -> Option<TransferCancel> {
+        self.cancel("/banking/firmbanking/void", request_id, reason)
+            .await
     }
 
-    async fn close_as_not_paid(&self, request_id: &str) -> Option<TransferCancel> {
-        self.cancel("/banking/firmbanking/close-as-not-paid", request_id)
+    async fn close_as_not_paid(&self, request_id: &str, reason: &Reason) -> Option<TransferCancel> {
+        self.cancel("/banking/firmbanking/close-as-not-paid", request_id, reason)
             .await
     }
 }
