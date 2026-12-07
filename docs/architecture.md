@@ -74,6 +74,7 @@ The stack also runs components that this repository does not build. Keycloak hol
 | Vault | Holds the key that seals member emails | membership-service |
 | OpenTelemetry Collector | Receives the traces and reads the logs of the services and of the dependency components | Every service |
 | ClickHouse | Stores logs and traces | The Collector writes, Grafana reads |
+| settlement-clickhouse | A second ClickHouse that copies payments, payouts and the ledger from PostgreSQL every minute for the reports of the settlement site. It holds no log and no trace, and no account of Grafana | payment-service reads |
 | Prometheus | Scrapes and stores the metrics | Grafana reads |
 | Grafana | Dashboards for logs, traces and metrics | People |
 | gateway-certificates | Writes the certificates of the gateway at start and exits | The gateway |

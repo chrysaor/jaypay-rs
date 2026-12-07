@@ -5,10 +5,13 @@ import { describe, expect, it } from 'vitest'
 import * as approval from './api/approval'
 import * as payout from './api/payout'
 import * as refund from './api/refund'
+import * as report from './api/report'
 import * as webhook from './api/webhook'
 import { groups, opens, settlementRoles, views, type Group, type SettlementRole } from './views'
 
 const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: 'CASE-1' }
+
+const days = { from: '2026-12-01', to: '2026-12-07', merchantId: '1009001' }
 
 const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   payouts: [
@@ -43,6 +46,13 @@ const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   'webhook-deliveries': [
     () => webhook.findFailedDeliveries(),
     () => webhook.resendDelivery({ ...evidence, deliveryId: 8 }),
+  ],
+  reports: [
+    () => report.findCopies(),
+    () => report.findSales(days),
+    () => report.findSettlementTimes(days),
+    () => report.findPayables(days),
+    () => report.findFailedPayments(days),
   ],
 }
 

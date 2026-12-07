@@ -898,3 +898,40 @@ tests:
               service: money-service
             exp_annotations:
               summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
+
+  - name: a read model that has not answered for five minutes raises the alert
+    interval: 15s
+    input_series:
+      - series: 'jaypay_settlement_read_model_answers{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '1x8 0x40 1x20'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: SettlementReadModelNotAnswering
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: SettlementReadModelNotAnswering
+        exp_alerts:
+          - exp_annotations:
+              summary: ClickHouse, which holds the copies the reports of the settlement site read, has not answered payment-service for 5 minutes, so the reports answer 503. Nothing in PostgreSQL is affected
+      - eval_time: 14m
+        alertname: SettlementReadModelNotAnswering
+        exp_alerts: []
+
+  - name: a copy that stays older than five minutes raises the alert and a copy that follows does not
+    interval: 15s
+    input_series:
+      - series: 'jaypay_settlement_copy_age_seconds{copy="payment", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0+15x60'
+      - series: 'jaypay_settlement_copy_age_seconds{copy="payout", instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45 0 15 30 45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: SettlementCopyBehind
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: SettlementCopyBehind
+        exp_alerts:
+          - exp_labels:
+              copy: payment
+            exp_annotations:
+              summary: 'The copy of payment that the reports of the settlement site read was last made 11m 0s ago, although ClickHouse copies it every minute. GET /settlement/reports/copies shows the failure'

@@ -1,0 +1,17 @@
+image: clickhouse/clickhouse-server:26.11.5.8-alpine@sha256:34a6a965dee7da10002a122de2f6488032f4da55d68f5b0dbfdadbccf1e925e2
+user: 101
+group: 101
+scratch:
+  - /tmp
+env:
+  CLICKHOUSE_SKIP_USER_SETUP: "1"
+  SETTLEMENT_POSTGRES_ADDRESS: postgres:5432
+secretEnv:
+  SETTLEMENT_COPY_PASSWORD: SETTLEMENT_COPY_PASSWORD
+  SETTLEMENT_READ_MODEL_PASSWORD: SETTLEMENT_READ_MODEL_PASSWORD
+resources:
+  requests:
+    cpu: 100m
+    memory: 256Mi
+  limits:
+    memory: 768Mi

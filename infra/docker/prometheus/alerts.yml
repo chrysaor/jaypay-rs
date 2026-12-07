@@ -167,3 +167,13 @@ groups:
         expr: sum by (namespace, service, worker) (increase(jaypay_worker_panics_total[10m])) > 0
         annotations:
           summary: 'The worker {{ $labels.worker }} of {{ $labels.service }} panicked in the last 10 minutes and went on, so what it worked on failed and is tried again'
+      - alert: SettlementReadModelNotAnswering
+        expr: min by (namespace) (jaypay_settlement_read_model_answers) < 1
+        for: 5m
+        annotations:
+          summary: ClickHouse, which holds the copies the reports of the settlement site read, has not answered payment-service for 5 minutes, so the reports answer 503. Nothing in PostgreSQL is affected
+      - alert: SettlementCopyBehind
+        expr: max by (namespace, copy) (jaypay_settlement_copy_age_seconds) > 300
+        for: 5m
+        annotations:
+          summary: 'The copy of {{ $labels.copy }} that the reports of the settlement site read was last made {{ $value | humanizeDuration }} ago, although ClickHouse copies it every minute. GET /settlement/reports/copies shows the failure'

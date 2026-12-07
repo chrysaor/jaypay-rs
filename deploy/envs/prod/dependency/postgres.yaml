@@ -8,6 +8,7 @@ env:
   POSTGRES_USER: jaypay
 secretEnv:
   POSTGRES_PASSWORD: POSTGRES_PASSWORD
+  SETTLEMENT_COPY_PASSWORD: SETTLEMENT_COPY_PASSWORD
 resources:
   requests:
     cpu: 50m
