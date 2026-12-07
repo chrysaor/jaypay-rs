@@ -434,8 +434,9 @@ async fn a_difference(banking: &Banking) -> i64 {
     let day: time::Date = sqlx::query_scalar(
         "INSERT INTO pretend_bank_received_transfer \
          (request_id, bank_decision, money_moved, amount, from_account, to_account, received_at) \
-         VALUES ($1, 'ACCEPTED', true, 400, '300-1', $2, now() - interval '2 days') \
-         RETURNING ((now() - interval '2 days') AT TIME ZONE $3)::date",
+         SELECT $1, 'ACCEPTED', true, 400, '300-1', $2, now() - interval '1 day' * (2 + kept.days) \
+         FROM (SELECT count(*)::int AS days FROM bank_statement) kept \
+         RETURNING (received_at AT TIME ZONE $3)::date",
     )
     .bind(support::new_request_id())
     .bind(support::COMPANY_BANK_ACCOUNT_NUMBER)
