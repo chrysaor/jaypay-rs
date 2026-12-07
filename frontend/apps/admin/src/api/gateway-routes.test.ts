@@ -94,6 +94,8 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  closePaymentReview: () =>
+    paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -193,6 +195,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/approvals/[0-9]+/refuse',
       'operator POST /remittance/approvals/[0-9]+/cancel',
       'operator POST /payment/reviews/[0-9]+/retry',
+      'operator POST /payment/reviews/[0-9]+/close',
       'operator PUT /merchants/[0-9]+',
       'operator POST /payments/[0-9]+/refunds',
       'operator PUT /merchants/[0-9]+/refund-controls',

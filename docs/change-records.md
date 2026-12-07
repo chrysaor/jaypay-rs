@@ -41,6 +41,7 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/request` | Exempt | Moves money. The `payment` row keeps the payment, its request id and its state |
 | payment-service | `POST /payment/finish-settlement` | Exempt | Settles only a payment whose last `payout` attempt moved money at the bank, so the `payout` row of that attempt keeps the payout and the `payment` row its settlement. It sends nothing and names no person, and refuses any other payment with 409 `PAYOUT_NOT_PAID` |
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /payment/reviews/{paymentId}/close` | Exempt | Already recorded in `review_action` with the staff member, the reason and what money-service answered for the debit |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
 | payment-service | `POST /settlement/payout-stop` | Exempt | Already recorded in `payout_stop` with the cause `STAFF`, whose `stopped_by`, `reason_code` and `reason` are required, in the transaction of the stop. A trigger refuses to change or delete the row |
@@ -70,6 +71,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id |
+| money-service | `POST /money/decrease/void` | Exempt | Makes the request id of a debit void. `wallet_change` keeps the void with its request id, and payment-service records who asked in `review_action` |
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
 | money-service | `POST /money/reviews/{requestId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |

@@ -586,14 +586,15 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             .await?)
     }
 
-    pub async fn void_increase(
+    pub async fn void(
         &self,
+        change_type: ChangeType,
         request_id: &str,
         membership_id: &str,
         amount: i64,
     ) -> Result<Voiding, VoidFailed> {
         let mut work = self.store.begin().await?;
-        let void = WalletChange::voided(request_id, membership_id, ChangeType::Increase, amount);
+        let void = WalletChange::voided(request_id, membership_id, change_type, amount);
         let stored = match work.books().claim(&void).await? {
             None => void,
             Some(earlier) if !earlier.same_change_as(&void) => {
@@ -606,7 +607,8 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         info!(
             request_id,
             outcome = voiding.name(),
-            "An increase was asked to be void"
+            change_type = change_type.code(),
+            "A change of a wallet was asked to be void"
         );
         Ok(voiding)
     }

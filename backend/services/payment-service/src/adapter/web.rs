@@ -140,6 +140,10 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
             "/payment/reviews/{paymentId}/retry",
             post(retry_review::<S>),
         )
+        .route(
+            "/payment/reviews/{paymentId}/close",
+            post(close_review::<S>),
+        )
         .route("/payment/finish-settlement", post(finish_settlement::<S>))
         .route("/payment/history/{membershipId}", get(history::<S>))
         .route(
@@ -972,6 +976,54 @@ async fn retry_review<S: PaymentUseCases>(
     match web.payments.retry_review(id, reason).await {
         Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
         Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed | ReviewRefused::VoidNotConfirmed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedReviewDetail<'a> {
+    #[serde(flatten)]
+    payment: PaymentDetail<'a>,
+    debit: &'static str,
+}
+
+async fn close_review<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payment_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No payment with this id waits for review, so nothing changed.",
+    };
+    let Ok(id) = payment_id.parse::<i64>() else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    match web.payments.close_review(id, reason).await {
+        Ok(closed) => Json(ClosedReviewDetail {
+            payment: PaymentDetail::from(&closed.payment),
+            debit: closed.debit.as_str(),
+        })
+        .into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::VoidNotConfirmed) => Answer {
+            error: "VOID_NOT_CONFIRMED",
+            message: "money-service did not say what became of the debit, so the payment stays in review. Close it again once money-service answers.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(ReviewRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }

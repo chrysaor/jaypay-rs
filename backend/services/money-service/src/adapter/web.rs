@@ -43,7 +43,7 @@ use crate::{
         VoidFailed,
     },
     domain::{
-        Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        ChangeType, Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode,
         Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
         WalletMismatch, well_formed_number, well_formed_request_id,
@@ -61,6 +61,7 @@ pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
         .route("/money/increase", post(increase))
         .route("/money/increase/void", post(void_increase))
+        .route("/money/decrease/void", post(void_decrease))
         .route("/money/increase-eda", post(recharge))
         .route("/money/decrease", post(decrease))
         .route("/money/refund", post(refund))
@@ -533,11 +534,35 @@ async fn void_increase(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
+    void(money, ChangeType::Increase, uri, headers, body).await
+}
+
+async fn void_decrease(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    void(money, ChangeType::Decrease, uri, headers, body).await
+}
+
+async fn void(
+    money: Arc<Money>,
+    change_type: ChangeType,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     let answer = async {
         let body = ChangeBody::read(&headers, &body)?;
         let command = body.command()?;
         let voiding = money
-            .void_increase(&command.request_id, &command.membership_id, command.amount)
+            .void(
+                change_type,
+                &command.request_id,
+                &command.membership_id,
+                command.amount,
+            )
             .await?;
         Ok(VoidDetail {
             request_id: command.request_id,

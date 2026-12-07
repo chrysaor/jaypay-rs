@@ -761,6 +761,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/reviews/[0-9]+/retry
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/reviews/[0-9]+/close
         - method: PUT
           path:
             type: RegularExpression

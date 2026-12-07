@@ -1471,6 +1471,61 @@ impl Debit {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebitVoiding {
+    Voided,
+    Failed,
+    Applied,
+    Unconfirmed,
+}
+
+impl DebitVoiding {
+    pub fn named(outcome: &str) -> Self {
+        match outcome {
+            "VOIDED" => Self::Voided,
+            "FAILED" => Self::Failed,
+            "APPLIED" => Self::Applied,
+            _ => Self::Unconfirmed,
+        }
+    }
+
+    pub fn concludes(self) -> Option<PaymentStatus> {
+        match self {
+            Self::Voided | Self::Failed => Some(PaymentStatus::Failed),
+            Self::Applied => Some(PaymentStatus::Paid),
+            Self::Unconfirmed => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Failed => "FAILED",
+            Self::Applied => "APPLIED",
+            Self::Unconfirmed => "NOT_CONFIRMED",
+        }
+    }
+
+    pub fn recorded_as(self) -> &'static str {
+        match self {
+            Self::Voided => "DEBIT_VOIDED",
+            Self::Failed => "DEBIT_FAILED",
+            Self::Applied => "DEBIT_APPLIED",
+            Self::Unconfirmed => "VOID_NOT_CONFIRMED",
+        }
+    }
+
+    pub fn voided(self, payment: &Payment) -> Option<String> {
+        (self == Self::Voided).then(|| payment.debit_request_id())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClosedReview {
+    pub payment: Payment,
+    pub debit: DebitVoiding,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Membership {
     pub valid: bool,
     pub corp: bool,

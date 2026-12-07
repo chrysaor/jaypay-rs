@@ -13,16 +13,16 @@ pub use webhooks::{
 
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
-    BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, Debit, FeeRate,
-    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LedgerAnswer,
-    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
-    MerchantReconciliation, MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER,
-    NegativeBalance, NewPayment, NewSession, OpenRefunds, Page, Payment, PaymentBooks,
-    PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle, Period,
-    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
-    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundControlChange,
-    RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
-    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, ClosedReview,
+    Debit, DebitVoiding, FeeRate, IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope,
+    LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
+    MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
+    NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
+    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop,
+    PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
+    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
+    RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal,
+    RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
     StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, mismatches,
     webhook::WebhookPolicy,
 };
@@ -89,6 +89,7 @@ impl From<StoreFailed> for ActionRefused {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewRefused {
     NotInReview,
+    VoidNotConfirmed,
     StoreFailed,
 }
 
@@ -370,6 +371,20 @@ pub trait Payments {
         attempts: i32,
         reason: &Reason,
     ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn note_close(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<Option<Payment>, StoreFailed>> + Send;
+
+    fn close_review(
+        &self,
+        payment: &Payment,
+        debit: DebitVoiding,
+        reason: &Reason,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn payable(&self) -> impl Future<Output = Result<Vec<Payment>, StoreFailed>> + Send;
 
@@ -747,6 +762,8 @@ pub trait Members {
 pub trait Wallet {
     fn debit(&self, payment: &Payment) -> impl Future<Output = Debit> + Send;
 
+    fn void_debit(&self, payment: &Payment) -> impl Future<Output = DebitVoiding> + Send;
+
     fn record_payout(&self, payment: &Payment) -> impl Future<Output = LedgerAnswer> + Send;
 
     fn confirm_payout(&self, payment: &Payment) -> impl Future<Output = bool> + Send;
@@ -832,6 +849,12 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         id: i64,
         reason: Reason,
     ) -> impl Future<Output = Result<Payment, ReviewRefused>> + Send;
+
+    fn close_review(
+        &self,
+        id: i64,
+        reason: Reason,
+    ) -> impl Future<Output = Result<ClosedReview, ReviewRefused>> + Send;
 
     fn finish_settlement(
         &self,
@@ -1925,6 +1948,33 @@ where
             "A staff member tried payment {id} that waited for review again"
         );
         Ok(self.resume(&payment).await?.unwrap_or(payment))
+    }
+
+    async fn close_review(&self, id: i64, reason: Reason) -> Result<ClosedReview, ReviewRefused> {
+        let noted = self
+            .store
+            .note_close(id, self.sweep.attempts, &reason)
+            .await?;
+        let payment = noted.ok_or(ReviewRefused::NotInReview)?;
+        let debit = self.wallet.void_debit(&payment).await;
+        let moved = self.store.close_review(&payment, debit, &reason).await?;
+        info!(
+            payment_id = id,
+            staff = reason.staff,
+            reason_code = reason.code.as_str(),
+            debit_request_id = payment.debit_request_id(),
+            debit = debit.as_str(),
+            "A staff member asked to close payment {id} that waited for review, and money-service answered {} for its debit",
+            debit.as_str()
+        );
+        if debit.concludes().is_none() {
+            return Err(ReviewRefused::VoidNotConfirmed);
+        }
+        let payment = self.store.find(id).await?.ok_or(StoreFailed)?;
+        if moved {
+            self.flow.concluded(&payment);
+        }
+        Ok(ClosedReview { payment, debit })
     }
 
     async fn finish_settlement(&self, payment_id: i64) -> Result<Settled, SettlementRefused> {

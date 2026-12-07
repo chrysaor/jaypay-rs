@@ -64,6 +64,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/money/approvals/{approvalId}/refuse` |
 | money-service | POST | `/money/create-member-money` |
 | money-service | POST | `/money/decrease` |
+| money-service | POST | `/money/decrease/void` |
 | money-service | POST | `/money/increase` |
 | money-service | POST | `/money/increase-eda` |
 | money-service | POST | `/money/increase/void` |
@@ -116,6 +117,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
+| payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
 | payment-service | POST | `/payments/{paymentId}/refunds` |
 | payment-service | POST | `/settlement/approvals/{approvalId}/approve` |
@@ -1115,6 +1117,23 @@ Response body: `object`
 | `moneyChangingRequestId` | `string` |
 | `moneyChangingResultStatus` | `int32` |
 | `moneyChangingType` | `int32` |
+
+### POST `/money/decrease/void`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, NOT_SETTLED` |
+| `requestId` | `string` |
 
 ### POST `/money/increase`
 
@@ -2348,6 +2367,33 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `approvedAt` | `instant` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+
+### POST `/payment/reviews/{paymentId}/close`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `debit` | `one of VOIDED, FAILED, APPLIED` |
 | `fee` | `int64` |
 | `feeRateBasisPoints` | `int32` |
 | `franchiseId` | `string` |
