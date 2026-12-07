@@ -147,10 +147,6 @@ groups:
         expr: max by (namespace) (jaypay_member_accounts_given_up) > 0
         annotations:
           summary: '{{ $value }} members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page'
-      - alert: MemberAccountNotSettled
-        expr: max by (namespace) (jaypay_member_accounts_given_up) > 0
-        annotations:
-          summary: '{{ $value }} members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page'
       - alert: BankTransferRefusedButMoved
         expr: max by (namespace) (jaypay_bank_transfers_refused_but_moved) > 0
         annotations:
