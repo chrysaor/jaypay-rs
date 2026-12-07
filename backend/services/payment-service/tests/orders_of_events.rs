@@ -71,6 +71,8 @@ const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
 const A_STEP_IS_PUBLISHED_ONCE: &str =
     "the flow of a payment holds its accepted request and the debit of its payer at most once";
+const A_REFUSAL_IS_PUBLISHED_ONCE: &str =
+    "the flow of a payment holds a refused payout at most once for each attempt the bank refused";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
 const A_CASE_ENDS: &str = "an order of events ends";
 const EVERY_MERCHANT_RECONCILES: &str = "once every payment ended, the payments of every merchant reconcile with the ledger and the payouts, and no mismatch stays open";
@@ -1233,6 +1235,7 @@ struct Run<'a> {
     topped_up: Vec<i64>,
     asked: Vec<Asked>,
     published: BTreeMap<(String, String), usize>,
+    refusals: BTreeMap<String, usize>,
 }
 
 fn is_published_once(step: &str, outcome: &str) -> bool {
@@ -1716,6 +1719,7 @@ impl Stack {
             topped_up: vec![0; drawn.opening.len()],
             asked: Vec::new(),
             published: BTreeMap::new(),
+            refusals: BTreeMap::new(),
         };
         let checked = async {
             run.holds_after_every_event().await?;
@@ -2066,6 +2070,9 @@ impl Run<'_> {
                 text(&step["outcome"]),
                 text(&step["step"]),
             );
+            if step == "MERCHANT_PAID_OUT" && outcome == "FAILED" {
+                *self.refusals.entry(flow_id.clone()).or_default() += 1;
+            }
             if is_published_once(&step, &outcome) {
                 *self.published.entry((flow_id, step)).or_default() += 1;
             }
@@ -2078,6 +2085,22 @@ impl Run<'_> {
         let stored = stack.stored().await;
         let attempts = stack.attempts().await;
         let books = stack.world.with(|books| books.clone());
+        for (flow_id, times) in &self.refusals {
+            let refused = attempts
+                .iter()
+                .find(|(payment, _)| format!("settlement-{payment}") == *flow_id)
+                .map_or(0, |(_, attempts)| {
+                    attempts
+                        .iter()
+                        .filter(|attempt| attempt.status == "REFUSED")
+                        .count()
+                });
+            holds(A_REFUSAL_IS_PUBLISHED_ONCE, *times <= refused, || {
+                format!(
+                    "the flow {flow_id} holds MERCHANT_PAID_OUT FAILED {times} times for {refused} refused attempts"
+                )
+            })?;
+        }
 
         for payment in stored.values() {
             let asked = self

@@ -427,7 +427,10 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     );
     assert_eq!(
         (refused, kept),
-        (PayoutStatus::Refused, PayoutStatus::Refused)
+        (
+            (PayoutStatus::Refused, true),
+            (PayoutStatus::Refused, false)
+        )
     );
     assert_eq!(second.attempt, 2);
     assert_eq!(second.account, account("300-1"));
