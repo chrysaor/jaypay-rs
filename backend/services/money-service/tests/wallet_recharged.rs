@@ -6,7 +6,7 @@ use std::{
     time::Duration,
 };
 
-use durably_outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
+use durably::outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
 use money_service::adapter::recharge::{TOPIC, WalletRecharges};
 use serde_json::Value;
 use support::{

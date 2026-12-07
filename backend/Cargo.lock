@@ -754,101 +754,17 @@ checksum = "4c3cf4824e2d5f025c7b531afcb2325364084a16806f6d47fbc1f5fbd9960590"
 [[package]]
 name = "durably"
 version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8f0d1f730cd62ec83ddea5a5f3dfc815530326ef7b2e2bb9ca6d6330dc7aa81"
 dependencies = [
- "durably-core",
- "durably-deadline",
- "durably-events",
- "durably-inbox",
- "durably-outbox",
- "durably-saga",
-]
-
-[[package]]
-name = "durably-core"
-version = "0.1.0"
-dependencies = [
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "durably-deadline"
-version = "0.1.0"
-dependencies = [
- "durably-core",
- "durably-testkit",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "durably-events"
-version = "0.1.0"
-dependencies = [
- "durably-testkit",
+ "fail-parallel",
  "serde",
  "serde_json",
  "sqlx",
  "time",
  "tokio",
- "uuid",
-]
-
-[[package]]
-name = "durably-inbox"
-version = "0.1.0"
-dependencies = [
- "durably-testkit",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "durably-outbox"
-version = "0.1.0"
-dependencies = [
- "durably-core",
- "durably-outbox",
- "durably-testkit",
- "fail-parallel",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
  "tracing",
  "uuid",
-]
-
-[[package]]
-name = "durably-saga"
-version = "0.1.0"
-dependencies = [
- "durably-core",
- "durably-deadline",
- "durably-inbox",
- "durably-outbox",
- "durably-saga",
- "durably-testkit",
- "fail-parallel",
- "serde",
- "serde_json",
- "sqlx",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "durably-testkit"
-version = "0.1.0"
-dependencies = [
- "sqlx",
- "testcontainers",
- "tokio",
 ]
 
 [[package]]
@@ -1604,7 +1520,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
- "durably-core",
+ "durably",
  "http-body-util",
  "hyper-rustls",
  "hyper-util",
@@ -1889,8 +1805,7 @@ name = "money-query-service"
 version = "0.0.0"
 dependencies = [
  "axum",
- "durably-inbox",
- "durably-outbox",
+ "durably",
  "jaypay-common",
  "money-service",
  "reqwest",
@@ -1911,11 +1826,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "banking-service",
- "durably-deadline",
- "durably-events",
- "durably-inbox",
- "durably-outbox",
- "durably-saga",
+ "durably",
  "fail-parallel",
  "jaypay-common",
  "money-service",
@@ -2198,7 +2109,7 @@ dependencies = [
  "aes-gcm",
  "axum",
  "base64 0.23.1",
- "durably-outbox",
+ "durably",
  "fail-parallel",
  "getrandom 0.4.3",
  "hmac 0.13.0",

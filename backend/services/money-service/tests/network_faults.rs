@@ -10,8 +10,8 @@ use banking_service::{
     application::{Bank, BankAnswer},
     domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
-use durably_deadline::Outcome;
-use durably_outbox::Outcome as Sent;
+use durably::deadline::Outcome;
+use durably::outbox::Outcome as Sent;
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{DEADLINE_ATTEMPTS, Settings};
 use reqwest::StatusCode;

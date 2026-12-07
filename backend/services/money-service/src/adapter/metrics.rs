@@ -4,8 +4,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use durably_deadline::Overdue;
-use durably_outbox::Waiting;
+use durably::deadline::Overdue;
+use durably::outbox::Waiting;
 
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
@@ -198,8 +198,8 @@ impl GaveUpGauges {
         let found = GaveUp {
             rollbacks_unconfirmed,
             needing_review,
-            outbox: durably_outbox::waiting(pool).await?,
-            deadlines: durably_deadline::overdue(pool).await?,
+            outbox: durably::outbox::waiting(pool).await?,
+            deadlines: durably::deadline::overdue(pool).await?,
         };
         *self
             .0
