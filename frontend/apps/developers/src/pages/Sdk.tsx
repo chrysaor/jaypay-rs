@@ -46,7 +46,7 @@ export function Sdk() {
         </tbody>
       </table>
       <p className="note">
-        The package is not published to a registry yet. It lives in the JayPay repository under <code>frontend/packages/checkout</code>, and a server in
+        The package has its own version, listed in its README, and is not published to a registry. It lives in the JayPay repository under <code>frontend/packages/checkout</code>, and a server in
         another language calls the two endpoints itself.
       </p>
 

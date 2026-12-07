@@ -171,6 +171,15 @@ The server entry helps: it sends the key only over `https:`, or to `localhost`, 
 
 Any other code is the `error` of an answer of JayPay, as `docs/api-contract.md` and `docs/services.md` describe it.
 
+## Versions
+
+The package has its own semantic version, apart from the releases of JayPay. A change of what a shop imports or receives raises it in the same pull request, and adds a row here, the newest first. It is not published to a registry, so the version names a state of this repository.
+
+| Version | JayPay | What changed for a shop |
+| --- | --- | --- |
+| `0.2.0` | 0.15.0 | A session carries `paymentStatus`. |
+| `0.1.0` | 0.15.0 | `redirectToCheckout`, `checkoutUrl`, `returnedSessionId`, `createSession`, `findSession`, `paidFor` and `webhookIsGenuine`. |
+
 ## Tests
 
 `npm test --workspace @jaypay/checkout` runs the package against a JayPay that the tests start as an HTTP server on this machine, and checks that every `ts` block above is code of `src/examples`, which the same tests run.
