@@ -332,6 +332,7 @@ async fn a_payment_refunded_in_part_is_not_refunded_whole_and_one_refunded_whole
 
     assert_eq!(not_whole, StatusCode::CONFLICT);
     assert_eq!(refused_whole["error"], "NOT_REFUNDABLE");
+    assert_eq!(refused_whole["reason"], "REFUNDED_IN_PART");
     assert_eq!(not_in_part, StatusCode::CONFLICT);
     assert_refused(
         &refused_in_part,
@@ -712,7 +713,7 @@ async fn a_refund_holds_no_transaction_while_membership_service_checks_the_payer
         )
         .await;
 
-    assert_eq!(held, 0);
+    assert_eq!(held, Vec::<String>::new());
     let (status, recorded) = money
         .post_json("/ledger/refunds", &refund_body(&paid, 1, 1000, 30))
         .await;

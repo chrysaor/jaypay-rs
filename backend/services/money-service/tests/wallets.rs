@@ -470,10 +470,14 @@ async fn refuses_a_refund_that_does_not_name_a_decrease_that_succeeded() {
         let ((status, body), logs) = logged(money.refund(&refund_id, &refunded_id)).await;
 
         assert_eq!(status, StatusCode::CONFLICT, "{refunded} {body}");
-        assert_refused(
-            &body,
-            "NOT_REFUNDABLE",
-            "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+        assert_eq!(
+            body,
+            json!({
+                "error": "NOT_REFUNDABLE",
+                "message": "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+                "reason": if refunded == "refused decrease" { "DECREASE_NOT_APPLIED" } else { "NO_DECREASE" },
+            }),
+            "{refunded}"
         );
         assert!(
             logs.text().lines().any(|line| line.contains("INFO")
@@ -504,14 +508,39 @@ async fn refuses_a_second_refund_of_the_same_decrease() {
     let member = money.member_with_balance(5000).await;
     let decrease = new_request_id();
     money.applied(DECREASE, &decrease, &member, 2000).await;
-    let (status, _) = money.refund(&new_request_id(), &decrease).await;
+    let first = new_request_id();
+    let (status, _) = money.refund(&first, &decrease).await;
     assert_eq!(status, StatusCode::OK);
 
     let (status, body) = money.refund(&new_request_id(), &decrease).await;
 
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(body["error"], "NOT_REFUNDABLE");
+    assert_eq!(body["reason"], "ALREADY_REFUNDED");
+    assert_eq!(body["refundedBy"], first.as_str());
     assert_eq!(money.balance_of(&member).await, 5000);
+}
+
+#[tokio::test]
+async fn refuses_a_refund_ahead_of_the_bank_of_a_decrease_that_waits_for_no_bank_and_says_so() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let decrease = new_request_id();
+    money.applied(DECREASE, &decrease, &member, 2000).await;
+
+    let (status, body) = money
+        .post_json(
+            "/money/refund",
+            &json!({"requestId": new_request_id(), "refundedRequestId": decrease, "aheadOfBank": true})
+                .to_string(),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "NOT_REFUNDABLE");
+    assert_eq!(body["reason"], "NOT_WAITING_FOR_THE_BANK");
+    assert_eq!(body.get("refundedBy"), None);
+    assert_eq!(money.balance_of(&member).await, 3000);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -839,7 +868,7 @@ async fn a_change_holds_no_transaction_while_membership_service_checks_the_membe
             )
             .await;
 
-        assert_eq!(held, 0, "{path}");
+        assert_eq!(held, Vec::<String>::new(), "{path}");
         let answered = money.change(path, &request_id, &member, 1000).await;
         assert_eq!(answered["moneyChangingResultStatus"], 1, "{path}");
     }

@@ -126,6 +126,17 @@ a {
   max-width: 720px;
 }
 
+.export-menu {
+  margin-bottom: 20px;
+  max-width: 720px;
+}
+
+.export-menu > summary {
+  cursor: pointer;
+  font-weight: 600;
+  margin-bottom: 12px;
+}
+
 .grow {
   flex: 1;
 }

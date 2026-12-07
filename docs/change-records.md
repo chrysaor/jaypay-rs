@@ -4,6 +4,8 @@ Every HTTP route that changes data, by service, and where the change is kept. A 
 
 `scripts/test_change_records.py` reads every `.route(` of `backend/services/*/src/adapter/web.rs` and fails when a POST, PUT, PATCH or DELETE route is missing from this table, when a row names a route that no longer exists, when an Exempt row gives no reason, or when a Recorded route is missing from the `RECORDED` list of its service's `tests/change_records.rs`, which sends a request to each route in that list and checks that a row was written.
 
+An export of the settlement site changes no data and is a `GET`, so it is not a row of the table. It is recorded all the same: payment-service writes who exported which list with which filter, how many rows and when to `settlement_export` before it sends the file, a refused export too, and `GET /settlement/exports` reads the rows.
+
 ## Who made a change
 
 | `changed_by` | When | `staff` | `reason_code` and `reason` | `service` |
@@ -35,12 +37,15 @@ A member who reads its own history through the customer site gets every row with
 | banking-service | `POST /banking/firmbanking/void` | Recorded | `bank_transfer_closing`, action `VOID`, in the transaction that cancels the transfer. It names the staff member and the reason when a person asks, and as `SYSTEM` only the service otherwise, with whether the service was proven. A repeated void writes no row |
 | banking-service | `POST /banking/firmbanking/close-as-not-paid` | Recorded | `bank_transfer_closing`, action `CLOSE_AS_NOT_PAID`, in the transaction that sets `closed_as_not_paid_at`, with the staff member, the reason, the service and whether the service was proven. Without a staff member it is refused. A repeated close writes no row |
 | banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` and `inquiry_answer` |
+| banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/investigate` | Recorded | `bank_statement_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
+| banking-service | `POST /banking/statement-reconciliation/differences/{differenceId}/resolve` | Recorded | `bank_statement_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires. A change the system makes names the revision of the statement behind it |
 | payment-service | `POST /merchants/{merchantId}/api-keys` | Recorded | `merchant_api_key_change`, action `ISSUED`. The key and its hash are never copied into the row |
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
 | payment-service | `PUT /merchants/{merchantId}` | Exempt | Already recorded in `merchant_term_change` by decision 0066 |
 | payment-service | `POST /payment/request` | Exempt | Moves money. The `payment` row keeps the payment, its request id and its state |
 | payment-service | `POST /payment/finish-settlement` | Exempt | Settles only a payment whose last `payout` attempt moved money at the bank, so the `payout` row of that attempt keeps the payout and the `payment` row its settlement. It sends nothing and names no person, and refuses any other payment with 409 `PAYOUT_NOT_PAID` |
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /payment/reviews/{paymentId}/close` | Exempt | Already recorded in `review_action` with the staff member, the reason and what money-service answered for the debit |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
 | payment-service | `POST /settlement/payout-stop` | Exempt | Already recorded in `payout_stop` with the cause `STAFF`, whose `stopped_by`, `reason_code` and `reason` are required, in the transaction of the stop. A trigger refuses to change or delete the row |
@@ -70,6 +75,7 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id |
+| money-service | `POST /money/decrease/void` | Exempt | Makes the request id of a debit void. `wallet_change` keeps the void with its request id, and payment-service records who asked in `review_action` |
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |
 | money-service | `POST /money/reviews/{requestId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -82,6 +88,8 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/refunds` | Exempt | Moves money. The ledger keeps each refund with its request id, and only payment-service calls it |
 | money-service | `POST /ledger/adjustments` | Exempt | Moves money. `ledger_adjustment` keeps each adjustment with the staff member, the reason, the reference and the approval it waited for, and `approval_decision` keeps every decision on it, as decision 0077 reads |
 | money-service | `POST /ledger/bank-claims/answer` | Exempt | Moves money. `bank_claim` keeps the answer of the bank on money paid ahead of it, and only remittance-service calls it |
+| money-service | `POST /ledger/bank-balance/differences/{differenceId}/investigate` | Recorded | `bank_balance_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
+| money-service | `POST /ledger/bank-balance/differences/{differenceId}/resolve` | Recorded | `bank_balance_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
 | money-aggregation-service | `POST /money/aggregation/get-money-sum-by-address` | Exempt | Reads a sum and changes nothing |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -90,6 +98,7 @@ A member who reads its own history through the customer site gets every row with
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+| remittance-service | `POST /remittance/reviews/{remittanceId}/close-refused-refund` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 
 ## Approvals
 
@@ -101,6 +110,8 @@ An action of staff that moves money without an answer of the bank waits for appr
 | --- | --- | --- |
 | `GET /memberships/{id}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
 | `GET /banking/account/{membershipId}/changes` | A viewer, an operator or an admin; the member itself without the staff names | The admin console gateway, the customer site gateway |
+| `GET /banking/statement-reconciliation/differences/{differenceId}/changes` | A viewer, an operator or an admin | The admin console gateway |
+| `GET /ledger/bank-balance/differences/{differenceId}/changes` | A viewer, an operator or an admin | The admin console gateway |
 | `GET /merchants/{merchantId}/api-key-changes` | A viewer, an operator or an admin; the merchant itself, as the signed-in member or with its API key, without the staff names | The admin console gateway, the customer site gateway, or payment-service directly with the API key, as decision 0064 reads |
 
 The history of a bank account shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. The stored rows hold no number, only the ids of the accounts.

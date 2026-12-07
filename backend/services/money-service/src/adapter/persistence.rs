@@ -1,6 +1,6 @@
-use durably_deadline::DeadlineId;
-use durably_events::{Appended, Expected, NewEvent, Stream, append};
-use durably_saga::Saga;
+use durably::deadline::DeadlineId;
+use durably::events::{Appended, Expected, NewEvent, Stream, append};
+use durably::saga::Saga;
 use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -397,10 +397,10 @@ impl Store for PgMoney {
 
     async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
         let pool = self.database.pool();
-        let deadlines = durably_deadline::late(pool, longer_than, shown)
+        let deadlines = durably::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = durably_outbox::late(pool, longer_than, shown)
+        let messages = durably::outbox::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
         Ok(LateWork {
@@ -716,7 +716,7 @@ impl Work for PgWork {
             return Ok(DeadlineRunAgain::NamesNoTopUp);
         };
         Ok(
-            if durably_deadline::run_again(&mut *self.transaction, DeadlineId(id))
+            if durably::deadline::run_again(&mut *self.transaction, DeadlineId(id))
                 .await
                 .map_err(failed)?
             {
@@ -764,7 +764,7 @@ impl Work for PgWork {
             return Ok(MessageCancelled::TopUpHasNoDeadline);
         }
         Ok(
-            if durably_outbox::cancel(&mut *self.transaction, id)
+            if durably::outbox::cancel(&mut *self.transaction, id)
                 .await
                 .map_err(failed)?
             {

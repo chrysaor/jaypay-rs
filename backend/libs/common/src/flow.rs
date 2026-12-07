@@ -31,6 +31,31 @@ pub enum FlowOutcome {
     Failed,
 }
 
+impl FlowOutcome {
+    fn name(self) -> &'static str {
+        match self {
+            Self::InProgress => "IN_PROGRESS",
+            Self::Succeeded => "SUCCEEDED",
+            Self::Failed => "FAILED",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeat {
+    SameRequest,
+    OtherContent,
+}
+
+impl Repeat {
+    fn name(self) -> &'static str {
+        match self {
+            Self::SameRequest => "SAME_REQUEST",
+            Self::OtherContent => "OTHER_CONTENT",
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FlowStepEvent {
@@ -71,6 +96,14 @@ impl FlowEvents {
         Self::queue(&Metrics::default())
     }
 
+    pub fn waiting_on(metrics: &Metrics) -> (Self, WaitingSteps) {
+        Self::queue(metrics)
+    }
+
+    pub fn repeated(&self, request: &'static str, repeat: Repeat) {
+        self.metrics.repeated(request, repeat.name());
+    }
+
     fn queue(metrics: &Metrics) -> (Self, WaitingSteps) {
         let (steps, waiting) = mpsc::channel(WAITING_STEPS);
         let metrics = metrics.clone();
@@ -78,6 +111,12 @@ impl FlowEvents {
     }
 
     pub fn publish(&self, event: FlowStepEvent) {
+        self.metrics.stepped(
+            event.flow_type,
+            event.step,
+            event.outcome.name(),
+            event.reason,
+        );
         if let Err(failure) = self.steps.try_send((event, trace_context::carried())) {
             let ((event, _), reason) = match failure {
                 mpsc::error::TrySendError::Full(step) => (step, QUEUE_FULL),
@@ -163,6 +202,36 @@ mod tests {
     }
 
     #[test]
+    fn counts_each_step_by_flow_step_outcome_and_reason_whether_kafka_takes_it_or_not() {
+        let metrics = Metrics::default();
+        let (events, waiting) = FlowEvents::queue(&metrics);
+        drop(waiting);
+
+        events.publish(step("r-1"));
+        events.publish(step("r-2"));
+        events.publish(FlowStepEvent {
+            step: "BANK_TRANSFERRED",
+            outcome: FlowOutcome::Failed,
+            reason: Some("The bank refused the transfer"),
+            ..step("r-3")
+        });
+
+        let text = metrics.encode();
+        assert!(
+            text.contains(
+                r#"jaypay_flow_steps_total{flow_type="REMITTANCE",step="REMITTANCE_REQUESTED",outcome="SUCCEEDED",reason=""} 2"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"jaypay_flow_steps_total{flow_type="REMITTANCE",step="BANK_TRANSFERRED",outcome="FAILED",reason="The bank refused the transfer"} 1"#
+            ),
+            "{text}"
+        );
+    }
+
+    #[test]
     fn writes_the_fields_the_java_record_writes_with_nulls_and_an_iso_instant() {
         let event = FlowStepEvent {
             flow_type: "REMITTANCE",
@@ -180,6 +249,30 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&event).unwrap(),
             r#"{"flowType":"REMITTANCE","flowId":"r-1","step":"REMITTANCE_REQUESTED","service":"remittance-service","outcome":"SUCCEEDED","reason":null,"occurredAt":"2026-05-28T20:26:40.120Z","membershipId":"7","amount":3000}"#
+        );
+    }
+
+    #[test]
+    fn counts_each_repeated_request_by_request_and_answer_on_the_metrics_it_was_given() {
+        let metrics = Metrics::default();
+        let (events, _waiting) = FlowEvents::waiting_on(&metrics);
+
+        events.repeated("PAYMENT", Repeat::SameRequest);
+        events.repeated("PAYMENT", Repeat::SameRequest);
+        events.repeated("PAYMENT", Repeat::OtherContent);
+
+        let text = metrics.encode();
+        assert!(
+            text.contains(
+                r#"jaypay_repeated_requests_total{request="PAYMENT",answer="SAME_REQUEST"} 2"#
+            ),
+            "{text}"
+        );
+        assert!(
+            text.contains(
+                r#"jaypay_repeated_requests_total{request="PAYMENT",answer="OTHER_CONTENT"} 1"#
+            ),
+            "{text}"
         );
     }
 }

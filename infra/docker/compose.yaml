@@ -127,7 +127,7 @@ services:
   postgres:
     labels:
       jaypay.logs: component
-    image: postgres:18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15
+    image: postgres:18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71
     <<: *hardened
     user: "70:70"
     tmpfs:
@@ -141,6 +141,7 @@ services:
     environment:
       POSTGRES_USER: jaypay
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/init-env.py}
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -256,7 +257,7 @@ services:
   clickhouse:
     labels:
       jaypay.logs: component
-    image: clickhouse/clickhouse-server:26.11.5.8-alpine@sha256:34a6a965dee7da10002a122de2f6488032f4da55d68f5b0dbfdadbccf1e925e2
+    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
     <<: *hardened
     user: "101:101"
     tmpfs: [/tmp]
@@ -277,6 +278,39 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       - ./clickhouse/config.d/jaypay.xml:/etc/clickhouse-server/config.d/jaypay.xml:ro
       - ./clickhouse/users.d/jaypay.xml:/etc/clickhouse-server/users.d/jaypay.xml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+
+  settlement-clickhouse:
+    labels:
+      jaypay.logs: component
+    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    <<: *hardened
+    user: "101:101"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 768m
+    logging: *logging
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      SETTLEMENT_POSTGRES_ADDRESS: postgres:5432
+      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/init-env.py}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - settlement-clickhouse-data:/var/lib/clickhouse
+      - ./settlement-clickhouse/config.d/settlement.xml:/etc/clickhouse-server/config.d/settlement.xml:ro
+      - ./settlement-clickhouse/users.d/settlement.xml:/etc/clickhouse-server/users.d/settlement.xml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
       interval: 5s
@@ -329,13 +363,49 @@ services:
       start_period: 10s
       retries: 12
 
+  alertmanager:
+    labels:
+      jaypay.logs: component
+    image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+    <<: *hardened
+    user: "65534:65534"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 128m
+    logging: *logging
+    ports:
+      - "127.0.0.1:9093:9093"
+    entrypoint: [/bin/sh, /etc/alertmanager/start.sh]
+    command:
+      - /bin/alertmanager
+      - --config.file=/tmp/alertmanager/alertmanager.yml
+      - --storage.path=/alertmanager
+      - --cluster.listen-address=
+      - --web.external-url=http://localhost:9093
+    environment:
+      GRAFANA_URL: http://localhost:3030
+      ALERT_SLACK_WEBHOOK_URL: ${ALERT_SLACK_WEBHOOK_URL:-}
+      ALERT_DISCORD_WEBHOOK_URL: ${ALERT_DISCORD_WEBHOOK_URL:-}
+    volumes:
+      - alertmanager-data:/alertmanager
+      - ./alertmanager:/etc/alertmanager:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:9093/-/ready"]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 12
+
   grafana:
     labels:
       jaypay.logs: component
-    image: grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+    image: jaypay/grafana
     <<: *hardened
     user: "472:472"
     tmpfs: [/tmp]
+    build:
+      context: ./grafana
+    pull_policy: never
     restart: unless-stopped
     mem_limit: 512m
     logging: *logging
@@ -345,11 +415,7 @@ services:
       GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/init-env.py}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
-      GF_PLUGINS_PREINSTALL_SYNC: grafana-clickhouse-datasource@4.23.5
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/service-overview.json
-      GF_ANALYTICS_REPORTING_ENABLED: "false"
-      GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
-      GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
       CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/init-env.py}
     volumes:
       - grafana-data:/var/lib/grafana
@@ -359,6 +425,8 @@ services:
       clickhouse:
         condition: service_healthy
       prometheus:
+        condition: service_healthy
+      alertmanager:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:3000/api/health"]
@@ -397,6 +465,9 @@ services:
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       BANKING_BANK_ANSWER_SECONDS: "30"
       BANKING_TRANSFER_LEASE_SECONDS: "60"
+      BANKING_STATEMENT_RECONCILE_AT: "06:00"
+      BANKING_STATEMENT_TIME_ZONE: Asia/Seoul
+      BANKING_STATEMENT_RECHECK_DAYS: "5"
     depends_on: *database-depends-on
 
   money-service:
@@ -430,7 +501,7 @@ services:
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS: "3600"
+      REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS: ${REVIEW_SECONDS:-3600}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
@@ -449,8 +520,8 @@ services:
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
-      PAYOUT_PROCESSING_ALERT_SECONDS: "3600"
-      PAYOUT_UNANSWERED_REVIEW_SECONDS: "3600"
+      PAYOUT_PROCESSING_ALERT_SECONDS: ${REVIEW_SECONDS:-3600}
+      PAYOUT_UNANSWERED_REVIEW_SECONDS: ${REVIEW_SECONDS:-3600}
       PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS: "3600"
       PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS: "604800"
       PAYMENT_REFUND_LIMIT_PER_PAYMENT: "20"
@@ -459,6 +530,8 @@ services:
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
+      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_READ_MODEL_URL: http://settlement-clickhouse:8123
     depends_on: *kafka-depends-on
 
   money-aggregation-service:
@@ -637,5 +710,7 @@ volumes:
   kafka-data:
   postgres-18-data:
   clickhouse-data:
+  settlement-clickhouse-data:
   prometheus-data:
+  alertmanager-data:
   grafana-data:

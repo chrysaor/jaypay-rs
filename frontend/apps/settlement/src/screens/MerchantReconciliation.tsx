@@ -3,6 +3,8 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { findMerchantReconciliation, reconcileAgain, type Mismatch } from '../api/payout'
 import { EvidenceForm } from '../EvidenceForm'
+import { exportPaths } from '../api/export'
+import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
 
 const equations: Record<string, string> = {
@@ -63,6 +65,7 @@ export function MerchantReconciliation() {
         A mismatch holds the payouts of its merchant until a reconciliation finds it gone. Once its cause is fixed, a
         settlement manager reconciles the merchant again, and the reason code, reason and reference are recorded.
       </p>
+      <ExportMenu what="the mismatches" path={exportPaths.merchantReconciliation} />
       <ErrorNotice error={reconciliation.error} />
       {reconciliation.data ? (
         <dl>

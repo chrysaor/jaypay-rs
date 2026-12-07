@@ -23,7 +23,7 @@ use jaypay_common::{
 };
 use payment_service::{
     AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
-    adapter::{encryption::Aes, persistence::migrations},
+    adapter::{encryption::Aes, persistence::migrations, reports::ReadModel},
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
@@ -44,7 +44,7 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
@@ -206,11 +206,29 @@ pub fn owner_tiers() -> Tiers {
     Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
 }
 
+pub const NO_READ_MODEL: &str = "http://127.0.0.1:9";
+
 pub fn staffed_router(
     payments: Arc<Payments>,
     pool: sqlx::PgPool,
     money: Url,
     metrics: &Metrics,
+) -> (Router, Arc<PaymentApprovals>) {
+    let read_model = payment_service::read_model(
+        metrics,
+        Url::parse(NO_READ_MODEL).unwrap(),
+        &Uuid::new_v4().simple().to_string(),
+    )
+    .unwrap();
+    staffed_router_reading(payments, pool, money, metrics, read_model)
+}
+
+pub fn staffed_router_reading(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+    read_model: ReadModel,
 ) -> (Router, Arc<PaymentApprovals>) {
     let approvals = payment_service::approvals(
         payments.clone(),
@@ -221,7 +239,7 @@ pub fn staffed_router(
     let gate =
         payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
     (
-        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate),
+        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate, read_model),
         approvals,
     )
 }
@@ -258,7 +276,7 @@ impl Payment {
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         jaypay.settles_through(database.pool().clone());
-        let (flow, steps) = FlowEvents::waiting();
+        let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),

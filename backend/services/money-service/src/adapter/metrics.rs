@@ -4,14 +4,14 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use durably_deadline::Overdue;
-use durably_outbox::{Panics, Waiting};
+use durably::deadline::Overdue;
+use durably::outbox::Waiting;
 
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},
-    metrics::{MetricType, counter::ConstCounter, gauge::ConstGauge},
+    metrics::{MetricType, gauge::ConstGauge},
 };
 
 use sqlx::PgPool;
@@ -123,6 +123,48 @@ impl Collector for LedgerGauges {
     }
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct BankBalanceGauges(Arc<Mutex<Option<(i64, i64)>>>);
+
+impl BankBalanceGauges {
+    pub fn new(metrics: &Metrics) -> Self {
+        let gauges = Self::default();
+        metrics.collect(gauges.clone());
+        gauges
+    }
+
+    pub fn counted(&self, unresolved: i64, not_compared: i64) {
+        *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((unresolved, not_compared));
+    }
+}
+
+impl Collector for BankBalanceGauges {
+    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
+        let latest = *self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some((unresolved, not_compared)) = latest else {
+            return Ok(());
+        };
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_differences_unresolved",
+            "Differences between the BANK account of the ledger and the balance of the bank statement that are not resolved",
+            unresolved as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_bank_balance_days_not_compared",
+            "Days whose bank balance is due and not yet compared with the ledger, because the statement is not reconciled or banking-service did not answer",
+            not_compared as f64,
+        )
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct GaveUp {
     rollbacks_unconfirmed: i64,
@@ -156,8 +198,8 @@ impl GaveUpGauges {
         let found = GaveUp {
             rollbacks_unconfirmed,
             needing_review,
-            outbox: durably_outbox::waiting(pool).await?,
-            deadlines: durably_deadline::overdue(pool).await?,
+            outbox: durably::outbox::waiting(pool).await?,
+            deadlines: durably::deadline::overdue(pool).await?,
         };
         *self
             .0
@@ -216,52 +258,5 @@ impl Collector for GaveUpGauges {
             "Time since the oldest deadline that can still run was first due, which a retry does not reset, 0 when none was due yet",
             seconds(found.deadlines.oldest),
         )
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct WorkerPanics(Arc<Mutex<Vec<(&'static str, Panics)>>>);
-
-impl WorkerPanics {
-    pub fn new(metrics: &Metrics) -> Self {
-        let panics = Self::default();
-        metrics.collect(panics.clone());
-        panics
-    }
-
-    pub fn watch(&self, worker: &'static str, panics: Panics) {
-        self.0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .push((worker, panics));
-    }
-}
-
-impl Collector for WorkerPanics {
-    fn encode(&self, mut encoder: DescriptorEncoder) -> Result<(), fmt::Error> {
-        let watched = self
-            .0
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let mut workers: Vec<(&str, u64)> = Vec::new();
-        for (worker, panics) in watched.iter() {
-            match workers.iter_mut().find(|(name, _)| name == worker) {
-                Some((_, count)) => *count += panics.count(),
-                None => workers.push((worker, panics.count())),
-            }
-        }
-        if workers.is_empty() {
-            return Ok(());
-        }
-        let mut family = encoder.encode_descriptor(
-            "jaypay_worker_panics",
-            "Panics a background worker of this process outlived since the process started",
-            None,
-            MetricType::Counter,
-        )?;
-        for (worker, count) in workers {
-            ConstCounter::new(count).encode(family.encode_family(&[("worker", worker)])?)?;
-        }
-        Ok(())
     }
 }

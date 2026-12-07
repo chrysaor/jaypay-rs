@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     fmt,
     future::Future,
     sync::{Arc, Mutex},
@@ -33,6 +34,8 @@ use crate::{
     metrics::Metrics,
     staff::{StaffReason, staff_reason},
 };
+
+const LISTED_AT_MOST: i64 = 200;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ApprovalStatus {
@@ -266,18 +269,24 @@ async fn decisions_of(
     .await?;
     request.decisions = rows
         .iter()
-        .map(|row| {
-            Ok(Decision {
-                decision: row.try_get("decision")?,
-                staff: row.try_get("staff")?,
-                reason_code: row.try_get("reason_code")?,
-                reason: row.try_get("reason")?,
-                reference: row.try_get("reference")?,
-                decided_at: instant(row.try_get("decided_at")?),
-            })
-        })
+        .map(decision_of)
         .collect::<Result<_, sqlx::Error>>()?;
     Ok(())
+}
+
+fn decision_of(row: &PgRow) -> Result<Decision, sqlx::Error> {
+    Ok(Decision {
+        decision: row.try_get("decision")?,
+        staff: row.try_get("staff")?,
+        reason_code: row.try_get("reason_code")?,
+        reason: row.try_get("reason")?,
+        reference: row.try_get("reference")?,
+        decided_at: instant(row.try_get("decided_at")?),
+    })
+}
+
+fn names_of(statuses: &[ApprovalStatus]) -> Vec<&'static str> {
+    statuses.iter().map(|status| status.as_str()).collect()
 }
 
 async fn decide(
@@ -414,27 +423,55 @@ impl ApprovalBook {
         &self,
         statuses: &[ApprovalStatus],
     ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
+        self.listed_up_to(statuses, LISTED_AT_MOST).await
+    }
+
+    pub async fn listed_up_to(
+        &self,
+        statuses: &[ApprovalStatus],
+        limit: i64,
+    ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
         let mut connection = self.pool.acquire().await?;
         let rows = sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM approval_request WHERE status = ANY($1) ORDER BY approval_id DESC LIMIT 200"
+            " FROM approval_request WHERE status = ANY($1) ORDER BY approval_id DESC LIMIT $2"
         ))
+        .bind(names_of(statuses))
+        .bind(limit)
+        .fetch_all(&mut *connection)
+        .await?;
+        let mut requests = rows.iter().map(request_of).collect::<Result<Vec<_>, _>>()?;
+        let decided = sqlx::query(
+            "SELECT approval_id, decision, staff, reason_code, reason, reference, decided_at \
+             FROM approval_decision WHERE approval_id = ANY($1) ORDER BY decision_id",
+        )
         .bind(
-            statuses
+            requests
                 .iter()
-                .map(|status| status.as_str())
+                .map(|request| request.id)
                 .collect::<Vec<_>>(),
         )
         .fetch_all(&mut *connection)
         .await?;
-        let mut requests = Vec::with_capacity(rows.len());
-        for row in &rows {
-            let mut request = request_of(row)?;
-            decisions_of(&mut connection, &mut request).await?;
-            requests.push(request);
+        let mut decisions: HashMap<i64, Vec<Decision>> = HashMap::new();
+        for row in &decided {
+            decisions
+                .entry(row.try_get("approval_id")?)
+                .or_default()
+                .push(decision_of(row)?);
+        }
+        for request in &mut requests {
+            request.decisions = decisions.remove(&request.id).unwrap_or_default();
         }
         Ok(requests)
+    }
+
+    pub async fn count_in(&self, statuses: &[ApprovalStatus]) -> Result<i64, sqlx::Error> {
+        sqlx::query_scalar("SELECT count(*) FROM approval_request WHERE status = ANY($1)")
+            .bind(names_of(statuses))
+            .fetch_one(&self.pool)
+            .await
     }
 
     async fn locked(

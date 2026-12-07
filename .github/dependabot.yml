@@ -45,6 +45,7 @@ updates:
     directories:
       - /backend
       - /frontend
+      - /infra/docker/grafana
     target-branch: develop
     schedule:
       interval: weekly

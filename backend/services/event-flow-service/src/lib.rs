@@ -6,7 +6,13 @@ use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
 use jaypay_common::{
-    config, consumer::Consumer, database::Database, flow, metrics::Metrics, server::App,
+    config,
+    consumer::Consumer,
+    database::Database,
+    flow,
+    metrics::Metrics,
+    server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 use tokio::time::sleep;
 
@@ -37,7 +43,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &metrics,
         flows.clone(),
     );
-    tokio::spawn(forget_every(flows.clone(), FORGET_EVERY));
+    let forgetting = flows.clone();
+    Workers::new(&metrics).start("forget-ended-flows", RESTART_AFTER, move || {
+        forget_every(forgetting.clone(), FORGET_EVERY)
+    });
     Ok(App::with_database(router(flows), metrics, database))
 }
 

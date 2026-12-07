@@ -6,13 +6,14 @@ use tracing::warn;
 use crate::{
     application::{LedgerPage, Wallet},
     domain::{
-        Debit, LedgerAnswer, MerchantLedger, Payment, Reconciliation, Refund, RefundLedgerAnswer,
-        RefundRefusal, SettlementHold,
+        Debit, DebitVoiding, LedgerAnswer, MerchantLedger, Payment, Reconciliation, Refund,
+        RefundLedgerAnswer, RefundRefusal, SettlementHold,
     },
 };
 
 const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
+const VOIDED: i64 = 4;
 
 pub struct MoneyService {
     client: HttpClient,
@@ -36,6 +37,23 @@ struct MoneyChangingResult {
     money_changing_request_id: Option<String>,
     #[serde(default)]
     money_changing_result_status: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidRequest<'a> {
+    request_id: &'a str,
+    target_membership_id: &'a str,
+    amount: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidResult {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -225,7 +243,7 @@ impl Wallet for MoneyService {
                 {
                     match result.money_changing_result_status {
                         SUCCEEDED => return Debit::Succeeded,
-                        FAILED => return Debit::Failed,
+                        FAILED | VOIDED => return Debit::Failed,
                         _ => {}
                     }
                 }
@@ -240,6 +258,41 @@ impl Wallet for MoneyService {
             }
         }
         Debit::Unconfirmed
+    }
+
+    async fn void_debit(&self, payment: &Payment) -> DebitVoiding {
+        let request_id = payment.debit_request_id();
+        let request = VoidRequest {
+            request_id: &request_id,
+            target_membership_id: payment.request.payer.as_str(),
+            amount: payment.request.price.amount(),
+        };
+        match self
+            .client
+            .post::<_, VoidResult>(&self.base, "/money/decrease/void", &[], &request)
+            .await
+        {
+            Ok(reply) => {
+                if let Some(result) = &reply.body
+                    && result.request_id.as_deref() == Some(request_id.as_str())
+                {
+                    let voiding =
+                        DebitVoiding::named(result.outcome.as_deref().unwrap_or_default());
+                    if voiding != DebitVoiding::Unconfirmed {
+                        return voiding;
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    "money-service did not confirm what became of the debit"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "money-service did not answer the void of the debit");
+            }
+        }
+        DebitVoiding::Unconfirmed
     }
 
     async fn record_payout(&self, payment: &Payment) -> LedgerAnswer {

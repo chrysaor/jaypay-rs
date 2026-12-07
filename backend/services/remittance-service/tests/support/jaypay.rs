@@ -25,6 +25,8 @@ pub struct Ledger {
     pub credit_refused: HashSet<String>,
     pub money_silent: HashSet<String>,
     pub refund_unknown: HashSet<String>,
+    pub refund_refused: Option<Value>,
+    pub refund_silent: bool,
     pub balances: HashMap<String, i64>,
     pub money_results: HashMap<String, String>,
     pub succeeded_decreases: HashMap<String, (String, i64)>,
@@ -416,6 +418,15 @@ async fn refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         let request_id = text(&refund["requestId"]);
         if refund["aheadOfBank"] == json!(true) {
             ledger.refunds_ahead_of_bank.push(request_id.clone());
+        }
+        if ledger.refund_silent {
+            ledger.money_calls.push(request_id);
+            return respond(503, "");
+        }
+        if let Some(refused) = &ledger.refund_refused {
+            let refused = refused.to_string();
+            ledger.money_calls.push(request_id);
+            return respond(409, refused);
         }
         let decrease = ledger
             .succeeded_decreases

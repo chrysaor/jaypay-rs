@@ -1,0 +1,17 @@
+image: prom/alertmanager:v0.35.1@sha256:4e3d029e69c7f61dd53a2b31a3dc427a2b81736cffca185c0854075e07969e36
+user: 65534
+group: 65534
+scratch:
+  - /tmp
+externalUrl: http://localhost:9093
+env:
+  GRAFANA_URL: http://localhost:3030
+optionalSecretEnv:
+  ALERT_SLACK_WEBHOOK_URL: ALERT_SLACK_WEBHOOK_URL
+  ALERT_DISCORD_WEBHOOK_URL: ALERT_DISCORD_WEBHOOK_URL
+resources:
+  requests:
+    cpu: 10m
+    memory: 64Mi
+  limits:
+    memory: 128Mi

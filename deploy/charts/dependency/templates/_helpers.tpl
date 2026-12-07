@@ -60,6 +60,9 @@ spec:
 {{- define "dependency.container" -}}
 name: {{ .Release.Name }}
 image: {{ .Values.image }}
+{{- with .Values.pullPolicy }}
+imagePullPolicy: {{ . }}
+{{- end }}
 env:
   {{- range $name, $value := .Values.env }}
   - name: {{ $name }}
@@ -71,6 +74,14 @@ env:
       secretKeyRef:
         name: {{ $.Values.secretName }}
         key: {{ $key }}
+  {{- end }}
+  {{- range $name, $key := .Values.optionalSecretEnv }}
+  - name: {{ $name }}
+    valueFrom:
+      secretKeyRef:
+        name: {{ $.Values.secretName }}
+        key: {{ $key }}
+        optional: true
   {{- end }}
 resources:
   {{- toYaml .Values.resources | nindent 2 }}

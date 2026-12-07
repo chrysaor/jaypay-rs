@@ -3,11 +3,15 @@ use std::time::Duration;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{error, info, warn};
 
+use time::{Date, PrimitiveDateTime, Time};
+
 use crate::domain::{
-    AccountChange, BankLookup, BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing,
-    CompanyAccount, ExternalBankingInfo, Inquiry, RecordedTransfer, Refusal, RegisteredBankAccount,
-    Registration, RollbackOutcome, Settlement, TransferStatus, Voiding, charge_request_id,
-    refund_request_id,
+    AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
+    ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
+    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal,
+    RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
+    Statement, StatementRevision, StatementRun, TransferStatus, Voiding, charge_request_id, judge,
+    last_due_day, refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -624,5 +628,301 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         self.store.settle(&transfer.request_id, &settlement).await?;
         failpoint!(self, TRANSFER_AFTER_SETTLE);
         Ok(settlement)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StatementAnswer {
+    Issued(Statement),
+    NotIssued,
+    NoAnswer,
+}
+
+pub trait Statements: Send + Sync {
+    fn statement(&self, account: &str, day: Date) -> impl Future<Output = StatementAnswer> + Send;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Fetched {
+    Kept,
+    Issued(Statement),
+    Missing(RunOutcome),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asked {
+    BySchedule,
+    ByAPerson,
+    ToRecheck,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ActFailed {
+    NotFound,
+    NotAllowed(DifferenceState),
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ActFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+pub trait StatementBooks: Send + Sync {
+    fn has_statement(&self, day: Date) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn reconcile_day(
+        &self,
+        day: Date,
+        fetched: Fetched,
+        account: &str,
+        asked: Asked,
+        judge: fn(&Evidence) -> Finding,
+    ) -> impl Future<Output = Result<Option<StatementRun>, StoreFailed>> + Send;
+
+    fn local_now(&self) -> impl Future<Output = Result<PrimitiveDateTime, StoreFailed>> + Send;
+
+    fn days_to_reconcile(
+        &self,
+        last_due: Date,
+    ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+
+    fn recount(&self, last_due: Date) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn runs(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<StatementRun>, StoreFailed>> + Send;
+
+    fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<Difference>, StoreFailed>> + Send;
+
+    fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Option<Vec<DifferenceChange>>, StoreFailed>> + Send;
+
+    fn act(
+        &self,
+        difference_id: i64,
+        action: DifferenceAction,
+        by: &StaffReason,
+    ) -> impl Future<Output = Result<Difference, ActFailed>> + Send;
+
+    fn first_day(&self) -> impl Future<Output = Result<Option<Date>, StoreFailed>> + Send;
+
+    fn days_to_recheck(
+        &self,
+        last_due: Date,
+        days: u32,
+    ) -> impl Future<Output = Result<Vec<Date>, StoreFailed>> + Send;
+
+    fn revisions(
+        &self,
+        day: Date,
+    ) -> impl Future<Output = Result<Vec<StatementRevision>, StoreFailed>> + Send;
+
+    fn outcome_of(
+        &self,
+        day: Date,
+    ) -> impl Future<Output = Result<Option<RunOutcome>, StoreFailed>> + Send;
+
+    fn balance_of(
+        &self,
+        day: Date,
+        account: &str,
+    ) -> impl Future<Output = Result<Option<BankBalance>, StoreFailed>> + Send;
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StatementSchedule {
+    pub reconcile_at: Time,
+    pub bank_answer: Duration,
+    pub recheck_days: u32,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReconcileFailed {
+    DayNotClosed(Date),
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ReconcileFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+pub struct StatementReconciliation<S, T> {
+    store: S,
+    bank: T,
+    account: String,
+    schedule: StatementSchedule,
+}
+
+impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
+    pub fn new(store: S, bank: T, account: &str, schedule: StatementSchedule) -> Self {
+        Self {
+            store,
+            bank,
+            account: account.to_owned(),
+            schedule,
+        }
+    }
+
+    pub async fn last_due_day(&self) -> Result<Date, StoreFailed> {
+        let now = self.store.local_now().await?;
+        Ok(last_due_day(now, self.schedule.reconcile_at))
+    }
+
+    pub async fn reconcile(&self, day: Date) -> Result<Option<StatementRun>, ReconcileFailed> {
+        let last_due = self.last_due_day().await?;
+        if day > last_due {
+            return Err(ReconcileFailed::DayNotClosed(last_due));
+        }
+        let run = self.reconcile_day(day, Asked::ByAPerson).await?;
+        self.store.recount(last_due).await?;
+        Ok(run)
+    }
+
+    pub async fn balance_after(&self, after: Option<Date>) -> Result<BalanceOfADay, StoreFailed> {
+        let day = match after {
+            Some(after) => after.next_day(),
+            None => self.store.first_day().await?,
+        };
+        let Some(day) = day else {
+            return Ok(BalanceOfADay::NothingYet);
+        };
+        if day > self.last_due_day().await? {
+            return Ok(BalanceOfADay::NotDueYet(day));
+        }
+        Ok(match self.store.balance_of(day, &self.account).await? {
+            Some(balance) => BalanceOfADay::Reconciled(day, balance),
+            None => BalanceOfADay::NotReconciled(day, self.store.outcome_of(day).await?),
+        })
+    }
+
+    pub async fn reconcile_due_days(&self) -> Result<Vec<StatementRun>, StoreFailed> {
+        let last_due = self.last_due_day().await?;
+        let mut runs = Vec::new();
+        for day in self.store.days_to_reconcile(last_due).await? {
+            if let Some(run) = self.reconcile_day(day, Asked::BySchedule).await? {
+                runs.push(run);
+            }
+        }
+        for day in self
+            .store
+            .days_to_recheck(last_due, self.schedule.recheck_days)
+            .await?
+        {
+            if let Some(run) = self.reconcile_day(day, Asked::ToRecheck).await? {
+                runs.push(run);
+            }
+        }
+        self.store.recount(last_due).await?;
+        Ok(runs)
+    }
+
+    async fn reconcile_day(
+        &self,
+        day: Date,
+        asked: Asked,
+    ) -> Result<Option<StatementRun>, StoreFailed> {
+        let fetched = if asked != Asked::ToRecheck && self.store.has_statement(day).await? {
+            Fetched::Kept
+        } else {
+            let answer = timeout(
+                self.schedule.bank_answer,
+                self.bank.statement(&self.account, day),
+            )
+            .await
+            .unwrap_or(StatementAnswer::NoAnswer);
+            match answer {
+                StatementAnswer::Issued(statement) if statement.adds_up() => {
+                    Fetched::Issued(statement)
+                }
+                StatementAnswer::Issued(statement) => {
+                    error!(
+                        day = %day,
+                        opening_balance = statement.opening_balance,
+                        closing_balance = statement.closing_balance,
+                        lines = statement.lines.len(),
+                        "The statement of the bank does not add up, so the day is not reconciled"
+                    );
+                    Fetched::Missing(RunOutcome::StatementDoesNotAddUp)
+                }
+                StatementAnswer::NotIssued => Fetched::Missing(RunOutcome::StatementNotIssued),
+                StatementAnswer::NoAnswer => Fetched::Missing(RunOutcome::BankDidNotAnswer),
+            }
+        };
+        if asked == Asked::ToRecheck
+            && let Fetched::Missing(outcome) = fetched
+        {
+            warn!(day = %day, outcome = outcome.name(), "The bank gave no statement to check a reconciled day again, so it is asked again later");
+            return Ok(None);
+        }
+        let run = self
+            .store
+            .reconcile_day(day, fetched, &self.account, asked, judge)
+            .await?;
+        if let Some(run) = &run
+            && run.outcome == RunOutcome::DifferencesFound
+        {
+            warn!(
+                day = %day,
+                differences = run.differences,
+                "The statement of the bank and the transfers of banking-service differ"
+            );
+        }
+        Ok(run)
+    }
+
+    pub async fn revisions(&self, day: Date) -> Result<Vec<StatementRevision>, StoreFailed> {
+        self.store.revisions(day).await
+    }
+
+    pub async fn runs(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<StatementRun>, StoreFailed> {
+        self.store.runs(before, limit).await
+    }
+
+    pub async fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<Difference>, StoreFailed> {
+        self.store.differences(unresolved_only, before, limit).await
+    }
+
+    pub async fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<Vec<DifferenceChange>>, StoreFailed> {
+        self.store
+            .difference_changes(difference_id, before, limit)
+            .await
+    }
+
+    pub async fn act(
+        &self,
+        difference_id: i64,
+        action: DifferenceAction,
+        by: &StaffReason,
+    ) -> Result<Difference, ActFailed> {
+        self.store.act(difference_id, action, by).await
     }
 }
