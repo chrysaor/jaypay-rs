@@ -7,6 +7,7 @@ env_file="$root/infra/docker/.env"
 web=${SMOKE_WEB_URL:-http://localhost:8090}
 admin=${SMOKE_ADMIN_URL:-http://localhost:8091}
 partner=${SMOKE_PARTNER_URL:-http://localhost:8094}
+settlement=${SMOKE_SETTLEMENT_URL:-http://localhost:8097}
 keycloak=${SMOKE_KEYCLOAK_URL:-http://localhost:8092}
 banking=${SMOKE_BANKING_URL:-http://banking-service:8080}
 money=${SMOKE_MONEY_URL:-http://money-service:8080}
@@ -18,6 +19,7 @@ compose_network=${SMOKE_COMPOSE_NETWORK:-jaypay_default}
 curl_image=curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
 management_port=9080
 stack=${SMOKE_STACK:-compose}
+service_name=${SMOKE_SERVICE_NAME:-smoke}
 services=(
   membership-service banking-service money-service remittance-service payment-service
   money-aggregation-service money-query-service event-flow-service
@@ -58,9 +60,21 @@ response() { { head -c 300 "$work/body" 2>/dev/null || true; cat "$work/curl-err
 hex() { od -An -N"$1" -tx1 /dev/urandom | tr -d ' \n'; }
 generated() { printf 'aA1!%s' "$(hex 8)"; }
 
+service_token_file() {
+  case "$1" in
+    "$banking"/*) printf '%s' "${SMOKE_BANKING_TOKEN_FILE:-}" ;;
+    "$money"/*) printf '%s' "${SMOKE_MONEY_TOKEN_FILE:-}" ;;
+  esac
+}
+
 call() {
-  local method=$1 url=$2 trace=$3 body=${4:-} type=${5:-application/json}
-  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01" -H "X-JayPay-Service: smoke")
+  local method=$1 url=$2 trace=$3 body=${4:-} type=${5:-application/json} token_file
+  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01" -H "X-JayPay-Service: $service_name")
+  token_file=$(service_token_file "$url")
+  if [ -n "$token_file" ]; then
+    printf 'X-JayPay-Service-Token: %s\n' "$(tr -d '\n' <"$token_file")" >"$work/service-token"
+    args+=(-H @"$work/service-token")
+  fi
   if [ -n "$body" ]; then
     printf '%s' "$body" >"$work/request-body"
     args+=(-H "Content-Type: $type" --data-binary @"$work/request-body")
@@ -79,7 +93,7 @@ call() {
       {
         printf 'url = "%s"\nrequest = "%s"\n' "$url" "$method"
         printf 'header = "traceparent: 00-%s-%s-01"\n' "$trace" "$(hex 8)"
-        printf 'header = "X-JayPay-Service: smoke"\n'
+        printf 'header = "X-JayPay-Service: %s"\n' "$service_name"
         [ -z "$body" ] || printf 'header = "Content-Type: %s"\ndata-binary = "%s"\n' "$type" "$(config_string "$body")"
         [ -z "$bearer" ] || printf 'header = "Authorization: Bearer %s"\n' "$bearer"
         [ -z "$forged_member" ] || printf 'header = "X-JayPay-Member-Id: %s"\n' "$forged_member"
@@ -212,7 +226,7 @@ every_namespace() {
   done
 }
 
-sites=("web $web" "admin $admin" "partner $partner")
+sites=("web $web" "admin $admin" "partner $partner" "settlement $settlement")
 
 replace_site_containers() {
   local site app url old scale=() services=()
@@ -476,8 +490,8 @@ printf 'X-Vault-Token: %s\n' "$(sed -n 's/^VAULT_MEMBERSHIP_TOKEN=//p' "$env_fil
 run=$(date +%s)
 region="Smoke-$run"
 
-log "both sites answer"
-for site in "$web" "$admin"; do
+log "the customer site, the admin console and the settlement site answer"
+for site in "$web" "$admin" "$settlement"; do
   request "GET $site/" GET "$site/" "$(hex 16)"
 done
 
@@ -522,6 +536,24 @@ as_staff() {
   local role=$1
   shift
   sign_in_default_staff "$role"
+  as "$signed_in" "$@"
+}
+
+sign_in_settlement() {
+  python3 "$root/scripts/sign_in.py" "$settlement" staff jaypay-settlement-site "$(staff_setting "$1_USERNAME")" <<<"$(staff_setting "$1_PASSWORD")" \
+    >"$work/settlement-tokens" 2>"$work/settlement-refusal" ||
+    fail "sign in of the default $1 account to the settlement site was refused: $(cat "$work/settlement-refusal")"
+  signed_in=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["access_token"])' "$work/settlement-tokens")
+  [ "$(token_claim "$signed_in" azp)" = jaypay-settlement-site ] ||
+    fail "the settlement site sign in of the default $1 account gave a token of $(token_claim "$signed_in" azp)"
+  [ "$(token_claim "$signed_in" iss)" = "$admin/realms/staff" ] ||
+    fail "the settlement site token of the default $1 account was issued by $(token_claim "$signed_in" iss)"
+}
+
+as_settlement() {
+  local role=$1
+  shift
+  sign_in_settlement "$role"
   as "$signed_in" "$@"
 }
 
@@ -1174,6 +1206,38 @@ as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/ap
   "$(shop_payment on)"
 [ "$(json_field fee)/$(json_field payout)" = 10/990 ] || fail "a payment to a merchant at 1% answered $(response)"
 
+log "the merchant console reads its statistics from the query of its summary, and refuses another member"
+console_period=$(python3 -c 'from datetime import datetime, timedelta, timezone; now = datetime.now(timezone.utc).replace(microsecond=0); print(f"from={(now - timedelta(days=2)).isoformat().replace("+00:00", "Z")}&to={(now + timedelta(days=1)).isoformat().replace("+00:00", "Z")}")')
+console="$web/api/payment/merchants/$shop"
+as_member "$shop" request "the summary on the merchant console" GET "$console/payments/summary?$console_period" "$(hex 16)"
+cp "$work/body" "$work/console-summary"
+as_member "$shop" request "the statistics on the merchant console" GET "$console/statistics?$console_period&unit=DAY&timeZone=Asia/Seoul" "$(hex 16)"
+python3 - "$work/body" "$work/console-summary" <<'PY' || fail "the statistics do not add up to the summary: $(response)"
+import json, sys
+statistics, summary = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+figures = [name for name in summary if name not in ("merchantId", "from", "to")]
+assert statistics["timeZone"] == "Asia/Seoul" and statistics["unit"] == "DAY", statistics
+assert all(statistics["total"][name] == summary[name] for name in figures), (statistics["total"], summary)
+assert all(sum(bucket[name] for bucket in statistics["buckets"]) == summary[name] for name in figures), statistics
+assert summary["count"] == 2, summary
+PY
+as_member "$shop" request "the statement on the merchant console" GET "$console/statement?$console_period" "$(hex 16)"
+python3 - "$work/body" "$work/console-summary" <<'PY' || fail "the statement of the merchant console does not add up: $(response)"
+import json, sys
+statement, summary = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+sales = [line for line in statement["lines"] if line["kind"] == "SALE"]
+assert sum(line["amount"] for line in sales) == statement["sales"] == summary["sales"], statement
+assert sum(line["net"] for line in statement["lines"]) == statement["net"], statement
+assert len(sales) == summary["count"] and statement["fees"] == summary["grossFees"], statement
+PY
+for path in "statistics?$console_period" "statement?$console_period" refunds refund-controls webhook-endpoints webhook-deliveries api-keys; do
+  as_member "$membership_id" expect "another member reading /merchants/$shop/${path%%\?*}" 403 GET "$console/$path" "$(hex 16)"
+  [ "$(json_field error)" = NOT_YOUR_MEMBERSHIP ] || fail "another member reading /merchants/$shop/${path%%\?*} answered $(response)"
+done
+as_member "$membership_id" expect "another member reading the refunds of a payment of the merchant" 404 GET "$web/api/payment/payments/$shop_payment_id/refunds" "$(hex 16)"
+[ "$(json_field error)" = PAYMENT_NOT_FOUND ] || fail "another member reading the refunds of a payment of the merchant answered $(response)"
+as_staff VIEWER expect "the statistics on the admin console" 404 GET "$shop_url/statistics?$console_period" "$(hex 16)"
+
 log "the bank and the clearing accounts hold the wallets, the payables of the merchants and the fee revenue, by the ledger of money-service"
 request "the ledger reconciliation" GET "$money/ledger/reconciliation" "$(hex 16)"
 python3 - "$work/body" <<'PY' || fail "the ledger does not reconcile the wallets with the bank: $(response)"
@@ -1190,12 +1254,31 @@ log "the events of each wallet give the balance that the wallet recorded with th
 request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
 [ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
 
-log "settlement pays out because no payout stop is in force, and only an admin may lift one"
-as_staff VIEWER request "the payout stop for a viewer" GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
+log "the settlement site opens each view to its role and groups, and only a settlement manager stops and lifts the payouts"
+request "the settlement site" GET "$settlement/" "$(hex 16)"
+as_settlement SETTLEMENT_VIEWER request "the payout stop for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 [ "$(json_field stopped)" = False ] || fail "settlement stopped its payouts on a ledger that reconciles: $(response)"
-as_staff OPERATOR expect "lifting the payout stop as an operator" 403 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
-as_staff ADMIN expect "lifting the payout stop while none is in force" 409 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reason":"smoke"}'
-[ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop as an admin answered $(response)"
+[ "$(token_claim "$signed_in" groups)" = finance ] || fail "the default settlement viewer is in the groups $(token_claim "$signed_in" groups)"
+as "$signed_in" request "the merchants whose payouts are stopped for a settlement viewer in finance" GET "$settlement/api/payment/settlement/payout-stop/merchants" "$(hex 16)"
+python3 -c 'import json, sys; sys.exit(len(json.load(open(sys.argv[1]))))' "$work/body" || fail "a merchant has its payouts stopped on a stack nobody stopped: $(response)"
+as "$signed_in" expect "stopping the payouts as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
+as "$signed_in" expect "the payouts for a settlement viewer" 403 GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
+[ "$(json_field error)" = FORBIDDEN ] || fail "the payouts for a settlement viewer answered $(response)"
+as "$signed_in" expect "lifting the payout stop as a settlement viewer" 403 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
+as_settlement SETTLEMENT_OPERATOR request "the payouts for a settlement operator in merchant operations" GET "$settlement/api/payment/settlement/payouts?status=PAID" "$(hex 16)"
+as "$signed_in" expect "the payout stop for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+as "$signed_in" expect "the reconciliation schedule for a settlement operator in merchant operations" 403 GET "$settlement/api/payment/settlement/merchant-reconciliation/schedule" "$(hex 16)"
+as_settlement SETTLEMENT_MANAGER expect "lifting the payout stop while none is in force" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
+[ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop as a settlement manager answered $(response)"
+as "$signed_in" expect "lifting the payout stop of a merchant nobody stopped" 409 POST "$settlement/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke","merchantId":"1"}'
+[ "$(json_field error)" = PAYOUTS_NOT_STOPPED ] || fail "lifting no payout stop of a merchant as a settlement manager answered $(response)"
+expect "the payout stop without a token" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+for role in ADMIN OPERATOR VIEWER; do
+  as_settlement "$role" expect "the payout stop for the admin console role $role" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+done
+as_staff ADMIN expect "the payout stop with a token of the admin console" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+as "$signed_in" expect "the payout stop through the admin console" 404 GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
+as "$signed_in" expect "lifting the payout stop through the admin console" 404 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
 
 log "signing out ends the Keycloak session and its refresh token"
 call GET "$admin/realms/staff/protocol/openid-connect/logout?client_id=jaypay-admin-console&id_token_hint=$viewer_id_token&post_logout_redirect_uri=$admin%2Fsigned-out" "$(hex 16)"

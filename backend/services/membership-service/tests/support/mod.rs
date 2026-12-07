@@ -366,6 +366,7 @@ pub struct Membership {
     pub keycloak: Keycloak,
     pub vault: Vault,
     pub postgres: Postgres,
+    pub memberships: Arc<Memberships>,
     client: reqwest::Client,
 }
 
@@ -411,7 +412,7 @@ impl Membership {
             .unwrap(),
         );
         let app = App::with_database(
-            membership_service::router(memberships),
+            membership_service::router(memberships.clone()),
             metrics,
             database.clone(),
         );
@@ -422,6 +423,7 @@ impl Membership {
             keycloak,
             vault,
             postgres,
+            memberships,
             client: named_client(),
         }
     }
@@ -492,6 +494,34 @@ impl Membership {
                 .body(body.to_owned()),
         )
         .await
+    }
+
+    pub async fn get_as_staff(&self, path: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .get(format!("{}{path}", self.service))
+                .header("x-jaypay-staff", STAFF),
+        )
+        .await
+    }
+
+    pub async fn post_as_staff(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-staff", STAFF)
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn account_state(&self, membership_id: i64) -> Option<String> {
+        sqlx::query_scalar("SELECT account_state FROM membership WHERE membership_id = $1")
+            .bind(membership_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
     }
 
     pub async fn sign_up(&self, name: &str, email: &str, address: &str, corp: bool) -> Value {

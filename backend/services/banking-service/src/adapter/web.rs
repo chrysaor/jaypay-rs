@@ -15,6 +15,7 @@ use jaypay_common::{
     jackson::{BodyRefused, Fields, Unreadable},
     java,
     paging::Page,
+    service_identity,
     staff::{self, Requester},
 };
 use serde::{Deserialize, Serialize};
@@ -233,7 +234,7 @@ fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Res
     match staff::requester(headers) {
         Requester::CustomerSite => Ok(ChangedBy::Member),
         Requester::Network => staff::service_named(headers)
-            .map(ChangedBy::inside)
+            .map(|service| ChangedBy::inside(service, service_identity::proof(headers).as_str()))
             .ok_or_else(|| Box::new(staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN))),
         Requester::AdminConsole => {
             let reason = staff::staff_reason(fields, headers)?;
@@ -279,6 +280,7 @@ struct ChangeView<'a> {
     reason: Option<&'a str>,
     reference: Option<&'a str>,
     service: Option<&'a str>,
+    service_proof: Option<&'a str>,
     changed_at: String,
 }
 
@@ -294,6 +296,7 @@ impl<'a> ChangeView<'a> {
             reason: change.reason.as_deref(),
             reference: change.reference.as_deref(),
             service: change.service.as_deref(),
+            service_proof: change.service_proof.as_deref(),
             changed_at: instant::text(change.changed_at),
         }
     }
@@ -563,15 +566,21 @@ fn closed_by(
             staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ));
     };
-    let staff = match (staff::staff_named(headers), voids) {
-        (None, Voids::WithTheBank) => None,
-        (None, Voids::ByAPerson) => {
+    let named = fields
+        .text("staff")
+        .ok()
+        .flatten()
+        .map(|staff| staff.trim().to_owned())
+        .filter(|staff| !staff.is_empty() && staff.chars().count() <= staff::LONGEST_STAFF);
+    let staff = match (named, voids) {
+        (None, Voids::WithTheBank) if fields.written("staff").is_none() => None,
+        (None, _) => {
             return Err(Box::new(
                 staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
             ));
         }
-        (Some(_), _) => {
-            let reason = staff::staff_reason(fields, headers)?;
+        (Some(named), _) => {
+            let reason = staff::reason_of(fields, Some(&named))?;
             Some(StaffReason {
                 code: reason.code.to_owned(),
                 note: reason.note,
@@ -582,6 +591,7 @@ fn closed_by(
     };
     Ok(ClosedBy {
         service: service.to_owned(),
+        proof: service_identity::proof(headers).as_str(),
         staff,
     })
 }

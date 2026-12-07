@@ -159,6 +159,11 @@ pub trait Transfers: Send + Sync {
         request_id: &str,
         lease: &Lease,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn cancel_unsent(
+        &self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -401,6 +406,13 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
                 TransferStatus::Cancelled,
             )
             .await?;
+        if !recorded.is_final() && self.store.cancel_unsent(request_id).await? {
+            info!(
+                request_id,
+                "A transfer that was never sent to the bank was cancelled instead of reversed"
+            );
+            return Ok(TransferStatus::Cancelled);
+        }
         let original = self.sent(recorded).await?;
         if !original.is_final() {
             return Ok(TransferStatus::Pending);

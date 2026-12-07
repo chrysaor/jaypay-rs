@@ -79,6 +79,18 @@ impl Collector for LedgerGauges {
             "Wallets whose balance differs from their account in the ledger",
             reconciliation.mismatched_wallet_count as f64,
         )?;
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_paid_ahead_of_bank",
+            "Won refunded to members before the bank answered their transfer, open to claim from the bank or to recover",
+            reconciliation.paid_ahead_of_bank as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_ledger_bank_claims_difference",
+            "The account of money paid ahead of the bank less the open claims on the bank, 0 when every claim has its row",
+            reconciliation.bank_claims_difference as f64,
+        )?;
         let mut ages = encoder.encode_descriptor(
             "jaypay_ledger_clearing_oldest_item_age_seconds",
             "Age of the oldest open item of the clearing account at the last reconciliation, 0 when none is open",

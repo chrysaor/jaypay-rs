@@ -1100,6 +1100,6 @@ async fn the_reconciliation_answers_the_fields_of_the_java_record_in_its_order_a
 
     assert_eq!(
         response,
-        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null}}"#
+        r#"{"bank":0,"wallets":0,"merchantPayables":0,"feeRevenue":0,"directTopUpClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"bankTransferClearing":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"walletBalances":0,"difference":0,"unbalancedEntries":0,"mismatchedWalletCount":0,"mismatchedWallets":[],"rechargeSuspense":{"balance":0,"items":0,"oldestItemAgeSeconds":null},"merchantReceivables":0,"paidAheadOfBank":0,"adjustments":0,"bankClaims":0,"bankClaimsDifference":0}"#
     );
 }

@@ -3,13 +3,14 @@ use serde_json::{Value, json};
 use tracing::{error, warn};
 
 use crate::{
-    application::{AccountsFailed, CustomerAccounts},
+    application::{AccountMade, AccountsFailed, CustomerAccounts},
     domain::SignUp,
 };
 
 const TOKEN: &str = "/realms/{realm}/protocol/openid-connect/token";
 const USERS: &str = "/admin/realms/{realm}/users";
 const USER: &str = "/admin/realms/{realm}/users/{id}";
+const PASSWORD: &str = "/admin/realms/{realm}/users/{id}/reset-password";
 const EMAIL_TAKEN_ON_CREATE: &str = "An account with this email address exists. Sign in with it.";
 const EMAIL_TAKEN_ON_CHANGE: &str = "Another account has this email address, so nothing changed.";
 
@@ -110,8 +111,66 @@ impl Keycloak {
     }
 }
 
+impl Keycloak {
+    async fn rename(
+        &self,
+        token: &str,
+        mut account: Value,
+        email: &str,
+        name: &str,
+    ) -> Result<String, AccountsFailed> {
+        account["username"] = json!(email);
+        account["email"] = json!(email);
+        account["firstName"] = json!(name);
+        let id = text_of(&account["id"]);
+        let reply = self
+            .send(Method::PUT, USER, Some(&id), |request| {
+                request.bearer_auth(token).json(&account)
+            })
+            .await
+            .map_err(unanswered)?;
+        accepted(&reply, EMAIL_TAKEN_ON_CHANGE)?;
+        Ok(id)
+    }
+
+    async fn take_over(
+        &self,
+        token: &str,
+        membership_id: &str,
+        sign_up: &SignUp,
+    ) -> Result<AccountMade, AccountsFailed> {
+        let found = self
+            .find_account(token, membership_id)
+            .await
+            .map_err(|_| AccountsFailed::OutcomeUnknown)?;
+        let Some(account) = found else {
+            return Err(AccountsFailed::Refused {
+                error: "EMAIL_TAKEN",
+                message: EMAIL_TAKEN_ON_CREATE.to_owned(),
+            });
+        };
+        let id = self
+            .rename(token, account, &sign_up.email, &sign_up.name)
+            .await?;
+        let credential =
+            json!({ "type": "password", "value": sign_up.password, "temporary": false });
+        let reply = self
+            .send(Method::PUT, PASSWORD, Some(&id), |request| {
+                request.bearer_auth(token).json(&credential)
+            })
+            .await
+            .map_err(unanswered)?;
+        accepted(&reply, EMAIL_TAKEN_ON_CHANGE)?;
+        Ok(AccountMade::Existing)
+    }
+}
+
 impl CustomerAccounts for Keycloak {
-    async fn create(&self, membership_id: &str, sign_up: &SignUp) -> Result<(), AccountsFailed> {
+    async fn create(
+        &self,
+        membership_id: &str,
+        sign_up: &SignUp,
+    ) -> Result<AccountMade, AccountsFailed> {
         let token = self.service_token().await?;
         let user = json!({
             "username": sign_up.email,
@@ -128,7 +187,10 @@ impl CustomerAccounts for Keycloak {
             })
             .await
             .map_err(unanswered)?;
-        accepted(&reply, EMAIL_TAKEN_ON_CREATE)
+        if reply.status.as_u16() == 409 {
+            return self.take_over(&token, membership_id, sign_up).await;
+        }
+        accepted(&reply, EMAIL_TAKEN_ON_CREATE).map(|()| AccountMade::New)
     }
 
     async fn has_account(&self, membership_id: &str) -> Result<bool, AccountsFailed> {
@@ -143,20 +205,10 @@ impl CustomerAccounts for Keycloak {
         name: &str,
     ) -> Result<(), AccountsFailed> {
         let token = self.service_token().await?;
-        let Some(mut account) = self.find_account(&token, membership_id).await? else {
+        let Some(account) = self.find_account(&token, membership_id).await? else {
             return Ok(());
         };
-        account["username"] = json!(email);
-        account["email"] = json!(email);
-        account["firstName"] = json!(name);
-        let id = text_of(&account["id"]);
-        let reply = self
-            .send(Method::PUT, USER, Some(&id), |request| {
-                request.bearer_auth(&token).json(&account)
-            })
-            .await
-            .map_err(unanswered)?;
-        accepted(&reply, EMAIL_TAKEN_ON_CHANGE)
+        self.rename(&token, account, email, name).await.map(|_| ())
     }
 }
 

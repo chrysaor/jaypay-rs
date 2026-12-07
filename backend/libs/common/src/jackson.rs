@@ -40,6 +40,14 @@ impl Fields {
         self.0.get(name).map(|raw| raw.get())
     }
 
+    pub fn none() -> Self {
+        Self(HashMap::new())
+    }
+
+    pub fn written(&self, name: &str) -> Option<&str> {
+        self.raw(name)
+    }
+
     pub fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {
         self.raw(name).map_or(Ok(None), text)
     }

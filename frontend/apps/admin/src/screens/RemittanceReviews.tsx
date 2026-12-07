@@ -12,6 +12,7 @@ import {
   type RemittanceReview,
   type RemittanceReviewAction,
 } from '../api/remittanceReview'
+import { isApproval, waitingFor } from '../api/approval'
 import { useAccess } from '../permissions'
 import { PaymentReviews } from './PaymentReviews'
 
@@ -119,7 +120,7 @@ function Actions({ review }: { review: RemittanceReview }) {
             </button>
             <button
               type="button"
-              disabled={blocked || review.state === 'REQUESTED'}
+              disabled={unproven || review.state === 'REQUESTED'}
               onClick={() => {
                 send('refund')
               }}
@@ -151,7 +152,11 @@ function Actions({ review }: { review: RemittanceReview }) {
           </>
         )}
       </div>
-      {act.data ? (
+      {act.data && isApproval(act.data) ? (
+        <p className="notice notice-success" role="status">
+          {waitingFor(act.data)}
+        </p>
+      ) : act.data ? (
         <p className="notice notice-success" role="status">
           {act.data.decidedBy === 'BANK'
             ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
@@ -195,7 +200,10 @@ export function RemittanceReviews() {
         Remittances the sweep gave up on, transfers the bank has processed for too long, transfers whose inquiry has not
         reached the bank for too long, and transfers the bank refused although their money moved. Trying again asks the
         bank about a transfer before it sends anything, and sends the call that got no answer once more. A refund gives
-        the sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. A
+        the sender the amount back through the ledger with the reference of the evidence, and is off while nobody knows
+        whether the sender was debited. A refund or a closing above an amount, or after a staff member acted alone on
+        enough money today, waits on the Approvals page for a second person, and above a larger amount also for an
+        admin. A
         transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid with the
         reference of the evidence from the bank. Both ask the bank once more first, and a settled answer of the bank
         decides instead of the person. Closing as not paid asks the bank to cancel the transfer before it refunds the

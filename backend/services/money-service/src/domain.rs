@@ -11,6 +11,8 @@ const CREDIT_SUFFIX: &str = "-increase";
 const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const CONFIRMED_PREFIX: &str = "confirmed:";
+const NOT_PAID_PREFIX: &str = "not-paid:";
+const REFUND_PREFIX: &str = "refund:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -213,11 +215,14 @@ impl RechargeFailure {
 pub enum AccountType {
     Wallet,
     MerchantPayables,
+    MerchantReceivables,
     FeeRevenue,
     Bank,
     DirectTopUpClearing,
     BankTransferClearing,
     RechargeSuspense,
+    PaidAheadOfBank,
+    Adjustments,
 }
 
 impl AccountType {
@@ -225,11 +230,14 @@ impl AccountType {
         match self {
             Self::Wallet => "WALLET",
             Self::MerchantPayables => "MERCHANT_PAYABLES",
+            Self::MerchantReceivables => "MERCHANT_RECEIVABLES",
             Self::FeeRevenue => "FEE_REVENUE",
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
             Self::BankTransferClearing => "BANK_TRANSFER_CLEARING",
             Self::RechargeSuspense => "RECHARGE_SUSPENSE",
+            Self::PaidAheadOfBank => "PAID_AHEAD_OF_BANK",
+            Self::Adjustments => "ADJUSTMENTS",
         }
     }
 
@@ -237,18 +245,21 @@ impl AccountType {
         [
             Self::Wallet,
             Self::MerchantPayables,
+            Self::MerchantReceivables,
             Self::FeeRevenue,
             Self::Bank,
             Self::DirectTopUpClearing,
             Self::BankTransferClearing,
             Self::RechargeSuspense,
+            Self::PaidAheadOfBank,
+            Self::Adjustments,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
     }
 
     fn owned(self) -> bool {
-        !matches!(self, Self::FeeRevenue | Self::Bank)
+        !matches!(self, Self::FeeRevenue | Self::Bank | Self::Adjustments)
     }
 }
 
@@ -289,6 +300,10 @@ impl Account {
         Self::of(AccountType::MerchantPayables, merchant_id)
     }
 
+    pub fn merchant_receivables(merchant_id: &str) -> Self {
+        Self::of(AccountType::MerchantReceivables, merchant_id)
+    }
+
     pub fn direct_top_up_clearing(entry_key: &str) -> Self {
         Self::of(AccountType::DirectTopUpClearing, entry_key)
     }
@@ -299,6 +314,10 @@ impl Account {
 
     pub fn recharge_suspense(request_id: &str) -> Self {
         Self::of(AccountType::RechargeSuspense, request_id)
+    }
+
+    pub fn paid_ahead_of_bank(debit_request_id: &str) -> Self {
+        Self::of(AccountType::PaidAheadOfBank, debit_request_id)
     }
 }
 
@@ -331,6 +350,37 @@ pub enum DebitMismatch {
     ForAnotherMerchant,
     OfAnotherAmount,
     OfAnotherFee,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundMismatch {
+    DebitNotInLedger,
+    ForAnotherMerchant,
+    OfAnotherPayer,
+    OverThePayment,
+    OverTheFee,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRefund {
+    pub payment_id: String,
+    pub refund_id: String,
+    pub debit_request_id: String,
+    pub payer_id: String,
+    pub merchant_id: String,
+    pub amount: i64,
+    pub fee: i64,
+    pub after_payout: bool,
+}
+
+impl PaymentRefund {
+    pub fn key(&self) -> String {
+        format!(
+            "{}{}",
+            Entry::refunds_prefix(&self.payment_id),
+            self.refund_id
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,15 +489,104 @@ impl Entry {
         format!("{PAYOUT_PREFIX}{payment_id}")
     }
 
-    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
+    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64, offset: i64) -> Self {
         let key = Self::payout_key(payment_id);
         Self::of(
             &key,
             [
                 debit(Account::merchant_payables(merchant_id), amount),
-                credit(Account::bank_transfer_clearing(&key), amount),
+                credit(Account::bank_transfer_clearing(&key), amount - offset),
+                credit(Account::merchant_receivables(merchant_id), offset),
             ],
         )
+    }
+
+    pub fn refunds_prefix(payment_id: &str) -> String {
+        format!("{REFUND_PREFIX}{payment_id}:")
+    }
+
+    pub fn refund(refund: &PaymentRefund) -> Self {
+        Self::of(
+            &refund.key(),
+            [
+                debit(
+                    if refund.after_payout {
+                        Account::merchant_receivables(&refund.merchant_id)
+                    } else {
+                        Account::merchant_payables(&refund.merchant_id)
+                    },
+                    refund.amount - refund.fee,
+                ),
+                debit(Account::fee_revenue(), refund.fee),
+                credit(Account::wallet(&refund.payer_id), refund.amount),
+            ],
+        )
+    }
+
+    pub fn less(&self, refunds: &[Entry]) -> Self {
+        let mut lines: Vec<Line> = Vec::new();
+        for line in self
+            .lines
+            .iter()
+            .chain(refunds.iter().flat_map(|refund| refund.lines.iter()))
+        {
+            match lines.iter_mut().find(|net| net.account == line.account) {
+                Some(net) => net.amount += line.amount,
+                None => lines.push(line.clone()),
+            }
+        }
+        lines.retain(|line| line.amount != 0);
+        Self {
+            key: self.key.clone(),
+            lines,
+        }
+    }
+
+    fn sum_of(&self, kind: AccountType) -> i64 {
+        self.lines
+            .iter()
+            .filter(|line| line.account.kind == kind)
+            .map(|line| line.amount)
+            .sum()
+    }
+
+    pub fn backs_the_refund(
+        &self,
+        earlier: &[Entry],
+        refund: &PaymentRefund,
+    ) -> Result<(), RefundMismatch> {
+        let wallets: Vec<&Line> = self
+            .lines
+            .iter()
+            .filter(|line| line.account.kind == AccountType::Wallet && line.amount > 0)
+            .collect();
+        let owed: Vec<&Line> = self.credited(AccountType::MerchantPayables).collect();
+        let fee_taken = -self.sum_of(AccountType::FeeRevenue);
+        if wallets.is_empty() || (owed.is_empty() && fee_taken == 0) {
+            return Err(RefundMismatch::DebitNotInLedger);
+        }
+        if wallets
+            .iter()
+            .any(|line| line.account != Account::wallet(&refund.payer_id))
+        {
+            return Err(RefundMismatch::OfAnotherPayer);
+        }
+        let payables = Account::merchant_payables(&refund.merchant_id);
+        if owed.iter().any(|line| line.account != payables) {
+            return Err(RefundMismatch::ForAnotherMerchant);
+        }
+        let left = self.less(earlier);
+        let price_left = left.sum_of(AccountType::Wallet);
+        let fee_left = -left.sum_of(AccountType::FeeRevenue);
+        let owed_left = -left.sum_of(AccountType::MerchantPayables)
+            - left.sum_of(AccountType::MerchantReceivables);
+        if refund.fee > fee_left {
+            return Err(RefundMismatch::OverTheFee);
+        }
+        if refund.amount > price_left || refund.amount - refund.fee > owed_left {
+            return Err(RefundMismatch::OverThePayment);
+        }
+        Ok(())
     }
 
     fn credited(&self, kind: AccountType) -> impl Iterator<Item = &Line> {
@@ -509,6 +648,53 @@ impl Entry {
         })
     }
 
+    pub fn sent_to_the_bank(&self) -> i64 {
+        let item = Account::bank_transfer_clearing(&self.key);
+        -self
+            .lines
+            .iter()
+            .filter(|line| line.account == item)
+            .map(|line| line.amount)
+            .sum::<i64>()
+    }
+
+    pub fn paid_ahead_of_bank(
+        request_id: &str,
+        debit_request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::paid_ahead_of_bank(debit_request_id), amount),
+                credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn not_paid_by_the_bank(debit_request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{NOT_PAID_PREFIX}{debit_request_id}"),
+            [
+                debit(Account::bank_transfer_clearing(debit_request_id), amount),
+                credit(Account::paid_ahead_of_bank(debit_request_id), amount),
+            ],
+        )
+    }
+
+    pub fn adjustment(key: &str, lines: Vec<Line>) -> Option<Self> {
+        Self::found(key, lines)
+    }
+
+    pub fn debits(&self) -> i64 {
+        self.lines
+            .iter()
+            .map(|line| line.amount)
+            .filter(|amount| *amount > 0)
+            .sum()
+    }
+
     pub fn reversed_as(&self, request_id: &str) -> Self {
         Self {
             key: request_id.to_owned(),
@@ -549,10 +735,15 @@ pub struct Reconciliation {
     pub bank: i64,
     pub wallets: i64,
     pub merchant_payables: i64,
+    pub merchant_receivables: i64,
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
     pub recharge_suspense: Clearing,
+    pub paid_ahead_of_bank: i64,
+    pub adjustments: i64,
+    pub bank_claims: i64,
+    pub bank_claims_difference: i64,
     pub wallet_balances: i64,
     pub difference: i64,
     pub unbalanced_entries: i64,
@@ -566,6 +757,8 @@ pub struct MerchantLedger {
     pub payables: i64,
     pub open_payouts: i64,
     pub confirmed_payouts: i64,
+    pub refunds: i64,
+    pub receivable: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +780,7 @@ impl Reconciliation {
         debits: &HashMap<AccountType, i64>,
         open_items: &HashMap<AccountType, OpenItems>,
         wallet_balances: i64,
+        bank_claims: i64,
         unbalanced_entries: i64,
         mismatched_wallet_count: i64,
         mismatched_wallets: Vec<WalletMismatch>,
@@ -603,6 +797,7 @@ impl Reconciliation {
         let bank = debit_of(AccountType::Bank);
         let wallets = -debit_of(AccountType::Wallet);
         let merchant_payables = -debit_of(AccountType::MerchantPayables);
+        let merchant_receivables = debit_of(AccountType::MerchantReceivables);
         let fee_revenue = -debit_of(AccountType::FeeRevenue);
         let direct_top_ups = clearing(
             AccountType::DirectTopUpClearing,
@@ -616,21 +811,31 @@ impl Reconciliation {
             AccountType::RechargeSuspense,
             -debit_of(AccountType::RechargeSuspense),
         );
+        let paid_ahead_of_bank = debit_of(AccountType::PaidAheadOfBank);
+        let adjustments = debit_of(AccountType::Adjustments);
         Self {
             bank,
             wallets,
             merchant_payables,
+            merchant_receivables,
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
             recharge_suspense: held_recharges,
+            paid_ahead_of_bank,
+            adjustments,
+            bank_claims,
+            bank_claims_difference: paid_ahead_of_bank - bank_claims,
             wallet_balances,
             difference: bank + direct_top_ups.balance
                 - bank_transfers.balance
                 - held_recharges.balance
                 - wallet_balances
                 - merchant_payables
-                - fee_revenue,
+                + merchant_receivables
+                - fee_revenue
+                + paid_ahead_of_bank
+                + adjustments,
             unbalanced_entries,
             mismatched_wallet_count,
             mismatched_wallets,
@@ -815,6 +1020,46 @@ pub struct LateMessage {
 pub struct LateWork {
     pub deadlines: Vec<LateDeadline>,
     pub messages: Vec<LateMessage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimStatus {
+    Open,
+    Settled,
+    Recoverable,
+}
+
+impl ClaimStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Settled => "SETTLED",
+            Self::Recoverable => "RECOVERABLE",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Open, Self::Settled, Self::Recoverable]
+            .into_iter()
+            .find(|status| status.name() == name)
+    }
+
+    pub fn answered(bank_paid: bool) -> Self {
+        if bank_paid {
+            Self::Recoverable
+        } else {
+            Self::Settled
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankClaim {
+    pub debit_request_id: String,
+    pub refund_request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub status: ClaimStatus,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1143,7 +1388,7 @@ mod tests {
 
     #[test]
     fn confirming_an_entry_moves_only_what_it_sent_to_the_bank_transfer_clearing() {
-        let payout = Entry::payout("9", "5", 2910);
+        let payout = Entry::payout("9", "5", 2910, 0);
 
         assert_eq!(
             payout.confirmed_by_the_bank(),

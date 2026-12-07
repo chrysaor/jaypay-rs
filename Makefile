@@ -1,5 +1,5 @@
 SERVICES := $(shell python3 scripts/service_images.py built)
-FRONTEND_APPS := web admin partner
+FRONTEND_APPS := web admin partner settlement
 IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) gateway)
 REGISTRY ?= ghcr.io/chrysaor
 TAG ?=

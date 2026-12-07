@@ -9,9 +9,10 @@ use jaypay_common::{
     config,
     database::{Database, START_WAIT},
     http_client::{HttpClient, REQUEST_TIMEOUT},
-    metrics::Metrics,
+    metrics::{Gauge, Metrics},
     server::App,
 };
+use tokio::time::sleep;
 
 pub use crate::adapter::{keycloak::AccountSettings, vault::VaultSettings};
 use crate::{
@@ -22,11 +23,16 @@ use crate::{
         web,
     },
     application::MembershipService,
+    domain::ACCOUNT_CHECK_ATTEMPTS,
 };
 
 pub const NAME: &str = "membership-service";
 pub const REALM: &str = "customer";
 pub const CLIENT_ID: &str = "jaypay-membership-service";
+pub const ACCOUNTS_GIVEN_UP: &str = "jaypay_member_accounts_given_up";
+pub const ACCOUNTS_GIVEN_UP_HELP: &str = "Members whose sign-up stopped before the sign-in service confirmed the account, and whose check used all its attempts";
+pub const ACCOUNT_CHECK_AFTER: Duration = Duration::from_secs(300);
+pub const ACCOUNT_CHECK_EVERY: Duration = Duration::from_secs(30);
 
 pub type Memberships = MembershipService<PgMembers, Aes, Keycloak>;
 
@@ -64,11 +70,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         REQUEST_TIMEOUT,
     )
     .await?;
-    Ok(App::with_database(
-        router(Arc::new(memberships)),
-        metrics,
-        database,
-    ))
+    let memberships = Arc::new(memberships);
+    tokio::spawn(check_pending_accounts_every(
+        memberships.clone(),
+        metrics.gauge(ACCOUNTS_GIVEN_UP, ACCOUNTS_GIVEN_UP_HELP),
+        ACCOUNT_CHECK_EVERY,
+    ));
+    Ok(App::with_database(router(memberships), metrics, database))
 }
 
 pub async fn memberships(
@@ -85,6 +93,22 @@ pub async fn memberships(
         Aes::new(&key)?,
         Keycloak::new(client, accounts),
     ))
+}
+
+async fn check_pending_accounts_every(
+    memberships: Arc<Memberships>,
+    given_up: Gauge,
+    every: Duration,
+) {
+    loop {
+        if let Ok(count) = memberships
+            .check_pending_accounts(ACCOUNT_CHECK_AFTER, ACCOUNT_CHECK_ATTEMPTS)
+            .await
+        {
+            given_up.set(i64::try_from(count).unwrap_or(i64::MAX));
+        }
+        sleep(every).await;
+    }
 }
 
 pub fn router(memberships: Arc<Memberships>) -> Router {

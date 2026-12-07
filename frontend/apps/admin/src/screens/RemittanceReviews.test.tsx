@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const topUps = { 'GET /api/money/money/reviews': { body: [] }, 'GET /api/payment/payment/reviews': { body: [] } }
+const topUps = {
+  'GET /api/money/money/reviews': { body: [] },
+  'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/membership/memberships/pending-accounts': { body: [] },
+}
 const listRoute = 'GET /api/remittance/remittance/reviews'
 const refundRoute = 'POST /api/remittance/remittance/reviews/id-1/refund'
 const retryRoute = 'POST /api/remittance/remittance/reviews/id-1/retry'
@@ -286,6 +290,43 @@ describe('remittance reviews', () => {
       'The bank answered APPLIED, so its answer decided instead of yours. The remittance is now COMPLETED.',
     )
     expect(received.some((request) => `${request.method} ${request.url}` === notPaidRoute)).toBe(true)
+  })
+
+  test('a closing above the amount one person may move says that it waits for approval', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [notReached] },
+      [notPaidRoute]: {
+        status: 202,
+        body: {
+          approvalId: 7,
+          action: 'CLOSE_AS_NOT_PAID',
+          subject: 'remittance:review:id-1',
+          amount: 250000,
+          needed: 'SECOND_PERSON',
+          why: 'AMOUNT',
+          requestedBy: 'jay',
+          reasonCode: 'SYSTEM_FAULT',
+          reason: 'The receiver says nothing came',
+          reference: 'CASE-9',
+          status: 'WAITING',
+          outcome: null,
+          requestedAt: '2026-12-07T01:00:00.000Z',
+          decisions: [],
+        },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for rm-1'), 'The receiver says nothing came')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'CASE-9')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The action waits for approval 7: A second person must approve it before it runs.',
+    )
   })
 
   test.each([

@@ -122,7 +122,7 @@ impl Stack {
                 self.payment.service
             ))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank cannot find the transfer"}))
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank cannot find the transfer", "reference": "BANK-CASE-7"}))
             .send()
             .await
             .ok()
@@ -864,7 +864,10 @@ async fn a_run_that_dies_while_it_stops_the_payouts_sends_nothing_and_the_next_r
         );
         let (status, _) = stack
             .payment
-            .lift(Some(STAFF), r#"{"reason":"The next point stops again"}"#)
+            .lift(
+                Some(STAFF),
+                r#"{"reasonCode":"OTHER","reason":"The next point stops again"}"#,
+            )
             .await;
         assert_eq!(status, StatusCode::OK, "{point}");
     }

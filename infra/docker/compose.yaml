@@ -31,9 +31,10 @@ x-kafka-depends-on: &kafka-depends-on
   kafka:
     condition: service_healthy
 
-x-telemetry-env: &telemetry-env
+x-service-env: &service-env
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=compose
+  SERVICE_IDENTITY: declared
 
 x-realm-env: &realm-env
   STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/init-env.py}
@@ -42,8 +43,15 @@ x-realm-env: &realm-env
   STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/init-env.py}
   STAFF_VIEWER_USERNAME: ${STAFF_VIEWER_USERNAME:?run scripts/init-env.py}
   STAFF_VIEWER_PASSWORD: ${STAFF_VIEWER_PASSWORD:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_VIEWER_USERNAME: ${STAFF_SETTLEMENT_VIEWER_USERNAME:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_VIEWER_PASSWORD: ${STAFF_SETTLEMENT_VIEWER_PASSWORD:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_OPERATOR_USERNAME: ${STAFF_SETTLEMENT_OPERATOR_USERNAME:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_OPERATOR_PASSWORD: ${STAFF_SETTLEMENT_OPERATOR_PASSWORD:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_MANAGER_USERNAME: ${STAFF_SETTLEMENT_MANAGER_USERNAME:?run scripts/init-env.py}
+  STAFF_SETTLEMENT_MANAGER_PASSWORD: ${STAFF_SETTLEMENT_MANAGER_PASSWORD:?run scripts/init-env.py}
   CUSTOMER_SITE_URL: http://localhost:8090
   PARTNER_SITE_URL: http://localhost:8094
+  SETTLEMENT_SITE_URL: http://localhost:8097
   CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
 
 services:
@@ -365,7 +373,7 @@ services:
       file: service-images.yaml
       service: membership-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/membership
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       VAULT_ADDR: http://vault:8200
@@ -383,7 +391,7 @@ services:
       file: service-images.yaml
       service: banking-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/banking
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
@@ -397,7 +405,10 @@ services:
       file: service-images.yaml
       service: money-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/money
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -412,7 +423,10 @@ services:
       file: service-images.yaml
       service: remittance-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -428,13 +442,20 @@ services:
       file: service-images.yaml
       service: payment-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
+      APPROVAL_ADMIN_ABOVE: "1000000"
+      APPROVAL_ALONE_DAILY_LIMIT: "1000000"
+      APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       PAYOUT_PROCESSING_ALERT_SECONDS: ${REVIEW_SECONDS:-3600}
       PAYOUT_UNANSWERED_REVIEW_SECONDS: ${REVIEW_SECONDS:-3600}
       PAYMENT_MERCHANT_RECONCILE_EVERY_SECONDS: "3600"
+      PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS: "604800"
+      PAYMENT_REFUND_LIMIT_PER_PAYMENT: "20"
+      PAYMENT_REFUND_WINDOW_DAYS: "180"
+      PAYMENT_WEBHOOK_ENCRYPTION_KEY: ${PAYMENT_WEBHOOK_ENCRYPTION_KEY:?run scripts/init-env.py}
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
@@ -446,7 +467,7 @@ services:
       file: service-images.yaml
       service: money-aggregation-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
     depends_on:
@@ -459,7 +480,7 @@ services:
       file: service-images.yaml
       service: traffic-generator
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       TRAFFIC_CUSTOMER_SITE_ADDRESS: http://gateway:8090
       TRAFFIC_ADMIN_CONSOLE_ADDRESS: http://gateway:8091
       CUSTOMER_SITE_URL: http://localhost:8090
@@ -478,7 +499,7 @@ services:
       file: service-images.yaml
       service: money-query-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/money_query
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -491,7 +512,7 @@ services:
       file: service-images.yaml
       service: event-flow-service
     environment:
-      <<: *telemetry-env
+      <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
@@ -551,6 +572,24 @@ services:
     mem_limit: 64m
     logging: *logging
 
+  frontend-settlement:
+    labels:
+      jaypay.logs: component
+    image: jaypay/frontend-settlement
+    <<: *hardened
+    user: "101:101"
+    tmpfs:
+      - /tmp
+      - /etc/nginx/conf.d:uid=101,gid=101
+    build:
+      context: ../../frontend
+      args:
+        APP: settlement
+    pull_policy: never
+    restart: unless-stopped
+    mem_limit: 64m
+    logging: *logging
+
   gateway-certificates:
     labels:
       jaypay.logs: component
@@ -583,6 +622,7 @@ services:
       - "127.0.0.1:8090:8090"
       - "127.0.0.1:8091:8091"
       - "127.0.0.1:8094:8094"
+      - "127.0.0.1:8097:8097"
     volumes:
       - gateway-state:/home/nonroot
     depends_on:

@@ -24,10 +24,11 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments,
+    Neighbours, Payments,
     failpoints::{
-        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP,
-        OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK, OF_AN_INQUIRY,
+        FailPointRegistry, OF_A_CLOSE_AS_NOT_PAID, OF_A_NEW_ATTEMPT, OF_A_PAYOUT_STOP, OF_A_REFUND,
+        OF_A_REFUND_SWEEP, OF_A_REQUEST, OF_A_REVIEW_RETRY, OF_A_SETTLEMENT, OF_A_SWEEP, OF_AN_ASK,
+        OF_AN_INQUIRY,
     },
 };
 use proptest::{
@@ -65,10 +66,11 @@ const PAYOUT_STOP_HOLDS: &str =
 const SWITCHED_OFF_IS_NOT_PAID: &str =
     "no transfer goes out for a merchant that was switched off before the run read its list";
 const STATUS_AND_MONEY_AGREE: &str = "the status of a payment agrees with the money: a payout lands only after the ledger recorded it, SETTLED has one landed and confirmed payout, PAID has a debit and at most one landed payout, REQUESTED has no payout, FAILED has neither a debit nor a payout";
-const MONEY_IS_CONSERVED: &str = "money is conserved: what the payers were debited equals the payouts that landed, the fees and the payouts still owed";
+const MONEY_IS_CONSERVED: &str = "money is conserved: what the payers were debited and not refunded equals the payouts that landed, the fees and the payouts still owed, less what the merchants owe for refunds after their payouts";
 const ANSWERS_STAY_TRUE: &str = "an answer about a payment stays true";
 const EVERY_PAYMENT_ENDS: &str =
     "every payment ends as FAILED or SETTLED, or waits where a person finds it";
+const REFUNDED_WITHIN_THE_PAYMENT: &str = "the refunds of a payment add up to at most its price and its fee, each reaches the payer once and only through the ledger, a refund after the payout is owed by the merchant and a payout keeps back no more than the merchant owes, and a refund the ledger recorded is never refused";
 const A_STEP_IS_PUBLISHED_ONCE: &str =
     "the flow of a payment holds its accepted request and the debit of its payer at most once";
 const NO_WORKER_PANICS: &str = "a worker without a fail point does not panic";
@@ -138,6 +140,7 @@ enum Meanwhile {
     AnotherRunSettles,
     EveryMerchantChangesItsAccountAndAnotherRunSettles,
     EveryMerchantIsSwitchedOff,
+    EveryPaymentIsRefunded,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +157,18 @@ struct Recorded {
     debit: String,
     merchant: String,
     amount: i64,
+    offset: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Refunded {
+    payment: String,
+    debit: String,
+    payer: String,
+    merchant: String,
+    amount: i64,
+    fee: i64,
+    after_payout: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -188,6 +203,7 @@ struct Books {
     debiting: Answering,
     recording: Answering,
     confirming: Answering,
+    refunding: Answering,
     transferring: Transferring,
     inquiring: Inquiring,
     reconciling: Reconciling,
@@ -196,11 +212,13 @@ struct Books {
     debits: BTreeMap<String, Debit>,
     recorded: BTreeMap<String, Recorded>,
     confirmed: BTreeSet<String>,
+    refunds: BTreeMap<String, Refunded>,
     transfers: BTreeMap<String, Transfer>,
     landings: Vec<Landing>,
     asked: Vec<String>,
     wallet_complaints: Vec<String>,
     ledger_complaints: Vec<String>,
+    refund_complaints: Vec<String>,
     bank_complaints: Vec<String>,
 }
 
@@ -230,7 +248,34 @@ impl Books {
         Some(applied)
     }
 
+    fn receivable_of(&self, merchant: &str) -> i64 {
+        self.refunds
+            .values()
+            .filter(|refund| refund.after_payout && refund.merchant == merchant)
+            .map(|refund| refund.amount - refund.fee)
+            .sum::<i64>()
+            - self
+                .recorded
+                .values()
+                .filter(|recorded| recorded.merchant == merchant)
+                .map(|recorded| recorded.offset)
+                .sum::<i64>()
+    }
+
     fn record(&mut self, payment: &str, asked: Recorded) -> bool {
+        if !self.recorded.contains_key(payment)
+            && (asked.offset < 0
+                || asked.offset > asked.amount
+                || asked.offset > self.receivable_of(&asked.merchant))
+        {
+            self.refund_complaints.push(format!(
+                "the payout of payment {payment} keeps back {} while merchant {} owes {}",
+                asked.offset,
+                asked.merchant,
+                self.receivable_of(&asked.merchant)
+            ));
+            return false;
+        }
         match self.recorded.get(payment) {
             Some(first) if *first != asked => {
                 self.ledger_complaints.push(format!(
@@ -254,6 +299,69 @@ impl Books {
                 true
             }
         }
+    }
+
+    fn refund(&mut self, key: &str, asked: Refunded) -> Result<(), &'static str> {
+        if let Some(first) = self.refunds.get(key) {
+            if *first == asked {
+                return Ok(());
+            }
+            self.refund_complaints
+                .push(format!("{key} was asked as {asked:?} after {first:?}"));
+            return Err("REFUND_RECORDED_OTHERWISE");
+        }
+        if !asked.after_payout && self.recorded.contains_key(&asked.payment) {
+            self.refund_complaints.push(format!(
+                "{key} was asked after the payout of payment {} was recorded",
+                asked.payment
+            ));
+            return Err("PAYOUT_RECORDED");
+        }
+        let Some(debit) = self
+            .debits
+            .get(&asked.debit)
+            .filter(|debit| debit.applied)
+            .cloned()
+        else {
+            self.refund_complaints.push(format!(
+                "{key} names the debit {}, which took no money",
+                asked.debit
+            ));
+            return Err("PAYMENT_DEBIT_NOT_IN_LEDGER");
+        };
+        let (amount, fee) = self
+            .refunds
+            .values()
+            .filter(|refund| refund.payment == asked.payment)
+            .fold((asked.amount, asked.fee), |(amount, fee), refund| {
+                (amount + refund.amount, fee + refund.fee)
+            });
+        if debit.payer != asked.payer
+            || debit.merchant != asked.merchant
+            || asked.amount < 1
+            || asked.fee < 0
+            || asked.fee > asked.amount
+            || amount > debit.amount
+            || fee > debit.fee
+        {
+            self.refund_complaints.push(format!(
+                "{key} was asked as {asked:?}, which the debit {debit:?} does not cover"
+            ));
+            return Err("REFUND_OVER_THE_PAYMENT");
+        }
+        *self.balances.entry(asked.payer.clone()).or_default() += asked.amount;
+        self.refunds.insert(key.to_owned(), asked);
+        Ok(())
+    }
+
+    fn refunded_to(&self, payment: i64) -> (i64, i64) {
+        let payment = payment.to_string();
+        self.refunds
+            .values()
+            .filter(|refund| refund.payment == payment)
+            .fold((0, 0), |(amount, fee), refund| {
+                (amount + refund.amount, fee + refund.fee)
+            })
     }
 
     fn transfer(&mut self, id: &str, account: &str, amount: i64) -> Transferred {
@@ -379,6 +487,8 @@ impl World {
                 .route("/money/decrease", post(decrease))
                 .route("/ledger/payouts", post(record_payout))
                 .route("/ledger/payouts/confirm", post(confirm_payout))
+                .route("/ledger/staff-alone-actions", post(acted_alone))
+                .route("/ledger/refunds", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
                 .route("/ledger/merchants", get(merchant_ledgers))
                 .route("/banking/account/{member}", get(account))
@@ -417,6 +527,7 @@ impl World {
             books.debiting = Answering::Answers;
             books.recording = Answering::Answers;
             books.confirming = Answering::Answers;
+            books.refunding = Answering::Answers;
             books.transferring = Transferring::Confirms;
             books.inquiring = Inquiring::Answers;
             books.reconciling = Reconciling::Balanced;
@@ -540,6 +651,7 @@ async fn record_payout(State(world): State<World>, Json(request): Json<Value>) -
         debit: text(&request["debitRequestId"]),
         merchant: text(&request["merchantId"]),
         amount: request["amount"].as_i64().unwrap_or_default(),
+        offset: request["offset"].as_i64().unwrap_or_default(),
     };
     world.with(|books| {
         if books.recording == Answering::DoesNotAnswer {
@@ -547,6 +659,9 @@ async fn record_payout(State(world): State<World>, Json(request): Json<Value>) -
         }
         if asked.amount < 1 {
             return refused(StatusCode::BAD_REQUEST, "INVALID_AMOUNT");
+        }
+        if asked.offset < 0 || asked.offset > asked.amount {
+            return refused(StatusCode::BAD_REQUEST, "INVALID_OFFSET");
         }
         let recorded = books.record(&payment, asked);
         if books.recording == Answering::LosesTheAnswer {
@@ -574,6 +689,45 @@ async fn confirm_payout(State(world): State<World>, Json(request): Json<Value>) 
             return unavailable();
         }
         Json(json!({ "paymentId": payment })).into_response()
+    })
+}
+
+async fn acted_alone() -> Response {
+    Json(json!({"recorded": true, "totalBefore": 0})).into_response()
+}
+
+async fn record_refund(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let payment = text(&request["paymentId"]);
+    let refund = text(&request["refundId"]);
+    let key = format!("refund:{payment}:{refund}");
+    let asked = Refunded {
+        payment: payment.clone(),
+        debit: text(&request["debitRequestId"]),
+        payer: text(&request["payerId"]),
+        merchant: text(&request["merchantId"]),
+        amount: request["amount"].as_i64().unwrap_or_default(),
+        fee: request["fee"].as_i64().unwrap_or_default(),
+        after_payout: request["afterPayout"] == true,
+    };
+    world.with(|books| {
+        if books.refunding == Answering::DoesNotAnswer {
+            return unavailable();
+        }
+        let recorded = books.refund(&key, asked.clone());
+        if books.refunding == Answering::LosesTheAnswer {
+            return unavailable();
+        }
+        match recorded {
+            Ok(()) => Json(json!({
+                "paymentId": payment,
+                "refundId": refund,
+                "entryKey": key,
+                "amount": asked.amount,
+                "fee": asked.fee,
+            }))
+            .into_response(),
+            Err(error) => refused(StatusCode::CONFLICT, error),
+        }
     })
 }
 
@@ -614,7 +768,7 @@ async fn merchant_ledgers(
             return unavailable();
         }
         let mut fee_revenue = 0;
-        let mut merchants: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+        let mut merchants: BTreeMap<String, [i64; 5]> = BTreeMap::new();
         for (key, debit) in &books.debits {
             if debit.applied && counted(key) {
                 fee_revenue += debit.fee;
@@ -625,10 +779,25 @@ async fn merchant_ledgers(
             if counted(payment) {
                 let held = merchants.entry(recorded.merchant.clone()).or_default();
                 held[0] -= recorded.amount;
+                held[4] -= recorded.offset;
                 if books.confirmed.contains(payment) {
-                    held[2] += recorded.amount;
+                    held[2] += recorded.amount - recorded.offset;
                 } else {
-                    held[1] += recorded.amount;
+                    held[1] += recorded.amount - recorded.offset;
+                }
+            }
+        }
+        for refund in books.refunds.values() {
+            if counted(&refund.payment) {
+                fee_revenue -= refund.fee;
+                let held = merchants.entry(refund.merchant.clone()).or_default();
+                if refund.after_payout {
+                    held[4] += refund.amount - refund.fee;
+                } else {
+                    held[0] -= refund.amount - refund.fee;
+                }
+                if refund.amount > refund.fee {
+                    held[3] += 1;
                 }
             }
         }
@@ -636,11 +805,13 @@ async fn merchant_ledgers(
             "feeRevenue": fee_revenue,
             "merchants": merchants
                 .iter()
-                .map(|(merchant, [payables, open, confirmed])| json!({
+                .map(|(merchant, [payables, open, confirmed, refunds, receivable])| json!({
                     "merchantId": merchant,
                     "payables": payables,
                     "openPayouts": open,
                     "confirmedPayouts": confirmed,
+                    "refunds": refunds,
+                    "receivable": receivable,
                 }))
                 .collect::<Vec<_>>(),
             "nextAfter": null,
@@ -813,6 +984,16 @@ enum Event {
         on: bool,
         fee_rate: i64,
     },
+    StaffRefund {
+        payment: usize,
+        amount: Option<i64>,
+        copies: usize,
+        dies_at: Option<&'static str>,
+    },
+    LedgerRefunds(Answering),
+    RefundsAreSwept {
+        dies_at: Option<&'static str>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -854,6 +1035,8 @@ fn every_point() -> impl Iterator<Item = &'static str> {
         .chain(OF_A_SWEEP.iter().copied())
         .chain(OF_A_REVIEW_RETRY.iter().copied())
         .chain(OF_AN_ASK.iter().copied())
+        .chain(OF_A_REFUND.iter().copied())
+        .chain(OF_A_REFUND_SWEEP.iter().copied())
         .chain(OF_AN_INQUIRY.iter().copied())
         .chain(OF_A_NEW_ATTEMPT.iter().copied())
         .chain(OF_A_CLOSE_AS_NOT_PAID.iter().copied())
@@ -947,6 +1130,7 @@ impl ReferenceStateMachine for Orders {
                         Meanwhile::AnotherRunSettles,
                         Meanwhile::EveryMerchantChangesItsAccountAndAnotherRunSettles,
                         Meanwhile::EveryMerchantIsSwitchedOff,
+                        Meanwhile::EveryPaymentIsRefunded,
                     ]),
                 )
                     .prop_map(|(held, meanwhile)| Event::RunStalls { held, meanwhile })
@@ -976,6 +1160,13 @@ impl ReferenceStateMachine for Orders {
             (1, Just(Event::UnansweredPayoutsWaitTooLong).boxed()),
             (1, answering().prop_map(Event::LedgerRecords).boxed()),
             (1, answering().prop_map(Event::LedgerConfirms).boxed()),
+            (1, answering().prop_map(Event::LedgerRefunds).boxed()),
+            (
+                2,
+                death_at(OF_A_REFUND_SWEEP)
+                    .prop_map(|dies_at| Event::RefundsAreSwept { dies_at })
+                    .boxed(),
+            ),
             (
                 1,
                 select(vec![
@@ -1049,6 +1240,22 @@ impl ReferenceStateMachine for Orders {
                     })
                     .boxed(),
             ));
+            events.push((
+                4,
+                (
+                    0..drawn.payments,
+                    proptest::option::of(1..=600_i64),
+                    1..=2_usize,
+                    death_at(OF_A_REFUND),
+                )
+                    .prop_map(|(payment, amount, copies, dies_at)| Event::StaffRefund {
+                        payment,
+                        amount,
+                        copies,
+                        dies_at,
+                    })
+                    .boxed(),
+            ));
         }
         Union::new_weighted(events).boxed()
     }
@@ -1067,6 +1274,7 @@ impl ReferenceStateMachine for Orders {
             Event::PayAgain { payment }
             | Event::OperatorRetries { payment, .. }
             | Event::OperatorAsksTheBankAgain { payment, .. }
+            | Event::StaffRefund { payment, .. }
             | Event::OperatorSendsANewAttempt { payment, .. }
             | Event::OperatorClosesAsNotPaid { payment, .. } => *payment < drawn.payments,
             _ => true,
@@ -1198,6 +1406,35 @@ struct Stored {
     payout: i64,
     status: String,
     sweeps: i32,
+    refunded: i64,
+    refunded_fee: i64,
+    owed: Option<i64>,
+    kept: Option<i64>,
+}
+
+impl Stored {
+    fn due(&self) -> i64 {
+        self.payout - (self.refunded - self.refunded_fee)
+    }
+
+    fn sent(&self) -> i64 {
+        self.owed
+            .map_or_else(|| self.due(), |owed| owed - self.kept.unwrap_or(0))
+    }
+
+    fn owes_no_payout(&self) -> bool {
+        self.owed.is_none() && self.due() == 0
+    }
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct RefundRow {
+    id: i64,
+    payment: i64,
+    amount: i64,
+    fee_back: i64,
+    status: String,
+    entry_key: Option<String>,
 }
 
 #[derive(Debug)]
@@ -1232,6 +1469,8 @@ struct Run<'a> {
     opening: Vec<i64>,
     topped_up: Vec<i64>,
     asked: Vec<Asked>,
+    refunds_asked: usize,
+    refunds_answered_succeeded: BTreeSet<i64>,
     published: BTreeMap<(String, String), usize>,
 }
 
@@ -1280,6 +1519,7 @@ impl Stack {
     async fn start() -> Self {
         let world = World::default();
         let neighbour = world.start().await;
+        let money = neighbour.clone();
         let postgres = Postgres::start().await;
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
@@ -1298,21 +1538,20 @@ impl Stack {
                 flow,
                 metrics.clone(),
                 test_policy(),
+                support::test_encryption(),
             )
             .unwrap(),
         );
-        let app = App::with_database(
-            payment_service::router(payments.clone(), AMOUNT_MAX),
-            metrics,
-            database.clone(),
-        );
+        let (router, _) =
+            support::staffed_router(payments.clone(), database.pool().clone(), money, &metrics);
+        let app = App::with_database(router, metrics, database.clone());
         Self {
             failpoints: payments.failpoints(),
             payments,
             service: format!("http://{}", serve(app.service).await),
             database,
             world,
-            client: reqwest::Client::new(),
+            client: support::settlement_manager_client(),
             steps: Mutex::new(steps),
             _postgres: postgres,
         }
@@ -1333,7 +1572,7 @@ impl Stack {
 
     async fn starts_empty(&self, opening: &[i64]) {
         sqlx::query(
-            "TRUNCATE payment, merchant, payout, payout_payment, payout_stop, review_action, \
+            "TRUNCATE refund, payment, merchant, payout, payout_payment, payout_stop, review_action, \
              merchant_reconciliation_mismatch, merchant_reconciliation_run RESTART IDENTITY CASCADE",
         )
         .execute(self.pool())
@@ -1476,6 +1715,13 @@ impl Stack {
                     })?;
                     ended
                 }
+                Meanwhile::EveryPaymentIsRefunded => {
+                    let refunded = self.refunds_every_payment().await;
+                    self.world.lets_go();
+                    let ended = stalled.await;
+                    refunded?;
+                    ended
+                }
             },
         };
         self.world.lets_go();
@@ -1531,17 +1777,58 @@ impl Stack {
         self.client
             .post(format!("{}/settlement/payout-stop/lift", self.service))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({ "reason": "The ledger was looked at" }))
+            .json(&json!({ "reasonCode": "OTHER", "reason": "The ledger was looked at" }))
             .send()
             .await
             .unwrap()
             .status()
     }
 
+    async fn negative_merchants(&self) -> BTreeSet<i64> {
+        self.get("/settlement/negative-balances").await["merchants"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|negative| negative["merchantId"].as_str()?.parse().ok())
+            .collect()
+    }
+
+    async fn refunds_every_payment(&self) -> Result<(), Broken> {
+        for payment in self.stored().await.values() {
+            if !matches!(payment.status.as_str(), "PAID" | "SETTLED") {
+                continue;
+            }
+            let answer = self
+                .client
+                .post(format!("{}/payments/{}/refunds", self.service, payment.id))
+                .header("x-jaypay-staff", STAFF)
+                .header("Idempotency-Key", Uuid::new_v4().to_string())
+                .json(&json!({"reason": "DUPLICATE", "memo": "the payout waits for the bank"}))
+                .send()
+                .await;
+            let status = answer.as_ref().map(reqwest::Response::status);
+            holds(
+                ANSWERS_STAY_TRUE,
+                matches!(
+                    status,
+                    Err(_) | Ok(StatusCode::CREATED | StatusCode::CONFLICT)
+                ),
+                || {
+                    format!(
+                        "the refund of payment {} while a payout waits for the bank was answered {status:?}",
+                        payment.id
+                    )
+                },
+            )?;
+        }
+        Ok(())
+    }
+
     async fn get(&self, path: &str) -> Value {
         let answer = self
             .client
             .get(format!("{}{path}", self.service))
+            .header("x-jaypay-service", support::TEST_SERVICE)
             .send()
             .await
             .unwrap();
@@ -1606,7 +1893,8 @@ impl Stack {
         let rows: Vec<Stored> = sqlx::query_as(
             "SELECT payment_id AS id, request_id, request_membership_id AS payer, \
              franchise_id AS merchant, request_price AS price, fee, payout, \
-             payment_status AS status, sweep_attempts AS sweeps FROM payment ORDER BY payment_id",
+             payment_status AS status, sweep_attempts AS sweeps, refunded_amount AS refunded, \
+             refunded_fee, payout_owed AS owed, payout_offset AS kept FROM payment ORDER BY payment_id",
         )
         .fetch_all(self.pool())
         .await
@@ -1614,6 +1902,44 @@ impl Stack {
         rows.into_iter()
             .map(|payment| (payment.id, payment))
             .collect()
+    }
+
+    async fn refunds(&self) -> Vec<RefundRow> {
+        sqlx::query_as(
+            "SELECT refund_id AS id, payment_id AS payment, amount, fee_back, \
+             refund_status AS status, ledger_entry_key AS entry_key FROM refund ORDER BY refund_id",
+        )
+        .fetch_all(self.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn refunds_sweep(&self) -> Result<(), Broken> {
+        let payments = self.payments.clone();
+        no_panic(tokio::spawn(async move { payments.sweep_refunds().await.is_ok() }).await)
+    }
+
+    async fn the_database_clock_passes_the_last_refund_try(&self) {
+        while let Some(ahead) = sqlx::query_scalar::<_, f64>(
+            "SELECT EXTRACT(EPOCH FROM max(last_tried_at) - now())::float8 FROM refund \
+             WHERE refund_status = 'REQUESTED' HAVING max(last_tried_at) > now()",
+        )
+        .fetch_optional(self.pool())
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(Duration::from_secs_f64(ahead)).await;
+        }
+    }
+
+    async fn a_refund_sweep_dies(&self, at: &'static str) {
+        let payments = self.payments.clone();
+        let _ = self
+            .dying_at(
+                Some((at, 0)),
+                tokio::spawn(async move { payments.sweep_refunds().await.is_ok() }),
+            )
+            .await;
     }
 
     async fn attempts(&self) -> BTreeMap<i64, Vec<Attempt>> {
@@ -1667,6 +1993,10 @@ impl Stack {
         for payment in self.stored().await.values() {
             let _ = writeln!(text, "  {payment:?}");
         }
+        let _ = writeln!(text, "refunds:");
+        for refund in self.refunds().await {
+            let _ = writeln!(text, "  {refund:?}");
+        }
         let _ = writeln!(text, "payout attempts:");
         for (payment, attempts) in self.attempts().await {
             for attempt in attempts {
@@ -1687,6 +2017,7 @@ impl Stack {
             }
             let _ = writeln!(text, "the ledger recorded: {:?}", books.recorded);
             let _ = writeln!(text, "the ledger confirmed: {:?}", books.confirmed);
+            let _ = writeln!(text, "the ledger refunded: {:?}", books.refunds);
             let _ = writeln!(text, "the bank:");
             for (id, transfer) in &books.transfers {
                 let _ = writeln!(text, "  {id}: {transfer:?}");
@@ -1696,8 +2027,11 @@ impl Stack {
             let _ = writeln!(text, "  accounts {:?}", books.accounts);
             let _ = writeln!(
                 text,
-                "complaints: {:?} {:?} {:?}",
-                books.wallet_complaints, books.ledger_complaints, books.bank_complaints
+                "complaints: {:?} {:?} {:?} {:?}",
+                books.wallet_complaints,
+                books.ledger_complaints,
+                books.refund_complaints,
+                books.bank_complaints
             );
         });
         text
@@ -1715,6 +2049,8 @@ impl Stack {
             opening: drawn.opening.clone(),
             topped_up: vec![0; drawn.opening.len()],
             asked: Vec::new(),
+            refunds_asked: 0,
+            refunds_answered_succeeded: BTreeSet::new(),
             published: BTreeMap::new(),
         };
         let checked = async {
@@ -1842,7 +2178,7 @@ impl Run<'_> {
                 stack.service
             ))
             .header("x-jaypay-staff", STAFF)
-            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank answers again"}))
+            .json(&json!({"reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reason": "the bank answers again", "reference": "BANK-CASE-7"}))
             .send();
         let answer = stack
             .dying_at(dies_at.map(|point| (point, 0)), ask)
@@ -1861,6 +2197,75 @@ impl Run<'_> {
                 )
             },
         )
+    }
+
+    async fn staff_refund(
+        &mut self,
+        payment: usize,
+        amount: Option<i64>,
+        copies: usize,
+        dies_at: Option<&'static str>,
+    ) -> Result<(), Broken> {
+        let stack = self.stack;
+        let Some(id) = self.payment_id_of(payment).await else {
+            return Ok(());
+        };
+        self.refunds_asked += 1;
+        let key = format!("refund-{}", self.refunds_asked);
+        let mut body = json!({"reason": "REQUESTED_BY_CUSTOMER", "memo": "the customer asked"});
+        if let Some(amount) = amount {
+            body["amount"] = json!(amount);
+        }
+        let copies = if dies_at.is_some() { 1 } else { copies };
+        let answers = stack
+            .dying_at(
+                dies_at.map(|point| (point, 0)),
+                at_once(copies, || {
+                    let sent = stack
+                        .client
+                        .post(format!("{}/payments/{id}/refunds", stack.service))
+                        .header("x-jaypay-staff", STAFF)
+                        .header("Idempotency-Key", &key)
+                        .json(&body)
+                        .send();
+                    async move {
+                        let answer = sent.await.ok()?;
+                        let status = answer.status();
+                        let body: Value = answer.json().await.unwrap_or(Value::Null);
+                        Some((status, body))
+                    }
+                }),
+            )
+            .await;
+        let mut taken = BTreeSet::new();
+        for answer in answers {
+            let Ok(Some((status, body))) = answer else {
+                continue;
+            };
+            let refund_status = body["refundStatus"].as_str().unwrap_or_default();
+            let error = body["error"].as_str().unwrap_or_default();
+            let expected = match status {
+                StatusCode::CREATED => matches!(refund_status, "SUCCEEDED" | "REQUESTED"),
+                StatusCode::CONFLICT => matches!(
+                    error,
+                    "PAYMENT_NOT_PAID" | "REFUND_OVER_THE_PAYMENT" | "REFUND_LIMIT_REACHED"
+                ),
+                _ => false,
+            };
+            holds(ANSWERS_STAY_TRUE, expected, || {
+                format!("the refund {key} of payment {id} was answered {status} {body}")
+            })?;
+            if status == StatusCode::CREATED {
+                let refund = body["refundId"].as_i64().unwrap_or_default();
+                taken.insert(refund);
+                if refund_status == "SUCCEEDED" {
+                    self.refunds_answered_succeeded.insert(refund);
+                }
+            }
+        }
+        holds(REFUNDED_WITHIN_THE_PAYMENT, taken.len() <= 1, || {
+            format!("the refund {key} of payment {id} was taken as {taken:?}")
+        })
     }
 
     async fn applies(&mut self, event: &Event) -> Result<(), Broken> {
@@ -1963,6 +2368,19 @@ impl Run<'_> {
                 on,
                 fee_rate,
             } => stack.switches(merchant, on, Some(fee_rate)).await,
+            Event::StaffRefund {
+                payment,
+                amount,
+                copies,
+                dies_at,
+            } => self.staff_refund(payment, amount, copies, dies_at).await?,
+            Event::LedgerRefunds(refunding) => {
+                stack.world.with(|books| books.refunding = refunding);
+            }
+            Event::RefundsAreSwept { dies_at } => match dies_at {
+                Some(at) => stack.a_refund_sweep_dies(at).await,
+                None => stack.refunds_sweep().await?,
+            },
         }
         Ok(())
     }
@@ -1977,6 +2395,8 @@ impl Run<'_> {
         for _ in 0..TEST_SWEEP.attempts {
             stack.sweeps(1).await?;
         }
+        stack.the_database_clock_passes_the_last_refund_try().await;
+        stack.refunds_sweep().await?;
         for _ in 0..RUNS_TO_SETTLE {
             stack.settles(1).await?;
         }
@@ -2130,9 +2550,15 @@ impl Run<'_> {
                 .filter(|payment| payment.payer == member && debited(payment))
                 .map(|payment| payment.price)
                 .sum();
-            holds(DEBITED_AT_MOST_ONCE, taken == priced, || {
+            let refunded: i64 = books
+                .refunds
+                .values()
+                .filter(|refund| refund.payer == member.to_string())
+                .map(|refund| refund.amount)
+                .sum();
+            holds(DEBITED_AT_MOST_ONCE, taken == priced - refunded, || {
                 format!(
-                    "member {member} lost {taken}, and the payments that debited it are priced {priced}"
+                    "member {member} lost {taken}, the payments that debited it are priced {priced} and the ledger refunded it {refunded}"
                 )
             })?;
         }
@@ -2145,7 +2571,7 @@ impl Run<'_> {
         let mut landed: BTreeMap<i64, Vec<&Landing>> = BTreeMap::new();
         for landing in &books.landings {
             let stored_as = attempt_of(&landing.id).and_then(|(payment, attempt)| {
-                let payout = stored.get(&payment)?.payout;
+                let payout = stored.get(&payment)?.sent();
                 let attempt = attempts
                     .get(&payment)?
                     .iter()
@@ -2217,7 +2643,7 @@ impl Run<'_> {
                     STATUS_AND_MONEY_AGREE,
                     stored
                         .get(payment)
-                        .is_some_and(|stored| stored.payout == attempt.amount)
+                        .is_some_and(|stored| stored.sent() == attempt.amount)
                         && match attempt.status.as_str() {
                             "PAID" | "PAID_DESPITE_REFUSAL" => at_the_bank == Some(true),
                             "REFUSED" | "NOT_SENT" => at_the_bank == Some(false),
@@ -2265,7 +2691,15 @@ impl Run<'_> {
             let paid_twice = twice.contains(&payment.id);
             let landed_once = landings == 1 || paid_twice;
             let agrees = match payment.status.as_str() {
-                "SETTLED" => debited(payment) && landed_once && confirmed && last_is_paid,
+                "SETTLED" => {
+                    debited(payment)
+                        && confirmed
+                        && if payment.sent() == 0 {
+                            landings == 0 && recorded.is_some()
+                        } else {
+                            landed_once && last_is_paid
+                        }
+                }
                 "PAID" => debited(payment) && (landings <= 1 || paid_twice),
                 "REQUESTED" => landings == 0 && recorded.is_none(),
                 "FAILED" => !debited(payment) && landings == 0 && recorded.is_none(),
@@ -2275,9 +2709,10 @@ impl Run<'_> {
                 STATUS_AND_MONEY_AGREE,
                 agrees
                     && (landings == 0 || recorded.is_some())
-                    && (!confirmed || landed_once)
+                    && (!confirmed || landed_once || payment.sent() == 0)
                     && recorded.is_none_or(|recorded| {
-                        recorded.amount == payment.payout
+                        payment.owed == Some(recorded.amount)
+                            && payment.kept == Some(recorded.offset)
                             && recorded.merchant == payment.merchant.to_string()
                             && recorded.debit == format!("payment-{id}-decrease")
                     }),
@@ -2299,7 +2734,7 @@ impl Run<'_> {
         let paid_twice: i64 = twice
             .iter()
             .filter_map(|payment| stored.get(payment))
-            .map(|payment| payment.payout)
+            .map(Stored::sent)
             .sum();
         let paid_out: i64 = books
             .landings
@@ -2307,18 +2742,98 @@ impl Run<'_> {
             .map(|landing| landing.amount)
             .sum::<i64>()
             - paid_twice;
-        let (mut fees, mut owed) = (0, 0);
+        let refunded: i64 = books.refunds.values().map(|refund| refund.amount).sum();
+        let (mut fees, mut owed, mut owing) = (0, 0, 0);
         for payment in stored.values().filter(|payment| debited(payment)) {
-            fees += payment.fee;
-            if !landed.contains_key(&payment.id) {
-                owed += payment.payout;
+            let (back, fee_back) = books.refunded_to(payment.id);
+            fees += payment.fee - fee_back;
+            if landed.contains_key(&payment.id) {
+                let after: i64 = books
+                    .refunds
+                    .values()
+                    .filter(|refund| {
+                        refund.after_payout && refund.payment == payment.id.to_string()
+                    })
+                    .map(|refund| refund.amount - refund.fee)
+                    .sum();
+                owing += after - payment.kept.unwrap_or(0);
+            } else {
+                owed += payment.payout - (back - fee_back);
             }
         }
-        holds(MONEY_IS_CONSERVED, taken == paid_out + fees + owed, || {
-            format!(
-                "the payers were debited {taken}, {paid_out} landed at the bank once per payment, {paid_twice} landed a second time, {fees} are fees and {owed} are still owed to the merchants"
-            )
-        })?;
+        holds(
+            MONEY_IS_CONSERVED,
+            taken - refunded == paid_out + fees + owed - owing,
+            || {
+                format!(
+                    "the payers were debited {taken} and refunded {refunded}, {paid_out} landed at the bank once per payment, {paid_twice} landed a second time, {fees} are fees, {owed} are still owed to the merchants and the merchants owe {owing}"
+                )
+            },
+        )?;
+        for merchant in 0..MERCHANTS {
+            let merchant = self::merchant(merchant).to_string();
+            let receivable = books.receivable_of(&merchant);
+            holds(REFUNDED_WITHIN_THE_PAYMENT, receivable >= 0, || {
+                format!("the ledger holds that merchant {merchant} owes {receivable}")
+            })?;
+        }
+
+        holds(
+            REFUNDED_WITHIN_THE_PAYMENT,
+            books.refund_complaints.is_empty(),
+            || books.refund_complaints.join("\n"),
+        )?;
+        let refunds = stack.refunds().await;
+        for payment in stored.values() {
+            let (amount, fee) = refunds
+                .iter()
+                .filter(|refund| refund.payment == payment.id && refund.status != "REFUSED")
+                .fold((0, 0), |(amount, fee), refund| {
+                    (amount + refund.amount, fee + refund.fee_back)
+                });
+            let (in_ledger, fee_in_ledger) = books.refunded_to(payment.id);
+            holds(
+                REFUNDED_WITHIN_THE_PAYMENT,
+                payment.refunded == amount
+                    && payment.refunded_fee == fee
+                    && amount <= payment.price
+                    && fee <= payment.fee
+                    && in_ledger <= amount
+                    && fee_in_ledger <= fee
+                    && (amount == 0 || matches!(payment.status.as_str(), "PAID" | "SETTLED")),
+                || {
+                    format!(
+                        "{payment:?} holds refunds of {amount} with a fee of {fee}, and the ledger refunded {in_ledger} with a fee of {fee_in_ledger}"
+                    )
+                },
+            )?;
+        }
+        for refund in &refunds {
+            let key = format!("refund:{}:{}", refund.payment, refund.id);
+            let in_ledger = books.refunds.get(&key);
+            let agrees = in_ledger.is_none_or(|recorded| {
+                recorded.amount == refund.amount && recorded.fee == refund.fee_back
+            }) && match refund.status.as_str() {
+                "SUCCEEDED" => {
+                    in_ledger.is_some() && refund.entry_key.as_deref() == Some(key.as_str())
+                }
+                "REQUESTED" => true,
+                _ => in_ledger.is_none(),
+            } && (!self.refunds_answered_succeeded.contains(&refund.id)
+                || refund.status == "SUCCEEDED");
+            holds(REFUNDED_WITHIN_THE_PAYMENT, agrees, || {
+                format!("{refund:?} and the ledger holds {in_ledger:?}")
+            })?;
+        }
+        for key in books.refunds.keys() {
+            holds(
+                REFUNDED_WITHIN_THE_PAYMENT,
+                refunds
+                    .iter()
+                    .any(|refund| format!("refund:{}:{}", refund.payment, refund.id) == *key),
+                || format!("the ledger holds the refund {key}, which is no refund"),
+            )?;
+        }
 
         for asked in &self.asked {
             let status = stored
@@ -2371,6 +2886,7 @@ impl Run<'_> {
             .iter()
             .filter_map(|waiting| Some((waiting["paymentId"].as_i64()?, waiting.clone())))
             .collect();
+        let negative = stack.negative_merchants().await;
         let unconfirmed: BTreeSet<i64> = stack
             .get("/settlement/payouts?status=UNCONFIRMED")
             .await
@@ -2387,6 +2903,7 @@ impl Run<'_> {
             let last = attempts.get(&payment.id).and_then(|all| all.last());
             let found = match payment.status.as_str() {
                 "FAILED" | "SETTLED" => listed.is_none(),
+                "PAID" if payment.owes_no_payout() => listed.is_none(),
                 "REQUESTED" => {
                     listed.is_none()
                         && payment.sweeps >= TEST_SWEEP.attempts
@@ -2414,7 +2931,9 @@ impl Run<'_> {
                         None => listed.is_some_and(|waiting| waiting["payoutId"].is_null()),
                     };
                     says_its_last_payout
-                        && if switched_off {
+                        && if reason == "MERCHANT_BALANCE_NEGATIVE" {
+                            negative.contains(&payment.merchant)
+                        } else if switched_off {
                             reason == "MERCHANT_SWITCHED_OFF"
                         } else if held_for_paying_twice.contains(&payment.merchant) {
                             reason == "MERCHANT_NOT_RECONCILED"
@@ -2438,10 +2957,13 @@ impl Run<'_> {
     async fn holds_once_everything_ended(&self) -> Result<(), Broken> {
         let stack = self.stack;
         let stored = stack.stored().await;
+        let negative = stack.negative_merchants().await;
         for payment in stored.values() {
             holds(
                 EVERY_PAYMENT_ENDS,
-                matches!(payment.status.as_str(), "FAILED" | "SETTLED"),
+                matches!(payment.status.as_str(), "FAILED" | "SETTLED")
+                    || payment.status == "PAID"
+                        && (payment.owes_no_payout() || negative.contains(&payment.merchant)),
                 || {
                     format!(
                         "{payment:?} did not end after an admin lifted the payout stop, every merchant was switched on and registered another account and the settlement ran"
@@ -2449,11 +2971,18 @@ impl Run<'_> {
                 },
             )?;
         }
+        for refund in stack.refunds().await {
+            holds(
+                EVERY_PAYMENT_ENDS,
+                matches!(refund.status.as_str(), "SUCCEEDED" | "REFUSED"),
+                || format!("{refund:?} did not end once the ledger answered and the sweep ran"),
+            )?;
+        }
         let twice = stack.paid_twice().await;
         let settled: i64 = stored
             .values()
             .filter(|payment| payment.status == "SETTLED")
-            .map(|payment| payment.payout * if twice.contains(&payment.id) { 2 } else { 1 })
+            .map(|payment| payment.sent() * if twice.contains(&payment.id) { 2 } else { 1 })
             .sum();
         let (paid_out, confirmed) = stack.world.with(|books| {
             (

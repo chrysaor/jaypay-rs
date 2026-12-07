@@ -207,6 +207,7 @@ It comes in two parts, like Argo CD and the workloads:
 | `staff` | The issuer, the address of the realm keys, the audience and the realm roles that each role of a route admits. |
 | `customerSite` | The site, the realm, the claim and the header of the member id, the header that marks a request of the site, the Keycloak paths, the services by their `/api/<name>` prefix, one route per method and path with an optional `limit`, and the `limits` by name as requests per unit. `all` covers every route and, with a count of its own, the Keycloak paths, and another name covers the routes that carry it. |
 | `adminConsole` | The site, the Keycloak paths, the services by their `/api/<name>` prefix, and one route per method and path with the lowest role that may call it. |
+| `settlementSite` | The site, the audience and the claim of the groups of its tokens, the realm roles that each role of a route admits, the Keycloak paths, the services by their `/api/<name>` prefix, the groups of each view, and one route per method and path with its view and the lowest role that may call it. |
 | `backendPort`, `connectTimeout` | The port of every backend and the time the proxy waits for a connection. |
 | `dns` | How often the proxy looks up the address of a backend again, as the `dns` of a `BackendTrafficPolicy` on the Gateway that every other `BackendTrafficPolicy` merges with. Empty by default, which keeps the lifetime of the DNS answer. The Compose render sets one second and ignores the lifetime, because the DNS of Docker gives 600 seconds and a recreated container gets a new address. In the cluster a backend name is a Service, whose address stays. |
 | `replicas` | The number of Envoy proxies, 1 by default. |
@@ -218,7 +219,11 @@ A `ClientTrafficPolicy` on the listener `web` removes the member header, the ser
 
 The route of each site sets the headers `Content-Security-Policy`, `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff` on every answer of the site. The policy lets a page load and call only its own origin, refuses `<object>`, a `<base>` and a form that posts elsewhere, and forbids every other page to frame it. The partner site may also call the origin of `customerSite.issuer`, where it fetches the tokens of its OIDC sign-in. The Keycloak paths keep the headers that Keycloak sends.
 
-Each route of `adminConsole.routes` becomes a match of an `HTTPRoute` on the regular expression `/api/<name><path>`. The routes of one role and one service share an `HTTPRoute`, which a `SecurityPolicy` of that role covers: it accepts a token of the staff realm with the audience `jaypay-admin-console` and one of the role's realm roles in `realm_access.roles`, and denies everything else. A `BackendTrafficPolicy` turns the 401 and the 403 of the proxy into the JSON errors the console reads. A path or method without a route falls to the site, whose nginx answers 404 under `/api/` and `/realms/`. The routes point at `Backend` resources that name each Service by its full DNS name, so the same chart renders the resources that the Compose gateway reads, where the names are Compose service names. `make gateway-config` writes that render to `infra/docker/gateway/config/gateway.yaml`, and the gate fails when it is stale.
+Each route of `adminConsole.routes` becomes a match of an `HTTPRoute` on the regular expression `/api/<name><path>`. The routes of one role and one service share an `HTTPRoute`, which a `SecurityPolicy` of that role covers: it accepts a token of the staff realm with the audience `jaypay-admin-console` and one of the role's realm roles in `realm_access.roles`, and denies everything else. A `BackendTrafficPolicy` turns the 401 and the 403 of the proxy into the JSON errors the console reads. A path or method without a route falls to the site, whose nginx answers 404 under `/api/` and `/realms/`.
+
+Each route of `settlementSite.routes` becomes a match of an `HTTPRoute` on the listener `settlement`. The routes of one view, one role and one service share an `HTTPRoute`, which a `SecurityPolicy` of its own covers: it accepts a token of the staff realm with the audience `settlementSite.audience`, and allows it only when `realm_access.roles` holds a realm role that the role of the route admits and the claim `settlementSite.groupsClaim` holds a group of the view, two claims of one rule that must both match. The chart fails when a route names a view, a role or a service that the values do not list. A `ClientTrafficPolicy` on the listener removes `X-JayPay-Staff` and `X-JayPay-Service`, and the policy fills `X-JayPay-Staff` from the token as on the listener `admin`. Decision [0075](../docs/decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md).
+
+The routes point at `Backend` resources that name each Service by its full DNS name, so the same chart renders the resources that the Compose gateway reads, where the names are Compose service names. `make gateway-config` writes that render to `infra/docker/gateway/config/gateway.yaml`, and the gate fails when it is stale.
 
 The rate limit service keeps its counts in Valkey, so a limit holds across every proxy. Valkey keeps nothing on disk. A count lasts for the window of its limit and a restart only forgets the current windows. With `failClosed: false` a request passes uncounted when the rate limit service or Valkey does not answer, and the proxy counts it in `envoy_cluster_ratelimit_failure_mode_allowed`. Prometheus scrapes that counter from `/stats/prometheus` on port 19001 of every proxy, which it finds through `gateway-metrics`, and raises `GatewayRateLimitFailedOpen` until 10 minutes after the last such request. Prometheus shows the alert under Alerts and Grafana under Alerting, Alert rules. No Alertmanager sends it anywhere. Decision [0053](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0053-rate-limit-fails-open-in-sight.md). Valkey runs in the cluster only. The Compose stack runs the gateway without a rate limit, see the decision.
 
@@ -269,7 +274,7 @@ The comparison checks the facts that break a workload when they drift. It leaves
 - A workload whose environment names a file in `/etc/jaypay/authority` mounts a certificate authority there, in every environment and in every `ci/` case.
 - The Argo CD repo server mounts the published repository.
 - Every environment denies ingress by default, and its NetworkPolicies admit exactly the calls that its workloads make. See [Network policy](#network-policy).
-- Compose publishes each listener port of the gateway on the same port and no other, and the site addresses name those ports: `CUSTOMER_SITE_URL`, `KC_HOSTNAME` and `PARTNER_SITE_URL` of Keycloak in Compose and in `deploy/envs/local`, and `jayPayUrl` in `frontend/apps/partner/src/keycloak.ts`.
+- Compose publishes each listener port of the gateway on the same port and no other, and the site addresses name those ports: `CUSTOMER_SITE_URL`, `KC_HOSTNAME`, `PARTNER_SITE_URL` and `SETTLEMENT_SITE_URL` of Keycloak in Compose and in `deploy/envs/local`, and `jayPayUrl` in `frontend/apps/partner/src/keycloak.ts`.
 
 `make verify-selftest` plants a field Kubernetes does not know, a `latest` tag, a registry image without its digest, a database URL that names a certificate authority the workload does not mount, `Never` in a second environment, a dependency image that differs from Compose, a missing dependency file, a missing workload, a missing variable, a rendered Secret, a field the ApplicationSet does not know, with and without an environment repository, a wrong checksum of the Argo CD install, a repo server patch that matches nothing, a wrong checksum of the Envoy Gateway install, a rate limit image that differs from the install, a rate limit image without its digest, a field the Gateway does not know, a route with a limit that has no definition, a limit that a query string escapes, a dependency whose pods do not restart when its files change, a Collector image that differs from its Dockerfile, an alert rule that misses the first failed call to the rate limit service, a policy that admits a call nobody makes, a policy that lets a site reach a management port, a call that no policy admits, a default policy that selects nothing, a call to a port the Service does not expose, a site address and a published gateway port that differ from the listeners, and checks that the step fails on each one.
 
@@ -365,6 +370,7 @@ nodePorts:
   web: 30090
   admin: 30091
   partner: 30094
+  settlement: 30097
 staff:
   issuer: https://admin.<zone>/realms/staff
 customerSite:
@@ -372,7 +378,7 @@ customerSite:
 ```
 
 - With `nodePorts` the Service of the gateway has the type `NodePort` and each listener the given port on every node. They are the ports that `sites` of the Terraform module names. Without it the Service stays `ClusterIP`, as in the local cluster, where `make k8s-smoke` fails on any other type.
-- `dependency/keycloak.yaml` sets `KC_HOSTNAME` to `https://admin.<zone>`, and `CUSTOMER_SITE_URL` and `PARTNER_SITE_URL`, in `env` and in `realmConfig.env`, to `https://app.<zone>` and `https://partner.<zone>`. Keycloak then names those addresses in its tokens and redirects, whatever the request looks like behind the load balancer.
+- `dependency/keycloak.yaml` sets `KC_HOSTNAME` to `https://admin.<zone>`, and `CUSTOMER_SITE_URL`, `PARTNER_SITE_URL` and `SETTLEMENT_SITE_URL`, in `env` and in `realmConfig.env`, to `https://app.<zone>`, `https://partner.<zone>` and `https://settlement.<zone>`. Keycloak then names those addresses in its tokens and redirects, whatever the request looks like behind the load balancer.
 - `service/traffic-generator.yaml` sets `CUSTOMER_SITE_URL` and `ADMIN_CONSOLE_URL` to the same addresses. It still calls the gateway inside the cluster.
 
 `make cluster-down` removes what `make cluster-up` put there, in the order that leaves nothing behind outside the cluster:
@@ -415,7 +421,7 @@ dev/
   charts.yaml              chartRevision: the full commit of this repository whose charts dev runs
                            chartVersion: the version under which the registry holds those charts
   service.yaml             image.tag and image.digests of the eight services
-  frontend.yaml            image.tag and image.digests of the three sites
+  frontend.yaml            image.tag and image.digests of the four sites
   dependency.yaml, gateway.yaml, network-policy.yaml
   service/, frontend/, dependency/, gateway/, network-policy/
 prod/

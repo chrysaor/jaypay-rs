@@ -83,6 +83,7 @@ struct CancelRequest<'a> {
     reason_code: &'static str,
     reason: &'a str,
     reference: Option<&'a str>,
+    staff: &'a str,
 }
 
 impl BankingService {
@@ -103,10 +104,11 @@ impl BankingService {
             reason_code: reason.code.as_str(),
             reason: &reason.note,
             reference: reason.reference.as_deref(),
+            staff: &reason.staff,
         };
         let reply = match self
             .client
-            .post_as_staff::<_, TransferResult>(&self.base, path, &[], &reason.staff, &request)
+            .post::<_, TransferResult>(&self.base, path, &[], &request)
             .await
         {
             Ok(reply) => reply,

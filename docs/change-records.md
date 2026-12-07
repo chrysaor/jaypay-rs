@@ -12,7 +12,9 @@ Every HTTP route that changes data, by service, and where the change is kept. A 
 | `MEMBER` | The request comes through the customer site, which sets `X-JayPay-Customer-Site` and the member's own `X-JayPay-Member-Id` | Empty | Empty | Empty |
 | `SYSTEM` | A request from inside the network that names no person, or a change JayPay makes on its own | Empty | Required, a fixed code such as `INSIDE_THE_NETWORK` or `SIGN_UP_UNDONE` | Required. The calling service from `X-JayPay-Service`, or the service itself for a change it makes on its own. A request from inside the network that names no service is refused with 403 `SERVICE_NOT_NAMED` and stores nothing |
 
-The HTTP client of `jaypay_common` sends the name of its service, the one the service gives to observability, in `X-JayPay-Service` on every call. `scripts/smoke.sh`, `scripts/seed.py` and traffic-generator, which do not use that client, send `smoke`, `seed` and `traffic-generator`. Both gateways remove `X-JayPay-Service` from what they receive. A database CHECK keeps `service` filled on every `SYSTEM` row and empty on every other row. The admin console shows a `SYSTEM` row as `System (payment-service)`.
+The HTTP client of `jaypay_common` sends the name of its service, the one the service gives to observability, in `X-JayPay-Service` on every call. `scripts/smoke.sh`, `scripts/seed.py` and traffic-generator, which do not use that client, send `smoke`, `seed` and `traffic-generator`. Both gateways remove `X-JayPay-Service` from what they receive. A database CHECK keeps `service` filled on every `SYSTEM` row and empty on every other row.
+
+A `SYSTEM` row of `membership_change` and `bank_account_change` says in `service_proof`, answered as `serviceProof`, how its name was known: `PROVEN` when the service token of the caller proved it, which every service on Kubernetes requires, `DECLARED` when the caller gave it in `X-JayPay-Service` with nothing to prove it, as on Compose, and `SELF` for a change the service made on its own. A CHECK keeps the column empty on every other row, and a row written by the previous release, which does not know the column, leaves it empty. Decision [0076](decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md). The admin console shows a `SYSTEM` row as `System (payment-service)`.
 
 A member who reads its own history through the customer site gets every row without the staff member's name, and with the service's name.
 
@@ -20,17 +22,18 @@ A member who reads its own history through the customer site gets every row with
 
 | Service | Route | Record | Where, or why it is exempt |
 | --- | --- | --- | --- |
-| membership-service | `POST /memberships` | Recorded | `membership_change`, one row for each field of the new member. A failed account at the sign-in service adds `SIGN_UP_UNDONE` rows |
+| membership-service | `POST /memberships` | Recorded | `membership_change`, one row for each field of the new member. A failed account at the sign-in service adds `SIGN_UP_UNDONE` rows. A sign-up that goes on with a `PENDING` member of the same email address writes the fields it changed with the reason code `SIGN_UP_AGAIN`, and `member_account_action` the action `SIGN_UP_AGAIN` |
 | membership-service | `PUT /memberships/merchants` | Recorded | `membership_change`, one row for each field that changed. The email is stored sealed like the member's own email |
 | membership-service | `PUT /memberships/{id}` | Recorded | `membership_change`, one row for each field that changed |
+| membership-service | `POST /memberships/pending-accounts/{id}/check-again` | Exempt | Already recorded in `member_account_action`, one row for each check with the staff member, the reason code, the reason and the reference, which a trigger keeps from change. A member whose account is missing gets the `SIGN_UP_UNDONE` rows of `membership_change` |
 | banking-service | `POST /banking/account/register` | Recorded | `bank_account_change`, with the account before and after. No account number is copied into the row |
 | banking-service | `POST /banking/account/register-eda` | Recorded | `bank_account_change`, as for `register` |
 | banking-service | `POST /banking/info` | Exempt | Reads an account at the bank and changes nothing |
 | banking-service | `POST /banking/firmbanking/request` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/recharge` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/recharge/rollback` | Exempt | Moves money back. `bank_transfer` keeps each transfer, its request id and its state |
-| banking-service | `POST /banking/firmbanking/void` | Recorded | `bank_transfer_closing`, action `VOID`, in the transaction that cancels the transfer. It names the staff member and the reason when a person asks, and as `SYSTEM` only the service otherwise. A repeated void writes no row |
-| banking-service | `POST /banking/firmbanking/close-as-not-paid` | Recorded | `bank_transfer_closing`, action `CLOSE_AS_NOT_PAID`, in the transaction that sets `closed_as_not_paid_at`, with the staff member, the reason and the service. Without a staff member it is refused. A repeated close writes no row |
+| banking-service | `POST /banking/firmbanking/void` | Recorded | `bank_transfer_closing`, action `VOID`, in the transaction that cancels the transfer. It names the staff member and the reason when a person asks, and as `SYSTEM` only the service otherwise, with whether the service was proven. A repeated void writes no row |
+| banking-service | `POST /banking/firmbanking/close-as-not-paid` | Recorded | `bank_transfer_closing`, action `CLOSE_AS_NOT_PAID`, in the transaction that sets `closed_as_not_paid_at`, with the staff member, the reason, the service and whether the service was proven. Without a staff member it is refused. A repeated close writes no row |
 | banking-service | `POST /banking/firmbanking/inquire` | Exempt | Stores what the bank answered about a transfer. `bank_transfer` keeps the answer with `inquired_at` and `inquiry_answer` |
 | payment-service | `POST /merchants/{merchantId}/api-keys` | Recorded | `merchant_api_key_change`, action `ISSUED`. The key and its hash are never copied into the row |
 | payment-service | `DELETE /merchants/{merchantId}/api-keys/{keyId}` | Recorded | `merchant_api_key_change`, action `REVOKED`. Revoking a key that is already revoked writes no row |
@@ -40,7 +43,8 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /payment/reviews/{paymentId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /checkout/sessions` | Exempt | Opens a checkout for a payment. `checkout_session` keeps it |
 | payment-service | `POST /payment/checkout/{sessionId}/approve` | Exempt | Moves money. `checkout_session` and `payment` keep the approval |
-| payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required |
+| payment-service | `POST /settlement/payout-stop` | Exempt | Already recorded in `payout_stop` with the cause `STAFF`, whose `stopped_by`, `reason_code` and `reason` are required, in the transaction of the stop. A trigger refuses to change or delete the row |
+| payment-service | `POST /settlement/payout-stop/lift` | Exempt | Already recorded in `payout_stop`, whose `lifted_by` and `lift_reason` are required, with the `lift_reason_code` and `lift_reference` of the request. A trigger lets a row get its lift once |
 | payment-service | `POST /settlement/payouts/{payoutId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/new-attempt` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/acknowledge` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -48,8 +52,19 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/payouts/{payoutId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | payment-service | `POST /settlement/unpaid-payments/{paymentId}/settle-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
-| payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member and the reason, and it changes no money and no entry |
+| payment-service | `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` | Exempt | Already recorded in `review_action` with the staff member, the reason and the outcome of the reconciliation, or `LEDGER_NOT_READ`, and it changes no money and no entry |
 | payment-service | `PUT /settlement/merchant-reconciliation/schedule` | Exempt | Already recorded in `merchant_reconciliation_schedule_change` with the staff member, the reason code and the reason |
+| payment-service | `POST /payments/{paymentId}/refunds` | Exempt | Moves money. The `refund` row keeps the refund, its `Idempotency-Key`, its reason, the memo or reference of staff and who asked for it, the merchant's key or the staff member |
+| payment-service | `POST /settlement/refunds/{refundId}/ask-again` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/refunds/{refundId}/close` | Exempt | Already recorded in `review_action` with the staff member and the reason |
+| payment-service | `POST /settlement/refunds/{refundId}/approve` | Exempt | Already recorded in `refund_approval` with `changed_by`, the staff member, the reason code and the reason, in the columns of this page |
+| payment-service | `POST /settlement/refunds/{refundId}/refuse` | Exempt | Already recorded in `refund_approval` with `changed_by`, the staff member, the reason code and the reason, in the columns of this page |
+| payment-service | `PUT /merchants/{merchantId}/refund-controls` | Exempt | Already recorded in `merchant_refund_control_change` with `changed_by`, the staff member, the reason code and the reason, in the columns of this page |
+| payment-service | `POST /merchants/{merchantId}/webhook-endpoints` | Exempt | Already recorded in `webhook_endpoint_change`, action `CREATED`, with `changed_by`, the staff member or the merchant, the reason code and the reason. The signing secret is never copied into the row |
+| payment-service | `POST /merchants/{merchantId}/webhook-endpoints/{endpointId}/disable` | Exempt | Already recorded in `webhook_endpoint_change`, action `DISABLED`, as for the registration |
+| payment-service | `POST /merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` | Exempt | Already recorded in `webhook_endpoint_change`, action `SIGNING_SECRET_ROTATED`, as for the registration. Neither secret is copied into the row |
+| payment-service | `POST /merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the merchant or the staff member, the reason code and the reason |
+| payment-service | `POST /settlement/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the staff member, the reason code and the reason |
 | money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
 | money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
@@ -64,6 +79,9 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
+| money-service | `POST /ledger/refunds` | Exempt | Moves money. The ledger keeps each refund with its request id, and only payment-service calls it |
+| money-service | `POST /ledger/adjustments` | Exempt | Moves money. `ledger_adjustment` keeps each adjustment with the staff member, the reason, the reference and the approval it waited for, and `approval_decision` keeps every decision on it, as decision 0077 reads |
+| money-service | `POST /ledger/bank-claims/answer` | Exempt | Moves money. `bank_claim` keeps the answer of the bank on money paid ahead of it, and only remittance-service calls it |
 | money-aggregation-service | `POST /money/aggregation/get-money-sum-by-address` | Exempt | Reads a sum and changes nothing |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
@@ -72,6 +90,10 @@ A member who reads its own history through the customer site gets every row with
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/close-as-not-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` | Exempt | Already recorded in `review_action` with the staff member, the reason and the reference |
+
+## Approvals
+
+An action of staff that moves money without an answer of the bank waits for approval by its amount, as decision [0077](decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md) reads. The routes `POST {prefix}/approvals/{approvalId}/approve`, `approve-as-admin`, `refuse` and `cancel`, with the prefix `/money`, `/remittance` or `/settlement`, come from `jaypay_common::approval_book` and are not in `web.rs`, so the check does not read them. Each writes one row of `approval_decision` with the staff member, the decision, the reason code, the reason and the reference, in the transaction that changes `approval_request`. A trigger refuses any UPDATE or DELETE of `approval_decision`. The request itself is written as a `REQUESTED` row, the sweep writes `EXPIRED` and `OVERTAKEN` rows without a staff member, and the action writes `CARRIED_OUT` in the transaction that moves the money. `POST /ledger/staff-alone-actions` of money-service, which counts what a staff member acted on alone in a day, is called only by remittance-service and payment-service, and `staff_alone_action` keeps every count with the service, the action, the subject and the amount.
 
 ## Reading the history
 

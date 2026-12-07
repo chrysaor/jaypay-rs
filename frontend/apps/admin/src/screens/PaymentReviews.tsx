@@ -7,6 +7,7 @@ import { findPaymentReviews, retryPaymentReview, type PaymentReview } from '../a
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 import { LateWork } from './LateWork'
+import { PendingAccounts } from './PendingAccounts'
 
 function Actions({ review }: { review: PaymentReview }) {
   const queryClient = useQueryClient()
@@ -136,6 +137,7 @@ export function PaymentReviews() {
         </table>
       ) : null}
       <LateWork />
+      <PendingAccounts />
     </>
   )
 }

@@ -1,6 +1,6 @@
 use jaypay_common::http_client::{HttpClient, Url};
 use serde::{Deserialize, Serialize};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::{
     application::Wallet,
@@ -30,6 +30,23 @@ struct MoneyChangingRequest<'a> {
 struct RefundRequest<'a> {
     request_id: &'a str,
     refunded_request_id: &'a str,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    ahead_of_bank: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BankClaimAnswer<'a> {
+    request_id: &'a str,
+    bank_paid: bool,
+}
+
+#[derive(Deserialize)]
+struct BankClaimAnswered {
+    #[serde(default)]
+    status: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -176,12 +193,69 @@ impl Wallet for MoneyService {
         Voiding::Unconfirmed
     }
 
-    async fn refund(&self, request_id: &str, refunded_request_id: &str) -> Outcome {
+    async fn refund(
+        &self,
+        request_id: &str,
+        refunded_request_id: &str,
+        ahead_of_bank: bool,
+    ) -> Outcome {
         let request = RefundRequest {
             request_id,
             refunded_request_id,
+            ahead_of_bank,
         };
         self.change("/money/refund", request_id, &request).await
+    }
+
+    async fn answer_bank_claim(&self, debit_request_id: &str, bank_paid: bool) -> bool {
+        let request = BankClaimAnswer {
+            request_id: debit_request_id,
+            bank_paid,
+        };
+        match self
+            .client
+            .post::<_, BankClaimAnswered>(&self.base, "/ledger/bank-claims/answer", &[], &request)
+            .await
+        {
+            Ok(reply) if reply.status.is_success() => {
+                info!(
+                    request_id = debit_request_id,
+                    bank_paid,
+                    status = reply.body.and_then(|answered| answered.status).as_deref(),
+                    "money-service took the answer of the bank to the claim of a refund paid ahead of it"
+                );
+                true
+            }
+            Ok(reply) => match reply.body.and_then(|answered| answered.error).as_deref() {
+                Some("NO_BANK_CLAIM") => {
+                    info!(
+                        request_id = debit_request_id,
+                        "money-service holds no claim on the bank for this transfer, so there is nothing to answer"
+                    );
+                    true
+                }
+                Some("BANK_CLAIM_ANSWERED_OTHERWISE") => {
+                    error!(
+                        request_id = debit_request_id,
+                        bank_paid,
+                        "money-service already holds the other answer of the bank to the claim of this transfer, so the ledger and the bank disagree"
+                    );
+                    true
+                }
+                _ => {
+                    warn!(
+                        request_id = debit_request_id,
+                        status = reply.status.as_u16(),
+                        "money-service did not take the answer of the bank to a claim, the sweep tries again"
+                    );
+                    false
+                }
+            },
+            Err(unanswered) => {
+                warn!(request_id = debit_request_id, error = %unanswered, "money-service did not answer the claim on the bank, the sweep tries again");
+                false
+            }
+        }
     }
 
     async fn confirm_transfer(&self, debit_request_id: &str) -> bool {

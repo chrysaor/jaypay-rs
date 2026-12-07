@@ -73,8 +73,16 @@ pub struct Ledger {
     pub merchant_ledgers_unanswered: bool,
     pub merchant_ledger_frozen: Option<Value>,
     pub merchant_ledger_shifts: HashMap<String, [i64; 3]>,
+    pub merchant_refund_shifts: HashMap<String, [i64; 2]>,
     pub fee_revenue_shift: i64,
     pub merchant_ledger_reads: Vec<String>,
+    pub refund_calls: Vec<String>,
+    pub recorded_refunds: HashMap<String, Value>,
+    pub refunds_lost: i32,
+    pub refund_refusing_with: Option<String>,
+    pub payers_without_wallet: HashSet<String>,
+    pub alone_actions: Vec<(String, String, i64)>,
+    pub alone_book_down: bool,
 }
 
 #[derive(Clone, Default)]
@@ -150,6 +158,14 @@ impl JayPay {
         });
     }
 
+    pub fn shifts_the_refunds_of(&self, merchant: &str, shift: [i64; 2]) {
+        self.with(|ledger| {
+            ledger
+                .merchant_refund_shifts
+                .insert(merchant.to_owned(), shift)
+        });
+    }
+
     fn pool(&self) -> PgPool {
         self.database.lock().unwrap().clone().unwrap()
     }
@@ -169,6 +185,14 @@ impl JayPay {
             );
             ledger.sent.push(format!("{account}:{amount} SUCCEEDED"));
         });
+    }
+
+    pub fn refund_calls(&self) -> Vec<String> {
+        self.with(|ledger| ledger.refund_calls.clone())
+    }
+
+    pub fn recorded_refunds(&self) -> usize {
+        self.with(|ledger| ledger.recorded_refunds.len())
     }
 
     pub fn transfer_becomes(&self, request_id: &str, status: &str) {
@@ -228,6 +252,8 @@ impl JayPay {
             .route("/money/decrease", post(decrease))
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
+            .route("/ledger/staff-alone-actions", post(alone_action))
+            .route("/ledger/refunds", post(record_refund))
             .route("/ledger/reconciliation", get(reconciliation))
             .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
@@ -394,6 +420,36 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     answer
 }
 
+async fn alone_action(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let action = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.alone_book_down {
+            return (StatusCode::SERVICE_UNAVAILABLE, "").into_response();
+        }
+        let staff = text(&action["staff"]);
+        let key = format!(
+            "{}:{}:{}:{staff}",
+            text(&action["service"]),
+            text(&action["action"]),
+            text(&action["subject"])
+        );
+        let total_before: i64 = ledger
+            .alone_actions
+            .iter()
+            .filter(|(by, earlier, _)| *by == staff && *earlier != key)
+            .map(|(_, _, amount)| amount)
+            .sum();
+        let earlier = ledger.alone_actions.iter().any(|(_, at, _)| *at == key);
+        let recorded = earlier || total_before <= action["limit"].as_i64().unwrap();
+        if recorded && !earlier {
+            ledger
+                .alone_actions
+                .push((staff, key, action["amount"].as_i64().unwrap()));
+        }
+        axum::Json(json!({"recorded": recorded, "totalBefore": total_before})).into_response()
+    })
+}
+
 async fn confirm_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
     let payment_id = text(&read(&body)["paymentId"]);
     jaypay.with(|ledger| {
@@ -406,6 +462,43 @@ async fn confirm_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             ledger.confirmed_payouts.push(payment_id.clone());
         }
         respond(200, json!({"paymentId": payment_id}).to_string())
+    })
+}
+
+async fn record_refund(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let record = read(&body);
+    let payment_id = text(&record["paymentId"]);
+    let entry_key = format!("refund:{payment_id}:{}", text(&record["refundId"]));
+    jaypay.with(|ledger| {
+        ledger.refund_calls.push(entry_key.clone());
+        if ledger.refunds_lost > 0 {
+            ledger.refunds_lost -= 1;
+            return respond(503, r#"{"status":503}"#);
+        }
+        if let Some(error) = &ledger.refund_refusing_with {
+            return respond(409, json!({ "error": error }).to_string());
+        }
+        if let Some(earlier) = ledger.recorded_refunds.get(&entry_key) {
+            if *earlier != record {
+                return respond(409, r#"{"error":"REFUND_RECORDED_OTHERWISE"}"#);
+            }
+        } else {
+            if record["afterPayout"] != true && ledger.recorded_payouts.contains_key(&payment_id) {
+                return respond(409, r#"{"error":"PAYOUT_RECORDED"}"#);
+            }
+            let payer = text(&record["payerId"]);
+            if ledger.payers_without_wallet.contains(&payer) {
+                return respond(409, r#"{"error":"NO_WALLET_TO_RECEIVE"}"#);
+            }
+            *ledger.balances.entry(payer).or_default() += record["amount"].as_i64().unwrap();
+            ledger
+                .recorded_refunds
+                .insert(entry_key.clone(), record.clone());
+        }
+        respond(
+            200,
+            json!({"paymentId": payment_id, "refundId": text(&record["refundId"]), "entryKey": entry_key, "amount": record["amount"], "fee": record["fee"]}).to_string(),
+        )
     })
 }
 
@@ -542,14 +635,14 @@ async fn close_as_not_paid(
 fn cancelled(jaypay: &JayPay, headers: &HeaderMap, body: &Bytes, call: &str) -> Response {
     let request = read(body);
     let id = text(&request["requestId"]);
-    let staff = headers
-        .get("x-jaypay-staff")
-        .and_then(|staff| staff.to_str().ok())
-        .map(str::to_owned);
+    let staff = request["staff"].as_str().map(str::to_owned);
     jaypay.with(|ledger| {
         ledger.voids.push(format!("{call} {id}"));
         if ledger.voids_failing {
             return respond(503, r#"{"status":503}"#);
+        }
+        if headers.contains_key("x-jaypay-staff") {
+            return respond(403, r#"{"error":"STAFF_HEADER_NOT_FROM_GATEWAY"}"#);
         }
         if call == "close-as-not-paid" && staff.is_none() {
             return respond(403, r#"{"error":"STAFF_NOT_NAMED"}"#);
@@ -595,14 +688,26 @@ fn cancelled(jaypay: &JayPay, headers: &HeaderMap, body: &Bytes, call: &str) -> 
 }
 
 async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
-    let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+    let rows: Vec<(i64, i64, i64, i64, i64, i64, i64)> = sqlx::query_as(
         "SELECT franchise_id, \
-                coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
-                coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
-                coalesce(sum(payout) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
-                coalesce(sum(fee), 0)::bigint \
+                coalesce(sum(payout - before_shares) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
+                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
+                coalesce(sum(payout - before_shares - offset_kept) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
+                coalesce(sum(fee - fees_back), 0)::bigint, \
+                coalesce(sum(entries), 0)::bigint, \
+                coalesce(sum(after_shares), 0)::bigint \
+                  - coalesce(sum(offset_kept) FILTER (WHERE payment_status = 'SETTLED' OR tried), 0)::bigint \
          FROM (SELECT payment.*, EXISTS (SELECT 1 FROM payout_payment \
-                                         WHERE payout_payment.payment_id = payment.payment_id) AS tried \
+                                         WHERE payout_payment.payment_id = payment.payment_id) AS tried, \
+                      coalesce(payment.payout_offset, 0) AS offset_kept, \
+                      coalesce((SELECT sum(merchant_share) FROM refund WHERE refund.payment_id = payment.payment_id \
+                                AND refund.refund_status = 'SUCCEEDED' AND NOT refund.after_payout), 0) AS before_shares, \
+                      coalesce((SELECT sum(merchant_share) FROM refund WHERE refund.payment_id = payment.payment_id \
+                                AND refund.refund_status = 'SUCCEEDED' AND refund.after_payout), 0) AS after_shares, \
+                      coalesce((SELECT sum(fee_back) FROM refund WHERE refund.payment_id = payment.payment_id \
+                                AND refund.refund_status = 'SUCCEEDED'), 0) AS fees_back, \
+                      (SELECT count(*) FROM refund WHERE refund.payment_id = payment.payment_id \
+                       AND refund.refund_status = 'SUCCEEDED' AND refund.merchant_share > 0) AS entries \
                FROM payment WHERE payment_status IN ('PAID', 'SETTLED') AND payment_id <= $1) paid \
          GROUP BY franchise_id ORDER BY franchise_id::text",
     )
@@ -614,11 +719,13 @@ async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
         "feeRevenue": rows.iter().map(|row| row.4).sum::<i64>(),
         "merchants": rows
             .iter()
-            .map(|(merchant, payables, open, confirmed, _)| json!({
+            .map(|(merchant, payables, open, confirmed, _, refunds, receivable)| json!({
                 "merchantId": merchant.to_string(),
                 "payables": payables,
                 "openPayouts": open,
                 "confirmedPayouts": confirmed,
+                "refunds": refunds,
+                "receivable": receivable,
             }))
             .collect::<Vec<_>>(),
         "nextAfter": null,
@@ -668,6 +775,15 @@ async fn merchant_ledgers(
                 .into_iter()
                 .zip(shift)
             {
+                held[field] = json!(held[field].as_i64().unwrap() + by);
+            }
+        }
+        for (merchant, shift) in &ledger.merchant_refund_shifts {
+            let held = merchants
+                .iter_mut()
+                .find(|held| held["merchantId"] == *merchant)
+                .unwrap();
+            for (field, by) in ["refunds", "receivable"].into_iter().zip(shift) {
                 held[field] = json!(held[field].as_i64().unwrap() + by);
             }
         }

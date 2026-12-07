@@ -96,6 +96,7 @@ struct VoidRequest<'a> {
     reason_code: &'static str,
     reason: &'a str,
     reference: Option<&'a str>,
+    staff: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -240,10 +241,11 @@ impl BankingService {
             reason_code: reason.code.as_str(),
             reason: &reason.note,
             reference: reason.reference.as_deref(),
+            staff: &reason.staff,
         };
         match self
             .client
-            .post_as_staff::<_, VoidResult>(&self.base, path, &[], &reason.staff, &request)
+            .post::<_, VoidResult>(&self.base, path, &[], &request)
             .await
         {
             Ok(reply) => {

@@ -1,3 +1,10 @@
+{{- $proven := eq (.Values.env.SERVICE_IDENTITY | default "") "proven" }}
+{{- $audiences := list }}
+{{- range $name, $value := .Values.env }}
+{{- if regexMatch "^SERVICE_[A-Z0-9_]+_URL$" $name }}
+{{- $audiences = append $audiences (urlParse $value).hostname }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -13,9 +20,14 @@ spec:
     metadata:
       labels:
         {{- include "service.labels" . | nindent 8 }}
-      {{- if .Values.authority }}
+      {{- if or .Values.authority $proven }}
       annotations:
+        {{- if .Values.authority }}
         checksum/files: {{ include "service.authority" . | sha256sum }}
+        {{- end }}
+        {{- if $proven }}
+        jaypay.io/gateway-account: {{ required "gatewayAccount names the service accounts of the gateway proxies when SERVICE_IDENTITY is proven" .Values.gatewayAccount | quote }}
+        {{- end }}
       {{- end }}
     spec:
       serviceAccountName: {{ .Release.Name }}
@@ -84,6 +96,16 @@ spec:
               mountPath: /etc/jaypay/authority
               readOnly: true
             {{- end }}
+            {{- if $proven }}
+            - name: identity
+              mountPath: /var/run/jaypay/identity
+              readOnly: true
+            {{- if $audiences }}
+            - name: service-tokens
+              mountPath: /var/run/jaypay/service-tokens
+              readOnly: true
+            {{- end }}
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir: {}
@@ -91,4 +113,36 @@ spec:
         - name: authority
           configMap:
             name: {{ .Release.Name }}-authority
+        {{- end }}
+        {{- if $proven }}
+        - name: identity
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
+              - configMap:
+                  name: kube-root-ca.crt
+                  items:
+                    - key: ca.crt
+                      path: ca.crt
+              - downwardAPI:
+                  items:
+                    - path: namespace
+                      fieldRef:
+                        fieldPath: metadata.namespace
+                    - path: gateway
+                      fieldRef:
+                        fieldPath: metadata.annotations['jaypay.io/gateway-account']
+        {{- if $audiences }}
+        - name: service-tokens
+          projected:
+            sources:
+              {{- range $audiences | uniq | sortAlpha }}
+              - serviceAccountToken:
+                  audience: {{ . }}
+                  path: {{ . }}
+                  expirationSeconds: {{ $.Values.serviceTokenSeconds }}
+              {{- end }}
+        {{- end }}
         {{- end }}

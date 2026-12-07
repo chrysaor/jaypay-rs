@@ -3,6 +3,7 @@ gateway:
   event-flow-service: [http]
   frontend-admin: [http]
   frontend-partner: [http]
+  frontend-settlement: [http]
   frontend-web: [http]
   keycloak: [http]
   membership-service: [http]

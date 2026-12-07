@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use payment_service::AMOUNT_MAX;
 use reqwest::{RequestBuilder, StatusCode};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{Payment, assert_default_error, error, logged, payment};
 use tokio::sync::Barrier;
 use uuid::Uuid;
@@ -185,7 +185,8 @@ async fn shows_a_key_once_and_stores_only_its_hash() {
     assert_eq!(keys[0]["prefix"], issued["prefix"]);
     assert_eq!(keys[0]["createdAt"], issued["createdAt"]);
     assert_eq!(keys[0]["revokedAt"], Value::Null);
-    assert_eq!(keys[0].as_object().unwrap().len(), 4, "{keys}");
+    assert_eq!(keys[0]["scopes"], json!(["CHECKOUT", "READ", "REFUND"]));
+    assert_eq!(keys[0].as_object().unwrap().len(), 5, "{keys}");
     assert!(!keys.to_string().contains(&credential[11..]), "{keys}");
 
     let stored: (bool, String) = sqlx::query_as(
@@ -448,11 +449,28 @@ async fn opens_one_session_for_an_order_of_a_merchant() {
     let (status, again) = open_with(
         &service,
         Some(&credential),
-        order(&order_id, "3000.0", "https://shop.example/elsewhere"),
+        order(&order_id, "3000.0", RETURN_URL),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{again}");
     assert_eq!(again, session);
+
+    let (status, elsewhere) = open_with(
+        &service,
+        Some(&credential),
+        order(&order_id, "3000", "https://shop.example/elsewhere"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{elsewhere}");
+    assert_eq!(error(&elsewhere), "ORDER_ID_REUSED");
+    let (status, renamed) = open_with(
+        &service,
+        Some(&credential),
+        order(&order_id, "3000", RETURN_URL).replace("Two cups of coffee", "Three cups of coffee"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{renamed}");
+    assert_eq!(error(&renamed), "ORDER_ID_REUSED");
 
     let (status, answer) = open_with(
         &service,

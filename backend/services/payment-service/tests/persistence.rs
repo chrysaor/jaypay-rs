@@ -11,7 +11,7 @@ use payment_service::{
     application::{Payments, PayoutStops, Payouts},
     domain::{
         BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
-        PaymentStatus, PayoutAttempt, PayoutStatus, Price, RequestId,
+        PaymentStatus, PayoutAttempt, PayoutStatus, Price, Reason, ReasonCode, RequestId,
     },
 };
 use sqlx::Error;
@@ -394,13 +394,25 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     );
 }
 
+fn lifted_by_jay(note: &str) -> Reason {
+    Reason {
+        code: ReasonCode::Other,
+        note: note.to_owned(),
+        reference: None,
+        staff: "jay".to_owned(),
+    }
+}
+
 #[tokio::test]
 async fn keeps_one_stop_in_force_and_lifts_it_once() {
     let postgres = Postgres::start().await;
     let (database, store, gauge) = store(&postgres).await;
 
     assert_eq!(store.latest().await.unwrap(), None);
-    assert_eq!(store.lift("jay", "nothing").await.unwrap(), None);
+    assert_eq!(
+        store.lift(None, &lifted_by_jay("nothing")).await.unwrap(),
+        None
+    );
     store.stop("first").await.unwrap();
     store.stop("second").await.unwrap();
 
@@ -409,7 +421,11 @@ async fn keeps_one_stop_in_force_and_lifts_it_once() {
     assert!(latest.active());
     assert_eq!(latest.reason, "first");
 
-    let lifted = store.lift("jay", "corrected").await.unwrap().unwrap();
+    let lifted = store
+        .lift(None, &lifted_by_jay("corrected"))
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(gauge.get(), 0);
     assert!(!lifted.active());
     assert_eq!(lifted.reason, "first");
@@ -418,7 +434,10 @@ async fn keeps_one_stop_in_force_and_lifts_it_once() {
         (lift.lifted_by.as_str(), lift.reason.as_str()),
         ("jay", "corrected")
     );
-    assert_eq!(store.lift("jay", "again").await.unwrap(), None);
+    assert_eq!(
+        store.lift(None, &lifted_by_jay("again")).await.unwrap(),
+        None
+    );
     assert_eq!(store.latest().await.unwrap(), Some(lifted));
 
     store.stop("third").await.unwrap();

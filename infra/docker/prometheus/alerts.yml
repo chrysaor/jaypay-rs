@@ -12,11 +12,11 @@ groups:
       - alert: SettlementPayoutsStopped
         expr: jaypay_settlement_payouts_stopped == 1
         annotations:
-          summary: Settlement on {{ $labels.instance }} pays no merchant until an admin lifts the payout stop, because the ledger did not reconcile or could not be read
+          summary: Settlement on {{ $labels.instance }} pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
       - alert: PaidPaymentNotPaidOut
         expr: max by (namespace, reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds{reason!="MERCHANT_SWITCHED_OFF"}) > 3600
         annotations:
-          summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Payouts page of the admin console lists it
+          summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Unpaid payments page of the settlement site lists it
       - alert: PayoutProcessingOverdue
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PROCESSING_OVERDUE"}) > 0
         annotations:
@@ -50,12 +50,36 @@ groups:
         for: 5m
         annotations:
           summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
+      - alert: RefundNotRecorded
+        expr: max by (namespace) (jaypay_refunds_requested_oldest_age_seconds) > 900
+        annotations:
+          summary: A refund has waited {{ $value | humanizeDuration }} for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
+      - alert: RefundAwaitingApprovalTooLong
+        expr: max by (namespace) (jaypay_refunds_awaiting_approval_oldest_age_seconds) > 3600
+        annotations:
+          summary: A refund over the limit of a day of its merchant has waited {{ $value | humanizeDuration }} for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
+      - alert: RefundHasNoWalletToReceiveIt
+        expr: max by (namespace) (jaypay_refunds_no_wallet_to_receive) > 0
+        annotations:
+          summary: '{{ $value }} refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE'
+      - alert: MerchantBalanceNegativeTooLong
+        expr: max by (namespace) (jaypay_merchant_balances_negative_overdue) > 0
+        annotations:
+          summary: '{{ $value }} merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them'
+      - alert: WebhookDeliveriesFailed
+        expr: max by (namespace) (jaypay_webhook_deliveries_failed) > 0
+        annotations:
+          summary: '{{ $value }} webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED'
   - name: ledger
     rules:
       - alert: LedgerDoesNotReconcile
         expr: jaypay_ledger_difference != 0 or jaypay_ledger_mismatched_wallets != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled does not match the wallets, because money moved past the ledger or a wallet differs from its account in it
+      - alert: BankClaimsDoNotReconcile
+        expr: jaypay_ledger_bank_claims_difference != 0
+        annotations:
+          summary: The open claims on the bank that {{ $labels.instance }} reconciled differ by {{ $value }} won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
       - alert: LedgerEntryUnbalanced
         expr: jaypay_ledger_unbalanced_entries != 0
         annotations:
@@ -119,10 +143,22 @@ groups:
         expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0
         annotations:
           summary: '{{ $value }} payments are unfinished and the sweep no longer tries them'
+      - alert: MemberAccountNotSettled
+        expr: max by (namespace) (jaypay_member_accounts_given_up) > 0
+        annotations:
+          summary: '{{ $value }} members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page'
       - alert: BankTransferRefusedButMoved
         expr: max by (namespace) (jaypay_bank_transfers_refused_but_moved) > 0
         annotations:
           summary: '{{ $value }} bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid'
+      - alert: ApprovalWaitsLong
+        expr: max by (namespace, service) (jaypay_approval_oldest_age_seconds{status="WAITING"}) > 14400
+        annotations:
+          summary: An action of staff on money in {{ $labels.service }} has waited {{ $value | humanizeDuration }} for approval. Approve, refuse or cancel it on the Approvals page before it expires
+      - alert: ApprovalNotCarriedOut
+        expr: max by (namespace, service) (jaypay_approval_oldest_age_seconds{status="APPROVED"}) > 600
+        annotations:
+          summary: An approved action of staff on money in {{ $labels.service }} was approved {{ $value | humanizeDuration }} ago and has not run, because the sweep that carries it out keeps failing
       - alert: FlowStepsDropped
         expr: sum by (namespace, service, reason) (increase(flow_steps_dropped_total[10m])) > 0
         annotations:

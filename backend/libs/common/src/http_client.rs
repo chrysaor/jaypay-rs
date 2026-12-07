@@ -1,6 +1,7 @@
 use std::{
     error::Error,
     fmt,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -17,7 +18,8 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
     metrics::Metrics,
-    staff::{SERVICE_HEADER, STAFF_HEADER},
+    service_identity::{TOKEN_DIRECTORY, TOKEN_HEADER},
+    staff::SERVICE_HEADER,
 };
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -73,6 +75,7 @@ impl Error for Unanswered {
 pub struct HttpClient {
     client: Client,
     metrics: Metrics,
+    tokens: PathBuf,
 }
 
 impl HttpClient {
@@ -88,7 +91,27 @@ impl HttpClient {
             .timeout(request_timeout)
             .default_headers(caller)
             .build()?;
-        Ok(Self { client, metrics })
+        Ok(Self {
+            client,
+            metrics,
+            tokens: PathBuf::from(TOKEN_DIRECTORY),
+        })
+    }
+
+    pub fn with_tokens(self, directory: impl Into<PathBuf>) -> Self {
+        Self {
+            tokens: directory.into(),
+            ..self
+        }
+    }
+
+    async fn token_for(&self, base: &Url) -> Option<String> {
+        let audience = base.host_str()?;
+        let token = tokio::fs::read_to_string(self.tokens.join(audience))
+            .await
+            .ok()?;
+        let token = token.trim();
+        (!token.is_empty()).then(|| token.to_owned())
     }
 
     pub async fn get<T: DeserializeOwned>(
@@ -97,7 +120,7 @@ impl HttpClient {
         route: &'static str,
         variables: &[&str],
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::GET, base, route, variables, None::<&()>, None)
+        self.send(Method::GET, base, route, variables, None::<&()>)
             .await
     }
 
@@ -108,27 +131,8 @@ impl HttpClient {
         variables: &[&str],
         body: &B,
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::POST, base, route, variables, Some(body), None)
+        self.send(Method::POST, base, route, variables, Some(body))
             .await
-    }
-
-    pub async fn post_as_staff<B: Serialize, T: DeserializeOwned>(
-        &self,
-        base: &Url,
-        route: &'static str,
-        variables: &[&str],
-        staff: &str,
-        body: &B,
-    ) -> Result<Reply<T>, Unanswered> {
-        self.send(
-            Method::POST,
-            base,
-            route,
-            variables,
-            Some(body),
-            Some(staff),
-        )
-        .await
     }
 
     async fn send<B: Serialize, T: DeserializeOwned>(
@@ -138,18 +142,11 @@ impl HttpClient {
         route: &'static str,
         variables: &[&str],
         body: Option<&B>,
-        staff: Option<&str>,
     ) -> Result<Reply<T>, Unanswered> {
         let raw = self
-            .exchange(method, base, route, variables, |request| {
-                let request = match staff {
-                    Some(staff) => request.header(STAFF_HEADER, staff),
-                    None => request,
-                };
-                match body {
-                    Some(body) => request.json(body),
-                    None => request,
-                }
+            .exchange(method, base, route, variables, |request| match body {
+                Some(body) => request.json(body),
+                None => request,
             })
             .await?;
         let body = if raw.status.is_success() && !raw.body.trim_ascii().is_empty() {
@@ -190,7 +187,11 @@ impl HttpClient {
                     &mut HeaderInjector(&mut headers),
                 )
             });
-            let request = prepare(self.client.request(method.clone(), url).headers(headers));
+            let mut request = self.client.request(method.clone(), url).headers(headers);
+            if let Some(token) = self.token_for(base).await {
+                request = request.header(TOKEN_HEADER, token);
+            }
+            let request = prepare(request);
             let response = request.send().await.map_err(Unanswered::Transport)?;
             status = Some(response.status());
             Span::current().record("http.response.status_code", response.status().as_u16());

@@ -7,6 +7,7 @@ import { renderApp, signedInAs } from '../test/render'
 const others = {
   'GET /api/money/money/reviews': { body: [] },
   'GET /api/remittance/remittance/reviews': { body: [] },
+  'GET /api/membership/memberships/pending-accounts': { body: [] },
 }
 const listRoute = 'GET /api/payment/payment/reviews'
 const retryRoute = 'POST /api/payment/payment/reviews/41/retry'

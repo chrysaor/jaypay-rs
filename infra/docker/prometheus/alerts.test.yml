@@ -67,7 +67,7 @@ tests:
         alertname: GatewayRateLimitFailedOpen
         exp_alerts: []
 
-  - name: the payout stop raises the alert until an admin lifts it
+  - name: the payout stop raises the alert until a settlement manager lifts it
     interval: 10s
     input_series:
       - series: 'jaypay_settlement_payouts_stopped{instance="payment-service:9080", job="jaypay", service="payment-service"}'
@@ -84,7 +84,7 @@ tests:
               job: jaypay
               service: payment-service
             exp_annotations:
-              summary: Settlement on payment-service:9080 pays no merchant until an admin lifts the payout stop, because the ledger did not reconcile or could not be read
+              summary: Settlement on payment-service:9080 pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
       - eval_time: 16m
         alertname: SettlementPayoutsStopped
         exp_alerts: []
@@ -251,7 +251,7 @@ tests:
           - exp_labels:
               reason: NO_BANK_ACCOUNT
             exp_annotations:
-              summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 1h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Unpaid payments page of the settlement site lists it
 
   - name: a payout the ledger refuses for the debit of its payment raises the alert at once and another refusal does not
     interval: 1m
@@ -293,12 +293,12 @@ tests:
               namespace: dev
               reason: NO_BANK_ACCOUNT
             exp_annotations:
-              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 2h 1m 0s for its payout to the merchant, reason NO_BANK_ACCOUNT, and the Unpaid payments page of the settlement site lists it
           - exp_labels:
               namespace: prod
               reason: PAYOUT_UNCONFIRMED
             exp_annotations:
-              summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Payouts page of the admin console lists it
+              summary: A paid payment has waited 1h 2m 0s for its payout to the merchant, reason PAYOUT_UNCONFIRMED, and the Unpaid payments page of the settlement site lists it
 
   - name: a payout the bank processes too long raises the alert while it lasts
     interval: 1m
@@ -611,6 +611,21 @@ tests:
           - exp_annotations:
               summary: 3 payments are unfinished and the sweep no longer tries them
 
+  - name: a member whose account the check gave up on raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_member_accounts_given_up{instance="membership-service:9080", job="jaypay", service="membership-service"}'
+        values: '0x5 2x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: MemberAccountNotSettled
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: MemberAccountNotSettled
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page
+
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m
     input_series:
@@ -676,6 +691,81 @@ tests:
         exp_alerts:
           - exp_annotations:
               summary: A mismatch between the payments and the ledger has stayed open for 1h 1m 0s, and GET /settlement/merchant-reconciliation lists it
+
+  - name: a refund the ledger has not recorded for more than 15 minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refunds_requested_oldest_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '600+60x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundNotRecorded
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RefundNotRecorded
+        exp_alerts:
+          - exp_annotations:
+              summary: A refund has waited 16m 0s for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
+
+  - name: a refund that waits for approval for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refunds_awaiting_approval_oldest_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3300+60x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RefundAwaitingApprovalTooLong
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RefundAwaitingApprovalTooLong
+        exp_alerts:
+          - exp_annotations:
+              summary: A refund over the limit of a day of its merchant has waited 1h 1m 0s for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
+
+  - name: a refund to a payer without a wallet raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_refunds_no_wallet_to_receive{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: RefundHasNoWalletToReceiveIt
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: RefundHasNoWalletToReceiveIt
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE
+
+  - name: a webhook delivery that failed after its last attempt raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_webhook_deliveries_failed{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: WebhookDeliveriesFailed
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: WebhookDeliveriesFailed
+        exp_alerts:
+          - exp_annotations:
+              summary: 2 webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED
+
+  - name: a merchant whose balance stays negative longer than allowed raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_merchant_balances_negative_overdue{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0 0 1x10'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: MerchantBalanceNegativeTooLong
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: MerchantBalanceNegativeTooLong
+        exp_alerts:
+          - exp_annotations:
+              summary: 1 merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them
 
   - name: a reconciliation of each merchant that stops raises the alert 20 minutes after its schedule
     interval: 1m
@@ -750,3 +840,61 @@ tests:
       - eval_time: 30m
         alertname: WorkerPanicked
         exp_alerts: []
+
+  - name: an action of staff that waits more than four hours for approval raises the alert
+    interval: 1h
+    input_series:
+      - series: 'jaypay_approval_oldest_age_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service", status="WAITING"}'
+        values: '0+3600x6'
+      - series: 'jaypay_approval_oldest_age_seconds{instance="remittance-service:9080", job="jaypay", service="remittance-service", status="APPROVED"}'
+        values: '0x6'
+    alert_rule_test:
+      - eval_time: 4h
+        alertname: ApprovalWaitsLong
+        exp_alerts: []
+      - eval_time: 5h
+        alertname: ApprovalWaitsLong
+        exp_alerts:
+          - exp_labels:
+              service: remittance-service
+            exp_annotations:
+              summary: An action of staff on money in remittance-service has waited 5h 0m 0s for approval. Approve, refuse or cancel it on the Approvals page before it expires
+      - eval_time: 5h
+        alertname: ApprovalNotCarriedOut
+        exp_alerts: []
+
+  - name: an approved action that has not run ten minutes after its approval raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_approval_oldest_age_seconds{instance="payment-service:9080", job="jaypay", service="payment-service", status="APPROVED"}'
+        values: '0+60x12'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ApprovalNotCarriedOut
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ApprovalNotCarriedOut
+        exp_alerts:
+          - exp_labels:
+              service: payment-service
+            exp_annotations:
+              summary: An approved action of staff on money in payment-service was approved 11m 0s ago and has not run, because the sweep that carries it out keeps failing
+
+  - name: open claims on the bank that differ from the money paid ahead of the bank raise the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_bank_claims_difference{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 5000'
+    alert_rule_test:
+      - eval_time: 1m
+        alertname: BankClaimsDoNotReconcile
+        exp_alerts: []
+      - eval_time: 2m
+        alertname: BankClaimsDoNotReconcile
+        exp_alerts:
+          - exp_labels:
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The open claims on the bank that money-service:9080 reconciled differ by 5000 won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim

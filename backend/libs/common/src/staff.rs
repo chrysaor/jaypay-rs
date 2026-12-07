@@ -16,6 +16,7 @@ pub const REASON_CODES: [&str; 4] = [
 ];
 pub const LONGEST_REASON: usize = 1000;
 pub const LONGEST_REFERENCE: usize = 200;
+pub const LONGEST_STAFF: usize = 200;
 const LONGEST_REASON_CODE: usize = 64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -45,7 +46,7 @@ pub fn service_named(headers: &HeaderMap) -> Option<&str> {
 
 pub const SERVICE_NOT_NAMED: Refusal = Refusal {
     error: "SERVICE_NOT_NAMED",
-    message: "Name the calling service in X-JayPay-Service, or act through the admin console or the customer site.",
+    message: "Name the calling service in X-JayPay-Service, or act through the admin console, the settlement site or the customer site.",
 };
 
 pub fn names_staff(headers: &HeaderMap) -> bool {
@@ -70,10 +71,14 @@ pub struct StaffReason {
 
 pub const STAFF_NOT_NAMED: Refusal = Refusal {
     error: "STAFF_NOT_NAMED",
-    message: "Act through the admin console, which names the staff member who acts.",
+    message: "Act through the admin console or the settlement site, which name the staff member who acts.",
 };
 
 pub fn staff_reason(fields: &Fields, headers: &HeaderMap) -> Result<StaffReason, Box<Response>> {
+    reason_of(fields, staff_named(headers))
+}
+
+pub fn reason_of(fields: &Fields, staff: Option<&str>) -> Result<StaffReason, Box<Response>> {
     let trimmed = |field: &str, longest: usize| {
         fields
             .text(field)
@@ -103,7 +108,7 @@ pub fn staff_reason(fields: &Fields, headers: &HeaderMap) -> Result<StaffReason,
             StatusCode::BAD_REQUEST,
         ));
     };
-    let Some(staff) = staff_named(headers) else {
+    let Some(staff) = staff else {
         return Err(refused(STAFF_NOT_NAMED, StatusCode::FORBIDDEN));
     };
     Ok(StaffReason {
@@ -154,6 +159,13 @@ mod tests {
             (SITE_HEADER, "true"),
             (STAFF_HEADER, "kim")
         ])));
+    }
+
+    #[test]
+    fn the_refusals_name_both_sites_of_the_staff() {
+        assert!(STAFF_NOT_NAMED.message.contains("the settlement site"));
+        assert!(SERVICE_NOT_NAMED.message.contains("the settlement site"));
+        assert!(STAFF_NOT_NAMED.message.contains("the admin console"));
     }
 
     #[test]

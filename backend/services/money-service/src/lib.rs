@@ -27,6 +27,7 @@ pub mod failpoints {
     pub const RECHARGE_AFTER_COMMIT: &str = "recharge-after-commit";
     pub const MONEY_BEFORE_COMMIT: &str = "money-before-commit";
     pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
+    pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
 
     pub const OF_A_RECHARGE_STEP: &[&str] = &[
         RECHARGE_BEFORE_CALL,
@@ -49,6 +50,8 @@ use durably_deadline::{Backoff, DeadlineWorker, WorkerConfig};
 use durably_outbox::{Dispatcher, DispatcherConfig, Panics};
 use durably_saga::{Timeouts, forget_ended};
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::{ApprovalBook, ApprovalGauges, Approvals},
     config,
     database::Database,
     flow::FlowEvents,
@@ -61,6 +64,7 @@ use tokio::time::sleep;
 
 use crate::{
     adapter::{
+        approvals::{MoneyCarry, PgAloneBook, StaffActions},
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
@@ -83,6 +87,8 @@ pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEP_SENDERS: usize = 4;
 pub const RESTART_AFTER: Duration = Duration::from_secs(5);
+pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
+pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
 
 pub type Money = web::Money;
 
@@ -93,6 +99,8 @@ pub struct Settings {
     pub request_timeout: Duration,
     pub recharge: RechargeTiming,
     pub deadline_attempts: u32,
+    pub tiers: Tiers,
+    pub approval_waits_at_most: Duration,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -105,6 +113,11 @@ impl Settings {
             request_timeout: REQUEST_TIMEOUT,
             recharge: RechargeTiming::default(),
             deadline_attempts: config::count_or("RECHARGE_DEADLINE_ATTEMPTS", DEADLINE_ATTEMPTS)?,
+            tiers: config::approval_tiers()?,
+            approval_waits_at_most: Duration::from_secs(u64::from(config::count_or(
+                "APPROVAL_WAITS_AT_MOST_SECONDS",
+                APPROVAL_WAITS_AT_MOST_SECONDS,
+            )?)),
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -172,7 +185,16 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         Panics::default(),
         move || forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY),
     );
-    Ok(App::with_database(router(money), metrics, database))
+    let approving = approvals(money.clone(), &settings, &metrics);
+    let swept = approving.clone();
+    start(&panics, "approvals", Panics::default(), move || {
+        approvals_every(swept.clone(), APPROVALS_EVERY)
+    });
+    Ok(App::with_database(
+        router(money, approving, settings.tiers),
+        metrics,
+        database,
+    ))
 }
 
 fn start<W>(
@@ -276,8 +298,46 @@ pub fn wallet_recharges(
     )
 }
 
-pub fn router(money: Arc<Money>) -> Router {
-    web::routes(money)
+pub fn router(money: Arc<Money>, approvals: Arc<Approvals<MoneyCarry>>, tiers: Tiers) -> Router {
+    let alone = PgAloneBook::new(money.store().pool().clone());
+    web::routes(money.clone())
+        .merge(jaypay_common::approval_book::routes(
+            "/money",
+            approvals.clone(),
+        ))
+        .merge(web::staff_routes(Arc::new(StaffActions {
+            money,
+            approvals,
+            tiers,
+            alone,
+        })))
+}
+
+pub fn approvals(
+    money: Arc<Money>,
+    settings: &Settings,
+    metrics: &Metrics,
+) -> Arc<Approvals<MoneyCarry>> {
+    Arc::new(Approvals {
+        book: ApprovalBook::new(money.store().pool().clone()),
+        carry: Arc::new(MoneyCarry {
+            pool: money.store().pool().clone(),
+            money,
+            #[cfg(feature = "failpoints")]
+            failpoints: settings.failpoints.clone(),
+        }),
+        gauges: ApprovalGauges::new(metrics),
+        waits_at_most: settings.approval_waits_at_most,
+    })
+}
+
+pub async fn approvals_every(approvals: Arc<Approvals<MoneyCarry>>, every: Duration) {
+    loop {
+        if let Err(error) = approvals.sweep().await {
+            tracing::warn!(%error, "Could not sweep the actions of staff that wait for approval");
+        }
+        sleep(every).await;
+    }
 }
 
 pub async fn watch_what_gave_up_every(pool: PgPool, gauges: GaveUpGauges, every: Duration) {

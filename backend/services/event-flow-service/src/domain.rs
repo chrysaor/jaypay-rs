@@ -9,14 +9,16 @@ pub enum FlowType {
     Remittance,
     Payment,
     Settlement,
+    Refund,
 }
 
 impl FlowType {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 5] = [
         Self::Recharge,
         Self::Remittance,
         Self::Payment,
         Self::Settlement,
+        Self::Refund,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -25,6 +27,7 @@ impl FlowType {
             Self::Remittance => "REMITTANCE",
             Self::Payment => "PAYMENT",
             Self::Settlement => "SETTLEMENT",
+            Self::Refund => "REFUND",
         }
     }
 
@@ -52,6 +55,8 @@ pub enum FlowStep {
     SettlementStarted,
     MerchantPaidOut,
     PaymentSettled,
+    RefundRequested,
+    PayerRefunded,
 }
 
 struct StepFacts {
@@ -75,7 +80,7 @@ const fn facts(
     }
 }
 
-const STEPS: [StepFacts; 17] = [
+const STEPS: [StepFacts; 19] = [
     facts(
         FlowStep::RechargeRequested,
         "RECHARGE_REQUESTED",
@@ -176,6 +181,18 @@ const STEPS: [StepFacts; 17] = [
         FlowStep::PaymentSettled,
         "PAYMENT_SETTLED",
         FlowType::Settlement,
+        true,
+    ),
+    facts(
+        FlowStep::RefundRequested,
+        "REFUND_REQUESTED",
+        FlowType::Refund,
+        false,
+    ),
+    facts(
+        FlowStep::PayerRefunded,
+        "PAYER_REFUNDED",
+        FlowType::Refund,
         true,
     ),
 ];
@@ -567,6 +584,7 @@ mod tests {
                 FlowType::Settlement,
                 vec![SettlementStarted, MerchantPaidOut, PaymentSettled],
             ),
+            (FlowType::Refund, vec![RefundRequested, PayerRefunded]),
         ] {
             let count = i64::try_from(reported.len()).unwrap();
             let mut recorded: Vec<RecordedStep> = reported

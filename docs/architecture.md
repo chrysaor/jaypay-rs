@@ -3,22 +3,23 @@
 How the workloads of JayPay fit together: the request path, the calls between services, messaging, storage, the components the stack runs and how a service is observed. [services.md](services.md) describes each service and site on its own.
 
 - Eight services. Each has a host port, serves HTTP endpoints and uses its own PostgreSQL database, and payment-service also settles the paid payments every 30 seconds.
-- Three nginx containers serve the customer site, the admin console and the partner test site.
+- Four nginx containers serve the customer site, the admin console, the partner test site and the settlement site.
 - One gateway, Envoy Gateway, is the entry of the sites and forwards `/api/<service>/...` to the services.
-- Keycloak signs staff in for the admin console and customers in for the customer site and the partner test site.
+- Keycloak signs staff in for the admin console and the settlement site and customers in for the customer site and the partner test site.
 
 ## Request path
 
-The browser calls only its own site, and each site is a port of the gateway: 8090 for the customer site, 8091 for the admin console and 8094 for the partner test site.
+The browser calls only its own site, and each site is a port of the gateway: 8090 for the customer site, 8091 for the admin console, 8094 for the partner test site and 8097 for the settlement site.
 
 - The gateway strips `/api/<service>` and forwards the rest of the path to that service, for the methods and paths in the route table of the site. A path without a route gets the 404 of the site.
 - For the customer site it checks the customer's Keycloak token on every route but the sign-up, answers 401 without a valid one, and tells the service which member signed in. It also passes the sign-in pages of the Keycloak realm `customer`.
 - For the admin console it first checks the Keycloak token: it answers 401 without a valid token and 403 when the role is not enough. It also passes the sign-in pages of the Keycloak realm `staff`, so the browser and the tokens see one origin.
 - For the partner test site it passes the sign-in pages of the Keycloak realm `partner` and forwards no API route.
+- For the settlement site it checks the staff token of the client `jaypay-settlement-site` and forwards a route to payment-service only when the role of the token and one of its groups open the view of the route. It answers 401 without a valid token and 403 otherwise, and passes the sign-in pages of the Keycloak realm `staff`.
 - In the cluster it limits how many requests one address may send to the customer API.
 - payment-service starts the requests of the settlement on its own.
 
-![The gateway serves the customer site from frontend-web on port 8090, passes the sign-in of the realm customer to Keycloak, checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to banking-service, membership-service, money-service, payment-service, remittance-service. On port 8091 it serves the admin console from frontend-admin, passes the sign-in of the realm staff to Keycloak, checks the staff token and the role of every call against the realm keys, and then forwards to banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service. On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak.](diagrams/request-path.svg)
+![The gateway serves the customer site from frontend-web on port 8090, passes the sign-in of the realm customer to Keycloak, checks the customer token against the realm keys on every route but the sign-up, and forwards the API routes of its screens to banking-service, membership-service, money-service, payment-service, remittance-service. On port 8091 it serves the admin console from frontend-admin, passes the sign-in of the realm staff to Keycloak, checks the staff token and the role of every call against the realm keys, and then forwards to banking-service, event-flow-service, membership-service, money-aggregation-service, money-query-service, money-service, payment-service, remittance-service. On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak. On port 8097 it serves the settlement site from frontend-settlement, passes the sign-in of the realm staff to Keycloak, checks the staff token, its role and its groups for the view of every call, and then forwards to payment-service.](diagrams/request-path.svg)
 
 The services then call each other over HTTP. Each row is a caller, each column the service it calls, and each cell what the caller asks for.
 
@@ -56,7 +57,8 @@ Every service and site has a section in [services.md](services.md) with what it 
 | [frontend-web](services.md#frontend-web) | Customer site: nginx serves the React app | none | The session in the browser | none |
 | [frontend-admin](services.md#frontend-admin) | Admin console: nginx serves the React app | none | The staff tokens in the tab's memory | none |
 | [frontend-partner](services.md#frontend-partner) | Partner test site: nginx serves the React app that signs in with a JayPay account over OIDC or SAML | none | The tokens in the tab's memory | none |
-| [gateway](services.md#gateway) | Envoy Gateway: the entry of the sites. Routes, the customer token check, the staff token check and the role of each admin route, and the rate limits of the customer API in the cluster | 8090, 8091, 8094 | none | none |
+| [frontend-settlement](services.md#frontend-settlement) | Settlement site: nginx serves the React app of payouts, reconciliation and the payout stop, whose views open by role and group | none | The staff tokens in the tab's memory | none |
+| [gateway](services.md#gateway) | Envoy Gateway: the entry of the sites. Routes, the customer token check, the staff token check and the role of each admin route, the role and the groups of each settlement route, and the rate limits of the customer API in the cluster | 8090, 8091, 8094, 8097 | none | none |
 
 Inside Compose every service listens on port 8080 and is reached by its service name, for example `http://membership-service:8080`. Every service serves health and metrics on the management port 9080, which no host port publishes.
 
@@ -64,7 +66,7 @@ The stack also runs components that this repository does not build. Keycloak hol
 
 | Component | Role | Used by |
 | --- | --- | --- |
-| Keycloak | Sign-in, credentials and tokens for the realms `customer`, `staff` and `partner` | The gateway checks its tokens, the three sites send the browser to it, membership-service creates customer accounts in it |
+| Keycloak | Sign-in, credentials and tokens for the realms `customer`, `staff` and `partner` | The gateway checks its tokens, the four sites send the browser to it, membership-service creates customer accounts in it |
 | keycloak-config | Applies the realm configuration at start and exits | Keycloak |
 | PostgreSQL | One database for each service that stores data, and one for Keycloak | Every service but money-aggregation-service, and Keycloak |
 | Kafka | The flow topic and `jaypay.wallet.recharged` | money-service, remittance-service and payment-service write, money-query-service and event-flow-service read |

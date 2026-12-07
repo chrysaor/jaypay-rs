@@ -16,6 +16,35 @@ def deployment(name, env):
 PLATFORM = [service("otel-collector", 4318, "otlp-http")]
 
 
+class CallerProblemsTest(unittest.TestCase):
+    CALLERS = {"banking-service": {"POST /banking/info": ["money-service"]}}
+
+    def test_the_callers_of_each_route_match_the_calls_the_environment_makes(self):
+        edges = {("banking-service", "http", "money-service"), ("banking-service", "http", network_policy.GATEWAY), ("banking-service", "management", "platform/prometheus")}
+
+        self.assertEqual([], network_policy.caller_problems(self.CALLERS, edges, {"banking-service", "money-service"}))
+
+    def test_a_call_that_no_route_lists_is_a_problem(self):
+        edges = {("banking-service", "http", "money-service"), ("banking-service", "http", "payment-service")}
+
+        self.assertEqual(
+            ["payment-service calls banking-service, but backend/libs/common/callers.json lists no route of banking-service for it"],
+            network_policy.caller_problems(self.CALLERS, edges, {"banking-service"}))
+
+    def test_a_listed_caller_that_makes_no_call_is_a_problem(self):
+        self.assertEqual(
+            ["backend/libs/common/callers.json lets money-service call banking-service, but nothing in deploy/envs makes that call"],
+            network_policy.caller_problems(self.CALLERS, set(), {"banking-service"}))
+
+    def test_an_environment_that_runs_none_of_the_listed_services_has_no_problem(self):
+        self.assertEqual([], network_policy.caller_problems(self.CALLERS, set(), set()))
+
+    def test_a_service_that_checks_no_caller_is_not_compared(self):
+        edges = {("keycloak", "http", "membership-service")}
+
+        self.assertEqual([], network_policy.caller_problems({}, edges, {"membership-service"}))
+
+
 class DerivedCallsTest(unittest.TestCase):
     def test_a_call_into_another_namespace_names_the_caller_with_its_namespace(self):
         jaypay = [deployment("money-service", {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://otel-collector.platform:4318"})]

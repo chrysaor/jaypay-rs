@@ -98,6 +98,7 @@ impl Stack {
                     "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
                     "reason": "The traffic closes a transfer the bank keeps processing",
                     "reference": "TRAFFIC-1",
+                    "staff": "operator-kim",
                 }),
             )
             .await;

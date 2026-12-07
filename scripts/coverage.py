@@ -4,7 +4,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-FRONTEND_APPS = ("web", "admin")
+FRONTEND_APPS = ("web", "admin", "settlement")
 
 
 def frontend_row(app):

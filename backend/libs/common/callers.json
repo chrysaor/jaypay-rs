@@ -1,0 +1,31 @@
+{
+  "banking-service": {
+    "GET /banking/account/{membershipId}": ["money-service", "payment-service"],
+    "POST /banking/info": ["money-service", "remittance-service"],
+    "POST /banking/firmbanking/recharge": ["money-service"],
+    "POST /banking/firmbanking/recharge/rollback": ["money-service"],
+    "POST /banking/firmbanking/request": ["payment-service", "remittance-service"],
+    "POST /banking/firmbanking/inquire": ["payment-service", "remittance-service"],
+    "POST /banking/firmbanking/void": ["payment-service", "remittance-service"],
+    "POST /banking/firmbanking/close-as-not-paid": ["payment-service", "remittance-service"]
+  },
+  "membership-service": {
+    "GET /memberships/{id}": ["banking-service", "money-query-service", "money-service", "payment-service", "remittance-service"],
+    "GET /memberships/address/{address}": ["money-aggregation-service"]
+  },
+  "money-service": {
+    "POST /money/member-money": ["money-aggregation-service"],
+    "POST /money/decrease": ["payment-service", "remittance-service"],
+    "POST /money/increase": ["remittance-service"],
+    "POST /money/increase/void": ["remittance-service"],
+    "POST /money/refund": ["remittance-service"],
+    "POST /ledger/payouts": ["payment-service"],
+    "POST /ledger/payouts/confirm": ["payment-service"],
+    "GET /ledger/reconciliation": ["payment-service"],
+    "GET /ledger/merchants": ["payment-service"],
+    "POST /ledger/transfers/confirm": ["remittance-service"],
+    "POST /ledger/refunds": ["payment-service"],
+    "POST /ledger/bank-claims/answer": ["remittance-service"],
+    "POST /ledger/staff-alone-actions": ["payment-service", "remittance-service"]
+  }
+}

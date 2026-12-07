@@ -14,7 +14,7 @@ QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
 IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service")
-SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner"}
+SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner", "SETTLEMENT_SITE_URL": "settlement"}
 ENVIRONMENT_VARIABLE = {"name": "env", "multi": False, "includeAll": True, "allValue": ".*"}
 ENVIRONMENT_FILTERS = {
     "prometheus": 'namespace=~"$env"',
@@ -287,6 +287,7 @@ def network_policies(root, rendered_dir, write):
         config_files = network_policy.config_files(os.path.join(rendered_dir, "config", f"{env}.json"))
         namespace = re.search(r"^namespace: *(\S+)", read(os.path.join(root, "deploy", "envs", env, "gitops.yaml")), re.MULTILINE).group(1)
         envs.append((env, namespace, manifests, config_files))
+    callers = json.loads(read(os.path.join(root, "backend", "libs", "common", "callers.json")))
     derived_all, derive_problems = network_policy.derived_calls([(namespace, manifests, config_files) for _, namespace, manifests, config_files in envs])
     problems += derive_problems
     for env, namespace, manifests, _ in envs:
@@ -298,6 +299,8 @@ def network_policies(root, rendered_dir, write):
                 handle.write(network_policy.values_yaml(derived))
             print(f"check-deploy: wrote {os.path.relpath(path, root)} with {len(derived)} allowed calls")
             continue
+        guarded = {os.path.splitext(name)[0] for name in os.listdir(os.path.join(root, "deploy", "envs", env, "service"))} if os.path.isdir(os.path.join(root, "deploy", "envs", env, "service")) else set()
+        problems += [f"{env}: {problem}" for problem in network_policy.caller_problems(callers, derived, guarded)]
         allowed, allow_problems = network_policy.allowed_calls(manifests)
         problems += [f"{env}: {problem}" for problem in allow_problems]
         for callee, port, caller in sorted(derived - allowed, key=str):
@@ -357,6 +360,17 @@ def listeners_that_keep_identity_headers(local):
             for header in IDENTITY_HEADERS:
                 if header.lower() not in removed:
                     problems.append(f"{policy['metadata']['name']}: the listener {target.get('sectionName')} passes {header} from the client, so a request could name who acts")
+    return problems
+
+
+def lua_policies_the_gateway_skips(root, local):
+    names = [policy["metadata"]["name"] for policy in network_policy.load(local) if policy.get("kind") == "EnvoyExtensionPolicy" and policy["spec"].get("lua")]
+    if not names:
+        return []
+    problems = []
+    for path in sorted(glob.glob(os.path.join(root, "deploy", "envoy-gateway", "*", "envoy-gateway-config.yaml"))):
+        if not re.search(r"^\s+enableLua: true$", read(path), re.MULTILINE):
+            problems.append(f"{os.path.relpath(path, root)}: extensionApis.enableLua is not true, so Envoy Gateway skips {', '.join(names)} and answers 500 on every route of its gateway")
     return problems
 
 
@@ -527,6 +541,7 @@ def main():
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
+    problems += lua_policies_the_gateway_skips(root, local)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
