@@ -160,6 +160,15 @@ fn series(metrics: &str, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+type ReviewAction = (
+    Option<i64>,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
 #[tokio::test]
 async fn payables_the_ledger_holds_apart_from_the_paid_payments_hold_only_that_merchant() {
     let merchants = Merchants::paid().await;
@@ -545,15 +554,7 @@ async fn an_operator_reconciles_a_merchant_again_and_the_action_is_recorded() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "RECONCILED", "{body}");
     assert_eq!(body["mismatches"], json!([]), "{body}");
-    let actions: Vec<(
-        Option<i64>,
-        i64,
-        String,
-        String,
-        String,
-        String,
-        Option<String>,
-    )> = sqlx::query_as(
+    let actions: Vec<ReviewAction> = sqlx::query_as(
         "SELECT payment_id, merchant_id, action, status_before, reason_code, staff, outcome \
              FROM review_action",
     )

@@ -112,7 +112,7 @@ enum Refused {
     Unavailable(Rejection),
     NotYours(NotYourMembership),
     Body(BodyRefused),
-    Answered(Response),
+    Answered(Box<Response>),
     Failed,
 }
 
@@ -134,7 +134,7 @@ impl Refused {
                 )),
             )
                 .into_response(),
-            Self::Answered(answer) => answer,
+            Self::Answered(answer) => *answer,
             Self::Failed => default_error(StatusCode::INTERNAL_SERVER_ERROR, path),
         }
     }
@@ -841,7 +841,7 @@ struct Acting {
 
 fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
     let fields = Fields::json(headers, body)?;
-    let reason = staff_reason(&fields, headers).map_err(|refused| Refused::Answered(*refused))?;
+    let reason = staff_reason(&fields, headers).map_err(Refused::Answered)?;
     let code = ReasonCode::named(reason.code).ok_or(Refused::Failed)?;
     Ok(Acting {
         reason: Reason {
