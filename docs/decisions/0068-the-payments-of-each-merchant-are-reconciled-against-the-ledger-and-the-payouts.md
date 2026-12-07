@@ -2,7 +2,7 @@
 
 ## Release
 
-0.14.0 (unreleased)
+0.14.0
 
 ## Status
 
@@ -35,7 +35,7 @@ For the schedule, the first build ran every `PAYMENT_MERCHANT_RECONCILE_EVERY_SE
 - A mismatch smaller than the amount of a payment in flight hides until that payment moves on.
 - A payment that commits after the books were read with a smaller id than the largest one read shows as a mismatch for one reconciliation. Its merchant is then held for that run, and its payouts leave one settlement run later, about 30 seconds, and the alert `MerchantPaymentsDoNotReconcile` may fire for that time.
 - The comparison with the transfers that banking-service sent, the second half of the second point of the issue, is not built. It needs the transfers of banking-service by payout, which [#279](https://github.com/chrysaor/jaypay-rs/issues/279) brings.
-- A `SETTLED` payment without an attempt, settled by `POST /payment/finish-settlement` or before 0.8.0, and a payout recorded with an opening entry before 0.15.0, show as mismatches for good, because the data the Java version left are no longer considered, as in 0063.
+- A `SETTLED` payment without an attempt, settled by `POST /payment/finish-settlement` or before 0.8.0, and a payout recorded with an opening entry before 0.14.0, show as mismatches for good, because the data the Java version left are no longer considered, as in 0063.
 - A settlement run reconciles before it pays out whatever the schedule, so the hour lets no payout leave unchecked. A settlement run with no payment to pay out and no merchant held does not reconcile, so a mismatch that appears while nothing waits, such as an entry the ledger gains, is found up to an hour later, or as late as the schedule an operator sets, and until then neither the alert nor the list shows it. `MerchantsNotReconciled` waits 15 minutes past the schedule.
 - Every instance reads the whole `payment` table and every merchant of the ledger in each settlement run and on its schedule.
 - The `SALES` equation holds by the check constraint on each payment, so it finds nothing until the schema changes.
