@@ -13,16 +13,18 @@ pub use webhooks::{
 
 use crate::domain::{
     API_KEY_RANDOM_BYTES, AccountOnFile, ApiKey, ApprovalDecision, AskedRefund, BankAccount,
-    BankAnswer, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, Debit, FeeRate,
-    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LedgerAnswer, LedgerBooks, Listed,
-    Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout, MerchantReconciliation,
-    MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment,
-    NewSession, OpenRefunds, Page, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt,
-    PayoutStatus, PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason,
-    ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation,
-    RecordedChange, Refund, RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer,
-    RefundPolicy, RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange,
-    SessionId, SettlementHold, TransferCancel, UnpaidPayment, mismatches, webhook::WebhookPolicy,
+    BankAnswer, Bucket, ChangedBy, Charge, Checkout, CheckoutSession, CloseOutcome, Debit, FeeRate,
+    IssuedKey, KeyChange, KeyDigest, KeyHolder, KeyScope, LONGEST_STATISTICS, LedgerAnswer,
+    LedgerBooks, Listed, Membership, MembershipId, Merchant, MerchantLedger, MerchantPayout,
+    MerchantReconciliation, MerchantStanding, Mismatch, NEGATIVE_BALANCE_OVERDUE_AFTER,
+    NegativeBalance, NewPayment, NewSession, OpenRefunds, Page, Payment, PaymentBooks,
+    PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop, PayoutsToHandle, Period,
+    RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery,
+    ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked, RefundControlChange,
+    RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal, RequestId,
+    SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
+    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, mismatches,
+    webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -97,6 +99,20 @@ impl From<StoreFailed> for ReviewRefused {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatisticsRefused {
+    PeriodRequired,
+    PeriodTooLong,
+    TimeZoneUnknown,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for StatisticsRefused {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MembershipNotConfirmed;
@@ -358,6 +374,14 @@ pub trait Payments {
         merchant: &MembershipId,
         period: Period,
     ) -> impl Future<Output = Result<Sales, StoreFailed>> + Send;
+
+    fn sales_by(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        unit: StatisticsUnit,
+        zone: &TimeZoneName,
+    ) -> impl Future<Output = Result<Option<Vec<Bucket>>, StoreFailed>> + Send;
 }
 
 pub trait Merchants {
@@ -856,6 +880,14 @@ pub trait PaymentUseCases: WebhookUseCases + Send + Sync + 'static {
         merchant: &MembershipId,
         period: Period,
     ) -> impl Future<Output = Result<Sales, StoreFailed>> + Send;
+
+    fn statistics(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        unit: StatisticsUnit,
+        zone: &TimeZoneName,
+    ) -> impl Future<Output = Result<Statistics, StatisticsRefused>> + Send;
 
     fn payouts_of(
         &self,
@@ -2140,6 +2172,28 @@ where
 
     async fn sales(&self, merchant: &MembershipId, period: Period) -> Result<Sales, StoreFailed> {
         self.store.sales(merchant, period).await
+    }
+
+    async fn statistics(
+        &self,
+        merchant: &MembershipId,
+        period: Period,
+        unit: StatisticsUnit,
+        zone: &TimeZoneName,
+    ) -> Result<Statistics, StatisticsRefused> {
+        let (Some(from), Some(to)) = (period.from, period.to) else {
+            return Err(StatisticsRefused::PeriodRequired);
+        };
+        if to - from > LONGEST_STATISTICS {
+            return Err(StatisticsRefused::PeriodTooLong);
+        }
+        let buckets = self
+            .store
+            .sales_by(merchant, period, unit, zone)
+            .await?
+            .ok_or(StatisticsRefused::TimeZoneUnknown)?;
+        let total = self.store.sales(merchant, period).await?;
+        Ok(Statistics { buckets, total })
     }
 
     async fn payouts_of(

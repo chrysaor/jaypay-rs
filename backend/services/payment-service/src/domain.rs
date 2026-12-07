@@ -687,9 +687,84 @@ pub struct Sales {
     pub sales: i64,
     pub refunds: i64,
     pub fees: i64,
+    pub gross_fees: i64,
     pub paid_out: i64,
     pub not_paid_out: i64,
     pub receivable: i64,
+    pub payments: i64,
+    pub failed: i64,
+    pub waiting_for_payout: i64,
+    pub timed_payouts: i64,
+    pub seconds_to_payout: i64,
+}
+
+pub const LONGEST_STATISTICS: Duration = Duration::from_secs(366 * 24 * 3600);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatisticsUnit {
+    Day,
+    Week,
+    Month,
+}
+
+impl StatisticsUnit {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Day => "DAY",
+            Self::Week => "WEEK",
+            Self::Month => "MONTH",
+        }
+    }
+
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Day => "day",
+            Self::Week => "week",
+            Self::Month => "month",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Day, Self::Week, Self::Month]
+            .into_iter()
+            .find(|unit| unit.as_str() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TimeZoneName(String);
+
+impl TimeZoneName {
+    pub const LONGEST: usize = 64;
+
+    pub fn parse(value: &str) -> Option<Self> {
+        (!value.is_empty()
+            && value.len() <= Self::LONGEST
+            && value
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+')))
+        .then(|| Self(value.to_owned()))
+    }
+
+    pub fn utc() -> Self {
+        Self("UTC".to_owned())
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Bucket {
+    pub start: OffsetDateTime,
+    pub sales: Sales,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Statistics {
+    pub buckets: Vec<Bucket>,
+    pub total: Sales,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1017,6 +1092,7 @@ impl RefundRefusal {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Requester {
     MerchantKey(String),
+    Member(String),
     Staff(String),
 }
 
@@ -1024,22 +1100,28 @@ impl Requester {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::MerchantKey(_) => "MERCHANT_KEY",
+            Self::Member(_) => "MEMBER",
             Self::Staff(_) => "STAFF",
         }
     }
 
     pub fn name(&self) -> &str {
         match self {
-            Self::MerchantKey(name) | Self::Staff(name) => name,
+            Self::MerchantKey(name) | Self::Member(name) | Self::Staff(name) => name,
         }
     }
 
     pub fn of(kind: &str, name: String) -> Option<Self> {
         match kind {
             "MERCHANT_KEY" => Some(Self::MerchantKey(name)),
+            "MEMBER" => Some(Self::Member(name)),
             "STAFF" => Some(Self::Staff(name)),
             _ => None,
         }
+    }
+
+    pub fn is_the_merchant(&self) -> bool {
+        matches!(self, Self::MerchantKey(_) | Self::Member(_))
     }
 }
 
@@ -1245,7 +1327,7 @@ impl AskedRefund {
                 return Err(RefundRefusal::PaymentNotPaid);
             }
         }
-        let by_a_merchant = matches!(self.requester, Requester::MerchantKey(_));
+        let by_a_merchant = self.requester.is_the_merchant();
         if by_a_merchant && !controls.refunds_enabled {
             return Err(RefundRefusal::RefundsDisabled);
         }

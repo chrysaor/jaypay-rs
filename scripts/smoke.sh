@@ -1174,6 +1174,38 @@ as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/ap
   "$(shop_payment on)"
 [ "$(json_field fee)/$(json_field payout)" = 10/990 ] || fail "a payment to a merchant at 1% answered $(response)"
 
+log "the merchant console reads its statistics from the query of its summary, and refuses another member"
+console_period=$(python3 -c 'from datetime import datetime, timedelta, timezone; now = datetime.now(timezone.utc).replace(microsecond=0); print(f"from={(now - timedelta(days=2)).isoformat().replace("+00:00", "Z")}&to={(now + timedelta(days=1)).isoformat().replace("+00:00", "Z")}")')
+console="$web/api/payment/merchants/$shop"
+as_member "$shop" request "the summary on the merchant console" GET "$console/payments/summary?$console_period" "$(hex 16)"
+cp "$work/body" "$work/console-summary"
+as_member "$shop" request "the statistics on the merchant console" GET "$console/statistics?$console_period&unit=DAY&timeZone=Asia/Seoul" "$(hex 16)"
+python3 - "$work/body" "$work/console-summary" <<'PY' || fail "the statistics do not add up to the summary: $(response)"
+import json, sys
+statistics, summary = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+figures = [name for name in summary if name not in ("merchantId", "from", "to")]
+assert statistics["timeZone"] == "Asia/Seoul" and statistics["unit"] == "DAY", statistics
+assert all(statistics["total"][name] == summary[name] for name in figures), (statistics["total"], summary)
+assert all(sum(bucket[name] for bucket in statistics["buckets"]) == summary[name] for name in figures), statistics
+assert summary["count"] == 2, summary
+PY
+as_member "$shop" request "the statement on the merchant console" GET "$console/statement?$console_period" "$(hex 16)"
+python3 - "$work/body" "$work/console-summary" <<'PY' || fail "the statement of the merchant console does not add up: $(response)"
+import json, sys
+statement, summary = json.load(open(sys.argv[1])), json.load(open(sys.argv[2]))
+sales = [line for line in statement["lines"] if line["kind"] == "SALE"]
+assert sum(line["amount"] for line in sales) == statement["sales"] == summary["sales"], statement
+assert sum(line["net"] for line in statement["lines"]) == statement["net"], statement
+assert len(sales) == summary["count"] and statement["fees"] == summary["grossFees"], statement
+PY
+for path in "statistics?$console_period" "statement?$console_period" refunds refund-controls webhook-endpoints webhook-deliveries api-keys; do
+  as_member "$membership_id" expect "another member reading /merchants/$shop/${path%%\?*}" 403 GET "$console/$path" "$(hex 16)"
+  [ "$(json_field error)" = NOT_YOUR_MEMBERSHIP ] || fail "another member reading /merchants/$shop/${path%%\?*} answered $(response)"
+done
+as_member "$membership_id" expect "another member reading the refunds of a payment of the merchant" 404 GET "$web/api/payment/payments/$shop_payment_id/refunds" "$(hex 16)"
+[ "$(json_field error)" = PAYMENT_NOT_FOUND ] || fail "another member reading the refunds of a payment of the merchant answered $(response)"
+as_staff VIEWER expect "the statistics on the admin console" 404 GET "$shop_url/statistics?$console_period" "$(hex 16)"
+
 log "the bank and the clearing accounts hold the wallets, the payables of the merchants and the fee revenue, by the ledger of money-service"
 request "the ledger reconciliation" GET "$money/ledger/reconciliation" "$(hex 16)"
 python3 - "$work/body" <<'PY' || fail "the ledger does not reconcile the wallets with the bank: $(response)"

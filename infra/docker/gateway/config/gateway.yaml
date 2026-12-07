@@ -1414,6 +1414,66 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+/api-key-changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/statistics
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/statement
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/refunds
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/refund-controls
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/payments/[0-9]+/refunds
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payments/[0-9]+/refunds
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints/[0-9]+/disable
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-endpoints/[0-9]+/rotate-signing-secret
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-deliveries
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/webhook-deliveries/[0-9]+/resend
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-keys
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-keys
+        - method: DELETE
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-keys/[0-9]+
       filters:
         - type: ExtensionRef
           extensionRef:
