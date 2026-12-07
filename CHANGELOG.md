@@ -29,6 +29,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The settlement site opens its Approvals and Refunds pages, the negative balances included, to the group `risk` besides `finance` and `merchant-operations`, and payment-service admits the same groups on those routes ([#35](https://github.com/chrysaor/jaypay-rs/issues/35))
 - money-service checks the member with membership-service before it opens the transaction of a wallet change or a refund of a payment, so a slow membership-service no longer holds the claimed wallet change, the debit row and a database connection for as long as it takes to answer ([#268](https://github.com/chrysaor/jaypay-rs/issues/268))
 
+### Security
+
+- `serde_json` moves from 1.0.154 to 1.0.157, which closes RUSTSEC-2026-0649, a `RawValue` read from a map without validation, and RUSTSEC-2026-0650, a stack overflow on parsing input that is not trusted ([#346](https://github.com/chrysaor/jaypay-rs/issues/346))
+
 ## [0.14.0] - 2026-12-07
 
 ### Added
