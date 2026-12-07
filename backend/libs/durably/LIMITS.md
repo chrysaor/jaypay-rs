@@ -31,6 +31,10 @@ No crate moves work it gave up on to another table.
 
 [GUARANTEES.md](GUARANTEES.md#what-your-code-must-make-idempotent) says what makes each of these safe.
 
+## Work can be dropped
+
+- `deliver` keeps the record of a message id for the kind of saga, not for the instance. A message id that reaches a second instance of the same kind is `Delivery::Duplicate` there and changes nothing, so a sender that gives one id to a message for several instances moves only the first. `durably-saga/tests/saga.rs`: `a_message_id_is_one_message_for_every_instance_of_a_kind`.
+
 ## Order
 
 - The outbox keeps the order within a key and no order between keys.

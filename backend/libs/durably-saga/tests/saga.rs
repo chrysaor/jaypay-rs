@@ -940,3 +940,86 @@ async fn a_message_for_a_forgotten_instance_that_cannot_start_one_changes_nothin
     assert_eq!(saga(&pool, "tally", "t1").await, None);
     assert_eq!(notes(&pool).await, before);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_id_is_one_message_for_every_instance_of_a_kind() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let counter = Counter::new("a");
+    let message_id = Uuid::new_v4();
+
+    let first = send(&pool, &counter, message_id, Note::Open("t1")).await;
+    let reused = send(&pool, &counter, message_id, Note::Open("t2")).await;
+    let other_kind = send(&pool, &Other(counter.clone()), message_id, Note::Open("t2")).await;
+
+    assert_eq!(first.unwrap(), Delivery::Started);
+    assert_eq!(reused.unwrap(), Delivery::Duplicate);
+    assert_eq!(other_kind.unwrap(), Delivery::Started);
+    assert_eq!(saga(&pool, "tally", "t2").await, None);
+    assert!(saga(&pool, "other", "t2").await.is_some());
+}
+
+#[derive(Clone)]
+struct Reminder {
+    calls: Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Saga for Reminder {
+    const KIND: &'static str = "reminder";
+    type State = Tally;
+    type Message = Note;
+    type Effect = String;
+
+    fn id(&self, message: &Note) -> String {
+        message.id()
+    }
+
+    fn start(&self, message: &Note) -> Option<Step<Tally, String>> {
+        Some(opened(Tally::Counting { total: 0 }, &message.id()))
+    }
+
+    fn handle(&self, state: Tally, _: &Note) -> Step<Tally, String> {
+        Step::end(state)
+    }
+
+    fn timeout(&self, state: Tally) -> Step<Tally, String> {
+        Step::end(state).effect("reminded".to_owned())
+    }
+
+    async fn perform(&self, _: &mut PgConnection, _: String) -> Result<(), BoxError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_deadline_that_reaches_an_instance_after_it_ended_performs_nothing() {
+    use durably_deadline::{Deadline, DeadlineHandler, DeadlineId};
+
+    let db = database().await;
+    let pool = db.pool().await;
+    let reminder = Reminder {
+        calls: Arc::default(),
+    };
+    took(&pool, &reminder, Note::Open("r1")).await;
+    took(&pool, &reminder, Note::Close("r1")).await;
+    let calls_before = reminder.calls.load(std::sync::atomic::Ordering::SeqCst);
+    let claimed = Deadline {
+        id: DeadlineId(Uuid::new_v4()),
+        kind: "durably-saga:reminder".to_owned(),
+        payload: json!("r1"),
+        attempt: 1,
+    };
+
+    let mut conn = pool.acquire().await.unwrap();
+    let handled = Timeouts::new(reminder.clone())
+        .handle(&mut conn, &claimed)
+        .await;
+
+    assert!(handled.is_ok(), "{handled:?}");
+    assert_eq!(
+        reminder.calls.load(std::sync::atomic::Ordering::SeqCst),
+        calls_before
+    );
+    assert!(saga(&pool, "reminder", "r1").await.unwrap().ended);
+}
