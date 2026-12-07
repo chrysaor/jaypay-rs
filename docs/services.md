@@ -1314,7 +1314,7 @@ The server of the demo shop. It stands for the server of a company outside JayPa
 
 shop-server calls no service. It asks `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` at the listener of the customer site, `/api/payment/` on port 8090 of the gateway, with `Authorization: Bearer <key>`, which is the only way in that a company outside JayPay has. So it is no caller in `backend/libs/common/callers.json`, no NetworkPolicy lets it reach a service, and in a cluster it runs with `SERVICE_IDENTITY: declared`, because it holds no service token and checks none: its callers are browsers.
 
-[backend/services/shop-server/README.md](../backend/services/shop-server/README.md) has its endpoints, how it decides that an order is paid, and its limits.
+[backend/services/shop-server/README.md](../backend/services/shop-server/README.md) has its endpoints, how it decides that an order is paid, and its limits. Decision [0092](decisions/0092-the-demo-shop-runs-as-a-company-outside-jaypay-and-gets-its-key-after-the-stack-started.md).
 
 ### The API key
 
