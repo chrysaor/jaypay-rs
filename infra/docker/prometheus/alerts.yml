@@ -273,6 +273,7 @@ groups:
       - alert: SettlementReadModelNotAnswering
         labels:
           severity: warning
+          service: payment-service
         expr: min by (namespace) (jaypay_settlement_read_model_answers) < 1
         for: 5m
         annotations:
@@ -280,6 +281,7 @@ groups:
       - alert: SettlementCopyBehind
         labels:
           severity: warning
+          service: payment-service
         expr: max by (namespace, copy) (jaypay_settlement_copy_age_seconds) > 300
         for: 5m
         annotations:
@@ -287,6 +289,7 @@ groups:
       - alert: SettlementCopySlow
         labels:
           severity: warning
+          service: payment-service
         expr: max by (namespace, copy) (jaypay_settlement_copy_duration_seconds) > 20
         for: 5m
         annotations:
