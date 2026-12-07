@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import base64
+import datetime
 import json
 import os
 import random
@@ -20,6 +21,8 @@ CURL_IMAGE = "curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d19
 BANK = "Jay Bank"
 SETTLE_POLL_SECONDS = 15
 TOKEN_REFRESH_SECONDS = 40
+SAME_REQUEST_TRIES = 4
+SAME_REQUEST_WAIT = 2
 THROTTLE_TRIES = 6
 LONGEST_RUN_SECONDS = 7 * 86400
 FASTEST_RATE = 50
@@ -235,7 +238,14 @@ def explain(leftovers, ops):
     return explained, unexplained
 
 
-def verdict(ledger, mismatches, wallets, expected, uncertain, explained, unexplained, injected, members, answers=()):
+def seen_at(mismatch):
+    try:
+        return datetime.datetime.fromisoformat(str(mismatch.get("firstSeenAt")).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+def verdict(ledger, mismatches, wallets, expected, uncertain, explained, unexplained, injected, members, answers=(), since=None):
     checks = []
     if ledger is None:
         checks.append({"name": "ledger", "ok": False, "detail": "the ledger reconciliation could not be read"})
@@ -243,7 +253,10 @@ def verdict(ledger, mismatches, wallets, expected, uncertain, explained, unexpla
         held = {name: ledger.get(name) for name in ("difference", "unbalancedEntries", "mismatchedWalletCount")}
         checks.append({"name": "ledger", "ok": all(value == 0 for value in held.values()), "detail": {**held, "mismatchedWallets": ledger.get("mismatchedWallets", [])}})
     open_mismatches = [{**mismatch, "ofThisRun": mismatch.get("merchantId") in members} for mismatch in mismatches or []]
-    checks.append({"name": "merchant reconciliation", "ok": mismatches is not None and not open_mismatches, "detail": open_mismatches if mismatches is not None else "the reconciliation of the merchants could not be read"})
+    started = seen_at({"firstSeenAt": since}) if since else None
+    earlier = [mismatch for mismatch in open_mismatches if started and seen_at(mismatch) and seen_at(mismatch) < started]
+    found = [mismatch for mismatch in open_mismatches if mismatch not in earlier]
+    checks.append({"name": "merchant reconciliation", "ok": mismatches is not None and not found, "detail": {"found by the run": found, "open before the run": earlier} if mismatches is not None else "the reconciliation of the merchants could not be read"})
     differ = [
         {"membershipId": member, "expected": balance, "found": wallets.get(member, 0)}
         for member, balance in sorted(expected.items())
@@ -272,7 +285,8 @@ def summary_of(check):
     if name == "ledger":
         return f"difference {detail['difference']}, unbalanced entries {detail['unbalancedEntries']}, mismatched wallets {detail['mismatchedWalletCount']}"
     if name == "merchant reconciliation":
-        return "no open mismatch" if not detail else "; ".join(f"merchant {item.get('merchantId')} {item.get('equation')} expected {item.get('expected')} found {item.get('found')}" for item in detail)
+        found = "; ".join(f"merchant {item.get('merchantId')} {item.get('equation')} expected {item.get('expected')} found {item.get('found')}" for item in detail["found by the run"])
+        return f"{found or 'no mismatch found by the run'}, {len(detail['open before the run'])} open before the run"
     if name == "wallets":
         text = f"{detail['judged']} judged, {len(detail['not judged'])} not judged"
         return text + "".join(f"; member {item['membershipId']} expected {item['expected']} found {item['found']}" for item in detail["differ"])
@@ -292,6 +306,16 @@ def render(report):
     lines.append(f"faults injected: {json.dumps(leftovers['injected'], sort_keys=True)}")
     lines.append("PASSED" if report["ok"] else "FAILED")
     return "\n".join(lines)
+
+
+def sent_until_answered(send, wait=time.sleep):
+    repeats = 0
+    while True:
+        status, reply = send()
+        if status != 503 or not isinstance(reply, dict) or not reply.get("error") or repeats + 1 >= SAME_REQUEST_TRIES:
+            return status, reply, repeats
+        repeats += 1
+        wait(SAME_REQUEST_WAIT * repeats)
 
 
 def generated_credential():
@@ -376,6 +400,8 @@ class Traffic:
         self.ops = []
         self.counts = {}
         self.answers = []
+        self.sent_again = 0
+        self.started_at = datetime.datetime.now(datetime.timezone.utc).isoformat()
 
     def log(self, message):
         print(f"traffic {self.run_id}: {message}", file=sys.stderr, flush=True)
@@ -414,6 +440,11 @@ class Traffic:
 
     def as_member(self, member, method, path, body=None):
         return self.http.call(method, f"{self.web}/api{path}", self.access(member), body)
+
+    def asks(self, member, path, body):
+        status, reply, repeats = sent_until_answered(lambda: self.as_member(member, "POST", path, body))
+        self.sent_again += repeats
+        return status, reply
 
     def as_staff(self, method, path, body=None):
         return self.http.call(method, f"{self.admin}/api{path}", self.staff(), body)
@@ -497,7 +528,7 @@ class Traffic:
         amount = self.config.amounts["top_up"]
         op = self.record(Op("top_up", f"traffic-{secrets.token_hex(8)}", member.membership_id, amount, fault=fault))
         self.touch(member)
-        status, reply = self.as_member(member, "POST", "/money/money/increase-eda", {"requestId": op.request_id, "targetMembershipId": member.membership_id, "amount": amount})
+        status, reply = self.asks(member, "/money/money/increase-eda", {"requestId": op.request_id, "targetMembershipId": member.membership_id, "amount": amount})
         if status == 200 and isinstance(reply, dict):
             op.answer = TOP_UP_STATES.get(reply.get("moneyChangingResultStatus"), "UNKNOWN")
             if op.answer == "SUCCEEDED":
@@ -516,7 +547,7 @@ class Traffic:
             body.update(toMembershipId=to_member.membership_id, remittanceType=0)
         else:
             body.update(toBankName=BANK, toBankAccountNumber=to_bank, remittanceType=1)
-        status, reply = self.as_member(sender, "POST", "/remittance/remittance/request", body)
+        status, reply = self.asks(sender, "/remittance/remittance/request", body)
         if isinstance(reply, dict) and reply.get("remittanceStatus"):
             op.answer = reply["remittanceStatus"]
             if op.answer in SENDER_PAID:
@@ -532,7 +563,7 @@ class Traffic:
         op = self.record(Op("payment", f"traffic-{secrets.token_hex(8)}", payer.membership_id, price, merchant=merchant.membership_id, fault=fault))
         self.touch(payer)
         body = {"requestId": op.request_id, "requestMembershipId": payer.membership_id, "franchiseId": merchant.membership_id, "requestPrice": price}
-        status, reply = self.as_member(payer, "POST", "/payment/payment/request", body)
+        status, reply = self.asks(payer, "/payment/payment/request", body)
         if isinstance(reply, dict) and reply.get("paymentStatus"):
             op.answer = reply["paymentStatus"]
             if op.answer in PAYER_PAID:
@@ -577,7 +608,7 @@ class Traffic:
             SCENARIOS[name].run(self)
             next_at += interval
             time.sleep(max(0, next_at - time.monotonic()))
-        self.log(f"stopped after {sum(self.counts.values())} scenarios, {self.http.throttled} answers of 429 waited for")
+        self.log(f"stopped after {sum(self.counts.values())} scenarios, {self.http.throttled} answers of 429 waited for, {self.sent_again} requests sent again after a 503 that asked for it")
 
     def internal(self, path):
         if self.money_url:
@@ -689,8 +720,8 @@ class Traffic:
         for op in self.ops:
             if op.fault:
                 injected[op.fault] = injected.get(op.fault, 0) + 1
-        report = verdict(ledger, mismatches, wallets, expected, {member: ids for member, ids in uncertain.items() if member in expected}, explained, unexplained, injected, set(self.members), self.answers)
-        report.update(run=self.run_id, config=self.config.__dict__, scenarios=self.counts, requests=len(self.ops), throttled=self.http.throttled, members=len(self.members), explained=explained)
+        report = verdict(ledger, mismatches, wallets, expected, {member: ids for member, ids in uncertain.items() if member in expected}, explained, unexplained, injected, set(self.members), self.answers, self.started_at)
+        report.update(run=self.run_id, config=self.config.__dict__, scenarios=self.counts, requests=len(self.ops), throttled=self.http.throttled, sentAgain=self.sent_again, members=len(self.members), explained=explained)
         return report
 
 

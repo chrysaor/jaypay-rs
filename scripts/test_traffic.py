@@ -6,6 +6,7 @@ import unittest
 
 from traffic import (
     PLANNED,
+    SAME_REQUEST_TRIES,
     SCENARIOS,
     EXPLAINS,
     ConfigError,
@@ -15,6 +16,7 @@ from traffic import (
     load_config,
     pick,
     render,
+    sent_until_answered,
     verdict,
 )
 
@@ -248,6 +250,21 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(self.failed(report), ["merchant reconciliation"])
         self.assertIn("5", json.dumps(report["checks"]))
 
+    def test_a_mismatch_that_was_open_before_the_run_is_listed_but_does_not_fail(self):
+        earlier = {"merchantId": "5", "equation": "FEES", "expected": 3, "found": 2, "mismatchId": 9, "firstSeenAt": "2026-12-06T22:35:07.968141Z"}
+        later = {**earlier, "mismatchId": 10, "firstSeenAt": "2026-12-07T03:20:00.5Z"}
+        report = self.passing(mismatches=[earlier], since="2026-12-07T03:19:13Z")
+        self.assertEqual(self.failed(report), [])
+        self.assertEqual([item["mismatchId"] for item in report["checks"][1]["detail"]["open before the run"]], [9])
+        self.assertIn("1 open before the run", render(report))
+        report = self.passing(mismatches=[earlier, later], since="2026-12-07T03:19:13Z")
+        self.assertEqual(self.failed(report), ["merchant reconciliation"])
+        self.assertEqual([item["mismatchId"] for item in report["checks"][1]["detail"]["found by the run"]], [10])
+
+    def test_a_mismatch_without_the_time_it_was_first_seen_counts_as_found_by_the_run(self):
+        report = self.passing(mismatches=[{"merchantId": "5", "equation": "FEES", "expected": 3, "found": 2, "mismatchId": 9}], since="2026-12-07T03:19:13Z")
+        self.assertEqual(self.failed(report), ["merchant reconciliation"])
+
     def test_fails_on_a_wallet_that_holds_another_balance_and_names_the_member(self):
         report = self.passing(wallets={"1": 90, "2": 0})
         self.assertEqual(self.failed(report), ["wallets"])
@@ -284,6 +301,33 @@ class ReportFileTest(unittest.TestCase):
                 json.dump(report, file)
             with open(path) as file:
                 self.assertTrue(json.load(file)["ok"])
+
+
+class SentAgainTest(unittest.TestCase):
+    def answers(self, *replies):
+        waiting = list(replies)
+        waits = []
+        result = sent_until_answered(lambda: waiting.pop(0), waits.append)
+        return result, waits, waiting
+
+    def test_sends_the_same_request_again_when_a_service_asks_for_it(self):
+        not_confirmed = (503, {"error": "REMITTANCE_NOT_CONFIRMED", "message": "Send the same request again."})
+        (status, reply, repeats), waits, left = self.answers(not_confirmed, not_confirmed, (200, {"remittanceStatus": "COMPLETED"}))
+        self.assertEqual((status, reply["remittanceStatus"], repeats), (200, "COMPLETED", 2))
+        self.assertEqual(len(waits), 2)
+        self.assertEqual(left, [])
+
+    def test_gives_up_after_the_tries_and_answers_with_the_last_reply(self):
+        not_confirmed = (503, {"error": "REMITTANCE_NOT_CONFIRMED"})
+        (status, reply, repeats), _, left = self.answers(*[not_confirmed] * (SAME_REQUEST_TRIES + 1))
+        self.assertEqual((status, repeats), (503, SAME_REQUEST_TRIES - 1))
+        self.assertEqual(len(left), 1)
+
+    def test_does_not_repeat_an_answer_that_names_no_error_or_another_status(self):
+        for answer in ((503, "upstream connect error"), (500, {"error": "INTERNAL"}), (409, {"error": "NOT_ENOUGH_MONEY"}), (None, None)):
+            with self.subTest(answer=answer):
+                (status, _, repeats), waits, _ = self.answers(answer, (200, {}))
+                self.assertEqual((status, repeats, waits), (answer[0], 0, []))
 
 
 if __name__ == "__main__":

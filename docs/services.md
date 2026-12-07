@@ -1079,10 +1079,10 @@ After the traffic it checks:
 | Check | Fails when |
 | --- | --- |
 | ledger | `GET /ledger/reconciliation` of money-service answers a `difference`, `unbalancedEntries` or `mismatchedWalletCount` other than 0, or cannot be read |
-| merchant reconciliation | after a reconcile-again of each merchant of the run, `GET /settlement/merchant-reconciliation` lists any open mismatch |
+| merchant reconciliation | after a reconcile-again of each merchant of the run, `GET /settlement/merchant-reconciliation` lists an open mismatch that was first seen after the run started. A mismatch that was open before the run is listed in the report as `open before the run` and counted in the table, and does not fail the run |
 | wallets | a wallet of a customer of the run holds another balance than the one the script adds up from the final state of each of its requests. A customer with a request still `REQUESTED` is listed as not judged |
 | leftovers | a pending top-up, a remittance or payment that is not final, a review, an unpaid payment, a payout `NEEDS_REVIEW`, `PAID_DESPITE_REFUSAL` or `CLOSED_BUT_PAID` not acknowledged, or late work of the run is not explained by the fault injected into its request, or a fault left more than it was injected. Each such leftover is printed with its id |
-| answers | a call answered something the scenario does not expect |
+| answers | a call answered something the scenario does not expect. A top-up, a remittance or a payment that answers 503 with an `error` is sent again with the same request id, up to 4 times, as the answer asks, and only the last answer is judged. The report counts these as `sentAgain` |
 
 The gateway does not route `/ledger/reconciliation`, so the script reads it from money-service directly: in Compose through a curl container on the network `jaypay_default`, `--compose-network` or `TRAFFIC_COMPOSE_NETWORK` to change it, and on a cluster at `--money-url` or `TRAFFIC_MONEY_URL`, a port-forward to money-service. `--web` and `--admin`, or `TRAFFIC_WEB_URL` and `TRAFFIC_ADMIN_URL`, name the gateways, `http://localhost:8090` and `http://localhost:8091` by default. The staff operator comes from `STAFF_OPERATOR_USERNAME` and `STAFF_OPERATOR_PASSWORD`, and `make traffic` also reads those two from `infra/docker/.env`. The passwords of the customers are generated each run. The result is written to `build/traffic/traffic-<run>.json` and `.txt`, and the table is printed.
 
