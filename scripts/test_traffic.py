@@ -14,6 +14,7 @@ from traffic import (
     expected_balances,
     explain,
     load_config,
+    named_answer,
     pick,
     render,
     sent_until_answered,
@@ -328,6 +329,18 @@ class SentAgainTest(unittest.TestCase):
             with self.subTest(answer=answer):
                 (status, _, repeats), waits, _ = self.answers(answer, (200, {}))
                 self.assertEqual((status, repeats, waits), (answer[0], 0, []))
+
+
+class NamedAnswerTest(unittest.TestCase):
+    def test_a_refusal_and_a_request_that_is_stored_but_not_finished_are_answers_with_a_name(self):
+        for status in (400, 409, 422, 503):
+            with self.subTest(status=status):
+                self.assertEqual(named_answer(status, {"error": "REMITTANCE_NOT_CONFIRMED"}), "REMITTANCE_NOT_CONFIRMED")
+
+    def test_an_answer_without_a_name_or_of_another_status_is_unexpected(self):
+        for status, reply in ((503, "upstream request timeout"), (503, {}), (500, {"error": "INTERNAL"}), (404, {"error": "NOT_FOUND"}), (None, None)):
+            with self.subTest(status=status, reply=reply):
+                self.assertIsNone(named_answer(status, reply))
 
 
 if __name__ == "__main__":

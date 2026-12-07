@@ -308,6 +308,12 @@ def render(report):
     return "\n".join(lines)
 
 
+def named_answer(status, reply):
+    if status in (400, 409, 422, 503) and isinstance(reply, dict) and reply.get("error"):
+        return reply["error"]
+    return None
+
+
 def sent_until_answered(send, wait=time.sleep):
     repeats = 0
     while True:
@@ -534,8 +540,8 @@ class Traffic:
             if op.answer == "SUCCEEDED":
                 member.funded = True
                 member.estimate += amount
-        elif status in (400, 409, 422):
-            op.answer = reply.get("error") if isinstance(reply, dict) else str(status)
+        elif named_answer(status, reply):
+            op.answer = named_answer(status, reply)
         else:
             self.unexpected("the top-up", status, reply)
 
@@ -554,8 +560,8 @@ class Traffic:
                 sender.estimate -= amount
             if to_member and op.answer == "COMPLETED":
                 to_member.estimate += amount
-        elif status in (400, 409, 422) and isinstance(reply, dict):
-            op.answer = reply.get("error")
+        elif named_answer(status, reply):
+            op.answer = named_answer(status, reply)
         else:
             self.unexpected("the remittance", status, reply)
 
@@ -568,8 +574,8 @@ class Traffic:
             op.answer = reply["paymentStatus"]
             if op.answer in PAYER_PAID:
                 payer.estimate -= price
-        elif status in (400, 409, 422) and isinstance(reply, dict):
-            op.answer = reply.get("error")
+        elif named_answer(status, reply):
+            op.answer = named_answer(status, reply)
         else:
             self.unexpected("the payment", status, reply)
         return op
