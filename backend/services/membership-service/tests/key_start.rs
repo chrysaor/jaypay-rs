@@ -59,7 +59,7 @@ async fn late(State(vault): State<LateVault>) -> Response {
 }
 
 fn client() -> HttpClient {
-    HttpClient::new(Metrics::default(), TEST_TIMEOUT).unwrap()
+    HttpClient::new("test-caller", Metrics::default(), TEST_TIMEOUT).unwrap()
 }
 
 #[tokio::test]

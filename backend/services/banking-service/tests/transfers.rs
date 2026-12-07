@@ -31,6 +31,10 @@ async fn a_repeated_transfer_is_sent_once_and_answers_the_first_result() {
                     "toBankAccountNumber": "222",
                     "moneyAmount": 5000,
                     "transferStatus": "SUCCEEDED",
+                    "bankDecision": "ACCEPTED",
+                    "moneyMoved": true,
+                    "refusalCode": null,
+                    "refusalMessage": null,
                 })
             )
         );

@@ -43,6 +43,15 @@ def image_list(name, tag):
     }, indent=3).encode()
 
 
+def chart_manifest(name, tag):
+    return json.dumps({
+        "schemaVersion": 2,
+        "mediaType": "application/vnd.oci.image.manifest.v1+json",
+        "config": {"mediaType": "application/vnd.cncf.helm.config.v1+json",
+                   "digest": f"sha256:{hashlib.sha256(f'{name}{tag}'.encode()).hexdigest()}"},
+    }).encode()
+
+
 def digest_of(body):
     return "sha256:" + hashlib.sha256(body).hexdigest()
 
@@ -64,7 +73,8 @@ class RegistryHandler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/token?"):
             return self.answer(200, json.dumps({"token": "pulled"}).encode(), "application/json")
-        _, v2, owner, repository, kind, tag = self.path.split("/")
+        _, v2, owner, *repository, kind, tag = self.path.split("/")
+        repository = "/".join(repository)
         if self.headers.get("Authorization") != "Bearer pulled":
             self.send_response(401)
             self.send_header("WWW-Authenticate", f'Bearer realm="http://{self.server.address}/token",'
@@ -100,7 +110,8 @@ def passing_jobs():
         job(2, "images (amd64, ubuntu-latest)", [step(7, "Run make verify"), step(9, "Run make scan-images")]),
         job(3, "images (arm64, ubuntu-24.04-arm)",
             [step(7, "Run make verify", "skipped"), step(9, "Run make scan-images")]),
-        job(4, "candidate", [step(5, 'Run make push-manifest TAG="$IMAGE_TAG"')]),
+        job(4, "candidate", [step(5, 'Run make push-manifest TAG="$IMAGE_TAG"'),
+                             step(6, 'Run make push-charts TAG="$IMAGE_TAG"')]),
     ]
 
 
@@ -115,6 +126,8 @@ class Promotion(unittest.TestCase):
         self.addCleanup(self.registry.shutdown)
         for name in sum(WORKLOADS.values(), []):
             self.registry.manifests[(name, CANDIDATE)] = image_list(name, CANDIDATE)
+        for chart in WORKLOADS:
+            self.registry.manifests[(f"charts/{chart}", CANDIDATE)] = chart_manifest(chart, CANDIDATE)
         gh = self.work / "bin" / "gh"
         gh.parent.mkdir()
         gh.write_text(FAKE_GH)
@@ -131,7 +144,7 @@ class Promotion(unittest.TestCase):
             f"repos/{REPOSITORY}/actions/runs/7/jobs?per_page=100": {"jobs": passing_jobs()},
         }
         self.environments = self.work / "environments"
-        for env in ("staging", "production"):
+        for env in ("dev", "prod"):
             self.write(f"{env}/charts.yaml", f"chartRevision: {OLD_CHARTS}\n")
             self.write(f"{env}/service.yaml",
                        f"image:\n  tag: 0.8.0-rc.2c97a3a\nenv:\n  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name={env}\n")
@@ -164,38 +177,38 @@ class Promotion(unittest.TestCase):
         return result, body.read_text() if body.exists() else ""
 
     def deploy(self, *extra):
-        return self.run_tool("deploy", *extra, str(self.environments), "staging", CANDIDATE)
+        return self.run_tool("deploy", *extra, str(self.environments), "dev", CANDIDATE)
 
     def digest(self, name):
         return digest_of(image_list(name, CANDIDATE))
 
     def test_deploy_pins_each_workload_by_the_digest_of_its_image_list_and_the_charts_by_the_built_commit(self):
-        production = {path: text for path, text in self.snapshot().items() if "/production/" in path}
+        prod = {path: text for path, text in self.snapshot().items() if "/prod/" in path}
 
         result, _ = self.deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("staging/charts.yaml"), f"chartRevision: {COMMIT}\n")
-        self.assertEqual(self.read("staging/service.yaml"),
+        self.assertEqual(self.read("dev/charts.yaml"), f"chartRevision: {COMMIT}\nchartVersion: {CANDIDATE}\n")
+        self.assertEqual(self.read("dev/service.yaml"),
                          f"image:\n  tag: {CANDIDATE}\n  digests:\n"
                          f"    first-service: {self.digest('first-service')}\n"
                          f"    second-service: {self.digest('second-service')}\n"
-                         "env:\n  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=staging\n")
-        self.assertEqual(self.read("staging/frontend.yaml"),
+                         "env:\n  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev\n")
+        self.assertEqual(self.read("dev/frontend.yaml"),
                          f"image:\n  tag: {CANDIDATE}\n  digests:\n    frontend-web: {self.digest('frontend-web')}\n")
-        self.assertEqual(self.read("staging/dependency.yaml"), "resources: {}\n")
-        self.assertEqual({path: text for path, text in self.snapshot().items() if "/production/" in path}, production)
+        self.assertEqual(self.read("dev/dependency.yaml"), "resources: {}\n")
+        self.assertEqual({path: text for path, text in self.snapshot().items() if "/prod/" in path}, prod)
 
     def test_a_chart_without_a_workload_to_pin_gets_an_empty_map_of_digests(self):
         for name in WORKLOADS["service"]:
-            (self.environments / "staging" / "service" / f"{name}.yaml").unlink()
+            (self.environments / "dev" / "service" / f"{name}.yaml").unlink()
 
         result, _ = self.deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("staging/service.yaml"),
+        self.assertEqual(self.read("dev/service.yaml"),
                          f"image:\n  tag: {CANDIDATE}\n  digests: {{}}\n"
-                         "env:\n  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=staging\n")
+                         "env:\n  OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=dev\n")
 
     def test_deploy_twice_changes_nothing_the_second_time(self):
         self.deploy()
@@ -229,7 +242,7 @@ class Promotion(unittest.TestCase):
         result, body = self.deploy()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(CANDIDATE, self.read("staging/service.yaml"))
+        self.assertIn(CANDIDATE, self.read("dev/service.yaml"))
         self.assertIn("2 problems", result.stderr)
         problems = body[body.index("## Not checked"):body.index("## Images")]
         self.assertIn("`make scan-images`", problems)
@@ -252,8 +265,37 @@ class Promotion(unittest.TestCase):
         result, body = self.deploy("--chart-revision", charts)
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("staging/charts.yaml"), f"chartRevision: {charts}\n")
+        self.assertEqual(self.read("dev/charts.yaml"), f"chartRevision: {charts}\n")
         self.assertIn(charts, body[body.index("## Not checked"):body.index("## Images")])
+
+    def test_the_body_lists_each_chart_the_environment_names_by_its_version_and_digest(self):
+        result, body = self.deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        charts = body[body.index("## Charts"):body.index("## Checks")]
+        for chart in WORKLOADS:
+            self.assertIn(f"| `{self.registry.address}/example/jaypay-rs-charts/{chart}` | `{CANDIDATE}` | "
+                          f"`{digest_of(chart_manifest(chart, CANDIDATE))}` |", charts)
+        self.assertNotIn("Not checked", body)
+
+    def test_a_candidate_that_published_no_chart_keeps_the_charts_by_commit_only_and_says_so(self):
+        self.write("dev/charts.yaml", f"chartRevision: {OLD_CHARTS}\nchartVersion: 0.8.0-rc.2c97a3a\n")
+        del self.registry.manifests[("charts/frontend", CANDIDATE)]
+
+        result, body = self.deploy()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("dev/charts.yaml"), f"chartRevision: {COMMIT}\n")
+        self.assertIn(f"jaypay-rs-charts/frontend` of version `{CANDIDATE}`",
+                      body[body.index("## Not checked"):body.index("## Images")])
+        self.assertNotIn("## Charts", body)
+
+    def test_charts_given_by_hand_have_no_version(self):
+        result, body = self.deploy("--chart-revision", "2" * 40)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("dev/charts.yaml"), f"chartRevision: {'2' * 40}\n")
+        self.assertNotIn("## Charts", body)
 
     def test_a_chart_revision_that_is_not_a_full_commit_changes_no_file(self):
         before = self.snapshot()
@@ -275,18 +317,18 @@ class Promotion(unittest.TestCase):
         self.assertEqual(body, "")
 
     def promote(self):
-        return self.run_tool("promote", str(self.environments), "staging", "production")
+        return self.run_tool("promote", str(self.environments), "dev", "prod")
 
-    def test_promote_copies_the_charts_the_tag_and_the_digests_of_staging_and_keeps_the_rest_of_production(self):
+    def test_promote_copies_the_charts_the_tag_and_the_digests_of_dev_and_keeps_the_rest_of_prod(self):
         self.deploy()
 
         result, body = self.promote()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.read("production/charts.yaml"), f"chartRevision: {COMMIT}\n")
-        self.assertEqual(self.read("production/service.yaml"),
-                         self.read("staging/service.yaml").replace("name=staging", "name=production"))
-        self.assertEqual(self.read("production/frontend.yaml"), self.read("staging/frontend.yaml"))
+        self.assertEqual(self.read("prod/charts.yaml"), f"chartRevision: {COMMIT}\nchartVersion: {CANDIDATE}\n")
+        self.assertEqual(self.read("prod/service.yaml"),
+                         self.read("dev/service.yaml").replace("name=dev", "name=prod"))
+        self.assertEqual(self.read("prod/frontend.yaml"), self.read("dev/frontend.yaml"))
         self.assertIn(f"{RUN_URL}/job/2#step:9:1", body)
         self.assertNotIn("Not checked", body)
 
@@ -297,10 +339,32 @@ class Promotion(unittest.TestCase):
         result, body = self.promote()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn(self.digest("second-service"), self.read("production/service.yaml"))
+        self.assertIn(self.digest("second-service"), self.read("prod/service.yaml"))
         problems = body[body.index("## Not checked"):body.index("## Images")]
         self.assertIn("jaypay-rs-second-service", problems)
         self.assertIn(digest_of(image_list("second-service", "rebuilt")), problems)
+
+    def test_promote_from_an_environment_without_a_chart_version_writes_none(self):
+        del self.registry.manifests[("charts/service", CANDIDATE)]
+        self.deploy()
+        self.write("prod/charts.yaml", f"chartRevision: {OLD_CHARTS}\nchartVersion: 0.8.0-rc.2c97a3a\n")
+
+        result, body = self.promote()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.read("prod/charts.yaml"), f"chartRevision: {COMMIT}\n")
+        self.assertIn("reads its charts by commit only", body[body.index("## Not checked"):body.index("## Images")])
+
+    def test_promote_of_a_chart_version_that_the_registry_lost_changes_no_file(self):
+        self.deploy()
+        del self.registry.manifests[("charts/service", CANDIDATE)]
+        before = self.snapshot()
+
+        result, _ = self.promote()
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("jaypay-rs-charts/service", result.stderr)
+        self.assertEqual(self.snapshot(), before)
 
     def test_promote_from_an_environment_pinned_by_tag_only_changes_no_file(self):
         before = self.snapshot()
@@ -308,7 +372,7 @@ class Promotion(unittest.TestCase):
         result, _ = self.promote()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/service.yaml", result.stderr)
+        self.assertIn("dev/service.yaml", result.stderr)
         self.assertEqual(self.snapshot(), before)
 
 

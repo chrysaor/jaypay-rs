@@ -1,11 +1,14 @@
 use jaypay_common::instant::text;
-use std::{sync::Arc, time::SystemTime};
+use std::{
+    sync::Arc,
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 
 use axum::{
     Json, Router,
     body::Bytes,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
     routing::{get, post},
@@ -14,6 +17,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
+    staff::{STAFF_NOT_NAMED, staff_named},
 };
 use serde::Serialize;
 
@@ -22,10 +26,15 @@ use crate::{
     adapter::{
         banking::BankingService, flow::Flow, membership::MembershipService, persistence::PgMoney,
     },
-    application::{ChangeFailed, MoneyService, PayoutFailed, StoreFailed},
+    application::{
+        ChangeFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED, MoneyService,
+        PayoutFailed, PayoutRequest, ReviewFailed, StoreFailed, VoidFailed,
+    },
     domain::{
-        Clearing, Payee, Reconciliation, TopUp, Wallet, WalletChange, WalletMismatch,
-        well_formed_number, well_formed_request_id,
+        Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, Payee, Reason, ReasonCode, Reconciliation, Resolution,
+        Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
+        well_formed_request_id,
     },
 };
 
@@ -33,19 +42,38 @@ pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
 type Service = State<Arc<Money>>;
 
+const LONGEST_REVIEW_REASON: usize = 1000;
+const LONGEST_REVIEW_REFERENCE: usize = 200;
+pub const MERCHANT_LEDGER_PAGE: i64 = 200;
+pub const LARGEST_MERCHANT_LEDGER_PAGE: i64 = 1000;
+
 pub fn routes(money: Arc<Money>) -> Router {
     Router::new()
         .route("/money/increase", post(increase))
+        .route("/money/increase/void", post(void_increase))
         .route("/money/increase-eda", post(recharge))
         .route("/money/decrease", post(decrease))
         .route("/money/refund", post(refund))
         .route("/money/create-member-money", post(create_member_money))
         .route("/money/member-money", post(member_money))
         .route("/money/top-ups/{membershipId}", get(top_ups))
+        .route("/money/reviews", get(reviews))
+        .route("/money/late-work", get(late_work))
+        .route(
+            "/money/late-work/deadlines/{deadlineId}/run-again",
+            post(run_deadline_again),
+        )
+        .route(
+            "/money/late-work/messages/{messageId}/cancel",
+            post(cancel_message),
+        )
+        .route("/money/reviews/{requestId}/ask-again", post(ask_again))
+        .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/payouts", post(record_payout))
         .route("/ledger/payouts/confirm", post(confirm_payout))
         .route("/ledger/transfers/confirm", post(confirm_transfer))
         .route("/ledger/reconciliation", get(reconcile))
+        .route("/ledger/merchants", get(merchant_ledgers))
         .route(
             "/ledger/wallet-events/mismatches",
             get(wallet_event_mismatches),
@@ -71,6 +99,7 @@ impl Rejection {
 enum Refused {
     Rejected(Rejection),
     Conflict(Rejection),
+    Forbidden(Rejection),
     Unavailable(Rejection),
     NotYours(NotYourMembership),
     Body(BodyRefused),
@@ -82,6 +111,7 @@ impl Refused {
         match self {
             Self::Rejected(rejection) => (StatusCode::BAD_REQUEST, Json(rejection)).into_response(),
             Self::Conflict(rejection) => (StatusCode::CONFLICT, Json(rejection)).into_response(),
+            Self::Forbidden(rejection) => (StatusCode::FORBIDDEN, Json(rejection)).into_response(),
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
@@ -154,6 +184,63 @@ impl From<ChangeFailed> for Refused {
     }
 }
 
+impl From<VoidFailed> for Refused {
+    fn from(failed: VoidFailed) -> Self {
+        match failed {
+            VoidFailed::RequestIdReused => Self::Conflict(Rejection::new(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different change.",
+            )),
+            VoidFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<ReviewFailed> for Refused {
+    fn from(failed: ReviewFailed) -> Self {
+        match failed {
+            ReviewFailed::NotInReview => Self::Conflict(Rejection::new(
+                "NOT_IN_REVIEW",
+                "No top-up with this requestId waits for review, so nothing changed.",
+            )),
+            ReviewFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+impl From<LateWorkFailed> for Refused {
+    fn from(failed: LateWorkFailed) -> Self {
+        let (error, message) = match failed {
+            LateWorkFailed::DeadlineNotFailed => (
+                "DEADLINE_NOT_FAILED",
+                "No deadline with this id is failed, so nothing changed.",
+            ),
+            LateWorkFailed::DeadlineNamesNoTopUp => (
+                "DEADLINE_NAMES_NO_TOP_UP",
+                "This deadline names no top-up, so another run would fail the same way. Nothing changed.",
+            ),
+            LateWorkFailed::MessageNotWaiting => (
+                "MESSAGE_NOT_WAITING",
+                "No message with this id waits to be sent, so nothing changed.",
+            ),
+            LateWorkFailed::MessageBeingSent => (
+                "MESSAGE_BEING_SENT",
+                "A sender has this message right now, so it was not cancelled. Send the request again in a minute.",
+            ),
+            LateWorkFailed::MessageIsNoCall => (
+                "MESSAGE_IS_NO_CALL",
+                "Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed.",
+            ),
+            LateWorkFailed::TopUpHasNoDeadline => (
+                "TOP_UP_HAS_NO_DEADLINE",
+                "The top-up of this message runs and has no deadline, so nothing would end it once the call is cancelled. Nothing changed.",
+            ),
+            LateWorkFailed::StoreFailed => return Self::Failed,
+        };
+        Self::Conflict(Rejection::new(error, message))
+    }
+}
+
 impl From<PayoutFailed> for Refused {
     fn from(failed: PayoutFailed) -> Self {
         match failed {
@@ -161,6 +248,30 @@ impl From<PayoutFailed> for Refused {
                 "PAYOUT_RECORDED_OTHERWISE",
                 "The payout of this paymentId was already recorded for another merchant or amount.",
             )),
+            PayoutFailed::DebitMismatch(DebitMismatch::NotInLedger) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_NOT_IN_LEDGER",
+                    "The ledger holds no debit of a payment under this debitRequestId, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::ForAnotherMerchant) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT",
+                    "The debit under this debitRequestId paid another merchant, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::OfAnotherAmount) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_OF_ANOTHER_AMOUNT",
+                    "The debit under this debitRequestId owes the merchant another amount, so the payout was not recorded.",
+                ))
+            }
+            PayoutFailed::DebitMismatch(DebitMismatch::OfAnotherFee) => {
+                Self::Conflict(Rejection::new(
+                    "PAYMENT_DEBIT_OF_ANOTHER_FEE",
+                    "The debit under this debitRequestId took another fee, so the payout was not recorded.",
+                ))
+            }
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
@@ -220,6 +331,23 @@ fn amount(value: Option<Decimal>) -> Result<i64, Rejection> {
                 format!("Send an amount that is a whole number from 1 to {AMOUNT_MAX}."),
             )
         })
+}
+
+fn payout_fee(value: Option<Decimal>) -> Result<Option<i64>, Rejection> {
+    value
+        .map(|fee| {
+            fee.whole_number_from_zero_up_to(AMOUNT_MAX.unsigned_abs())
+                .and_then(|fee| i64::try_from(fee).ok())
+                .ok_or_else(|| {
+                    Rejection::new(
+                        "INVALID_FEE",
+                        format!(
+                            "Send a fee that is a whole number from 0 to {AMOUNT_MAX}, or no fee."
+                        ),
+                    )
+                })
+        })
+        .transpose()
 }
 
 struct ChangeBody {
@@ -307,6 +435,33 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
             .increase(&command.request_id, &command.membership_id, command.amount)
             .await?;
         Ok(ChangeDetail::from(change))
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct VoidDetail {
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn void_increase(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let body = ChangeBody::read(&headers, &body)?;
+        let command = body.command()?;
+        let voiding = money
+            .void_increase(&command.request_id, &command.membership_id, command.amount)
+            .await?;
+        Ok(VoidDetail {
+            request_id: command.request_id,
+            outcome: voiding.name(),
+        })
     };
     answered(uri.path(), answer.await)
 }
@@ -483,6 +638,293 @@ async fn top_ups(
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct ReviewDetail {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    state: &'static str,
+    review_needed_at: String,
+    age_seconds: u64,
+    attempts: i32,
+    last_error: Option<String>,
+    deadline_id: Option<String>,
+}
+
+impl From<Review> for ReviewDetail {
+    fn from(review: Review) -> Self {
+        Self {
+            request_id: review.request_id,
+            membership_id: review.membership_id,
+            amount: review.amount,
+            state: review.state.name(),
+            review_needed_at: instant(review.review_needed_at),
+            age_seconds: review
+                .review_needed_at
+                .elapsed()
+                .unwrap_or_default()
+                .as_secs(),
+            attempts: review.attempts,
+            last_error: review.last_error,
+            deadline_id: review.deadline_id,
+        }
+    }
+}
+
+async fn reviews(State(money): Service, uri: Uri) -> Response {
+    let answer = async {
+        Ok(money
+            .reviews()
+            .await?
+            .into_iter()
+            .map(ReviewDetail::from)
+            .collect::<Vec<_>>())
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateDeadlineDetail {
+    deadline_id: String,
+    request_id: Option<String>,
+    kind: String,
+    attempts: u32,
+    last_error: Option<String>,
+    due_at: String,
+    age_seconds: u64,
+    failed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LateMessageDetail {
+    message_id: String,
+    request_id: Option<String>,
+    kind: String,
+    attempts: u32,
+    last_error: Option<String>,
+    published_at: String,
+    age_seconds: u64,
+}
+
+#[derive(Serialize)]
+struct LateWorkDetail {
+    deadlines: Vec<LateDeadlineDetail>,
+    messages: Vec<LateMessageDetail>,
+}
+
+fn ago(age: Duration) -> String {
+    let now = SystemTime::now();
+    instant(now.checked_sub(age).unwrap_or(now))
+}
+
+impl From<LateDeadline> for LateDeadlineDetail {
+    fn from(deadline: LateDeadline) -> Self {
+        Self {
+            deadline_id: deadline.deadline_id,
+            request_id: deadline.request_id,
+            kind: deadline.kind,
+            attempts: deadline.attempts,
+            last_error: deadline.last_error,
+            due_at: ago(deadline.late),
+            age_seconds: deadline.late.as_secs(),
+            failed: deadline.failed,
+        }
+    }
+}
+
+impl From<LateMessage> for LateMessageDetail {
+    fn from(message: LateMessage) -> Self {
+        Self {
+            message_id: message.message_id,
+            request_id: message.request_id,
+            kind: message.kind,
+            attempts: message.attempts,
+            last_error: message.last_error,
+            published_at: ago(message.waited),
+            age_seconds: message.waited.as_secs(),
+        }
+    }
+}
+
+impl From<LateWork> for LateWorkDetail {
+    fn from(work: LateWork) -> Self {
+        Self {
+            deadlines: work.deadlines.into_iter().map(Into::into).collect(),
+            messages: work.messages.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+async fn late_work(State(money): Service, uri: Uri) -> Response {
+    let answer = async { Ok(LateWorkDetail::from(money.late_work().await?)) };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReviewActed {
+    request_id: String,
+    outcome: &'static str,
+}
+
+struct Acting {
+    reason: Reason,
+    fields: Fields,
+}
+
+fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
+    let fields = Fields::json(headers, body)?;
+    let trimmed = |field: &str, longest: usize| {
+        Ok::<_, Refused>(
+            fields
+                .text(field)?
+                .map(|value| value.trim().to_owned())
+                .filter(|value| !value.is_empty() && value.chars().count() <= longest),
+        )
+    };
+    let note = trimmed("reason", LONGEST_REVIEW_REASON)?.ok_or_else(|| {
+        Rejection::new(
+            "REVIEW_REASON_REQUIRED",
+            "Send the reason for this action, 1 to 1000 characters.",
+        )
+    })?;
+    let code = trimmed("reasonCode", 64)?
+        .as_deref()
+        .and_then(ReasonCode::named)
+        .ok_or_else(|| {
+            Rejection::new(
+                "REVIEW_REASON_CODE_UNKNOWN",
+                "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
+            )
+        })?;
+    let reference = trimmed("reference", LONGEST_REVIEW_REFERENCE)?;
+    let staff = staff_named(headers)
+        .ok_or_else(|| {
+            Refused::Forbidden(Rejection::new(
+                STAFF_NOT_NAMED.error,
+                STAFF_NOT_NAMED.message,
+            ))
+        })?
+        .to_owned();
+    Ok(Acting {
+        reason: Reason {
+            code,
+            note,
+            reference,
+            staff,
+        },
+        fields,
+    })
+}
+
+async fn ask_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let asked = money.ask_again(&request_id, &acting.reason).await?;
+        Ok(ReviewActed {
+            request_id,
+            outcome: asked.name(),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn resolve_review(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let resolution = acting
+            .fields
+            .text("outcome")?
+            .as_deref()
+            .and_then(Resolution::named)
+            .ok_or_else(|| {
+                Rejection::new(
+                    "REVIEW_OUTCOME_UNKNOWN",
+                    "Send the outcome REFUNDED, when the bank refunded the charge or never made it, or CHARGED, when the bank kept it.",
+                )
+            })?;
+        money
+            .resolve_review(&request_id, resolution, &acting.reason)
+            .await?;
+        Ok(ReviewActed {
+            request_id,
+            outcome: resolution.name(),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DeadlineRunsAgain {
+    deadline_id: String,
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn run_deadline_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(deadline_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let request_id = money
+            .run_deadline_again(&deadline_id, &acting.reason)
+            .await?;
+        Ok(DeadlineRunsAgain {
+            deadline_id,
+            request_id,
+            outcome: DEADLINE_SCHEDULED,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MessageCancelled {
+    message_id: String,
+    request_id: String,
+    outcome: &'static str,
+}
+
+async fn cancel_message(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let request_id = money.cancel_message(&message_id, &acting.reason).await?;
+        Ok(MessageCancelled {
+            message_id,
+            request_id,
+            outcome: MESSAGE_CANCELLED,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct PayoutDetail {
     payment_id: String,
     merchant_id: String,
@@ -497,19 +939,27 @@ async fn record_payout(
 ) -> Response {
     let answer = async {
         let fields = Fields::json(&headers, &body)?;
-        let (payment, debit, merchant, sent) = (
+        let (payment, debit, merchant, sent, fee) = (
             fields.text("paymentId")?,
             fields.text("debitRequestId")?,
             fields.text("merchantId")?,
             fields.decimal("amount")?,
+            fields.decimal("fee")?,
         );
-        let payment_id = payment_id(payment)?;
-        let debit_request_id = request_id(debit)?;
-        let merchant_id = member_number(merchant, "merchantId")?;
-        let amount = amount(sent)?;
-        money
-            .record_payout(&payment_id, &debit_request_id, &merchant_id, amount)
-            .await?;
+        let asked = PayoutRequest {
+            payment_id: payment_id(payment)?,
+            debit_request_id: request_id(debit)?,
+            merchant_id: member_number(merchant, "merchantId")?,
+            amount: amount(sent)?,
+            fee: payout_fee(fee)?,
+        };
+        money.record_payout(&asked).await?;
+        let PayoutRequest {
+            payment_id,
+            merchant_id,
+            amount,
+            ..
+        } = asked;
         Ok(PayoutDetail {
             payment_id,
             merchant_id,
@@ -611,6 +1061,7 @@ struct ReconciliationDetail {
     unbalanced_entries: i64,
     mismatched_wallet_count: i64,
     mismatched_wallets: Vec<MismatchDetail>,
+    recharge_suspense: ClearingDetail,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -622,6 +1073,7 @@ impl From<Reconciliation> for ReconciliationDetail {
             fee_revenue: reconciliation.fee_revenue,
             direct_top_up_clearing: reconciliation.direct_top_up_clearing.into(),
             bank_transfer_clearing: reconciliation.bank_transfer_clearing.into(),
+            recharge_suspense: reconciliation.recharge_suspense.into(),
             wallet_balances: reconciliation.wallet_balances,
             difference: reconciliation.difference,
             unbalanced_entries: reconciliation.unbalanced_entries,
@@ -646,6 +1098,115 @@ async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
         Ok(WalletEventMismatches {
             mismatched_wallet_count: money.wallets_not_matching_events().await?,
         })
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantLedgerDetail {
+    merchant_id: String,
+    payables: i64,
+    open_payouts: i64,
+    confirmed_payouts: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantLedgersDetail {
+    fee_revenue: i64,
+    merchants: Vec<MerchantLedgerDetail>,
+    next_after: Option<String>,
+}
+
+impl From<MerchantLedgers> for MerchantLedgersDetail {
+    fn from(ledgers: MerchantLedgers) -> Self {
+        Self {
+            fee_revenue: ledgers.fee_revenue,
+            merchants: ledgers
+                .merchants
+                .into_iter()
+                .map(
+                    |MerchantLedger {
+                         merchant_id,
+                         payables,
+                         open_payouts,
+                         confirmed_payouts,
+                     }| MerchantLedgerDetail {
+                        merchant_id,
+                        payables,
+                        open_payouts,
+                        confirmed_payouts,
+                    },
+                )
+                .collect(),
+            next_after: ledgers.next_after,
+        }
+    }
+}
+
+fn merchant_ledger_page(asked: &[(String, String)]) -> Result<MerchantLedgerPage, Rejection> {
+    let one = |name: &str| -> Result<Option<&str>, ()> {
+        let mut values = asked
+            .iter()
+            .filter(|(key, _)| key == name)
+            .map(|(_, value)| value.as_str());
+        match (values.next(), values.next()) {
+            (value, None) => Ok(value),
+            _ => Err(()),
+        }
+    };
+    let invalid_up_to = || {
+        Rejection::new(
+            "INVALID_PAYMENT_ID",
+            "Send upTo as the number of the last payment to count, or leave it out.",
+        )
+    };
+    let up_to = match one("upTo") {
+        Ok(None) => None,
+        Ok(Some(text)) if well_formed_number(text) => {
+            Some(text.parse::<i64>().map_err(|_| invalid_up_to())?)
+        }
+        _ => return Err(invalid_up_to()),
+    };
+    let page = || {
+        Rejection::new(
+            "INVALID_PAGE",
+            format!(
+                "Send size as a whole number from 1 to {LARGEST_MERCHANT_LEDGER_PAGE} and after as the nextAfter of the page before."
+            ),
+        )
+    };
+    let after = one("after")
+        .map_err(|_| page())?
+        .map(|text| {
+            if well_formed_number(text) {
+                Ok(text.to_owned())
+            } else {
+                Err(page())
+            }
+        })
+        .transpose()?;
+    let size = match one("size").map_err(|_| page())? {
+        None => MERCHANT_LEDGER_PAGE,
+        Some(text) => text
+            .parse::<i64>()
+            .ok()
+            .filter(|size| (1..=LARGEST_MERCHANT_LEDGER_PAGE).contains(size))
+            .ok_or_else(page)?,
+    };
+    Ok(MerchantLedgerPage { up_to, after, size })
+}
+
+async fn merchant_ledgers(
+    State(money): Service,
+    uri: Uri,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let page = merchant_ledger_page(&asked)?;
+        let ledgers = money.merchant_ledgers(&page).await?;
+        Ok(MerchantLedgersDetail::from(ledgers))
     };
     answered(uri.path(), answer.await)
 }

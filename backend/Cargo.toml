@@ -8,6 +8,7 @@ license = "MIT"
 publish = false
 
 [workspace.dependencies]
+banking-service = { path = "services/banking-service" }
 durably-core = { path = "libs/durably-core", version = "0.1.0" }
 durably-deadline = { path = "libs/durably-deadline", version = "0.1.0" }
 durably-events = { path = "libs/durably-events", version = "0.1.0" }
@@ -17,14 +18,20 @@ durably-saga = { path = "libs/durably-saga", version = "0.1.0" }
 durably-testkit = { path = "libs/durably-testkit", version = "0.1.0" }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
+payment-service = { path = "services/payment-service" }
+remittance-service = { path = "services/remittance-service" }
 aes-gcm = "0.11.1"
 axum = "0.8.9"
 base64 = "0.23.1"
+fail-parallel = "0.6.0"
+getrandom = "0.4.3"
 opentelemetry = "0.33.1"
 opentelemetry-http = "0.33.1"
 opentelemetry-otlp = { version = "0.33.1", default-features = false, features = ["http-proto", "reqwest-blocking-client", "trace"] }
 opentelemetry_sdk = { version = "0.33.1", default-features = false, features = ["trace"] }
 prometheus-client = "0.26.0"
+proptest = "1.12.0"
+proptest-state-machine = "0.9.0"
 rcgen = { version = "0.14.10", default-features = false, features = ["crypto", "pem", "ring"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["form", "json", "query"] }
 rskafka = { version = "0.6.0", default-features = false }

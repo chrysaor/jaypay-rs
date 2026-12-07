@@ -19,7 +19,8 @@ use jaypay_common::{
     server::App,
 };
 use remittance_service::{
-    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations, application::SweepPolicy,
+    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations,
+    application::SweepPolicy, failpoints::FailPointRegistry,
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -43,6 +44,7 @@ pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
     attempts: 3,
+    bank_processing_review_after: Duration::from_secs(3600),
 };
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
@@ -150,7 +152,9 @@ pub struct Remittance {
     pub remittances: Arc<Remittances>,
     pub database: Database,
     pub jaypay: JayPay,
+    pub others: String,
     pub postgres: Postgres,
+    pub failpoints: Arc<FailPointRegistry>,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -168,12 +172,23 @@ impl Remittance {
     pub async fn start_on(postgres: Postgres, sweep: SweepPolicy) -> Self {
         let jaypay = JayPay::default();
         let url = jaypay.start().await;
+        Self::start_beside(postgres, sweep, jaypay, url).await
+    }
+
+    pub async fn start_beside(
+        postgres: Postgres,
+        sweep: SweepPolicy,
+        jaypay: JayPay,
+        url: Url,
+    ) -> Self {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         let (flow, steps) = FlowEvents::waiting();
+        let failpoints = Arc::<FailPointRegistry>::default();
+        let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),
@@ -187,7 +202,8 @@ impl Remittance {
                 metrics.clone(),
                 sweep,
             )
-            .unwrap(),
+            .unwrap()
+            .with_failpoints(failpoints.clone()),
         );
         let app = App::with_database(
             remittance_service::router(remittances.clone(), AMOUNT_MAX),
@@ -200,7 +216,9 @@ impl Remittance {
             remittances,
             database,
             jaypay,
+            others,
             postgres,
+            failpoints,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
@@ -245,7 +263,21 @@ impl Remittance {
     }
 
     pub async fn sweep(&self) {
+        self.requested("- interval '1 second'").await;
         self.remittances.sweep().await.unwrap();
+    }
+
+    pub async fn clock_steps_back(&self) {
+        self.requested("+ interval '500 milliseconds'").await;
+    }
+
+    async fn requested(&self, shift: &'static str) {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "UPDATE remittance SET requested_at = requested_at {shift}"
+        )))
+        .execute(self.database.pool())
+        .await
+        .unwrap();
     }
 
     pub async fn stored_status(&self, request_id: &str) -> String {
@@ -262,6 +294,27 @@ impl Remittance {
             request_id,
         )
         .await
+    }
+
+    pub async fn stored_bank(&self, request_id: &str) -> StoredBank {
+        let (answer, refusal_code, refusal_message, mismatch, answered, processing) =
+            sqlx::query_as(
+                "SELECT bank_answer, bank_refusal_code, bank_refusal_message, bank_answer_mismatch, \
+                        bank_answered_at IS NOT NULL, bank_processing_since IS NOT NULL \
+                 FROM remittance WHERE request_id = $1",
+            )
+            .bind(request_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap();
+        StoredBank {
+            answer,
+            refusal_code,
+            refusal_message,
+            mismatch,
+            answered,
+            processing,
+        }
     }
 
     async fn stored(&self, sql: &'static str, request_id: &str) -> String {
@@ -284,6 +337,15 @@ impl Remittance {
             .collect()
     }
 
+    pub fn takes_flow_steps(&self) -> Vec<Value> {
+        let mut steps = self.steps.lock().unwrap();
+        let (waiting, seen) = &mut *steps;
+        while let Ok((step, _)) = waiting.try_recv() {
+            seen.push(serde_json::to_value(step).unwrap());
+        }
+        std::mem::take(seen)
+    }
+
     pub fn steps_and_outcomes(&self, request_id: &str) -> Vec<String> {
         self.flow_steps(request_id)
             .iter()
@@ -296,6 +358,16 @@ impl Remittance {
             })
             .collect()
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct StoredBank {
+    pub answer: Option<String>,
+    pub refusal_code: Option<String>,
+    pub refusal_message: Option<String>,
+    pub mismatch: bool,
+    pub answered: bool,
+    pub processing: bool,
 }
 
 pub fn request_id() -> String {

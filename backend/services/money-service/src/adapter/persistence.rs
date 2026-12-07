@@ -1,19 +1,29 @@
+use durably_deadline::DeadlineId;
 use durably_events::{Appended, Expected, NewEvent, Stream, append};
+use durably_saga::Saga;
 use jaypay_common::{database::Database, trace_context::carried};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 use time::OffsetDateTime;
 use tracing::error;
 use uuid::Uuid;
 
 use crate::{
-    adapter::recharge::{Recharge, RechargeOrder},
+    adapter::recharge::{
+        CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
+        WALLET_RECHARGED, WalletRecharged, tell_recharged,
+    },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, ChangeStatus, ChangeType, Entry, Line, OpenItems, Reconciliation,
-        RegisteredAccount, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
+        Account, AccountType, ChangeStatus, ChangeType, DeadlineRunAgain, Entry, LateDeadline,
+        LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers,
+        MessageCancelled, OpenItems, Reconciliation, RegisteredAccount, Review, ReviewAction,
+        ReviewState, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
     },
 };
 
@@ -21,9 +31,25 @@ pub fn migrations() -> Migrator {
     sqlx::migrate!()
 }
 
+macro_rules! counted {
+    () => {
+        "($1::bigint IS NULL OR coalesce(substring(entry_key FROM \
+         '^(?:payment-|payout:|confirmed:payout:|opening:payment:)([0-9]{1,18})(?:-decrease)?$')::bigint \
+         <= $1, true))"
+    };
+}
+
 pub struct PgMoney {
     database: Database,
     recharge: Recharge,
+}
+
+#[derive(FromRow)]
+struct MerchantLedgerRow {
+    merchant_id: String,
+    payables: i64,
+    open_payouts: i64,
+    confirmed_payouts: i64,
 }
 
 impl PgMoney {
@@ -92,6 +118,18 @@ struct WalletRow {
     member_money_id: i64,
     membership_id: i64,
     balance: i64,
+}
+
+#[derive(FromRow)]
+struct ReviewRow {
+    request_id: String,
+    membership_id: String,
+    amount: i64,
+    state: String,
+    review_needed_at: OffsetDateTime,
+    review_attempts: Option<i32>,
+    review_error: Option<String>,
+    deadline_id: Option<Uuid>,
 }
 
 #[derive(FromRow)]
@@ -284,6 +322,16 @@ impl Store for PgMoney {
         })
     }
 
+    async fn find_change(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        change_by_id(
+            &mut connection,
+            "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
     async fn wallets(&self, membership_ids: &[String]) -> Result<Vec<Wallet>, StoreFailed> {
         let numbers = membership_ids
             .iter()
@@ -307,11 +355,85 @@ impl Store for PgMoney {
             .collect())
     }
 
+    async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
+        let rows = sqlx::query_as::<_, ReviewRow>(
+            "SELECT request_id, membership_id::text AS membership_id, amount, \
+             'ROLLBACK_UNCONFIRMED' AS state, review_needed_at, review_attempts, review_error, \
+             NULL::uuid AS deadline_id FROM wallet_change \
+             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL \
+             UNION ALL \
+             SELECT change.request_id, change.membership_id::text, change.amount, \
+             'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
+             deadline.id FROM durably_deadline deadline \
+             JOIN wallet_change change ON change.request_id = deadline.payload #>> '{}' \
+             WHERE deadline.failed_at IS NOT NULL \
+             ORDER BY review_needed_at, request_id",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .map_err(failed)?;
+        rows.into_iter()
+            .map(|row| {
+                Ok(Review {
+                    state: ReviewState::named(&row.state).ok_or(StoreFailed)?,
+                    deadline_id: row.deadline_id.map(|deadline| deadline.to_string()),
+                    request_id: row.request_id,
+                    membership_id: row.membership_id,
+                    amount: row.amount,
+                    review_needed_at: SystemTime::from(row.review_needed_at),
+                    attempts: row.review_attempts.unwrap_or_default(),
+                    last_error: row.review_error,
+                })
+            })
+            .collect()
+    }
+
+    async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
+        let pool = self.database.pool();
+        let deadlines = durably_deadline::late(pool, longer_than, shown)
+            .await
+            .map_err(failed)?;
+        let messages = durably_outbox::late(pool, longer_than, shown)
+            .await
+            .map_err(failed)?;
+        Ok(LateWork {
+            deadlines: deadlines
+                .into_iter()
+                .map(|deadline| LateDeadline {
+                    deadline_id: deadline.id.0.to_string(),
+                    request_id: deadline.payload.as_str().map(str::to_owned),
+                    kind: deadline.kind,
+                    attempts: deadline.attempts,
+                    last_error: deadline.last_error,
+                    late: deadline.late,
+                    failed: deadline.failed,
+                })
+                .collect(),
+            messages: messages
+                .into_iter()
+                .map(|message| LateMessage {
+                    message_id: message.id.to_string(),
+                    request_id: if message.kind == WALLET_RECHARGED {
+                        serde_json::from_value::<WalletRecharged>(message.payload)
+                            .ok()
+                            .map(|recharged| recharged.recharging_request_id)
+                    } else {
+                        Some(message.key)
+                    },
+                    kind: message.kind,
+                    attempts: message.attempts,
+                    last_error: message.last_error,
+                    waited: message.waited,
+                })
+                .collect(),
+        })
+    }
+
     async fn top_ups(&self, membership_id: &str, shown: i64) -> Result<Vec<TopUp>, StoreFailed> {
         let rows = sqlx::query_as::<_, TopUpRow>(
             "SELECT request_id, amount, status, requested_at FROM wallet_change \
              WHERE membership_id = $1 AND change_type = 'INCREASE' AND refunded_request_id IS NULL \
-             AND request_id NOT LIKE 'remittance-%' \
+             AND request_id NOT LIKE 'remittance-%' AND status <> 'VOIDED' \
              ORDER BY requested_at DESC, request_id LIMIT $2",
         )
         .bind(member_number(membership_id)?)
@@ -358,7 +480,7 @@ impl Store for PgMoney {
             "SELECT account_type, count(*), floor(extract(epoch FROM now() - min(opened_at)))::bigint FROM ( \
                  SELECT line.account_type, line.account_owner, min(entry.recorded_at) AS opened_at \
                  FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
-                 WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING') \
+                 WHERE line.account_type IN ('DIRECT_TOP_UP_CLEARING', 'BANK_TRANSFER_CLEARING', 'RECHARGE_SUSPENSE') \
                  GROUP BY line.account_type, line.account_owner HAVING sum(line.amount) <> 0 \
              ) open_items GROUP BY account_type",
         )
@@ -426,6 +548,81 @@ impl Store for PgMoney {
         ))
     }
 
+    async fn merchant_ledgers(
+        &self,
+        page: &MerchantLedgerPage,
+    ) -> Result<MerchantLedgers, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let fee_revenue: i64 = sqlx::query_scalar(concat!(
+            "SELECT coalesce(-sum(amount), 0)::bigint FROM ledger_line \
+             WHERE account_type = 'FEE_REVENUE' AND ",
+            counted!()
+        ))
+        .bind(page.up_to)
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let mut merchants = sqlx::query_as::<_, MerchantLedgerRow>(concat!(
+            "WITH counted AS ( \
+                 SELECT account_type, account_owner, entry_key, amount FROM ledger_line WHERE ",
+            counted!(),
+            " ), merchants AS ( \
+                 SELECT account_owner AS merchant_id, -sum(amount) AS payables FROM counted \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND ($2::text IS NULL OR account_owner > $2) \
+                 GROUP BY account_owner ORDER BY account_owner LIMIT $3 \
+             ), payouts AS ( \
+                 SELECT entry_key AS payout_key, account_owner AS merchant_id, sum(amount) AS recorded \
+                 FROM counted WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'payout:%' \
+                   AND account_owner IN (SELECT merchant_id FROM merchants) \
+                 GROUP BY entry_key, account_owner \
+             ), clearing AS ( \
+                 SELECT account_owner AS payout_key, -sum(amount) AS open FROM counted \
+                 WHERE account_type = 'BANK_TRANSFER_CLEARING' \
+                   AND account_owner IN (SELECT payout_key FROM payouts) \
+                 GROUP BY account_owner \
+             ), paid_out AS ( \
+                 SELECT payouts.merchant_id, sum(coalesce(clearing.open, 0)) AS open, \
+                        sum(payouts.recorded - coalesce(clearing.open, 0)) AS confirmed \
+                 FROM payouts LEFT JOIN clearing ON clearing.payout_key = payouts.payout_key \
+                 GROUP BY payouts.merchant_id \
+             ) \
+             SELECT merchants.merchant_id, merchants.payables::bigint AS payables, \
+                    coalesce(paid_out.open, 0)::bigint AS open_payouts, \
+                    coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts \
+             FROM merchants LEFT JOIN paid_out ON paid_out.merchant_id = merchants.merchant_id \
+             ORDER BY merchants.merchant_id"
+        ))
+        .bind(page.up_to)
+        .bind(&page.after)
+        .bind(page.size + 1)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        let more = merchants.len() > usize::try_from(page.size).unwrap_or(usize::MAX);
+        merchants.truncate(usize::try_from(page.size).unwrap_or(usize::MAX));
+        let next_after = more
+            .then(|| merchants.last().map(|row| row.merchant_id.clone()))
+            .flatten();
+        Ok(MerchantLedgers {
+            fee_revenue,
+            merchants: merchants
+                .into_iter()
+                .map(|row| MerchantLedger {
+                    merchant_id: row.merchant_id,
+                    payables: row.payables,
+                    open_payouts: row.open_payouts,
+                    confirmed_payouts: row.confirmed_payouts,
+                })
+                .collect(),
+            next_after,
+        })
+    }
+
     async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
         sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
             .fetch_one(self.database.pool())
@@ -455,8 +652,98 @@ impl Work for PgWork {
             })
     }
 
+    async fn tell_recharged(&mut self, change: &WalletChange) -> Result<(), StoreFailed> {
+        tell_recharged(&mut self.transaction, change)
+            .await
+            .map_err(failed)
+    }
+
+    async fn run_deadline_again(
+        &mut self,
+        deadline_id: &str,
+    ) -> Result<DeadlineRunAgain, StoreFailed> {
+        let Ok(id) = Uuid::parse_str(deadline_id) else {
+            return Ok(DeadlineRunAgain::NotFailed);
+        };
+        let payload: Option<Value> = sqlx::query_scalar(
+            "SELECT payload FROM durably_deadline \
+             WHERE id = $1 AND failed_at IS NOT NULL FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        let Some(payload) = payload else {
+            return Ok(DeadlineRunAgain::NotFailed);
+        };
+        let Some(request_id) = payload.as_str() else {
+            return Ok(DeadlineRunAgain::NamesNoTopUp);
+        };
+        Ok(
+            if durably_deadline::run_again(&mut *self.transaction, DeadlineId(id))
+                .await
+                .map_err(failed)?
+            {
+                DeadlineRunAgain::Scheduled {
+                    request_id: request_id.to_owned(),
+                }
+            } else {
+                DeadlineRunAgain::NotFailed
+            },
+        )
+    }
+
+    async fn cancel_message(&mut self, message_id: &str) -> Result<MessageCancelled, StoreFailed> {
+        let Ok(id) = Uuid::parse_str(message_id) else {
+            return Ok(MessageCancelled::NotWaiting);
+        };
+        let waiting: Option<(String, String, bool)> = sqlx::query_as(
+            "SELECT key, kind, lease_until IS NOT NULL AND lease_until > now() \
+             FROM durably_outbox WHERE message_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        let Some((request_id, kind, being_sent)) = waiting else {
+            return Ok(MessageCancelled::NotWaiting);
+        };
+        if ![CHECK_MEMBERSHIP, CHECK_ACCOUNT, CHARGE, ROLL_BACK].contains(&kind.as_str()) {
+            return Ok(MessageCancelled::NoCall);
+        }
+        if being_sent {
+            return Ok(MessageCancelled::BeingSent);
+        }
+        let ends_without_the_call: Option<bool> = sqlx::query_scalar(
+            "SELECT saga.ended_at IS NOT NULL OR EXISTS ( \
+                 SELECT 1 FROM durably_deadline deadline WHERE deadline.id = saga.deadline_id) \
+             FROM durably_saga saga WHERE saga.kind = $1 AND saga.id = $2 FOR UPDATE OF saga",
+        )
+        .bind(Recharge::KIND)
+        .bind(&request_id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        if ends_without_the_call != Some(true) {
+            return Ok(MessageCancelled::TopUpHasNoDeadline);
+        }
+        Ok(
+            if durably_outbox::cancel(&mut *self.transaction, id)
+                .await
+                .map_err(failed)?
+            {
+                MessageCancelled::Cancelled { request_id, kind }
+            } else {
+                MessageCancelled::BeingSent
+            },
+        )
+    }
+
     async fn commit(self) -> Result<(), StoreFailed> {
-        self.transaction.commit().await.map_err(failed)
+        failpoint!(self.recharge, MONEY_BEFORE_COMMIT);
+        self.transaction.commit().await.map_err(failed)?;
+        failpoint!(self.recharge, MONEY_AFTER_COMMIT);
+        Ok(())
     }
 }
 
@@ -475,15 +762,16 @@ async fn change_by_id(
 }
 
 impl Books for PgConnection {
-    async fn claim(&mut self, pending: &WalletChange) -> Result<Option<WalletChange>, StoreFailed> {
+    async fn claim(&mut self, change: &WalletChange) -> Result<Option<WalletChange>, StoreFailed> {
         let claimed = sqlx::query(
             "INSERT INTO wallet_change (request_id, membership_id, change_type, amount, status, requested_at) \
-             VALUES ($1, $2, $3, $4, 'PENDING', now()) ON CONFLICT (request_id) DO NOTHING",
+             VALUES ($1, $2, $3, $4, $5, now()) ON CONFLICT (request_id) DO NOTHING",
         )
-        .bind(&pending.request_id)
-        .bind(member_number(&pending.membership_id)?)
-        .bind(pending.change_type.name())
-        .bind(pending.amount)
+        .bind(&change.request_id)
+        .bind(member_number(&change.membership_id)?)
+        .bind(change.change_type.name())
+        .bind(change.amount)
+        .bind(change.status.name())
         .execute(&mut *self)
         .await
         .map_err(failed)?
@@ -494,7 +782,7 @@ impl Books for PgConnection {
         change_by_id(
             self,
             "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
-            &pending.request_id,
+            &change.request_id,
         )
         .await
     }
@@ -526,6 +814,69 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?
         .try_into()
+    }
+
+    async fn need_review(
+        &mut self,
+        request_id: &str,
+        attempts: u32,
+        error: &str,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE wallet_change SET review_needed_at = now(), review_attempts = $2, review_error = $3 \
+             WHERE request_id = $1 AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NULL",
+        )
+        .bind(request_id)
+        .bind(i32::try_from(attempts).unwrap_or(i32::MAX))
+        .bind(error)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn in_review(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $1 \
+             AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL)",
+        )
+        .bind(request_id)
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)
+    }
+
+    async fn note_review(&mut self, request_id: &str, error: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE wallet_change SET review_attempts = coalesce(review_attempts, 0) + 1, \
+             review_error = $2 WHERE request_id = $1",
+        )
+        .bind(request_id)
+        .bind(error)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn audit(&mut self, action: &ReviewAction) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO review_action \
+             (request_id, action, outcome, reason, staff, reason_code, reference, subject) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(&action.request_id)
+        .bind(action.action.name())
+        .bind(action.outcome)
+        .bind(&action.reason.note)
+        .bind(&action.reason.staff)
+        .bind(action.reason.code.name())
+        .bind(&action.reason.reference)
+        .bind(&action.subject)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     async fn settle_refund(

@@ -11,13 +11,14 @@ use reqwest::StatusCode;
 use support::{Money, new_request_id};
 use tokio::time::{Instant, sleep};
 
-const LEDGER_SERIES: [&str; 6] = [
+const LEDGER_SERIES: [&str; 7] = [
     "# TYPE jaypay_ledger_difference gauge",
     "# TYPE jaypay_ledger_unbalanced_entries gauge",
     "# TYPE jaypay_ledger_mismatched_wallets gauge",
     "# TYPE jaypay_ledger_reconciled_timestamp_seconds gauge",
     "jaypay_ledger_clearing_oldest_item_age_seconds{account=\"DIRECT_TOP_UP_CLEARING\"}",
     "jaypay_ledger_clearing_oldest_item_age_seconds{account=\"BANK_TRANSFER_CLEARING\"}",
+    "jaypay_ledger_clearing_oldest_item_age_seconds{account=\"RECHARGE_SUSPENSE\"}",
 ];
 
 const NOTHING_OPEN: Clearing = Clearing {
@@ -40,6 +41,7 @@ fn reconciliation(
         fee_revenue: 1_000,
         direct_top_up_clearing: direct_top_ups,
         bank_transfer_clearing: bank_transfers,
+        recharge_suspense: NOTHING_OPEN,
         wallet_balances: 90_000 - difference,
         difference,
         unbalanced_entries,

@@ -11,6 +11,10 @@ misconfigurations:
     paths:
       - infra/terraform/modules/state-bucket/main.tf
     statement: The state bucket has no access log bucket, see decision 0027.
+  - id: AWS-0053
+    paths:
+      - infra/terraform/modules/sites/main.tf
+    statement: The load balancer serves the sites to the internet and opens only to the addresses in allowed, see decision 0041.
   - id: AWS-0040
     paths:
       - infra/terraform/modules/cluster/main.tf

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import glob
 import json
 import os
 import re
@@ -12,6 +13,7 @@ SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
+IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service")
 SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner"}
 ENVIRONMENT_VARIABLE = {"name": "env", "multi": False, "includeAll": True, "allValue": ".*"}
 ENVIRONMENT_FILTERS = {
@@ -21,7 +23,7 @@ ENVIRONMENT_FILTERS = {
 UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi": 1024**2, "Gi": 1024**3}
 
 
-COMPOSE_ENVS = ("development", "platform")
+COMPOSE_ENVS = ("local", "platform")
 AUTHORITY_DIR = "/etc/jaypay/authority"
 DOCKER_LOGS = "/var/lib/docker/containers"
 COLLECTOR_PLACE = "/var/lib/otelcol"
@@ -97,6 +99,18 @@ def pods_blind_to_their_files(manifests_path):
     return problems
 
 
+def volumes_their_pods_cannot_write(manifests_path):
+    problems = []
+    for line in read(manifests_path).splitlines():
+        manifest = json.loads(line)
+        if manifest.get("kind") != "StatefulSet" or not manifest["spec"].get("volumeClaimTemplates"):
+            continue
+        context = manifest["spec"]["template"]["spec"].get("securityContext") or {}
+        if context.get("fsGroup") is None or context.get("fsGroup") != context.get("runAsGroup"):
+            problems.append(f"{manifest['metadata']['name']}: claims a volume and its pods set fsGroup {context.get('fsGroup')}, not their group {context.get('runAsGroup')}, so they could not write to a volume that root owns, as on EKS")
+    return problems
+
+
 def rendered_containers(manifests_path, kind):
     return {name: pod["containers"][0] for name, pod in rendered_pods(manifests_path, kind).items()}
 
@@ -123,24 +137,24 @@ def compare_security(name, service, pod):
     problems = []
     user = f"{context.get('runAsUser')}:{context.get('runAsGroup')}"
     if user != service.get("user") and not reads_docker_logs(service):
-        problems.append(f"{name}: deploy/envs/development runs it as {user}, compose.yaml as {service.get('user')}")
+        problems.append(f"{name}: deploy/envs/local runs it as {user}, compose.yaml as {service.get('user')}")
     if context.get("runAsNonRoot") is not True:
-        problems.append(f"{name}: deploy/envs/development does not set runAsNonRoot")
+        problems.append(f"{name}: deploy/envs/local does not set runAsNonRoot")
     if (context.get("seccompProfile") or {}).get("type") != "RuntimeDefault":
-        problems.append(f"{name}: deploy/envs/development does not set seccompProfile RuntimeDefault")
+        problems.append(f"{name}: deploy/envs/local does not set seccompProfile RuntimeDefault")
     if context.get("allowPrivilegeEscalation") is not False:
-        problems.append(f"{name}: deploy/envs/development does not set allowPrivilegeEscalation: false")
+        problems.append(f"{name}: deploy/envs/local does not set allowPrivilegeEscalation: false")
     if (context.get("capabilities") or {}).get("drop") != ["ALL"]:
-        problems.append(f"{name}: deploy/envs/development does not drop every capability")
+        problems.append(f"{name}: deploy/envs/local does not drop every capability")
     if bool(context.get("readOnlyRootFilesystem")) != bool(service.get("read_only")):
-        problems.append(f"{name}: readOnlyRootFilesystem is {bool(context.get('readOnlyRootFilesystem'))} in deploy/envs/development, read_only is {bool(service.get('read_only'))} in compose.yaml")
+        problems.append(f"{name}: readOnlyRootFilesystem is {bool(context.get('readOnlyRootFilesystem'))} in deploy/envs/local, read_only is {bool(service.get('read_only'))} in compose.yaml")
     empty_dirs = {volume["name"] for volume in pod.get("volumes") or [] if "emptyDir" in volume}
     scratch = {mount["mountPath"] for mount in container.get("volumeMounts") or [] if mount["name"] in empty_dirs}
     tmpfs = {entry.split(":", 1)[0] for entry in service.get("tmpfs") or []}
     if reads_docker_logs(service):
         tmpfs |= kept_paths(service)
     if scratch != tmpfs:
-        problems.append(f"{name}: deploy/envs/development mounts emptyDir volumes at {sorted(scratch)}, compose.yaml tmpfs at {sorted(tmpfs)}")
+        problems.append(f"{name}: deploy/envs/local mounts emptyDir volumes at {sorted(scratch)}, compose.yaml tmpfs at {sorted(tmpfs)}")
     return problems
 
 
@@ -155,14 +169,27 @@ def compose_image(service):
 def compare_dependency(name, service, container):
     problems = []
     if service is None:
-        return [f"{name}: deploy/envs/development runs the dependency {name} but compose.yaml does not"]
+        return [f"{name}: deploy/envs/local runs the dependency {name} but compose.yaml does not"]
     image = compose_image(service)
     if container.get("image") != image:
-        problems.append(f"{name}: image {container.get('image')} differs from {image} in compose.yaml")
+        problems.append(f"{name}: image {container.get('image')} differs from {image} in compose.yaml, run make dependency-images")
     limit = container.get("resources", {}).get("limits", {}).get("memory")
     if to_bytes(limit) != to_bytes(service.get("mem_limit")):
         problems.append(f"{name}: memory limit {limit} differs from mem_limit {service.get('mem_limit')} in compose.yaml")
     return problems
+
+
+def write_dependency_images(root):
+    services = compose_services(os.path.join(root, "infra", "docker"))
+    for path in sorted(glob.glob(os.path.join(root, "deploy", "envs", "*", "dependency", "*.yaml"))):
+        name = os.path.splitext(os.path.basename(path))[0]
+        image = compose_image(services[name]) if name in services else None
+        text = read(path)
+        written = re.sub(r"^image: \S+$", f"image: {image}", text, count=1, flags=re.MULTILINE) if image else text
+        if written != text:
+            with open(path, "w") as file:
+                file.write(written)
+            print(f"wrote {os.path.relpath(path, root)}")
 
 
 def loaded_by_k8s_up(root, env):
@@ -219,7 +246,7 @@ def repo_server_mount(rendered_dir):
             mounts = {mount["name"] for mount in manifest["spec"]["template"]["spec"]["containers"][0].get("volumeMounts", [])}
             if "jaypay-git" in volumes & mounts:
                 return []
-    return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/development/gitops.yaml points at"]
+    return ["argocd: argocd-repo-server does not mount jaypay-git, the repository that deploy/envs/local/gitops.yaml points at"]
 
 
 def compare(name, service, container, secret_keys):
@@ -228,14 +255,14 @@ def compare(name, service, container, secret_keys):
     deployed_env = {}
     for entry in container.get("env") or []:
         if entry["name"] in deployed_env:
-            problems.append(f"{name}: deploy/envs/development sets {entry['name']} twice")
+            problems.append(f"{name}: deploy/envs/local sets {entry['name']} twice")
         deployed_env[entry["name"]] = entry
 
     expected = set(compose_env)
     for key in sorted(expected - set(deployed_env)):
-        problems.append(f"{name}: compose.yaml passes {key} but deploy/envs/development does not")
+        problems.append(f"{name}: compose.yaml passes {key} but deploy/envs/local does not")
     for key in sorted(set(deployed_env) - expected):
-        problems.append(f"{name}: deploy/envs/development passes {key} but compose.yaml does not")
+        problems.append(f"{name}: deploy/envs/local passes {key} but compose.yaml does not")
 
     for key, entry in sorted(deployed_env.items()):
         reference = SECRET_REFERENCE.match(compose_env.get(key, ""))
@@ -320,6 +347,19 @@ def limits_that_miss_query_strings(local):
     return problems
 
 
+def listeners_that_keep_identity_headers(local):
+    problems = []
+    for policy in network_policy.load(local):
+        if policy.get("kind") != "ClientTrafficPolicy":
+            continue
+        removed = {header.lower() for header in policy["spec"].get("headers", {}).get("earlyRequestHeaders", {}).get("remove", [])}
+        for target in policy["spec"].get("targetRefs", []):
+            for header in IDENTITY_HEADERS:
+                if header.lower() not in removed:
+                    problems.append(f"{policy['metadata']['name']}: the listener {target.get('sectionName')} passes {header} from the client, so a request could name who acts")
+    return problems
+
+
 def password_lists_too_short(root):
     keycloak = os.path.join(root, "infra", "docker", "keycloak")
     problems = []
@@ -401,7 +441,7 @@ def site_urls(root, services, local):
     return [
         ("frontend/apps/partner/src/keycloak.ts: jayPayUrl", partner.group(1) if partner else None, "web"),
         *((f"compose.yaml: keycloak {key}", compose_env.get(key), listener) for key, listener in SITE_URLS.items()),
-        *((f"deploy/envs/development: keycloak {key}", deployed_env.get(key), listener) for key, listener in SITE_URLS.items()),
+        *((f"deploy/envs/local: keycloak {key}", deployed_env.get(key), listener) for key, listener in SITE_URLS.items()),
     ]
 
 
@@ -434,13 +474,16 @@ def report(problems, summary):
 def main():
     root = os.path.abspath(sys.argv[1])
     rendered_dir = sys.argv[2]
+    if sys.argv[3:] == ["--write-dependency-images"]:
+        write_dependency_images(root)
+        return
     if sys.argv[3:] == ["--write-network-policy"]:
         report(network_policies(root, rendered_dir, write=True), "check-deploy: run make verify STEPS=charts to check the result")
         return
     if sys.argv[3:] == ["--write-gateway-config"]:
         report(gateway_config(root, rendered_dir, write=True), "check-deploy: run make verify STEPS=charts to check the result")
         return
-    local = os.path.join(rendered_dir, "development.json")
+    local = os.path.join(rendered_dir, "local.json")
     stack = [os.path.join(rendered_dir, f"{env}.json") for env in COMPOSE_ENVS]
     deployed_pods = {name: pod for path in stack for name, pod in rendered_pods(path, "Deployment").items()}
     dependency_pods = {name: pod for path in stack for kind in ("StatefulSet", "DaemonSet") for name, pod in rendered_pods(path, kind).items()}
@@ -455,12 +498,12 @@ def main():
     for name, service in workloads(root, services):
         expected.add(name)
         if name not in deployed:
-            problems.append(f"{name}: compose.yaml runs it but deploy/envs/development has no workload {name}")
+            problems.append(f"{name}: compose.yaml runs it but deploy/envs/local has no workload {name}")
             continue
         problems += compare(name, service, deployed[name], secret_keys)
         problems += compare_security(name, service, deployed_pods[name])
     for name in sorted(set(deployed) - expected):
-        problems.append(f"{name}: deploy/envs/development has it but compose.yaml does not run it")
+        problems.append(f"{name}: deploy/envs/local has it but compose.yaml does not run it")
     for name, container in sorted(dependencies.items()):
         problems += compare_dependency(name, services.get(name), container)
         if name in services:
@@ -468,12 +511,13 @@ def main():
     for name, pod in sorted(job_pods.items()):
         container = pod["containers"][0]
         if name not in services:
-            problems.append(f"{name}: deploy/envs/development runs the Job {name} but compose.yaml does not")
+            problems.append(f"{name}: deploy/envs/local runs the Job {name} but compose.yaml does not")
             continue
         problems += sorted(set(compare(name, services[name], container, secret_keys) + compare_dependency(name, services[name], container)))
         problems += compare_security(name, services[name], pod)
     problems += compose_hardening(services)
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
+    problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)
@@ -482,10 +526,11 @@ def main():
     problems += gateway_config(root, rendered_dir, write=False)
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
+    problems += listeners_that_keep_identity_headers(local)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
-    report(problems, f"check-deploy: deploy/envs/development and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
+    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
 
 
 if __name__ == "__main__":

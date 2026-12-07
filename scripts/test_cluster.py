@@ -57,7 +57,7 @@ class AClusterThatExists(unittest.TestCase):
         for path in copied:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
-        for name in ("argocd/cluster.yaml", "envoy-gateway/local.yaml"):
+        for name in ("argocd/cluster.yaml", "envoy-gateway/local.yaml", "external-secrets/cluster.yaml"):
             rendered = self.root / "build/charts" / name
             rendered.parent.mkdir(parents=True, exist_ok=True)
             rendered.write_text("kind: Installed\n")
@@ -75,9 +75,9 @@ class AClusterThatExists(unittest.TestCase):
         git(self.environments, "init", "--quiet", "--initial-branch", "main")
         self.write("platform/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
         self.write("platform/dependency/grafana.yaml", "replicas: 1\n")
-        self.write("staging/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
-        self.write("staging/service.yaml", f"image:\n  tag: 0.13.0-rc.5d04166\n  digests:\n    first-service: {DIGEST}\n")
-        self.write("staging/service/first-service.yaml", "replicas: 1\n")
+        self.write("dev/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
+        self.write("dev/service.yaml", f"image:\n  tag: 0.13.0-rc.5d04166\n  digests:\n    first-service: {DIGEST}\n")
+        self.write("dev/service/first-service.yaml", "replicas: 1\n")
         self.synced()
 
     def write(self, path, content):
@@ -87,10 +87,16 @@ class AClusterThatExists(unittest.TestCase):
         git(self.environments, "add", path)
         git(self.environments, "commit", "--quiet", "-m", f"change {path}")
 
-    def synced(self, state="Synced Healthy"):
+    def synced(self, state="Synced Healthy", more=()):
         head = git(self.environments, "rev-parse", "HEAD")
-        (self.work / "applications").write_text(
-            f"platform-grafana {CHART_REVISION} {head} {state}\nstaging-first-service {CHART_REVISION} {head} {state}\n")
+        (self.work / "applications").write_text("".join(
+            f"{name} {CHART_REVISION} {head} {state}\n" for name in ("platform-grafana", "dev-first-service", *more)))
+
+    def stored_secrets(self, *envs):
+        for env in envs:
+            self.write(f"{env}/secrets.yaml", "region: ap-northeast-1\n")
+            self.write(f"{env}/secrets/jaypay.yaml", f"from: a-cluster/{env}\n")
+        self.synced(more=[f"{env}-jaypay" for env in envs])
 
     def run_command(self, command="hand-over", **variables):
         env = {key: value for key, value in os.environ.items() if not key.startswith("K8S_")}
@@ -128,6 +134,52 @@ class AClusterThatExists(unittest.TestCase):
         self.assertIn("K8S_SECRETS", result.stderr)
         self.assertEqual(calls, "")
 
+    def test_without_a_file_an_environment_that_stores_no_secrets_is_refused_before_the_cluster_is_touched(self):
+        self.stored_secrets("dev")
+
+        result, calls = self.handed_over(K8S_SECRETS=None)
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("K8S_SECRETS", result.stderr)
+        self.assertIn("platform", result.stderr)
+        self.assertEqual(calls, "")
+
+    def test_an_environment_that_stores_its_secrets_gets_no_secret_from_the_file(self):
+        self.stored_secrets("dev")
+
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"--namespace platform create secret generic jaypay --from-env-file={self.secrets}", calls)
+        self.assertNotIn("--namespace dev create secret generic jaypay", calls)
+        self.assertIn("create namespace dev ", calls)
+
+    def test_when_every_environment_stores_its_secrets_no_file_is_needed(self):
+        self.stored_secrets("platform", "dev")
+
+        result, calls = self.handed_over(K8S_SECRETS=None)
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("create secret generic jaypay", calls)
+
+    def test_external_secrets_operator_runs_before_the_application_sets_when_an_environment_stores_its_secrets(self):
+        self.stored_secrets("dev")
+
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        operator = calls.index("--filename build/charts/external-secrets/cluster.yaml")
+        ready = calls.index("--namespace external-secrets wait ")
+        first_set = calls.index("--filename build/cluster/platform.yaml")
+        self.assertLess(operator, ready)
+        self.assertLess(ready, first_set)
+
+    def test_without_stored_secrets_external_secrets_operator_is_not_installed(self):
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("external-secrets", calls)
+
     def test_every_call_names_the_context_and_nothing_starts_a_cluster_or_loads_an_image(self):
         result, calls = self.handed_over()
 
@@ -142,16 +194,47 @@ class AClusterThatExists(unittest.TestCase):
         result, calls = self.handed_over()
 
         self.assertEqual(result.returncode, 0, result.stderr)
-        for env in ("platform", "staging"):
+        for env in ("platform", "dev"):
             self.assertIn(f"create namespace {env} ", calls)
             self.assertIn(f"--namespace {env} create secret generic jaypay --from-env-file={self.secrets}", calls)
             self.assertIn(f"-f deploy/envs/{env}/gitops.yaml", calls)
             self.assertIn(f"apply --server-side --filename build/cluster/{env}.yaml", calls)
-        self.assertNotIn("production", calls)
+        self.assertNotIn("prod", calls)
         renders = [line for line in calls.splitlines() if " template gitops " in line]
         self.assertEqual(len(renders), 2, calls)
         self.assertIn(f"environmentRepoURL=file://{self.environments}", renders[0])
         self.assertIn("pollSeconds=180", renders[0])
+
+    def test_staging_of_the_repository_is_handed_over_though_this_repository_holds_no_values_of_it(self):
+        self.assertFalse((ROOT / "deploy/envs/staging").exists())
+        self.write("staging/charts.yaml", f"chartRevision: {CHART_REVISION}\n")
+        self.write("staging/service.yaml", f"image:\n  tag: 0.13.0-rc.5d04166\n  digests:\n    first-service: {DIGEST}\n")
+        self.write("staging/service/first-service.yaml", "replicas: 1\n")
+        self.synced(more=["staging-first-service"])
+
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("create namespace staging ", calls)
+        self.assertIn(f"--namespace staging create secret generic jaypay --from-env-file={self.secrets}", calls)
+        self.assertIn("apply --server-side --filename build/cluster/staging.yaml", calls)
+        render = [line for line in calls.splitlines() if " template gitops " in line and "environment=staging" in line]
+        self.assertEqual(len(render), 1, calls)
+        self.assertIn("--namespace staging ", render[0])
+        self.assertIn("namespace=staging", render[0])
+        self.assertIn("3 of 3 applications of platform dev staging", result.stdout)
+
+    def test_an_environment_whose_directory_holds_no_values_is_skipped(self):
+        self.write("prod/README.md", "nothing runs here yet\n")
+        self.write("staging/.gitkeep", "")
+        self.synced()
+
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("prod", calls)
+        self.assertNotIn("staging", calls)
+        self.assertIn("2 of 2 applications of platform dev ", result.stdout)
 
     def test_argo_cd_and_envoy_gateway_are_installed_before_the_application_sets(self):
         result, calls = self.handed_over()
@@ -198,7 +281,7 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotIn("create namespace", calls)
 
     def test_an_environment_without_a_pinned_chart_revision_is_refused_before_the_cluster_changes(self):
-        self.write("staging/charts.yaml", "chartRevision: develop\n")
+        self.write("dev/charts.yaml", "chartRevision: develop\n")
 
         result, calls = self.handed_over()
 
@@ -208,12 +291,12 @@ class AClusterThatExists(unittest.TestCase):
         self.assertNotIn("create", calls)
 
     def test_an_environment_that_names_a_working_tree_image_is_refused(self):
-        self.write("staging/service.yaml", f"image:\n  tag: working-tree\n  digests:\n    first-service: {DIGEST}\n")
+        self.write("dev/service.yaml", f"image:\n  tag: working-tree\n  digests:\n    first-service: {DIGEST}\n")
 
         result, calls = self.handed_over()
 
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("staging/service.yaml", result.stderr)
+        self.assertIn("dev/service.yaml", result.stderr)
         self.assertNotIn("apply", calls)
 
     def test_a_repository_without_a_directory_of_an_environment_is_refused(self):
@@ -244,17 +327,21 @@ class AClusterThatExists(unittest.TestCase):
         self.assertEqual(calls, "")
 
     def test_down_deletes_the_environments_before_the_gateway_and_argo_cd(self):
-        (self.work / "applicationsets").write_text("platform\nstaging\n")
+        (self.work / "applicationsets").write_text("platform\ndev\nstaging\n")
 
         result, calls = self.run_command("down", K8S_CONTEXT=CONTEXT, K8S_CONFIRM=f"down {CONTEXT}")
 
         self.assertEqual(result.returncode, 0, result.stderr)
         sets = calls.index("delete applicationsets")
-        staging = calls.index("delete namespace staging")
+        dev = calls.index("delete namespace dev")
+        operator = calls.index("delete namespace external-secrets")
         gateway = calls.index("delete namespace envoy-gateway-system")
         argocd = calls.index("delete namespace argocd")
-        self.assertLess(sets, staging)
-        self.assertLess(staging, gateway)
+        staging = calls.index("delete namespace staging")
+        self.assertLess(sets, dev)
+        self.assertLess(staging, operator)
+        self.assertLess(dev, operator)
+        self.assertLess(operator, gateway)
         self.assertLess(gateway, argocd)
         self.assertEqual([line for line in calls.splitlines() if f"--context {CONTEXT} " not in line], [])
 

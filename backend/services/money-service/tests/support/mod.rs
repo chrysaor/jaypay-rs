@@ -2,6 +2,7 @@
 
 pub mod banking;
 pub mod kafka;
+pub mod toxiproxy;
 
 use sqlx::migrate::Migrator;
 use std::{
@@ -32,7 +33,7 @@ use jaypay_common::{
     server::App,
 };
 use money_service::{
-    Settings,
+    DEADLINE_ATTEMPTS, Settings,
     adapter::{
         metrics::LedgerGauges,
         persistence::migrations,
@@ -66,6 +67,8 @@ pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
     deadline: Duration::from_secs(60),
     rollback_retry_after: Duration::from_secs(30),
     rollback_attempts: 2,
+    ask_after: Duration::from_secs(300),
+    asks: 3,
 };
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 4;
@@ -316,6 +319,8 @@ impl Money {
             banking: Url::parse(NOWHERE).unwrap(),
             request_timeout: TEST_TIMEOUT,
             recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
     }
@@ -327,6 +332,8 @@ impl Money {
             banking: banking.start().await,
             request_timeout,
             recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
     }

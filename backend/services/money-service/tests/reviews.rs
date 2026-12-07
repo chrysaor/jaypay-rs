@@ -1,0 +1,433 @@
+mod support;
+
+use durably_deadline::Outcome;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use support::{
+    Money, Process, TEST_TIMEOUT,
+    banking::{Banking, Charge, Refund},
+    change_body, new_request_id,
+};
+
+const STAFF: &str = "operator-kim";
+
+struct Stack {
+    money: Money,
+    banking: Banking,
+    process: Process,
+    member: String,
+    id: String,
+}
+
+impl Stack {
+    async fn with_a_recharge_that_needs_review() -> Self {
+        let banking = Banking::default();
+        let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
+        let process = money.process().await;
+        let member = money.member_with_balance(0).await;
+        let stack = Self {
+            money,
+            banking,
+            process,
+            member,
+            id: new_request_id(),
+        };
+        stack.banking.charge(Charge::Unconfirmed);
+        stack.banking.refunds(&[], Refund::Refused);
+        let (status, body) = stack
+            .money
+            .post_json(
+                "/money/increase-eda",
+                &change_body(&stack.id, &stack.member, "700"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        stack.money.settle(&stack.process).await;
+        stack.pass_time().await;
+        stack.pass_time().await;
+        assert_eq!(stack.reviews().await.len(), 1);
+        stack
+    }
+
+    async fn pass_time(&self) {
+        self.money
+            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .await;
+        while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
+            assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
+        }
+        self.money.settle(&self.process).await;
+    }
+
+    async fn reviews(&self) -> Vec<Value> {
+        let (status, body) = self.money.get("/money/reviews").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        body.as_array().unwrap().clone()
+    }
+
+    async fn act(&self, action: &str, staff: Option<&str>, mut body: Value) -> (StatusCode, Value) {
+        if body.get("reasonCode").is_none() {
+            body["reasonCode"] = json!("SYSTEM_FAULT");
+            body["reference"] = json!(" CASE-1 ");
+        }
+        let mut request = self
+            .money
+            .client()
+            .post(format!(
+                "{}/money/reviews/{}/{action}",
+                self.money.service, self.id
+            ))
+            .json(&body);
+        if let Some(staff) = staff {
+            request = request.header("x-jaypay-staff", staff);
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn status(&self) -> String {
+        sqlx::query_scalar("SELECT status FROM wallet_change WHERE request_id = $1")
+            .bind(&self.id)
+            .fetch_one(self.money.database.pool())
+            .await
+            .unwrap()
+    }
+
+    async fn suspense(&self) -> i64 {
+        let (_, body) = self.money.get("/ledger/reconciliation").await;
+        assert_eq!(body["difference"], 0, "{body}");
+        assert_eq!(body["mismatchedWalletCount"], 0, "{body}");
+        body["rechargeSuspense"]["balance"].as_i64().unwrap()
+    }
+
+    async fn actions(&self) -> Vec<(String, String, String, String)> {
+        sqlx::query_as(
+            "SELECT action, outcome, reason, staff FROM review_action \
+             WHERE request_id = $1 ORDER BY action_id",
+        )
+        .bind(&self.id)
+        .fetch_all(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn evidence(&self) -> Vec<(String, Option<String>)> {
+        sqlx::query_as(
+            "SELECT reason_code, reference FROM review_action \
+             WHERE request_id = $1 ORDER BY action_id",
+        )
+        .bind(&self.id)
+        .fetch_all(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+
+    async fn told_recharged(&self) -> i64 {
+        sqlx::query_scalar(
+            "SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
+             AND payload ->> 'rechargingRequestId' = $1",
+        )
+        .bind(&self.id)
+        .fetch_one(self.money.database.pool())
+        .await
+        .unwrap()
+    }
+}
+
+fn action(action: &str, outcome: &str, reason: &str) -> (String, String, String, String) {
+    (
+        action.to_owned(),
+        outcome.to_owned(),
+        reason.to_owned(),
+        STAFF.to_owned(),
+    )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_that_needs_review_is_listed_with_what_an_operator_needs_to_settle_it() {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+
+    let reviews = stack.reviews().await;
+
+    let review = &reviews[0];
+    assert_eq!(review["requestId"], stack.id.as_str());
+    assert_eq!(review["membershipId"], stack.member.as_str());
+    assert_eq!(review["amount"], 700);
+    assert_eq!(review["state"], "ROLLBACK_UNCONFIRMED");
+    assert_eq!(review["attempts"], 1);
+    assert_eq!(review["lastError"], "The bank refused the refund");
+    assert!(review["reviewNeededAt"].is_string(), "{review}");
+    assert!((0..60).contains(&review["ageSeconds"].as_i64().unwrap()));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_the_bank_is_still_asked_about_is_not_listed() {
+    let banking = Banking::default();
+    let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
+
+    let (status, body) = money.get("/money/reviews").await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!([]));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_and_changes_nothing()
+{
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+
+    let refused = [
+        stack
+            .act("resolve", Some(STAFF), json!({"outcome": "REFUNDED"}))
+            .await,
+        stack
+            .act(
+                "resolve",
+                Some(STAFF),
+                json!({"outcome": "REFUNDED", "reason": "   "}),
+            )
+            .await,
+        stack.act("ask-again", Some(STAFF), json!({})).await,
+        stack
+            .act(
+                "resolve",
+                None,
+                json!({"outcome": "REFUNDED", "reason": "The bank statement shows the refund"}),
+            )
+            .await,
+        stack
+            .act(
+                "resolve",
+                Some(STAFF),
+                json!({"outcome": "GONE", "reason": "The bank statement shows the refund"}),
+            )
+            .await,
+        stack
+            .act(
+                "resolve",
+                Some(STAFF),
+                json!({"outcome": "REFUNDED", "reason": "Seen", "reasonCode": null}),
+            )
+            .await,
+        stack
+            .act(
+                "ask-again",
+                Some(STAFF),
+                json!({"reason": "Seen", "reasonCode": "BECAUSE"}),
+            )
+            .await,
+    ];
+
+    let answers: Vec<_> = refused
+        .iter()
+        .map(|(status, body)| (status.as_u16(), body["error"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (400, "REVIEW_REASON_REQUIRED"),
+            (400, "REVIEW_REASON_REQUIRED"),
+            (400, "REVIEW_REASON_REQUIRED"),
+            (403, "STAFF_NOT_NAMED"),
+            (400, "REVIEW_OUTCOME_UNKNOWN"),
+            (400, "REVIEW_REASON_CODE_UNKNOWN"),
+            (400, "REVIEW_REASON_CODE_UNKNOWN"),
+        ]
+    );
+    assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
+    assert_eq!(stack.suspense().await, 700);
+    assert_eq!(stack.actions().await, []);
+    assert_eq!(stack.reviews().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_resolved_as_refunded_fails_leaves_the_suspense_and_the_list_and_keeps_who_resolved_it()
+ {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+
+    let (status, body) = stack
+        .act(
+            "resolve",
+            Some(STAFF),
+            json!({"outcome": "REFUNDED", "reason": "  The bank statement shows the refund "}),
+        )
+        .await;
+    let again = stack
+        .act(
+            "resolve",
+            Some(STAFF),
+            json!({"outcome": "CHARGED", "reason": "Second thoughts"}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["outcome"], "REFUNDED");
+    assert_eq!(again.0, StatusCode::CONFLICT);
+    assert_eq!(again.1["error"], "NOT_IN_REVIEW");
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+    assert_eq!(stack.money.balance_of(&stack.member).await, 0);
+    assert_eq!(stack.told_recharged().await, 0);
+    assert_eq!(
+        stack.actions().await,
+        [action(
+            "RESOLVE",
+            "REFUNDED",
+            "The bank statement shows the refund"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledger_and_tells_it_once()
+ {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+
+    let (status, body) = stack
+        .act(
+            "resolve",
+            Some(STAFF),
+            json!({"outcome": "CHARGED", "reason": "The bank kept the charge"}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stack.status().await, "SUCCEEDED");
+    assert_eq!(stack.money.balance_of(&stack.member).await, 700);
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.told_recharged().await, 1);
+    assert_eq!(stack.reviews().await.len(), 0);
+    assert_eq!(
+        stack.actions().await,
+        [action("RESOLVE", "CHARGED", "The bank kept the charge")]
+    );
+    assert_eq!(
+        stack.evidence().await,
+        [("SYSTEM_FAULT".to_owned(), Some("CASE-1".to_owned()))]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_audit_row_is_neither_changed_nor_deleted_and_an_action_without_a_reference_stores_none()
+{
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack
+        .act(
+            "resolve",
+            Some(STAFF),
+            json!({"outcome": "REFUNDED", "reason": "Seen at the bank", "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE"}),
+        )
+        .await;
+    let pool = stack.money.database.pool();
+
+    let changed = sqlx::query("UPDATE review_action SET staff = 'somebody-else'")
+        .execute(pool)
+        .await;
+    let deleted = sqlx::query("DELETE FROM review_action").execute(pool).await;
+
+    assert!(changed.is_err());
+    assert!(deleted.is_err());
+    assert_eq!(
+        stack.actions().await,
+        [action("RESOLVE", "REFUNDED", "Seen at the bank")]
+    );
+    assert_eq!(
+        stack.evidence().await,
+        [("CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(), None)]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asking_again_keeps_the_recharge_listed_while_the_bank_does_not_confirm_and_settles_it_when_it_does()
+ {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack
+        .banking
+        .refunds(&[Refund::Unconfirmed], Refund::Finished);
+    let asked_before = stack.banking.rollbacks();
+
+    let first = stack
+        .act(
+            "ask-again",
+            Some(STAFF),
+            json!({"reason": "The bank was down"}),
+        )
+        .await;
+    let listed_after_the_first = stack.reviews().await;
+    let second = stack
+        .act(
+            "ask-again",
+            Some(STAFF),
+            json!({"reason": "The bank is back"}),
+        )
+        .await;
+
+    assert_eq!(first.0, StatusCode::OK, "{}", first.1);
+    assert_eq!(first.1["outcome"], "UNCONFIRMED");
+    assert_eq!(listed_after_the_first.len(), 1);
+    assert_eq!(
+        listed_after_the_first[0]["lastError"],
+        "The bank has not confirmed the refund"
+    );
+    assert_eq!(second.1["outcome"], "REFUNDED");
+    assert_eq!(stack.banking.rollbacks(), asked_before + 2);
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+    assert_eq!(
+        stack.actions().await,
+        [
+            action("ASK_AGAIN", "UNCONFIRMED", "The bank was down"),
+            action("ASK_AGAIN", "REFUNDED", "The bank is back"),
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_resolution_whose_audit_row_cannot_be_written_changes_nothing() {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    stack
+        .money
+        .execute(
+            "ALTER TABLE review_action ADD CONSTRAINT refuses_every_row CHECK (action = 'NEVER')",
+        )
+        .await;
+
+    let (status, _) = stack
+        .act(
+            "resolve",
+            Some(STAFF),
+            json!({"outcome": "CHARGED", "reason": "The bank kept the charge"}),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
+    assert_eq!(stack.suspense().await, 700);
+    assert_eq!(stack.money.balance_of(&stack.member).await, 0);
+    assert_eq!(stack.told_recharged().await, 0);
+    assert_eq!(stack.actions().await, []);
+    assert_eq!(stack.reviews().await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_action_on_a_recharge_that_is_not_in_review_is_refused() {
+    let stack = Stack::with_a_recharge_that_needs_review().await;
+    let unknown = stack
+        .money
+        .client()
+        .post(format!(
+            "{}/money/reviews/never-requested/resolve",
+            stack.money.service
+        ))
+        .header("x-jaypay-staff", STAFF)
+        .json(&json!({"outcome": "REFUNDED", "reason": "A guess", "reasonCode": "OTHER"}))
+        .send()
+        .await
+        .unwrap();
+
+    assert_eq!(unknown.status(), StatusCode::CONFLICT);
+    assert_eq!(stack.actions().await, []);
+}

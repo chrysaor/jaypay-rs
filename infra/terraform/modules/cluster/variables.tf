@@ -7,7 +7,7 @@ variable "kubernetes_version" {
 
   validation {
     condition     = can(regex("^1\\.[0-9]+$", var.kubernetes_version))
-    error_message = "The Kubernetes version is a minor version such as 1.32."
+    error_message = "The Kubernetes version is a minor version such as 1.36."
   }
 }
 

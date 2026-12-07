@@ -1,10 +1,11 @@
-use jaypay_common::http_client::{HttpClient, Url};
+use jaypay_common::http_client::{HttpClient, Method, Url};
+use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use tracing::warn;
 
 use crate::{
-    application::Wallet,
-    domain::{Debit, Payment, Reconciliation},
+    application::{LedgerPage, Wallet},
+    domain::{Debit, LedgerAnswer, MerchantLedger, Payment, Reconciliation, SettlementHold},
 };
 
 const SUCCEEDED: i64 = 1;
@@ -41,6 +42,7 @@ struct PayoutRecord<'a> {
     debit_request_id: &'a str,
     merchant_id: &'a str,
     amount: i64,
+    fee: i64,
 }
 
 #[derive(Serialize)]
@@ -54,6 +56,8 @@ struct PayoutConfirmation<'a> {
 struct PayoutAnswer {
     #[serde(default)]
     payment_id: Option<String>,
+    #[serde(default)]
+    error: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -67,6 +71,46 @@ struct LedgerReconciliation {
     mismatched_wallet_count: Option<i64>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantLedgerAnswer {
+    merchant_id: String,
+    payables: i64,
+    open_payouts: i64,
+    confirmed_payouts: i64,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantLedgersAnswer {
+    fee_revenue: i64,
+    merchants: Vec<MerchantLedgerAnswer>,
+    next_after: Option<String>,
+}
+
+impl MerchantLedgersAnswer {
+    fn page(self) -> Option<LedgerPage> {
+        Some(LedgerPage {
+            fee_revenue: self.fee_revenue,
+            merchants: self
+                .merchants
+                .into_iter()
+                .map(|merchant| {
+                    Some((
+                        merchant.merchant_id.parse::<i64>().ok()?,
+                        MerchantLedger {
+                            payables: merchant.payables,
+                            open_payouts: merchant.open_payouts,
+                            confirmed_payouts: merchant.confirmed_payouts,
+                        },
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?,
+            next_after: self.next_after,
+        })
+    }
+}
+
 impl MoneyService {
     pub fn new(client: HttpClient, base: Url) -> Self {
         Self { client, base }
@@ -77,18 +121,22 @@ impl MoneyService {
         route: &'static str,
         payment_id: &str,
         request: &impl Serialize,
-    ) -> bool {
+    ) -> LedgerAnswer {
         match self
             .client
-            .post::<_, PayoutAnswer>(&self.base, route, &[], request)
+            .exchange(Method::POST, &self.base, route, &[], |builder| {
+                builder.json(request)
+            })
             .await
         {
             Ok(reply) => {
-                if reply
-                    .body
-                    .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
+                let answer = serde_json::from_slice::<PayoutAnswer>(&reply.body).ok();
+                if reply.status.is_success()
+                    && answer
+                        .as_ref()
+                        .is_some_and(|answer| answer.payment_id.as_deref() == Some(payment_id))
                 {
-                    return true;
+                    return LedgerAnswer::Recorded;
                 }
                 warn!(
                     payment_id,
@@ -96,12 +144,17 @@ impl MoneyService {
                     status = reply.status.as_u16(),
                     "money-service did not record the payout of a payment in the ledger"
                 );
+                if matches!(reply.status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
+                    return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(
+                        answer.and_then(|answer| answer.error).as_deref(),
+                    ));
+                }
             }
             Err(unanswered) => {
                 warn!(payment_id, route, error = %unanswered, "money-service did not answer about the payout of a payment");
             }
         }
-        false
+        LedgerAnswer::NotAnswered
     }
 }
 
@@ -143,13 +196,14 @@ impl Wallet for MoneyService {
         Debit::Unconfirmed
     }
 
-    async fn record_payout(&self, payment: &Payment) -> bool {
+    async fn record_payout(&self, payment: &Payment) -> LedgerAnswer {
         let payment_id = payment.id.to_string();
         let request = PayoutRecord {
             payment_id: &payment_id,
             debit_request_id: &payment.debit_request_id(),
             merchant_id: payment.request.merchant.as_str(),
             amount: payment.charge.payout,
+            fee: payment.charge.fee,
         };
         self.ledger("/ledger/payouts", &payment_id, &request).await
     }
@@ -161,6 +215,7 @@ impl Wallet for MoneyService {
         };
         self.ledger("/ledger/payouts/confirm", &payment_id, &request)
             .await
+            == LedgerAnswer::Recorded
     }
 
     async fn reconcile(&self) -> Option<Reconciliation> {
@@ -192,5 +247,42 @@ impl Wallet for MoneyService {
             }
         }
         None
+    }
+
+    async fn merchant_ledgers(&self, up_to: i64, after: Option<&str>) -> Option<LedgerPage> {
+        let up_to = up_to.to_string();
+        let mut query = vec![("upTo", up_to.as_str())];
+        if let Some(after) = after {
+            query.push(("after", after));
+        }
+        match self
+            .client
+            .exchange(
+                Method::GET,
+                &self.base,
+                "/ledger/merchants",
+                &[],
+                |builder| builder.query(&query),
+            )
+            .await
+        {
+            Ok(reply) => {
+                let page = serde_json::from_slice::<MerchantLedgersAnswer>(&reply.body)
+                    .ok()
+                    .filter(|_| reply.status.is_success())
+                    .and_then(MerchantLedgersAnswer::page);
+                if page.is_none() {
+                    warn!(
+                        status = reply.status.as_u16(),
+                        "money-service did not answer the ledger of each merchant"
+                    );
+                }
+                page
+            }
+            Err(unanswered) => {
+                warn!(error = %unanswered, "money-service did not answer the ledger of each merchant");
+                None
+            }
+        }
     }
 }

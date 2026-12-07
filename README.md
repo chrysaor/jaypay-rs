@@ -1,10 +1,12 @@
+<p align="center"><img src="docs/images/jaypay.svg" alt="JayPay" width="300"></p>
+
 # JayPay
 
 [![CI](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/ci.yml?query=branch%3Adevelop)
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-JayPay is a study project for a wallet-based payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
+JayPay is a study project that builds a payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
 
 - Eight Rust services, each with its own PostgreSQL database, behind one gateway.
 - Two React sites, the customer site and the admin console, and a partner test site.
@@ -117,6 +119,9 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | [docs/services.md](docs/services.md) | What each service and site does, with its endpoints, data, calls and configuration |
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
 | [docs/limitations.md](docs/limitations.md) | What JayPay does not do or protect |
+| [docs/project-context.md](docs/project-context.md) | The context for AI reviewers: the known setup, the review rules, the proposed roadmap and the decision principles |
+| [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
+| [docs/flow-states.md](docs/flow-states.md) | Every state of every money flow: which row holds it, what moves it on, which alert and page show it, and what is missing |
 | [docs/decisions/](docs/decisions/README.md), [docs/retrospectives/](docs/retrospectives/README.md) | Why things are the way they are, and what went wrong |
 | [infra/docker/README.md](infra/docker/README.md) | The Compose stack: addresses, staff accounts, environment keys |
 | [deploy/README.md](deploy/README.md) | The Helm charts, the gateway, the network policy, the local cluster and GitOps |

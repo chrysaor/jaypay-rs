@@ -1,0 +1,81 @@
+import { call, postJson } from '@jaypay/api/client'
+import { z } from 'zod'
+
+const remittanceReviewSchema = z.object({
+  remittanceId: z.string(),
+  requestId: z.string(),
+  fromMembershipId: z.string(),
+  amount: z.number(),
+  state: z.string(),
+  requestedAt: z.string(),
+  ageSeconds: z.number(),
+  attempts: z.number(),
+  lastError: z.string(),
+  reviewReason: z.enum([
+    'REFUNDED_BUT_PAID',
+    'SWEEP_GAVE_UP',
+    'BANK_STILL_PROCESSING',
+    'BANK_NOT_REACHED',
+    'BANK_ANSWER_MISMATCH',
+  ]),
+  bankAnswer: z.string().nullable(),
+  bankAnsweredAt: z.string().nullable(),
+  bankProcessingSince: z.string().nullable(),
+  bankUnreachedSince: z.string().nullable(),
+  refusalCode: z.string().nullable(),
+  refusalMessage: z.string().nullable(),
+  bankAnswerMismatch: z.boolean(),
+})
+
+const actedSchema = z.object({
+  remittanceId: z.string(),
+  remittanceStatus: z.string(),
+  decidedBy: z.enum(['STAFF', 'BANK']).optional(),
+  outcome: z.string().optional(),
+  bankAnswer: z.string().nullable().optional(),
+})
+
+export const reasonCodes = {
+  SYSTEM_FAULT: 'System fault',
+  CONFIRMED_WITH_THE_OTHER_SIDE: 'Confirmed with the other side',
+  CUSTOMER_REQUEST: 'Customer request',
+  OTHER: 'Other',
+}
+
+export const reviewReasons = {
+  REFUNDED_BUT_PAID: 'The bank paid a transfer a person closed as not paid',
+  SWEEP_GAVE_UP: 'The sweep gave up',
+  BANK_STILL_PROCESSING: 'The bank still processes the transfer',
+  BANK_NOT_REACHED: 'The inquiry does not reach the bank',
+  BANK_ANSWER_MISMATCH: 'The bank refused the transfer although its money moved',
+}
+
+export type ReasonCode = keyof typeof reasonCodes
+export type RemittanceReview = z.output<typeof remittanceReviewSchema>
+export type RemittanceReviewAction = {
+  remittanceId: string
+  action:
+    | 'retry'
+    | 'refund'
+    | 'confirm-bank-mismatch'
+    | 'close-as-paid'
+    | 'close-as-not-paid'
+    | 'acknowledge-refunded-but-paid'
+  reasonCode: ReasonCode
+  reason: string
+  reference: string
+}
+
+export function findRemittanceReviews() {
+  return call('remittance', '/remittance/reviews', z.array(remittanceReviewSchema))
+}
+
+export function actOnRemittanceReview({ remittanceId, action, reasonCode, reason, reference }: RemittanceReviewAction) {
+  const body = reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
+  return call(
+    'remittance',
+    `/remittance/reviews/${encodeURIComponent(remittanceId)}/${action}`,
+    actedSchema,
+    postJson(body),
+  )
+}

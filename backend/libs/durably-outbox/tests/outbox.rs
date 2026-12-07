@@ -3,13 +3,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use durably_outbox::{
-    Backoff, BoxError, Dispatcher, DispatcherConfig, MIGRATIONS, Message, Outcome, Transport,
-    publish,
+    Backoff, BoxError, Dispatcher, DispatcherConfig, LateMessage, MIGRATIONS, Message, Outcome,
+    Transport, Waiting, cancel, late, publish, waiting,
 };
 use durably_testkit::{Postgres, eventually, within};
 use sqlx::PgPool;
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
+use uuid::Uuid;
 
 async fn database() -> Postgres {
     Postgres::start(MIGRATIONS).await
@@ -21,6 +22,7 @@ struct Wire {
     kinds: Vec<String>,
     sent: Arc<Mutex<Vec<(String, &'static str)>>>,
     failures: Arc<Mutex<HashMap<String, u32>>>,
+    panics: Arc<Mutex<HashMap<String, u32>>>,
     entered: Arc<Notify>,
     release: Option<Arc<Notify>>,
 }
@@ -32,6 +34,7 @@ impl Wire {
             kinds: vec!["note".to_owned()],
             sent: Arc::default(),
             failures: Arc::default(),
+            panics: Arc::default(),
             entered: Arc::default(),
             release: None,
         }
@@ -53,6 +56,14 @@ impl Wire {
 
     fn failing(self, payload: &str, times: u32) -> Wire {
         self.failures
+            .lock()
+            .unwrap()
+            .insert(payload.to_owned(), times);
+        self
+    }
+
+    fn panicking(self, payload: &str, times: u32) -> Wire {
+        self.panics
             .lock()
             .unwrap()
             .insert(payload.to_owned(), times);
@@ -95,6 +106,15 @@ impl Transport for Wire {
             *left -= 1;
             return Err("the broker refused".into());
         }
+        let panics = self
+            .panics
+            .lock()
+            .unwrap()
+            .get_mut(&payload)
+            .filter(|n| **n > 0)
+            .map(|left| *left -= 1)
+            .is_some();
+        assert!(!panics, "the transport panicked on {payload}");
         self.sent.lock().unwrap().push((payload, self.label));
         Ok(())
     }
@@ -473,4 +493,284 @@ async fn a_running_dispatcher_sends_what_is_published_until_it_is_shut_down() {
 
     assert_eq!(wire.payloads(), vec!["charged"]);
     assert_eq!(left_in_outbox(&pool).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_keeps_failing_waits_since_it_was_published_however_often_it_is_retried() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let empty = waiting(&pool).await.unwrap();
+    publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    publish(&pool, "wallet-2", "note", "charged").await.unwrap();
+    sqlx::query("UPDATE durably_outbox SET published_at = now() - interval '90 seconds' WHERE key = 'wallet-1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let failing = Wire::new("failing").failing("charged", 1);
+    let dispatcher = Dispatcher::new(db.pool().await, failing, config(Duration::from_secs(30)));
+
+    let retried = dispatcher.run_once().await.unwrap();
+    let held = waiting(&pool).await.unwrap();
+
+    assert_eq!(
+        empty,
+        Waiting {
+            messages: 0,
+            oldest: None
+        }
+    );
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { .. })),
+        "{retried:?}"
+    );
+    assert_eq!(held.messages, 2);
+    let oldest = held.oldest.unwrap();
+    assert!(
+        oldest >= Duration::from_secs(90) && oldest < Duration::from_secs(120),
+        "{oldest:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn late_lists_the_messages_published_longer_ago_than_an_age_oldest_first_and_no_more_than_the_limit()
+ {
+    let db = database().await;
+    let pool = db.pool().await;
+    let oldest = publish(&pool, "wallet-3", "note", "wallet-3")
+        .await
+        .unwrap();
+    let failing = Wire::new("failing").failing("wallet-3", 1);
+    let dispatcher = Dispatcher::new(db.pool().await, failing, config(Duration::from_secs(30)));
+    let retried = dispatcher.run_once().await.unwrap();
+    publish(&pool, "wallet-1", "note", "wallet-1")
+        .await
+        .unwrap();
+    publish(&pool, "wallet-2", "note", "wallet-2")
+        .await
+        .unwrap();
+    for (key, seconds) in [("wallet-1", 30.0), ("wallet-2", 200.0), ("wallet-3", 300.0)] {
+        sqlx::query(
+            "UPDATE durably_outbox SET published_at = now() - make_interval(secs => $2) \
+             WHERE key = $1",
+        )
+        .bind(key)
+        .bind(seconds)
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+
+    let listed = late(&pool, Duration::from_secs(60), 10).await.unwrap();
+    let one = late(&pool, Duration::from_secs(60), 1).await.unwrap();
+
+    assert!(
+        matches!(retried, Some(Outcome::Retrying { .. })),
+        "{retried:?}"
+    );
+    let waited: Vec<Duration> = listed.iter().map(|message| message.waited).collect();
+    assert!(
+        waited[0] >= Duration::from_secs(300)
+            && waited[0] < Duration::from_secs(330)
+            && waited[1] >= Duration::from_secs(200),
+        "{waited:?}"
+    );
+    assert_eq!(
+        listed
+            .into_iter()
+            .map(|message| LateMessage {
+                id: Uuid::nil(),
+                waited: Duration::ZERO,
+                ..message
+            })
+            .collect::<Vec<_>>(),
+        vec![
+            LateMessage {
+                id: Uuid::nil(),
+                key: "wallet-3".to_owned(),
+                kind: "note".to_owned(),
+                payload: serde_json::json!("wallet-3"),
+                attempts: 1,
+                last_error: Some("the broker refused".to_owned()),
+                waited: Duration::ZERO,
+            },
+            LateMessage {
+                id: Uuid::nil(),
+                key: "wallet-2".to_owned(),
+                kind: "note".to_owned(),
+                payload: serde_json::json!("wallet-2"),
+                attempts: 0,
+                last_error: None,
+                waited: Duration::ZERO,
+            },
+        ]
+    );
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].id, oldest);
+}
+
+#[derive(Clone, Default)]
+struct RefusingOnce {
+    seen: Arc<Mutex<Vec<(Uuid, u32)>>>,
+}
+
+impl Transport for RefusingOnce {
+    fn kinds(&self) -> Vec<String> {
+        vec!["note".to_owned()]
+    }
+
+    async fn send(&self, message: &Message) -> Result<(), BoxError> {
+        let mut seen = self.seen.lock().unwrap();
+        seen.push((message.id, message.attempt));
+        if seen.len() == 1 {
+            return Err("the broker refused".into());
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_carries_the_id_it_was_published_with_on_every_attempt() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let id = publish(&pool, "wallet-1", "note", "charged").await.unwrap();
+    let wire = RefusingOnce::default();
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+
+    let refused = dispatcher.run_once().await.unwrap();
+    make_available(&pool).await;
+    let delivered = dispatcher.run_once().await.unwrap();
+
+    assert!(
+        matches!(refused, Some(Outcome::Retrying { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(delivered, Some(Outcome::Delivered(id)));
+    assert_eq!(*wire.seen.lock().unwrap(), vec![(id, 1), (id, 2)]);
+}
+
+async fn retry_of(pool: &PgPool, payload: &str) -> Option<(i32, bool, f64, Option<String>)> {
+    sqlx::query_as(
+        "SELECT attempts, lease_token IS NULL AND lease_until IS NULL, \
+                extract(epoch FROM available_at - now())::float8, last_error \
+         FROM durably_outbox WHERE payload #>> '{}' = $1 AND last_error IS NOT NULL",
+    )
+    .bind(payload)
+    .fetch_optional(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_transport_that_panics_is_retried_like_one_that_failed_and_the_dispatcher_goes_on() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let wire = Wire::new("wire").panicking("poison", 1);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(3600)),
+    );
+    let panics = dispatcher.panics();
+    publish(&pool, "wallet-1", "note", "poison").await.unwrap();
+    publish(&pool, "wallet-1", "note", "after").await.unwrap();
+    publish(&pool, "wallet-2", "note", "other").await.unwrap();
+    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+    let running = tokio::spawn(async move {
+        dispatcher
+            .run(async {
+                let _ = stopped.await;
+            })
+            .await
+    });
+
+    eventually("the dispatcher to send the other key", || async {
+        (wire.payloads() == ["other"]).then_some(())
+    })
+    .await;
+    let (attempts, released, retry_in, error) =
+        eventually("the retry of the message to be stored", || async {
+            retry_of(&pool, "poison").await
+        })
+        .await;
+    make_available(&pool).await;
+    eventually("the dispatcher to send the key of the panic", || async {
+        (wire.payloads().len() == 3).then_some(())
+    })
+    .await;
+    let stopped = stop.send(());
+    let ran = running.await;
+
+    stopped.unwrap();
+    ran.unwrap();
+    assert_eq!(attempts, 1);
+    assert!(released, "the lease was kept");
+    assert!((8.0..=10.0).contains(&retry_in), "retry in {retry_in}");
+    assert_eq!(
+        error.as_deref(),
+        Some("panicked: the transport panicked on poison")
+    );
+    assert_eq!(panics.count(), 1);
+    assert_eq!(wire.payloads(), vec!["other", "poison", "after"]);
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_cancelled_message_is_never_sent_and_the_rest_of_its_key_goes_on() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let a1 = publish(&pool, "a", "note", "a1").await.unwrap();
+    let a2 = publish(&pool, "a", "note", "a2").await.unwrap();
+    make_available(&pool).await;
+    let wire = Wire::new("wire").failing("a1", u32::MAX);
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let failed = dispatcher.run_once().await.unwrap();
+    let held_back = drain(&dispatcher).await;
+
+    let cancelled = cancel(&pool, a1).await.unwrap();
+    let a_second_time = cancel(&pool, a1).await.unwrap();
+    let one_that_is_gone = cancel(&pool, Uuid::new_v4()).await.unwrap();
+    let rest = drain(&dispatcher).await;
+
+    assert!(matches!(failed, Some(Outcome::Retrying { id, .. }) if id == a1));
+    assert!(held_back.is_empty());
+    assert!(cancelled);
+    assert!(!a_second_time);
+    assert!(!one_that_is_gone);
+    assert_eq!(rest, vec![Outcome::Delivered(a2)]);
+    assert_eq!(wire.payloads(), vec!["a2"]);
+    assert_eq!(left_in_outbox(&pool).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_message_that_a_dispatcher_is_sending_is_not_cancelled() {
+    let db = database().await;
+    let pool = db.pool().await;
+    let a1 = publish(&pool, "a", "note", "a1").await.unwrap();
+    make_available(&pool).await;
+    let release = Arc::new(Notify::new());
+    let wire = Wire::new("wire").held_until(&release);
+    let entered = wire.entered.clone();
+    let dispatcher = Dispatcher::new(
+        db.pool().await,
+        wire.clone(),
+        config(Duration::from_secs(30)),
+    );
+    let sending = tokio::spawn(async move { dispatcher.run_once().await });
+    within("the dispatcher to start sending", entered.notified()).await;
+
+    let cancelled = cancel(&pool, a1).await.unwrap();
+    release.notify_one();
+    let sent = sending.await.unwrap().unwrap();
+
+    assert!(!cancelled);
+    assert_eq!(sent, Some(Outcome::Delivered(a1)));
+    assert_eq!(wire.payloads(), vec!["a1"]);
 }

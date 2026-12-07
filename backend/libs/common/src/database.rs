@@ -24,7 +24,7 @@ use crate::{config, metrics::Metrics};
 
 pub const POOL_SIZE: u32 = 3;
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
-pub const START_WAIT: Duration = Duration::from_secs(30);
+pub const START_WAIT: Duration = Duration::from_secs(120);
 const START_RETRY: Duration = Duration::from_secs(1);
 const START_ATTEMPT: Duration = Duration::from_secs(2);
 const SILENT: &str = "no answer to the connection within 2 seconds";

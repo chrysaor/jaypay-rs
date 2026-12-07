@@ -116,3 +116,28 @@ async fn sends_a_step_with_the_trace_it_was_published_in() {
     let carried = String::from_utf8(carried.expect("the record carries a traceparent")).unwrap();
     assert_eq!(carried.split('-').nth(1), Some(trace_id));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn counts_a_step_that_kafka_did_not_take() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let silent = listener.local_addr().unwrap().to_string();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((connection, _)) = listener.accept().await {
+            held.push(connection);
+        }
+    });
+    let metrics = Metrics::default();
+    let events = FlowEvents::start(&silent, &metrics);
+
+    events.publish(step("r-7", "REMITTANCE_REQUESTED"));
+
+    let counted = r#"flow_steps_dropped_total{reason="kafka"} 1"#;
+    for _ in 0..100 {
+        if metrics.encode().contains(counted) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the dropped step is not counted: {}", metrics.encode());
+}

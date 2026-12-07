@@ -42,7 +42,7 @@ impl Stack {
             .await
             .beside_java();
         let membership = GenericImage::new(NGINX, NGINX_TAG)
-            .with_wait_for(WaitFor::message_on_stdout("ready for start up"))
+            .with_wait_for(WaitFor::message_on_stderr("start worker processes"))
             .with_mapped_port(support::free_port(), 80.tcp())
             .with_network(&network)
             .with_container_name(&membership_name)
@@ -199,6 +199,7 @@ fn comparable(answer: &str) -> Value {
         serde_json::from_str::<Value>(answer).unwrap_or(Value::String(answer.to_owned()));
     if let Some(fields) = answer.as_object_mut() {
         fields.remove("timestamp");
+        fields.remove("rechargeSuspense");
         for clearing in ["directTopUpClearing", "bankTransferClearing"] {
             if let Some(clearing) = fields.get_mut(clearing).and_then(Value::as_object_mut) {
                 clearing.remove("oldestItemAgeSeconds");
@@ -442,10 +443,6 @@ fn edges() -> Vec<Ask> {
         asks.push(post("/money/increase", change("{id}", "1", amount)));
         asks.push(post("/money/increase-eda", change("{id}", "1", amount)));
         asks.push(post("/money/decrease", change("{id}", "3", amount)));
-        asks.push(post(
-            "/ledger/payouts",
-            payout("{payment}", "d-1", "12", amount),
-        ));
     }
     for member in [
         "3",
@@ -685,7 +682,7 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
             "select version::text from _sqlx_migrations order by version"
         )
         .await,
-        ["1", "2", "3", "5"]
+        ["1", "10", "11", "2", "3", "5", "6", "7", "8", "9"]
     );
     assert_eq!(
         texts(

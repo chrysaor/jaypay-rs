@@ -184,7 +184,13 @@ spec:
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-viewer-banking
@@ -368,6 +374,7 @@ spec:
     earlyRequestHeaders:
       remove:
         - X-JayPay-Staff
+        - X-JayPay-Service
 
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1
@@ -387,6 +394,8 @@ spec:
     earlyRequestHeaders:
       remove:
         - X-JayPay-Member-Id
+        - X-JayPay-Service
+        - X-JayPay-Staff
       set:
         - name: X-JayPay-Customer-Site
           value: "true"
@@ -493,6 +502,48 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-operator-money
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+/ask-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews/[^/]+/resolve
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/deadlines/[^/]+/run-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/messages/[^/]+/cancel
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-money
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: money-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-operator-payment
   labels:
     app.kubernetes.io/name: gateway
@@ -504,10 +555,50 @@ spec:
       sectionName: admin
   rules:
     - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/payment/reviews/[0-9]+/retry
         - method: PUT
           path:
             type: RegularExpression
             value: /api/payment/merchants/[0-9]+
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/ask-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/new-attempt
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/acknowledge
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/acknowledge-closed-but-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/close-as-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/[0-9]+/close-as-not-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/unpaid-payments/[0-9]+/settle-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation/[0-9]+/reconcile-again
+        - method: PUT
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation/schedule
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -518,6 +609,56 @@ spec:
         - group: gateway.envoyproxy.io
           kind: Backend
           name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: admin-operator-remittance
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/retry
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/refund
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/confirm-bank-mismatch
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/close-as-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/close-as-not-paid
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews/[^/]+/acknowledge-refunded-but-paid
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-remittance
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: remittance-service
 
 ---
 apiVersion: gateway.networking.k8s.io/v1
@@ -538,6 +679,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/account/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/account/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -606,6 +751,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/membership/memberships/[^/]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -640,6 +789,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/top-ups/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/reviews
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -737,11 +894,59 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/payment/reviews
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/merchants/[0-9]+
         - method: GET
           path:
             type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/payments
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/payments/summary
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/payouts
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/reconciliation
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-key-changes
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/payment/settlement/payout-stop
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/unpaid-payments
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation/schedule
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation/schedule/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -772,6 +977,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/remittance/remittance/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/remittance/remittance/reviews
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -857,6 +1066,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/account/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/account/[0-9]+/changes
         - method: POST
           path:
             type: RegularExpression
@@ -895,6 +1108,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/membership/memberships/[0-9]+/name
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/membership/memberships/[0-9]+/changes
         - method: GET
           path:
             type: RegularExpression
@@ -971,6 +1188,34 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/payment/history/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/payments
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/payments/summary
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/payouts
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/reconciliation
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/merchants/[0-9]+/api-key-changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1417,7 +1662,13 @@ spec:
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-money
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-payment
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-remittance
   jwt:
     providers:
       - name: staff

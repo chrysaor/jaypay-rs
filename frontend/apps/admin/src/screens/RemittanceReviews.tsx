@@ -1,0 +1,252 @@
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
+import { Link } from 'react-router'
+import {
+  actOnRemittanceReview,
+  findRemittanceReviews,
+  reasonCodes,
+  reviewReasons,
+  type ReasonCode,
+  type RemittanceReview,
+  type RemittanceReviewAction,
+} from '../api/remittanceReview'
+import { useAccess } from '../permissions'
+import { PaymentReviews } from './PaymentReviews'
+
+const closings: Partial<Record<string, string>> = {
+  BANK_VOIDED: 'The bank cancelled the transfer, so the sender was refunded. ',
+  CLOSED_WITHOUT_THE_BANK:
+    'The bank did not answer the cancel, so you closed the transfer as not paid and the sender was refunded. The sweep keeps asking the bank. ',
+}
+
+function Actions({ review }: { review: RemittanceReview }) {
+  const queryClient = useQueryClient()
+  const [reasonCode, setReasonCode] = useState<ReasonCode>('SYSTEM_FAULT')
+  const [reason, setReason] = useState('')
+  const [reference, setReference] = useState('')
+  const act = useMutation({
+    mutationFn: actOnRemittanceReview,
+    onSuccess: () => {
+      setReason('')
+      setReference('')
+      void queryClient.invalidateQueries({ queryKey: ['remittance-reviews'] })
+    },
+  })
+  const send = (action: RemittanceReviewAction['action']) => {
+    act.mutate({
+      remittanceId: review.remittanceId,
+      action,
+      reasonCode,
+      reason: reason.trim(),
+      reference: reference.trim(),
+    })
+  }
+  const blocked = act.isPending || reason.trim() === ''
+  const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
+  const paidTwice = review.reviewReason === 'REFUNDED_BUT_PAID'
+  const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
+  const unproven = blocked || reference.trim() === ''
+  return (
+    <div className="stack">
+      <label>
+        Reason code for {review.requestId}
+        <select
+          value={reasonCode}
+          onChange={(event) => {
+            setReasonCode(event.target.value as ReasonCode)
+          }}
+        >
+          {Object.entries(reasonCodes).map(([code, label]) => (
+            <option key={code} value={code}>
+              {label}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label>
+        Reason for {review.requestId}
+        <input
+          value={reason}
+          maxLength={1000}
+          onChange={(event) => {
+            setReason(event.target.value)
+          }}
+        />
+      </label>
+      <label>
+        Reference for {review.requestId}
+        <input
+          value={reference}
+          maxLength={200}
+          onChange={(event) => {
+            setReference(event.target.value)
+          }}
+        />
+      </label>
+      <div className="toolbar">
+        {paidTwice ? (
+          <button
+            type="button"
+            disabled={unproven}
+            onClick={() => {
+              send('acknowledge-refunded-but-paid')
+            }}
+          >
+            Acknowledge the money claimed back
+          </button>
+        ) : mismatch ? (
+          <button
+            type="button"
+            disabled={unproven}
+            onClick={() => {
+              send('confirm-bank-mismatch')
+            }}
+          >
+            Confirm the bank mismatch
+          </button>
+        ) : (
+          <>
+            <button
+              type="button"
+              disabled={blocked}
+              onClick={() => {
+                send('retry')
+              }}
+            >
+              Try again
+            </button>
+            <button
+              type="button"
+              disabled={blocked || review.state === 'REQUESTED'}
+              onClick={() => {
+                send('refund')
+              }}
+            >
+              Refund the sender
+            </button>
+            {closes ? (
+              <>
+                <button
+                  type="button"
+                  disabled={unproven}
+                  onClick={() => {
+                    send('close-as-paid')
+                  }}
+                >
+                  Close as paid
+                </button>
+                <button
+                  type="button"
+                  disabled={unproven}
+                  onClick={() => {
+                    send('close-as-not-paid')
+                  }}
+                >
+                  Close as not paid
+                </button>
+              </>
+            ) : null}
+          </>
+        )}
+      </div>
+      {act.data ? (
+        <p className="notice notice-success" role="status">
+          {act.data.decidedBy === 'BANK'
+            ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
+            : null}
+          {act.data.outcome === undefined ? null : closings[act.data.outcome]}
+          The remittance is now {act.data.remittanceStatus}.
+        </p>
+      ) : null}
+      <ErrorNotice error={act.error} />
+    </div>
+  )
+}
+
+function BankAnswer({ review }: { review: RemittanceReview }) {
+  if (review.bankAnswer === null) return null
+  return (
+    <>
+      <br />
+      Bank answer: {review.bankAnswer}
+      {review.refusalCode === null ? null : (
+        <>
+          <br />
+          Refusal: {review.refusalCode} {review.refusalMessage}
+        </>
+      )}
+    </>
+  )
+}
+
+export function RemittanceReviews() {
+  const { editMembers } = useAccess()
+  const reviews = useQuery({
+    queryKey: ['remittance-reviews'],
+    queryFn: findRemittanceReviews,
+  })
+  const rows = reviews.data ?? []
+  return (
+    <>
+      <h2>Remittances</h2>
+      <p className="summary">
+        Remittances the sweep gave up on, transfers the bank has processed for too long, transfers whose inquiry has not
+        reached the bank for too long, and transfers the bank refused although their money moved. Trying again asks the
+        bank about a transfer before it sends anything, and sends the call that got no answer once more. A refund gives
+        the sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. A
+        transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid with the
+        reference of the evidence from the bank. Both ask the bank once more first, and a settled answer of the bank
+        decides instead of the person. Closing as not paid asks the bank to cancel the transfer before it refunds the
+        sender, and when the bank does not answer the cancel the person closes it and the sweep keeps asking the bank.
+        A remittance the bank paid after that went out twice: claim the money back, then acknowledge it with the
+        reference of the evidence. A mismatch with the bank is only confirmed, with the reference of the evidence from
+        the bank. Every action is recorded with its reason code, reason and reference, and the record
+        is never changed.
+      </p>
+      <ErrorNotice error={reviews.error} />
+      {reviews.data?.length === 0 ? <p className="empty">No remittance needs review.</p> : null}
+      {rows.length > 0 ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Remittance</th>
+              <th>Sender</th>
+              <th>Amount</th>
+              <th>Requested</th>
+              <th>State</th>
+              <th>Why it is listed</th>
+              <th>Waits for</th>
+              {editMembers ? <th>Remittance action</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((review) => (
+              <tr key={review.remittanceId}>
+                <td>{review.requestId}</td>
+                <td>
+                  <Link to={`/members/${encodeURIComponent(review.fromMembershipId)}`}>{review.fromMembershipId}</Link>
+                </td>
+                <td>{formatWon(review.amount)}</td>
+                <td>{formatDateTime(review.requestedAt)}</td>
+                <td>{review.state}</td>
+                <td>{reviewReasons[review.reviewReason]}</td>
+                <td>
+                  {review.lastError}
+                  <BankAnswer review={review} />
+                </td>
+                {editMembers ? (
+                  <td>
+                    <Actions review={review} />
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      <PaymentReviews />
+    </>
+  )
+}

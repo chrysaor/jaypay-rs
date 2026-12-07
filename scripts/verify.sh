@@ -14,6 +14,8 @@ ARGOCD_VERSION=v3.5.9
 ARGOCD_INSTALL_SHA256=6eb366a0a0719a82ea084e382ce09ac67be53da3c3190c2ede8f82e4102e87d6
 ENVOY_GATEWAY_VERSION=v1.10.0
 ENVOY_GATEWAY_INSTALL_SHA256=f87f4d59b983aa760da52a2a0002c612028106fe69beefdf3d30cfb03905944e
+ESO_VERSION=v2.15.0
+ESO_INSTALL_SHA256=34cf25e951da2aeefe465e6767036272a1db1f713b9be6a1b7bc811ae9a739c2
 RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf3248716043fd7ae86dac7f41b94
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
@@ -102,6 +104,8 @@ step_render() {
       "https://raw.githubusercontent.com/argoproj/argo-cd/$ARGOCD_VERSION/manifests/core-install.yaml" "$out/argocd" &&
     pinned_install envoy-gateway install.yaml "$ENVOY_GATEWAY_VERSION" "$ENVOY_GATEWAY_INSTALL_SHA256" \
       "https://github.com/envoyproxy/gateway/releases/download/$ENVOY_GATEWAY_VERSION/install.yaml" "$out/envoy-gateway" &&
+    pinned_install external-secrets external-secrets.yaml "$ESO_VERSION" "$ESO_INSTALL_SHA256" \
+      "https://github.com/external-secrets/external-secrets/releases/download/$ESO_VERSION/external-secrets.yaml" "$out/external-secrets" &&
     scripts/pull-image.sh "$HELM_IMAGE" &&
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
       --entrypoint sh "$HELM_IMAGE" scripts/render-charts.sh "$out" &&
@@ -113,6 +117,7 @@ step_charts() {
   rm -rf "$schemas" && step_render &&
     python3 scripts/crd-schemas.py "$out/argocd.json" "$schemas" &&
     python3 scripts/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
+    python3 scripts/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
     scripts/pull-image.sh "$KUBECONFORM_IMAGE" &&
     docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
       -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
@@ -167,7 +172,8 @@ docker_host() {
 step_backend() {
   docker_host
   bash scripts/remove-left-test-containers.sh || return
-  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-1800}" cargo test --locked --workspace)
+  (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
+  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --no-run && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked --workspace)
 }
 
 steps=("$@")

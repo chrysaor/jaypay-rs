@@ -60,7 +60,7 @@ generated() { printf 'aA1!%s' "$(hex 8)"; }
 
 call() {
   local method=$1 url=$2 trace=$3 body=${4:-} type=${5:-application/json}
-  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01")
+  local args=(-sS --path-as-is -o "$work/body" -w '%{http_code}' --max-time 90 -X "$method" -H "traceparent: 00-$trace-$(hex 8)-01" -H "X-JayPay-Service: smoke")
   if [ -n "$body" ]; then
     printf '%s' "$body" >"$work/request-body"
     args+=(-H "Content-Type: $type" --data-binary @"$work/request-body")
@@ -79,6 +79,7 @@ call() {
       {
         printf 'url = "%s"\nrequest = "%s"\n' "$url" "$method"
         printf 'header = "traceparent: 00-%s-%s-01"\n' "$trace" "$(hex 8)"
+        printf 'header = "X-JayPay-Service: smoke"\n'
         [ -z "$body" ] || printf 'header = "Content-Type: %s"\ndata-binary = "%s"\n' "$type" "$(config_string "$body")"
         [ -z "$bearer" ] || printf 'header = "Authorization: Bearer %s"\n' "$bearer"
         [ -z "$forged_member" ] || printf 'header = "X-JayPay-Member-Id: %s"\n' "$forged_member"
@@ -543,7 +544,7 @@ sign_up() {
   [ "$corp" = true ] || return 0
   local member_url="$admin/api/membership/memberships/$signed_up" corporate
   as_staff OPERATOR request "the staff lookup of $name" GET "$member_url" "$(hex 16)"
-  corporate=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member["corp"] = True; print(json.dumps(member))' "$work/body")
+  corporate=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member.update(corp=True, reasonCode="CUSTOMER_REQUEST", reason="The smoke test makes a shop corporate"); print(json.dumps(member))' "$work/body")
   as_staff OPERATOR request "making $name corporate" PUT "$member_url" "$(hex 16)" "$corporate"
   [ "$(json_field corp)" = True ] || fail "making $name corporate answered $(response)"
 }
@@ -1013,7 +1014,7 @@ gate_trace=$(hex 16)
 as_staff VIEWER request "admin member lookup by a viewer" GET "$member_url" "$gate_trace"
 [ "$(json_field membershipId)" = "$membership_id" ] || fail "admin member lookup returned $(response)"
 ! json_has refreshToken || fail "admin member lookup answered with a refresh token: $(response)"
-member=$(cat "$work/body")
+member=$(python3 -c 'import json, sys; member = json.load(open(sys.argv[1])); member.update(reasonCode="CUSTOMER_REQUEST", reason="The smoke test edits a member"); print(json.dumps(member))' "$work/body")
 as_staff VIEWER request "settlement list for a viewer" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
 as_staff VIEWER expect "member edit by a viewer" 403 PUT "$member_url" "$(hex 16)" "$member"
 [ "$(json_field error)" = FORBIDDEN ] || fail "member edit by a viewer answered $(response)"
@@ -1052,6 +1053,14 @@ as_staff VIEWER request "the remittances of the member for a viewer" GET "$admin
 lists "requestId=smoke-remit-$run" "toMembershipId=$receiver" || fail "the remittances of the member for a viewer lack the one sent: $(response)"
 as_staff VIEWER request "the payments of the member for a viewer" GET "$admin/api/payment/payment/history/$membership_id" "$(hex 16)"
 lists "requestId=smoke-pay-$run" "franchiseId=$merchant" || fail "the payments of the member for a viewer lack the payment: $(response)"
+as_staff VIEWER request "the changes of a member for a viewer" GET "$staff_members/$merchant/changes?size=1" "$(hex 16)"
+[ "$(json_field changes.0.field)" = CORP ] && [ "$(json_field changes.0.changedBy)" = STAFF ] && [ -n "$(json_field changes.0.staff)" ] ||
+  fail "the changes of a member for a viewer lack the staff member who made it corporate: $(response)"
+as_member "$merchant" request "the own changes of a member" GET "$web/api/membership/memberships/$merchant/changes?size=1" "$(hex 16)"
+[ "$(json_field changes.0.changedBy)" = STAFF ] && [ -z "$(json_field changes.0.staff)" ] ||
+  fail "the own changes of a member name the staff member or lack the change: $(response)"
+as_staff VIEWER request "the changes of the bank account of the member for a viewer" GET "$admin/api/banking/banking/account/$membership_id/changes" "$(hex 16)"
+[ "$(json_field changes.0.accountAfter.bankAccountNumber)" = "****${run: -4}" ] || fail "the changes of the bank account of the member answered $(response)"
 expect "the member list without a token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the admin console with a customer token" 401 GET "$staff_members" "$(hex 16)"
 as_member "$membership_id" expect "the member list on the customer site" 404 GET "$web/api/membership/memberships?search=$membership_id" "$(hex 16)"
@@ -1130,15 +1139,35 @@ shop_payment_id=$(json_field paymentId)
 as_staff VIEWER request "the merchant record after its first payment" GET "$shop_url" "$(hex 16)"
 [ "$(json_field feeRateBasisPoints)/$(json_field merchantStatus)" = 300/ACTIVE ] || fail "the first payment recorded the merchant as $(response)"
 as_member "$membership_id" expect "a merchant change on the customer site" 404 PUT "$web/api/payment/merchants/$shop" "$(hex 16)" \
-  '{"feeRateBasisPoints":0,"merchantStatus":"ACTIVE"}'
-as_staff VIEWER expect "switching a merchant off as a viewer" 403 PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED"}'
-as_staff OPERATOR request "switching a merchant off" PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED"}'
+  '{"feeRateBasisPoints":0,"merchantStatus":"ACTIVE","reasonCode":"OTHER","reason":"smoke"}'
+as_staff VIEWER expect "switching a merchant off as a viewer" 403 PUT "$shop_url" "$(hex 16)" \
+  '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED","reasonCode":"OTHER","reason":"smoke"}'
+as_staff OPERATOR expect "switching a merchant off without a reason" 400 PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED"}'
+[ "$(json_field error)" = REVIEW_REASON_REQUIRED ] || fail "switching a merchant off without a reason answered $(response)"
+as_staff OPERATOR request "switching a merchant off" PUT "$shop_url" "$(hex 16)" \
+  '{"feeRateBasisPoints":300,"merchantStatus":"SUSPENDED","reasonCode":"OTHER","reason":"Smoke switches it off"}'
+[ "$(json_field suspensionReason)" = "Smoke switches it off" ] || fail "the merchant switched off answered $(response)"
+as_staff VIEWER request "the history of the merchant terms" GET "$shop_url/changes" "$(hex 16)"
+python3 - "$work/body" <<'PY' || fail "the history of the merchant terms is $(response)"
+import json, sys
+changes = json.load(open(sys.argv[1]))["changes"]
+assert [(c["term"], c["valueAfter"], c["changedBy"]) for c in changes] == [
+    ("STATUS", "SUSPENDED", "STAFF"), ("STATUS", "ACTIVE", "SYSTEM"), ("FEE_RATE", "300", "SYSTEM")], changes
+assert changes[0]["staff"] and changes[0]["reason"] == "Smoke switches it off", changes
+PY
+as_member "$shop" request "the history of the merchant terms on the customer site" GET "$web/api/payment/merchants/$shop/changes" "$(hex 16)"
+python3 - "$work/body" <<'PY' || fail "the merchant reads the history of its terms as $(response)"
+import json, sys
+changes = json.load(open(sys.argv[1]))["changes"]
+assert len(changes) == 3 and all(c["staff"] is None for c in changes), changes
+PY
 as_staff VIEWER request "the settlement list with a merchant switched off" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
 ! lists "paymentId=$shop_payment_id" || fail "the settlement list holds the payment of a switched-off merchant: $(response)"
 as_member "$membership_id" expect "a payment to a switched-off merchant" 400 POST "$web/api/payment/payment/request" "$(hex 16)" \
   "$(shop_payment off)"
 [ "$(json_field error)" = MERCHANT_SUSPENDED ] || fail "a payment to a switched-off merchant answered $(response)"
-as_staff OPERATOR request "switching a merchant on at 1%" PUT "$shop_url" "$(hex 16)" '{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE"}'
+as_staff OPERATOR request "switching a merchant on at 1%" PUT "$shop_url" "$(hex 16)" \
+  '{"feeRateBasisPoints":100,"merchantStatus":"ACTIVE","reasonCode":"CUSTOMER_REQUEST","reason":"Smoke switches it on at 1%"}'
 as_staff VIEWER request "the settlement list with the merchant switched on again" GET "$admin/api/payment/payment/normal-status" "$(hex 16)"
 lists "paymentId=$shop_payment_id" || fail "the settlement list lacks the payment of a merchant switched on again: $(response)"
 as_member "$membership_id" request "a payment to a merchant at 1%" POST "$web/api/payment/payment/request" "$(hex 16)" \

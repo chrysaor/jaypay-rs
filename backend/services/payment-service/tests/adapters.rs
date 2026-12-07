@@ -20,7 +20,7 @@ use jaypay_common::{
 use payment_service::{
     adapter::{banking::BankingService, membership::MembershipService},
     application::{Bank, Members},
-    domain::{BankAccount, Membership, MembershipId, PayoutStatus},
+    domain::{AccountOnFile, BankAccount, BankAnswer, BankRefusal, Membership, MembershipId},
 };
 use support::{serve, url};
 
@@ -45,7 +45,18 @@ async fn account(Path(member): Path<String>) -> Response {
             200,
             r#"{"membershipId":"11","bankName":"jaybank","bankAccountNumber":" "}"#,
         ),
-        "12" => json(200, r#"{"membershipId":"12","bankAccountNumber":"777"}"#),
+        "12" => json(
+            200,
+            r#"{"membershipId":"12","bankAccountNumber":"777","linkedStatusIsValid":true}"#,
+        ),
+        "14" => json(
+            200,
+            r#"{"membershipId":"14","bankName":"jaybank","bankAccountNumber":"555","linkedStatusIsValid":false}"#,
+        ),
+        "15" => json(
+            200,
+            r#"{"membershipId":"15","bankName":"jaybank","bankAccountNumber":"556"}"#,
+        ),
         "13" => json(200, "not json"),
         _ => json(404, r#"{"status":404}"#),
     }
@@ -74,15 +85,34 @@ async fn firmbanking(State(requests): State<Requests>, body: Bytes) -> Response 
             r#"{"requestId":"another","transferStatus":"SUCCEEDED"}"#,
         );
     }
-    let status = if request.contains("404-404") {
-        "FAILED"
+    let answer = if request.contains("404-404") {
+        r#""transferStatus":"FAILED","bankDecision":"REFUSED","moneyMoved":false,"refusalCode":"NO_SUCH_ACCOUNT","refusalMessage":"No such account""#
+    } else if request.contains("555-555") {
+        r#""transferStatus":"SUCCEEDED","bankDecision":"REFUSED","moneyMoved":true,"refusalCode":"HOLDER_MISMATCH","refusalMessage":"The holder differs""#
+    } else if request.contains("777-777") {
+        r#""transferStatus":"FAILED""#
     } else {
-        "SUCCEEDED"
+        r#""transferStatus":"SUCCEEDED","bankDecision":"ACCEPTED","moneyMoved":true"#
     };
-    json(
-        200,
-        format!(r#"{{"requestId":"{request_id}","transferStatus":"{status}"}}"#),
-    )
+    json(200, format!(r#"{{"requestId":"{request_id}",{answer}}}"#))
+}
+
+async fn inquire(State(requests): State<Requests>, body: Bytes) -> Response {
+    let request = String::from_utf8(body.to_vec()).unwrap();
+    requests.lock().unwrap().push(request.clone());
+    let sent: serde_json::Value = serde_json::from_str(&request).unwrap();
+    let request_id = sent["requestId"].as_str().unwrap();
+    match request_id.strip_prefix("settlement-") {
+        Some("silent") => json(503, r#"{"error":"UNAVAILABLE"}"#),
+        Some("another") => json(200, r#"{"requestId":"settlement-9","outcome":"APPLIED"}"#),
+        Some(outcome) => json(
+            200,
+            format!(
+                r#"{{"requestId":"{request_id}","outcome":"{outcome}","refusalCode":"LIMIT_EXCEEDED","refusalMessage":"Over the limit"}}"#
+            ),
+        ),
+        None => json(404, ""),
+    }
 }
 
 async fn banking() -> (BankingService, Requests) {
@@ -90,6 +120,7 @@ async fn banking() -> (BankingService, Requests) {
     let router = Router::new()
         .route("/banking/account/{member}", get(account))
         .route("/banking/firmbanking/request", post(firmbanking))
+        .route("/banking/firmbanking/inquire", post(inquire))
         .with_state(requests.clone());
     (
         BankingService::new(client(), url(serve(router).await)),
@@ -98,7 +129,7 @@ async fn banking() -> (BankingService, Requests) {
 }
 
 fn client() -> HttpClient {
-    HttpClient::new(Metrics::default(), Duration::from_secs(2)).unwrap()
+    HttpClient::new("test-caller", Metrics::default(), Duration::from_secs(2)).unwrap()
 }
 
 fn member(id: &str) -> MembershipId {
@@ -118,11 +149,25 @@ async fn reads_the_registered_account_from_the_banking_service() {
 
     assert_eq!(
         banking.registered_account(&member("9")).await.unwrap(),
-        Some(account_at("jaybank", "123-456-789"))
+        AccountOnFile::Valid(account_at("jaybank", "123-456-789"))
     );
     assert_eq!(
         banking.registered_account(&member("12")).await.unwrap(),
-        Some(account_at("", "777"))
+        AccountOnFile::Valid(account_at("", "777"))
+    );
+}
+
+#[tokio::test]
+async fn an_account_that_banking_service_does_not_call_valid_is_not_valid() {
+    let (banking, _) = banking().await;
+
+    assert_eq!(
+        banking.registered_account(&member("14")).await.unwrap(),
+        AccountOnFile::NotValid(account_at("jaybank", "555"))
+    );
+    assert_eq!(
+        banking.registered_account(&member("15")).await.unwrap(),
+        AccountOnFile::NotValid(account_at("jaybank", "556"))
     );
 }
 
@@ -132,11 +177,11 @@ async fn finds_no_account_for_a_member_without_one() {
 
     assert_eq!(
         banking.registered_account(&member("10")).await.unwrap(),
-        None
+        AccountOnFile::Missing
     );
     assert_eq!(
         banking.registered_account(&member("11")).await.unwrap(),
-        None
+        AccountOnFile::Missing
     );
 }
 
@@ -151,7 +196,11 @@ async fn an_account_answer_it_cannot_read_or_a_banking_service_that_does_not_ans
         silent
             .pay("settlement-1", &account_at("jaybank", "1"), 9000)
             .await,
-        PayoutStatus::Unconfirmed
+        BankAnswer::NotAnswered
+    );
+    assert_eq!(
+        silent.inquire("settlement-1").await,
+        BankAnswer::NotAnswered
     );
 }
 
@@ -164,7 +213,7 @@ async fn sends_the_payout_to_the_merchant_under_its_request_id_and_leaves_the_so
         banking
             .pay("settlement-7", &account_at("jaybank", "123-456-789"), 9000)
             .await,
-        PayoutStatus::Paid
+        BankAnswer::Landed
     );
 
     assert_eq!(
@@ -175,21 +224,70 @@ async fn sends_the_payout_to_the_merchant_under_its_request_id_and_leaves_the_so
     );
 }
 
+fn refusal(code: &str, message: &str) -> BankRefusal {
+    BankRefusal {
+        code: code.to_owned(),
+        message: message.to_owned(),
+    }
+}
+
 #[tokio::test]
-async fn reports_a_payout_the_bank_refused() {
+async fn reports_a_payout_the_bank_refused_with_its_reason_and_one_whose_money_moved_despite_it() {
     let (banking, _) = banking().await;
 
     assert_eq!(
         banking
             .pay("settlement-8", &account_at("jaybank", "404-404"), 9000)
             .await,
-        PayoutStatus::Refused
+        BankAnswer::Refused(refusal("NO_SUCH_ACCOUNT", "No such account"))
     );
     assert_eq!(
         banking
             .pay("settlement-11", &account_at("jaybank", "400-400"), 9000)
             .await,
-        PayoutStatus::Refused
+        BankAnswer::Refused(refusal(
+            "INVALID_REQUEST",
+            "banking-service refused the payout as invalid"
+        ))
+    );
+    assert_eq!(
+        banking
+            .pay("settlement-13", &account_at("jaybank", "555-555"), 9000)
+            .await,
+        BankAnswer::LandedDespiteRefusal(refusal("HOLDER_MISMATCH", "The holder differs"))
+    );
+}
+
+#[tokio::test]
+async fn reads_each_outcome_of_an_inquiry_and_asks_without_sending() {
+    let (banking, requests) = banking().await;
+    let limit = refusal("LIMIT_EXCEEDED", "Over the limit");
+
+    for (outcome, answer) in [
+        ("APPLIED", BankAnswer::Landed),
+        ("REFUSED", BankAnswer::Refused(limit.clone())),
+        (
+            "REFUSED_BUT_MOVED",
+            BankAnswer::LandedDespiteRefusal(limit.clone()),
+        ),
+        ("NEVER_RECEIVED", BankAnswer::NeverReceived),
+        ("VOIDED", BankAnswer::NeverReceived),
+        ("STILL_PROCESSING", BankAnswer::StillProcessing),
+        ("NO_TRANSFER", BankAnswer::NoTransfer),
+        ("BEING_SENT", BankAnswer::NotAnswered),
+        ("BANK_DID_NOT_ANSWER", BankAnswer::NotAnswered),
+        ("silent", BankAnswer::NotAnswered),
+        ("another", BankAnswer::NotAnswered),
+    ] {
+        assert_eq!(
+            banking.inquire(&format!("settlement-{outcome}")).await,
+            answer,
+            "{outcome}"
+        );
+    }
+    assert_eq!(
+        requests.lock().unwrap()[0],
+        r#"{"requestId":"settlement-APPLIED"}"#
     );
 }
 
@@ -201,12 +299,13 @@ async fn reports_a_payout_without_a_confirmation_as_unconfirmed() {
         ("settlement-9", "503-503"),
         ("settlement-10", "409-409"),
         ("settlement-12", "other-id"),
+        ("settlement-14", "777-777"),
     ] {
         assert_eq!(
             banking
                 .pay(request_id, &account_at("jaybank", account), 9000)
                 .await,
-            PayoutStatus::Unconfirmed,
+            BankAnswer::NotAnswered,
             "{account}"
         );
     }

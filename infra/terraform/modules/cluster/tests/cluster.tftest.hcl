@@ -34,7 +34,7 @@ override_resource {
 
 variables {
   name               = "jaypay-dev"
-  kubernetes_version = "1.32"
+  kubernetes_version = "1.36"
   subnets            = ["subnet-a", "subnet-c"]
   api_access         = ["203.0.113.7/32"]
   administrators     = ["arn:aws:iam::000000000000:role/operator"]
@@ -146,6 +146,15 @@ run "the_nodes_only_pull_images_and_the_volume_driver_gets_its_rights_through_po
   assert {
     condition     = toset(keys(aws_eks_addon.this)) == toset(["vpc-cni", "kube-proxy", "coredns", "eks-pod-identity-agent"])
     error_message = "an add-on of the cluster is missing"
+  }
+}
+
+run "the_network_plugin_enforces_network_policies" {
+  command = plan
+
+  assert {
+    condition     = jsondecode(aws_eks_addon.this["vpc-cni"].configuration_values).enableNetworkPolicy == "true"
+    error_message = "the vpc-cni add-on has to enforce NetworkPolicy, which it does not by default"
   }
 }
 

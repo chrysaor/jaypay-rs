@@ -4,11 +4,14 @@ use std::time::Duration;
 
 use jaypay_common::{database::Database, metrics::Gauge};
 use payment_service::{
-    adapter::persistence::{PgStore, migrations},
+    adapter::{
+        metrics::{MerchantReconciliationGauges, UnpaidGauges},
+        persistence::{PgStore, migrations},
+    },
     application::{Payments, PayoutStops, Payouts},
     domain::{
-        BankAccount, Charge, FeeRate, MembershipId, NewPayment, PaymentStatus, PayoutAttempt,
-        PayoutStatus, Price, RequestId,
+        BankAccount, BankAnswer, BankRefusal, Charge, FeeRate, MembershipId, NewPayment,
+        PaymentStatus, PayoutAttempt, PayoutStatus, Price, RequestId,
     },
 };
 use sqlx::Error;
@@ -23,7 +26,12 @@ async fn store(postgres: &Postgres) -> (Database, PgStore, Gauge) {
     let gauge = Gauge::default();
     (
         database.clone(),
-        PgStore::new(database, gauge.clone()),
+        PgStore::new(
+            database,
+            gauge.clone(),
+            UnpaidGauges::default(),
+            MerchantReconciliationGauges::default(),
+        ),
         gauge,
     )
 }
@@ -53,6 +61,7 @@ async fn claim(store: &PgStore, request_id: &str) -> i64 {
         )
         .await
         .unwrap()
+        .payment
         .id
 }
 
@@ -99,12 +108,14 @@ async fn requested_seconds_ago(database: &Database, request_id: &str, seconds: f
 }
 
 async fn swept(store: &PgStore) -> Vec<String> {
-    store
-        .sweep(RETRY_AFTER, 2)
-        .await
-        .unwrap()
+    let mut ids = Vec::new();
+    let mut request_ids = Vec::new();
+    while let Some(swept) = store.sweep_next(RETRY_AFTER, 2, &ids).await.unwrap() {
+        ids.push(swept.payment.id);
+        request_ids.push(swept.payment.request.request_id.as_str().to_owned());
+    }
+    request_ids
         .into_iter()
-        .map(|swept| swept.payment.request.request_id.as_str().to_owned())
         .filter(|request_id| request_id.starts_with("sweep-"))
         .collect()
 }
@@ -147,10 +158,12 @@ async fn claims_a_request_id_once() {
         .await
         .unwrap();
 
-    assert_eq!(second, first);
-    assert_eq!(first.status, PaymentStatus::Requested);
-    assert_eq!(first.request, request("once", 1000));
-    assert_eq!(first.approved_at, None);
+    assert!(first.stored_by_this_claim);
+    assert!(!second.stored_by_this_claim);
+    assert_eq!(second.payment, first.payment);
+    assert_eq!(first.payment.status, PaymentStatus::Requested);
+    assert_eq!(first.payment.request, request("once", 1000));
+    assert_eq!(first.payment.approved_at, None);
 }
 
 #[tokio::test]
@@ -248,6 +261,32 @@ async fn sweeps_a_requested_payment_once_for_each_retry_after_it_waited_up_to_it
     );
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn sweeps_at_once_pick_each_payment_once_in_one_wait() {
+    let postgres = Postgres::start().await;
+    let (database, store, _) = store(&postgres).await;
+    let mut due = Vec::new();
+    for number in 0..8 {
+        let request_id = format!("sweep-at-once-{number}");
+        claim(&store, &request_id).await;
+        requested_seconds_ago(&database, &request_id, 90.0).await;
+        due.push(request_id);
+    }
+
+    let (first, second, third, fourth) =
+        tokio::join!(swept(&store), swept(&store), swept(&store), swept(&store));
+    let mut picked = [first, second, third, fourth].concat();
+    picked.sort();
+
+    assert_eq!(picked, due);
+    let counted: Vec<i32> =
+        sqlx::query_scalar("SELECT sweep_attempts FROM payment ORDER BY request_id")
+            .fetch_all(database.pool())
+            .await
+            .unwrap();
+    assert_eq!(counted, [1; 8]);
+}
+
 #[tokio::test]
 async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claimed_with() {
     let postgres = Postgres::start().await;
@@ -265,8 +304,14 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         account: account("100-1"),
     };
 
-    let claimed = store.attempt(&first, &merchant, 970).await.unwrap();
-    let again = store
+    let refusal = BankRefusal {
+        code: "NO_SUCH_ACCOUNT".to_owned(),
+        message: "No such account".to_owned(),
+    };
+    let wait = Duration::from_secs(3600);
+
+    let (claimed, _) = store.attempt(&first, &merchant, 970).await.unwrap();
+    let (again, _) = store
         .attempt(
             &PayoutAttempt {
                 account: account("300-1"),
@@ -277,12 +322,7 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         )
         .await
         .unwrap();
-    store
-        .answered(&claimed, PayoutStatus::Refused)
-        .await
-        .unwrap();
-    store.answered(&claimed, PayoutStatus::Paid).await.unwrap();
-    let second = store
+    let too_early = store
         .attempt(
             &PayoutAttempt {
                 payment_id: id,
@@ -294,13 +334,43 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         )
         .await
         .unwrap();
-    let current = store.attempt(&first, &merchant, 970).await.unwrap();
+    let refused = store
+        .answered(&claimed, &BankAnswer::Refused(refusal.clone()), wait)
+        .await
+        .unwrap();
+    let kept = store
+        .answered(&claimed, &BankAnswer::Landed, wait)
+        .await
+        .unwrap();
+    let (second, unconfirmed) = store
+        .attempt(
+            &PayoutAttempt {
+                payment_id: id,
+                attempt: 2,
+                account: account("300-1"),
+            },
+            &merchant,
+            970,
+        )
+        .await
+        .unwrap();
+    let (current, _) = store.attempt(&first, &merchant, 970).await.unwrap();
 
     assert_eq!(claimed, first);
     assert_eq!(again, first);
+    assert_eq!(too_early, (first.clone(), PayoutStatus::Unconfirmed));
+    assert_eq!(
+        (refused, kept),
+        (PayoutStatus::Refused, PayoutStatus::Refused)
+    );
     assert_eq!(second.attempt, 2);
     assert_eq!(second.account, account("300-1"));
+    assert_eq!(unconfirmed, PayoutStatus::Unconfirmed);
     assert_eq!(current, second);
+    assert_eq!(
+        store.last_attempt(id).await.unwrap(),
+        Some((second.clone(), PayoutStatus::Unconfirmed))
+    );
     let payouts: Vec<(String, String, String)> = sqlx::query_as(
         "SELECT request_id, bank_account_number, payout_status FROM payout ORDER BY payout_id",
     )
@@ -394,7 +464,12 @@ async fn takes_over_a_database_of_the_last_release_before_flyway_and_keeps_its_r
         .unwrap();
 
     database.migrate(migrations()).await.unwrap();
-    let store = PgStore::new(database.clone(), Gauge::default());
+    let store = PgStore::new(
+        database.clone(),
+        Gauge::default(),
+        UnpaidGauges::default(),
+        MerchantReconciliationGauges::default(),
+    );
 
     assert_eq!(
         scalar::<i32>(
@@ -404,7 +479,7 @@ async fn takes_over_a_database_of_the_last_release_before_flyway_and_keeps_its_r
         .await,
         0
     );
-    store.sweep(Duration::ZERO, 3).await.unwrap();
+    store.sweep_next(Duration::ZERO, 3, &[]).await.unwrap();
     let merchant: (i32, String) = sqlx::query_as(
         "SELECT fee_rate_basis_points, merchant_status FROM merchant WHERE merchant_id = 1",
     )

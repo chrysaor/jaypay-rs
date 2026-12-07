@@ -1,7 +1,10 @@
 mod support;
 
 use money_service::{
-    application::{Recharging, fail_recharging, finish_recharging, leave_rollback_unconfirmed},
+    application::{
+        Recharging, fail_recharging, finish_recharging, hold_in_suspense, need_review,
+        release_from_suspense,
+    },
     domain::ChangeStatus,
 };
 use support::{Money, new_member, new_request_id};
@@ -133,7 +136,7 @@ async fn a_finished_recharge_is_not_failed_later() {
 }
 
 #[tokio::test]
-async fn a_recharge_whose_rollback_was_not_confirmed_is_left_so_only_after_it_failed() {
+async fn a_recharge_is_held_in_suspense_only_after_it_failed_and_its_amount_waits_in_the_ledger() {
     let money = Money::start().await;
     let member = new_member();
     let pending = requested(&money, &member, 700).await;
@@ -142,7 +145,10 @@ async fn a_recharge_whose_rollback_was_not_confirmed_is_left_so_only_after_it_fa
 
     let mut transaction = money.database.pool().begin().await.unwrap();
     for request_id in [&pending, &failed, &"never-requested".to_owned()] {
-        leave_rollback_unconfirmed(&mut *transaction, request_id)
+        hold_in_suspense(&mut *transaction, request_id)
+            .await
+            .unwrap();
+        hold_in_suspense(&mut *transaction, request_id)
             .await
             .unwrap();
     }
@@ -150,6 +156,11 @@ async fn a_recharge_whose_rollback_was_not_confirmed_is_left_so_only_after_it_fa
 
     assert_eq!(status_of(&money, &pending).await, "PENDING");
     assert_eq!(status_of(&money, &failed).await, "ROLLBACK_UNCONFIRMED");
+    let (_, held) = money.get("/ledger/reconciliation").await;
+    assert_eq!(held["rechargeSuspense"]["balance"], 700, "{held}");
+    assert_eq!(held["rechargeSuspense"]["items"], 1, "{held}");
+    assert_eq!(held["difference"], 0, "{held}");
+    assert!(!review_needed(&money, &failed).await);
     let (_, top_ups) = money.get(&format!("/money/top-ups/{member}")).await;
     assert!(
         top_ups
@@ -157,6 +168,86 @@ async fn a_recharge_whose_rollback_was_not_confirmed_is_left_so_only_after_it_fa
             .unwrap()
             .iter()
             .any(|top_up| top_up["status"] == "ROLLBACK_UNCONFIRMED")
+    );
+}
+
+async fn review_needed(money: &Money, request_id: &str) -> bool {
+    sqlx::query_scalar(
+        "SELECT review_needed_at IS NOT NULL FROM wallet_change WHERE request_id = $1",
+    )
+    .bind(request_id)
+    .fetch_one(money.database.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_held_recharge_the_bank_confirms_late_fails_again_and_its_amount_leaves_the_suspense_once()
+ {
+    let money = Money::start().await;
+    let member = new_member();
+    let held = requested(&money, &member, 700).await;
+    let failed = requested(&money, &member, 700).await;
+    fail(&money, &held).await;
+    fail(&money, &failed).await;
+
+    let mut transaction = money.database.pool().begin().await.unwrap();
+    hold_in_suspense(&mut *transaction, &held).await.unwrap();
+    let released = [
+        release_from_suspense(&mut *transaction, &held)
+            .await
+            .unwrap(),
+        release_from_suspense(&mut *transaction, &held)
+            .await
+            .unwrap(),
+        release_from_suspense(&mut *transaction, &failed)
+            .await
+            .unwrap(),
+    ];
+    transaction.commit().await.unwrap();
+
+    assert_eq!(released, [true, false, false]);
+    assert_eq!(status_of(&money, &held).await, "FAILED");
+    let (_, reconciled) = money.get("/ledger/reconciliation").await;
+    assert_eq!(reconciled["rechargeSuspense"]["balance"], 0, "{reconciled}");
+    assert_eq!(reconciled["rechargeSuspense"]["items"], 0, "{reconciled}");
+    assert_eq!(reconciled["bank"], 0, "{reconciled}");
+    assert_eq!(reconciled["difference"], 0, "{reconciled}");
+}
+
+#[tokio::test]
+async fn a_recharge_that_needs_review_is_held_in_suspense_even_when_it_was_not_held_before() {
+    let money = Money::start().await;
+    let member = new_member();
+    let failed = requested(&money, &member, 700).await;
+    let pending = requested(&money, &member, 700).await;
+    fail(&money, &failed).await;
+
+    let mut transaction = money.database.pool().begin().await.unwrap();
+    need_review(&mut *transaction, &failed, 5, "The bank refused the refund")
+        .await
+        .unwrap();
+    need_review(&mut *transaction, &failed, 5, "The bank refused the refund")
+        .await
+        .unwrap();
+    need_review(
+        &mut *transaction,
+        &pending,
+        5,
+        "The bank refused the refund",
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+
+    assert_eq!(status_of(&money, &failed).await, "ROLLBACK_UNCONFIRMED");
+    assert!(review_needed(&money, &failed).await);
+    assert_eq!(status_of(&money, &pending).await, "PENDING");
+    assert!(!review_needed(&money, &pending).await);
+    let (_, reconciled) = money.get("/ledger/reconciliation").await;
+    assert_eq!(
+        reconciled["rechargeSuspense"]["balance"], 700,
+        "{reconciled}"
     );
 }
 

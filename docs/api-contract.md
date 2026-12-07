@@ -16,16 +16,20 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service.
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid in the Rust version, and were added by hand, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. `POST /payment/finish-settlement` answers with the same fields as in the Java version, but the Rust version settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, where the Java version recorded the payout and settled it. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff` when a person closes the transfer, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `X-JayPay-Staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `X-JayPay-Staff` is refused with 403 `STAFF_NOT_NAMED`.
 
 | Service | Method | Path |
 | --- | --- | --- |
 | banking-service | GET | `/banking/account/{membershipId}` |
+| banking-service | GET | `/banking/account/{membershipId}/changes` |
 | banking-service | POST | `/banking/account/register` |
 | banking-service | POST | `/banking/account/register-eda` |
+| banking-service | POST | `/banking/firmbanking/close-as-not-paid` |
+| banking-service | POST | `/banking/firmbanking/inquire` |
 | banking-service | POST | `/banking/firmbanking/recharge` |
 | banking-service | POST | `/banking/firmbanking/recharge/rollback` |
 | banking-service | POST | `/banking/firmbanking/request` |
+| banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/info` |
 | event-flow-service | GET | `/flows` |
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
@@ -33,12 +37,16 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | membership-service | GET | `/memberships/address/{addressName}` |
 | membership-service | GET | `/memberships/merchants` |
 | membership-service | GET | `/memberships/{membershipId}` |
+| membership-service | GET | `/memberships/{membershipId}/changes` |
 | membership-service | GET | `/memberships/{membershipId}/name` |
 | membership-service | POST | `/memberships` |
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/reconciliation` |
+| money-service | GET | `/money/late-work` |
+| money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
@@ -47,20 +55,61 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/money/decrease` |
 | money-service | POST | `/money/increase` |
 | money-service | POST | `/money/increase-eda` |
+| money-service | POST | `/money/increase/void` |
+| money-service | POST | `/money/late-work/deadlines/{deadlineId}/run-again` |
+| money-service | POST | `/money/late-work/messages/{messageId}/cancel` |
 | money-service | POST | `/money/member-money` |
 | money-service | POST | `/money/refund` |
+| money-service | POST | `/money/reviews/{requestId}/ask-again` |
+| money-service | POST | `/money/reviews/{requestId}/resolve` |
+| payment-service | DELETE | `/merchants/{merchantId}/api-keys/{keyId}` |
+| payment-service | GET | `/checkout/sessions/{sessionId}` |
 | payment-service | GET | `/merchants/{merchantId}` |
+| payment-service | GET | `/merchants/{merchantId}/api-key-changes` |
+| payment-service | GET | `/merchants/{merchantId}/api-keys` |
+| payment-service | GET | `/merchants/{merchantId}/changes` |
+| payment-service | GET | `/merchants/{merchantId}/payments` |
+| payment-service | GET | `/merchants/{merchantId}/payments/summary` |
+| payment-service | GET | `/merchants/{merchantId}/payouts` |
+| payment-service | GET | `/merchants/{merchantId}/reconciliation` |
+| payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
+| payment-service | GET | `/payment/reviews` |
+| payment-service | GET | `/settlement/merchant-reconciliation` |
+| payment-service | GET | `/settlement/merchant-reconciliation/schedule` |
+| payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes` |
 | payment-service | GET | `/settlement/payout-stop` |
+| payment-service | GET | `/settlement/payouts` |
+| payment-service | GET | `/settlement/unpaid-payments` |
+| payment-service | POST | `/checkout/sessions` |
+| payment-service | POST | `/merchants/{merchantId}/api-keys` |
+| payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
+| payment-service | POST | `/payment/reviews/{paymentId}/retry` |
+| payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge-closed-but-paid` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/ask-again` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/close-as-not-paid` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/close-as-paid` |
+| payment-service | POST | `/settlement/payouts/{payoutId}/new-attempt` |
+| payment-service | POST | `/settlement/unpaid-payments/{paymentId}/settle-again` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
+| remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
 | remittance-service | POST | `/remittance/request` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-not-paid` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-paid` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/confirm-bank-mismatch` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-39 endpoints.
+88 endpoints.
 
 ## banking-service
 
@@ -79,6 +128,39 @@ Response body: `object`
 | `membershipId` | `string` |
 | `registeredBankAccountId` | `string` |
 
+### GET `/banking/account/{membershipId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].accountAfter.bankAccountNumber` | `string` |
+| `changes[].accountAfter.bankName` | `string` |
+| `changes[].accountAfter.linkedStatusIsValid` | `boolean` |
+| `changes[].accountAfter.registeredBankAccountId` | `string` |
+| `changes[].accountBefore.bankAccountNumber` | `string` |
+| `changes[].accountBefore.bankName` | `string` |
+| `changes[].accountBefore.linkedStatusIsValid` | `boolean` |
+| `changes[].accountBefore.registeredBankAccountId` | `string` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, INSIDE_THE_NETWORK` |
+| `changes[].reference` | `string` |
+| `changes[].service` | `string` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
+
 ### POST `/banking/account/register`
 
 Request body: `object`
@@ -88,6 +170,9 @@ Request body: `object`
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
 | `membershipId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `valid` | `boolean` |
 
 Response body: `object`
@@ -110,9 +195,49 @@ Request body: `object`
 | `bankAccountNumber` | `string` |
 | `bankName` | `string` |
 | `membershipId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `valid` | `boolean` |
 
 Response body: none
+
+### POST `/banking/firmbanking/close-as-not-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, BANK_ANSWER_UNKNOWN, CLOSED_AS_NOT_PAID` |
+| `requestId` | `string` |
+
+### POST `/banking/firmbanking/inquire`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankDecision` | `one of ACCEPTED, REFUSED` |
+| `moneyMoved` | `boolean` |
+| `outcome` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, STILL_PROCESSING, VOIDED, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER` |
+| `refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, LIMIT_EXCEEDED, HOLDER_MISMATCH, BANK_ERROR, OTHER` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
 
 ### POST `/banking/firmbanking/recharge`
 
@@ -172,6 +297,28 @@ Response body: `object`
 | `toBankAccountNumber` | `string` |
 | `toBankName` | `string` |
 | `transferStatus` | `one of PENDING, SUCCEEDED, FAILED, CANCELLED` |
+| `bankDecision` | `one of ACCEPTED, REFUSED` |
+| `moneyMoved` | `boolean` |
+| `refusalCode` | `one of NO_SUCH_ACCOUNT, ACCOUNT_SUSPENDED, LIMIT_EXCEEDED, HOLDER_MISMATCH, BANK_ERROR, OTHER` |
+| `refusalMessage` | `string` |
+
+### POST `/banking/firmbanking/void`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, BANK_ANSWER_UNKNOWN` |
+| `requestId` | `string` |
 
 ### POST `/banking/info`
 
@@ -312,6 +459,34 @@ Response body: `object`
 | `name` | `string` |
 | `valid` | `boolean` |
 
+### GET `/memberships/{membershipId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].field` | `one of NAME, EMAIL, ADDRESS, VALID, CORP` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, INSIDE_THE_NETWORK, SIGN_UP_UNDONE` |
+| `changes[].reference` | `string` |
+| `changes[].service` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].valueAfter` | `string` |
+| `changes[].valueBefore` | `string` |
+| `nextBefore` | `int64` |
+
 ### GET `/memberships/{membershipId}/name`
 
 Request body: none
@@ -358,6 +533,9 @@ Request body: `object`
 | `email` | `string` |
 | `membershipId` | `string` |
 | `name` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `valid` | `boolean` |
 
 Response body: `object`
@@ -393,6 +571,30 @@ Response body: `int64`
 
 ## money-service
 
+### GET `/ledger/merchants`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `int64` | no |
+| `size` | `int32` | no |
+| `upTo` | `int64` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `feeRevenue` | `int64` |
+| `merchants` | `list of object` |
+| `merchants[].confirmedPayouts` | `int64` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].openPayouts` | `int64` |
+| `merchants[].payables` | `int64` |
+| `nextAfter` | `string` |
+
 ### GET `/ledger/reconciliation`
 
 Request body: none
@@ -418,9 +620,55 @@ Response body: `object`
 | `mismatchedWallets[].ledgerBalance` | `int64` |
 | `mismatchedWallets[].membershipId` | `string` |
 | `mismatchedWallets[].walletBalance` | `int64` |
+| `rechargeSuspense` | `object` |
+| `rechargeSuspense.balance` | `int64` |
+| `rechargeSuspense.items` | `int64` |
+| `rechargeSuspense.oldestItemAgeSeconds` | `int64` |
 | `unbalancedEntries` | `int64` |
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
+
+### GET `/money/late-work`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deadlines[].ageSeconds` | `int64` |
+| `deadlines[].attempts` | `int32` |
+| `deadlines[].deadlineId` | `string` |
+| `deadlines[].dueAt` | `instant` |
+| `deadlines[].failed` | `boolean` |
+| `deadlines[].kind` | `string` |
+| `deadlines[].lastError` | `string` |
+| `deadlines[].requestId` | `string` |
+| `messages[].ageSeconds` | `int64` |
+| `messages[].attempts` | `int32` |
+| `messages[].kind` | `string` |
+| `messages[].lastError` | `string` |
+| `messages[].messageId` | `string` |
+| `messages[].publishedAt` | `instant` |
+| `messages[].requestId` | `string` |
+
+### GET `/money/reviews`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].attempts` | `int32` |
+| `[].deadlineId` | `string` |
+| `[].lastError` | `string` |
+| `[].membershipId` | `string` |
+| `[].requestId` | `string` |
+| `[].reviewNeededAt` | `instant` |
+| `[].state` | `one of ROLLBACK_UNCONFIRMED, DEADLINE_FAILED` |
 
 ### GET `/money/top-ups/{membershipId}`
 
@@ -443,6 +691,7 @@ Request body: `object`
 | --- | --- |
 | `amount` | `decimal` |
 | `debitRequestId` | `string` |
+| `fee` | `decimal` |
 | `merchantId` | `string` |
 | `paymentId` | `string` |
 
@@ -558,6 +807,59 @@ Response body: `object`
 | `moneyChangingResultStatus` | `int32` |
 | `moneyChangingType` | `int32` |
 
+### POST `/money/increase/void`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, NOT_SETTLED` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/deadlines/{deadlineId}/run-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deadlineId` | `string` |
+| `outcome` | `one of SCHEDULED` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/messages/{messageId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `outcome` | `one of CANCELLED` |
+| `requestId` | `string` |
+
 ### POST `/money/member-money`
 
 Request body: `object`
@@ -573,6 +875,41 @@ Response body: `list of object`
 | `[].balance` | `int64` |
 | `[].memberMoneyId` | `string` |
 | `[].membershipId` | `string` |
+
+### POST `/money/reviews/{requestId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of REFUNDED, UNCONFIRMED, REFUSED, NOT_ANSWERED` |
+| `requestId` | `string` |
+
+### POST `/money/reviews/{requestId}/resolve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of REFUNDED, CHARGED` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of REFUNDED, CHARGED` |
+| `requestId` | `string` |
 
 ### POST `/money/refund`
 
@@ -594,6 +931,44 @@ Response body: `object`
 
 ## payment-service
 
+### DELETE `/merchants/{merchantId}/api-keys/{keyId}`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `keyId` | `int64` |
+| `prefix` | `string` |
+| `revokedAt` | `instant` |
+
+### GET `/checkout/sessions/{sessionId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
+
 ### GET `/merchants/{merchantId}`
 
 Request body: none
@@ -605,6 +980,199 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `suspendedAt` | `instant` |
+| `suspensionReason` | `string` |
+| `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
+
+### GET `/merchants/{merchantId}/api-key-changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].action` | `one of ISSUED, REVOKED` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER` |
+| `changes[].keyId` | `int64` |
+| `changes[].prefix` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].service` | `string` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/api-keys`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].createdAt` | `instant` |
+| `[].keyId` | `int64` |
+| `[].prefix` | `string` |
+| `[].revokedAt` | `instant` |
+
+### GET `/merchants/{merchantId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, SYSTEM` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, ENROLLED, HISTORY_STARTED` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].term` | `one of FEE_RATE, STATUS` |
+| `changes[].valueAfter` | `string` |
+| `changes[].valueBefore` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/payments`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `from` | `instant` | no |
+| `orderId` | `string` | no |
+| `size` | `int32` | no |
+| `status` | `one of REQUESTED, PAID, FAILED, SETTLED` | no |
+| `to` | `instant` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `payments` | `list of object` |
+| `payments[].amount` | `int64` |
+| `payments[].approvedAt` | `instant` |
+| `payments[].fee` | `int64` |
+| `payments[].feeRateBasisPoints` | `int32` |
+| `payments[].orderId` | `string` |
+| `payments[].paymentId` | `int64` |
+| `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payments[].payout` | `int64` |
+| `payments[].requestId` | `string` |
+| `payments[].requestedAt` | `instant` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+
+### GET `/merchants/{merchantId}/payments/summary`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `from` | `instant` | no |
+| `to` | `instant` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64` |
+| `fees` | `int64` |
+| `from` | `instant` |
+| `merchantId` | `string` |
+| `notPaidOut` | `int64` |
+| `paidOut` | `int64` |
+| `sales` | `int64` |
+| `to` | `instant` |
+
+### GET `/merchants/{merchantId}/payouts`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `from` | `instant` | no |
+| `size` | `int32` | no |
+| `to` | `instant` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `payouts` | `list of object` |
+| `payouts[].amount` | `int64` |
+| `payouts[].answeredAt` | `instant` |
+| `payouts[].bankAccountNumber` | `string` |
+| `payouts[].bankName` | `string` |
+| `payouts[].notPaidReason` | `one of PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED` |
+| `payouts[].payments` | `list of object` |
+| `payouts[].payments[].attempt` | `int32` |
+| `payouts[].payments[].paymentId` | `int64` |
+| `payouts[].payoutId` | `int64` |
+| `payouts[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `payouts[].refusalCode` | `string` |
+| `payouts[].requestId` | `string` |
+| `payouts[].requestedAt` | `instant` |
+
+### GET `/merchants/{merchantId}/reconciliation`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `checkedAt` | `instant` |
+| `merchantId` | `string` |
+| `since` | `instant` |
+| `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
+
+### GET `/payment/checkout/{sessionId}`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### GET `/payment/history/{membershipId}`
 
@@ -646,6 +1214,74 @@ Response body: `list of object`
 | `[].requestPrice` | `int64` |
 | `[].requestedAt` | `instant` |
 
+### GET `/payment/reviews`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].attempts` | `int32` |
+| `[].franchiseId` | `string` |
+| `[].lastError` | `string` |
+| `[].paymentId` | `int64` |
+| `[].requestId` | `string` |
+| `[].requestMembershipId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].state` | `one of REQUESTED` |
+
+### GET `/settlement/merchant-reconciliation`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `checkedAt` | `instant` |
+| `mismatches` | `list of object` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].expected` | `int64` |
+| `mismatches[].firstSeenAt` | `instant` |
+| `mismatches[].found` | `int64` |
+| `mismatches[].holdsPayouts` | `boolean` |
+| `mismatches[].inFlight` | `int64` |
+| `mismatches[].lastCheckedAt` | `instant` |
+| `mismatches[].merchantId` | `string` |
+| `mismatches[].mismatchId` | `int64` |
+
+### GET `/settlement/merchant-reconciliation/schedule`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changedAt` | `instant` |
+| `checkedAt` | `instant` |
+| `dueAt` | `instant` |
+| `everySeconds` | `int64` |
+
+### GET `/settlement/merchant-reconciliation/schedule/changes`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].changedAt` | `instant` |
+| `[].everySecondsAfter` | `int64` |
+| `[].everySecondsBefore` | `int64` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `[].reference` | `string` |
+| `[].staff` | `string` |
+
 ### GET `/settlement/payout-stop`
 
 Request body: none
@@ -660,6 +1296,125 @@ Response body: `object`
 | `reason` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+
+### GET `/settlement/payouts`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `string` | yes |
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].acknowledgedAt` | `instant` |
+| `[].amount` | `int64` |
+| `[].answeredAt` | `instant` |
+| `[].attempt` | `int32` |
+| `[].bankAccountNumber` | `string` |
+| `[].bankName` | `string` |
+| `[].lastAttempt` | `boolean` |
+| `[].merchantId` | `string` |
+| `[].outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `[].paymentId` | `int64` |
+| `[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `[].payoutId` | `int64` |
+| `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `[].refusalCode` | `string` |
+| `[].refusalMessage` | `string` |
+| `[].requestId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].waitingSeconds` | `int64` |
+
+### GET `/settlement/unpaid-payments`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].amount` | `int64` |
+| `[].franchiseId` | `string` |
+| `[].paidAt` | `instant` |
+| `[].paymentId` | `int64` |
+| `[].payoutId` | `int64` |
+| `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].requestId` | `string` |
+| `[].waitingSeconds` | `int64` |
+
+### POST `/checkout/sessions`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `returnUrl` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
+
+### POST `/merchants/{merchantId}/api-keys`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `key` | `string` |
+| `keyId` | `int64` |
+| `prefix` | `string` |
+
+### POST `/payment/checkout/{sessionId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `membershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `createdAt` | `instant` |
+| `expiresAt` | `instant` |
+| `merchantId` | `string` |
+| `orderId` | `string` |
+| `orderName` | `string` |
+| `paymentId` | `int64` |
+| `returnUrl` | `string` |
+| `sessionId` | `string` |
+| `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### POST `/payment/finish-settlement`
 
@@ -704,6 +1459,61 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/payment/reviews/{paymentId}/retry`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+
+### POST `/settlement/merchant-reconciliation/{merchantId}/reconcile-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `checkedAt` | `instant` |
+| `merchantId` | `string` |
+| `mismatches` | `list of object` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].expected` | `int64` |
+| `mismatches[].firstSeenAt` | `instant` |
+| `mismatches[].found` | `int64` |
+| `mismatches[].holdsPayouts` | `boolean` |
+| `mismatches[].inFlight` | `int64` |
+| `mismatches[].lastCheckedAt` | `instant` |
+| `mismatches[].merchantId` | `string` |
+| `mismatches[].mismatchId` | `int64` |
+| `since` | `instant` |
+| `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
+
 ### POST `/settlement/payout-stop/lift`
 
 Request body: `object`
@@ -723,6 +1533,230 @@ Response body: `object`
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
 
+### POST `/settlement/payouts/{payoutId}/acknowledge`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/acknowledge-closed-but-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/close-as-not-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/close-as-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/payouts/{payoutId}/new-attempt`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `acknowledgedAt` | `instant` |
+| `amount` | `int64` |
+| `answeredAt` | `instant` |
+| `attempt` | `int32` |
+| `bankAccountNumber` | `string` |
+| `bankName` | `string` |
+| `lastAttempt` | `boolean` |
+| `merchantId` | `string` |
+| `outcome` | `one of BANK_VOIDED, BANK_SAID_NOT_PAID, CLOSED_WITHOUT_THE_BANK` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payoutId` | `int64` |
+| `payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
+| `refusalCode` | `string` |
+| `refusalMessage` | `string` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `waitingSeconds` | `int64` |
+
+### POST `/settlement/unpaid-payments/{paymentId}/settle-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+
 ### PUT `/merchants/{merchantId}`
 
 Request body: `object`
@@ -731,6 +1765,9 @@ Request body: `object`
 | --- | --- |
 | `feeRateBasisPoints` | `decimal` |
 | `merchantStatus` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 
@@ -739,8 +1776,57 @@ Response body: `object`
 | `feeRateBasisPoints` | `int32` |
 | `merchantId` | `string` |
 | `merchantStatus` | `one of ACTIVE, SUSPENDED` |
+| `suspendedAt` | `instant` |
+| `suspensionReason` | `string` |
+| `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
+
+### PUT `/settlement/merchant-reconciliation/schedule`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `everySeconds` | `int64` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changedAt` | `instant` |
+| `checkedAt` | `instant` |
+| `dueAt` | `instant` |
+| `everySeconds` | `int64` |
 
 ## remittance-service
+
+### GET `/remittance/reviews`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].attempts` | `int32` |
+| `[].bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
+| `[].bankAnswerMismatch` | `boolean` |
+| `[].bankAnsweredAt` | `instant` |
+| `[].bankProcessingSince` | `instant` |
+| `[].bankUnreachedSince` | `instant` |
+| `[].fromMembershipId` | `string` |
+| `[].lastError` | `string` |
+| `[].refusalCode` | `string` |
+| `[].refusalMessage` | `string` |
+| `[].remittanceId` | `string` |
+| `[].requestId` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].reviewReason` | `one of REFUNDED_BUT_PAID, SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
+| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING, REFUNDED` |
 
 ### GET `/remittance/{membershipId}`
 
@@ -774,6 +1860,162 @@ Request body: `object`
 | `toBankAccountNumber` | `string` |
 | `toBankName` | `string` |
 | `toMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/close-as-not-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
+| `decidedBy` | `one of STAFF, BANK` |
+| `fromMembershipId` | `string` |
+| `outcome` | `one of ACCEPTED, BANK_SAID_PAID, BANK_SAID_NOT_PAID, BANK_VOIDED, CLOSED_WITHOUT_THE_BANK, NO_TRANSFER` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/close-as-paid`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
+| `decidedBy` | `one of STAFF, BANK` |
+| `fromMembershipId` | `string` |
+| `outcome` | `one of ACCEPTED, BANK_SAID_PAID, BANK_SAID_NOT_PAID, BANK_VOIDED, CLOSED_WITHOUT_THE_BANK, NO_TRANSFER` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/confirm-bank-mismatch`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/refund`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `fromMembershipId` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/retry`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 

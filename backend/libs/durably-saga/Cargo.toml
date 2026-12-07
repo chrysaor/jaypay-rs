@@ -11,12 +11,21 @@ durably-core.workspace = true
 durably-deadline.workspace = true
 durably-inbox.workspace = true
 durably-outbox.workspace = true
+fail-parallel = { workspace = true, optional = true }
 serde.workspace = true
 serde_json.workspace = true
 sqlx.workspace = true
 uuid.workspace = true
 
+[features]
+failpoints = ["dep:fail-parallel", "fail-parallel/failpoints"]
+
+[[example]]
+name = "trip"
+test = true
+
 [dev-dependencies]
+durably-saga = { workspace = true, features = ["failpoints"] }
 durably-testkit.workspace = true
 serde = { workspace = true, features = ["derive"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }

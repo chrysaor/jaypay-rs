@@ -7,8 +7,8 @@ use std::{
 use axum::{
     Router,
     body::Bytes,
-    extract::{Path, State},
-    http::StatusCode,
+    extract::{Path, Query, State},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
 };
@@ -37,6 +37,8 @@ pub struct Ledger {
     pub money_calls: Vec<String>,
     pub debits: Vec<Value>,
     pub ledger_silent: HashSet<String>,
+    pub ledger_refusing: HashSet<String>,
+    pub ledger_refusing_with: HashMap<String, String>,
     pub records_lost: i32,
     pub recorded_payouts: HashMap<String, Value>,
     pub recorded: Vec<String>,
@@ -51,12 +53,28 @@ pub struct Ledger {
     pub account_failing: HashSet<String>,
     pub account_unreadable: HashSet<String>,
     pub account_lookups: Vec<String>,
+    pub invalid_accounts: HashSet<String>,
     pub refused_accounts: HashSet<String>,
     pub silent_accounts: HashSet<String>,
     pub failing_accounts: HashSet<String>,
+    pub refusal_codes: HashMap<String, String>,
+    pub moved_despite_refusal: HashSet<String>,
+    pub processing_accounts: HashSet<String>,
+    pub never_received_accounts: HashSet<String>,
+    pub inquiries_unanswered: bool,
+    pub inquired: Vec<String>,
+    pub cancels_unanswered: bool,
+    pub voids_failing: bool,
+    pub voids: Vec<String>,
+    pub closings: Vec<String>,
     pub transfers: HashMap<String, (Value, String)>,
     pub sent: Vec<String>,
     pub asked: Vec<Value>,
+    pub merchant_ledgers_unanswered: bool,
+    pub merchant_ledger_frozen: Option<Value>,
+    pub merchant_ledger_shifts: HashMap<String, [i64; 3]>,
+    pub fee_revenue_shift: i64,
+    pub merchant_ledger_reads: Vec<String>,
 }
 
 #[derive(Clone, Default)]
@@ -119,6 +137,23 @@ impl JayPay {
         self.with(|ledger| ledger.confirmed_payouts.clone())
     }
 
+    pub async fn freezes_the_merchant_ledger(&self) {
+        let frozen = agreeing_ledger(&self.pool(), i64::MAX).await;
+        self.with(|ledger| ledger.merchant_ledger_frozen = Some(frozen));
+    }
+
+    pub fn shifts_the_ledger_of(&self, merchant: &str, shift: [i64; 3]) {
+        self.with(|ledger| {
+            ledger
+                .merchant_ledger_shifts
+                .insert(merchant.to_owned(), shift)
+        });
+    }
+
+    fn pool(&self) -> PgPool {
+        self.database.lock().unwrap().clone().unwrap()
+    }
+
     pub fn reconciliation_answers(&self, status: u16, body: &str) {
         self.with(|ledger| ledger.reconciliation = Some((status, body.to_owned())));
     }
@@ -134,6 +169,16 @@ impl JayPay {
             );
             ledger.sent.push(format!("{account}:{amount} SUCCEEDED"));
         });
+    }
+
+    pub fn transfer_becomes(&self, request_id: &str, status: &str) {
+        self.with(|ledger| {
+            ledger.transfers.get_mut(request_id).unwrap().1 = status.to_owned();
+        });
+    }
+
+    pub fn inquired(&self) -> Vec<String> {
+        self.with(|ledger| ledger.inquired.clone())
     }
 
     pub fn sent(&self) -> Vec<String> {
@@ -160,7 +205,7 @@ impl JayPay {
                 .transfers
                 .iter()
                 .filter(|(_, (transfer, status))| {
-                    transfer["toBankAccountNumber"] == account && status == "SUCCEEDED"
+                    transfer["toBankAccountNumber"] == account && moved(status)
                 })
                 .map(|(id, _)| id.clone())
                 .collect()
@@ -172,7 +217,7 @@ impl JayPay {
             ledger
                 .transfers
                 .values()
-                .filter(|(_, status)| status == "SUCCEEDED")
+                .filter(|(_, status)| moved(status))
                 .count()
         })
     }
@@ -184,10 +229,48 @@ impl JayPay {
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
             .route("/ledger/reconciliation", get(reconciliation))
+            .route("/ledger/merchants", get(merchant_ledgers))
             .route("/banking/account/{member}", get(account))
             .route("/banking/firmbanking/request", post(firmbanking))
+            .route("/banking/firmbanking/inquire", post(inquire))
+            .route("/banking/firmbanking/void", post(void))
+            .route(
+                "/banking/firmbanking/close-as-not-paid",
+                post(close_as_not_paid),
+            )
             .with_state(self.clone());
         url(serve(router).await)
+    }
+}
+
+fn moved(status: &str) -> bool {
+    matches!(status, "SUCCEEDED" | "REFUSED_BUT_MOVED")
+}
+
+fn refusal_of(ledger: &Ledger, account: &str) -> String {
+    ledger
+        .refusal_codes
+        .get(account)
+        .cloned()
+        .unwrap_or_else(|| "NO_SUCH_ACCOUNT".to_owned())
+}
+
+fn answer_of(ledger: &Ledger, status: &str, account: &str) -> Value {
+    let code = refusal_of(ledger, account);
+    let refused = json!({"bankDecision": "REFUSED", "refusalCode": code, "refusalMessage": format!("The bank refused: {code}")});
+    match status {
+        "SUCCEEDED" => json!({"bankDecision": "ACCEPTED", "moneyMoved": true}),
+        "FAILED" => {
+            let mut answer = refused;
+            answer["moneyMoved"] = json!(false);
+            answer
+        }
+        "REFUSED_BUT_MOVED" => {
+            let mut answer = refused;
+            answer["moneyMoved"] = json!(true);
+            answer
+        }
+        _ => json!({}),
     }
 }
 
@@ -270,6 +353,21 @@ async fn record_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
         if ledger.ledger_silent.contains(&text(&record["merchantId"])) {
             return (respond(503, r#"{"status":503}"#), false);
         }
+        if ledger
+            .ledger_refusing
+            .contains(&text(&record["merchantId"]))
+        {
+            return (
+                respond(409, r#"{"error":"PAYOUT_RECORDED_OTHERWISE"}"#),
+                false,
+            );
+        }
+        if let Some(error) = ledger
+            .ledger_refusing_with
+            .get(&text(&record["merchantId"]))
+        {
+            return (respond(409, json!({ "error": error }).to_string()), false);
+        }
         if ledger.records_lost > 0 {
             ledger.records_lost -= 1;
             return (respond(503, r#"{"status":503}"#), false);
@@ -335,10 +433,11 @@ async fn account(State(jaypay): State<JayPay>, Path(member): Path<String>) -> Re
         if ledger.account_unreadable.contains(&member) {
             return respond(200, "not json");
         }
+        let valid = !ledger.invalid_accounts.contains(&member);
         match ledger.accounts.get(&member) {
             Some((bank, number)) => respond(
                 200,
-                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": true}).to_string(),
+                json!({"registeredBankAccountId": "1", "membershipId": member, "bankName": bank, "bankAccountNumber": number, "linkedStatusIsValid": valid}).to_string(),
             ),
             None => respond(404, ""),
         }
@@ -362,6 +461,12 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             None => {
                 let status = if ledger.refused_accounts.contains(&account) {
                     "FAILED"
+                } else if ledger.moved_despite_refusal.contains(&account) {
+                    "REFUSED_BUT_MOVED"
+                } else if ledger.processing_accounts.contains(&account) {
+                    "PENDING"
+                } else if ledger.never_received_accounts.contains(&account) {
+                    "NEVER_RECEIVED"
                 } else {
                     "SUCCEEDED"
                 };
@@ -374,12 +479,198 @@ async fn firmbanking(State(jaypay): State<JayPay>, body: Bytes) -> Response {
                 status.to_owned()
             }
         };
-        if ledger.silent_accounts.contains(&account) {
+        if ledger.silent_accounts.contains(&account) || status == "PENDING" {
             return respond(503, r#"{"error":"TRANSFER_NOT_CONFIRMED"}"#);
         }
+        let mut answer = answer_of(ledger, &status, &account);
+        answer["requestId"] = json!(id);
+        answer["moneyAmount"] = transfer["moneyAmount"].clone();
+        answer["transferStatus"] = json!(match status.as_str() {
+            "REFUSED_BUT_MOVED" => "SUCCEEDED",
+            "NEVER_RECEIVED" => "FAILED",
+            other => other,
+        });
+        respond(200, answer.to_string())
+    })
+}
+
+async fn inquire(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let id = text(&read(&body)["requestId"]);
+    jaypay.with(|ledger| {
+        ledger.inquired.push(id.clone());
+        let stored = ledger.transfers.get(&id).cloned();
+        let (outcome, mut answer) = match stored {
+            _ if ledger.inquiries_unanswered => ("BANK_DID_NOT_ANSWER", json!({})),
+            None => ("NO_TRANSFER", json!({})),
+            Some((transfer, _))
+                if ledger
+                    .silent_accounts
+                    .contains(&text(&transfer["toBankAccountNumber"])) =>
+            {
+                ("BANK_DID_NOT_ANSWER", json!({}))
+            }
+            Some((transfer, status)) => {
+                let account = text(&transfer["toBankAccountNumber"]);
+                let outcome = match status.as_str() {
+                    "SUCCEEDED" => "APPLIED",
+                    "FAILED" => "REFUSED",
+                    "REFUSED_BUT_MOVED" => "REFUSED_BUT_MOVED",
+                    "PENDING" => "STILL_PROCESSING",
+                    _ => "NEVER_RECEIVED",
+                };
+                (outcome, answer_of(ledger, &status, &account))
+            }
+        };
+        answer["requestId"] = json!(id);
+        answer["outcome"] = json!(outcome);
+        respond(200, answer.to_string())
+    })
+}
+
+async fn void(State(jaypay): State<JayPay>, headers: HeaderMap, body: Bytes) -> Response {
+    cancelled(&jaypay, &headers, &body, "void")
+}
+
+async fn close_as_not_paid(
+    State(jaypay): State<JayPay>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    cancelled(&jaypay, &headers, &body, "close-as-not-paid")
+}
+
+fn cancelled(jaypay: &JayPay, headers: &HeaderMap, body: &Bytes, call: &str) -> Response {
+    let request = read(body);
+    let id = text(&request["requestId"]);
+    let staff = headers
+        .get("x-jaypay-staff")
+        .and_then(|staff| staff.to_str().ok())
+        .map(str::to_owned);
+    jaypay.with(|ledger| {
+        ledger.voids.push(format!("{call} {id}"));
+        if ledger.voids_failing {
+            return respond(503, r#"{"status":503}"#);
+        }
+        if call == "close-as-not-paid" && staff.is_none() {
+            return respond(403, r#"{"error":"STAFF_NOT_NAMED"}"#);
+        }
+        let closed = format!("{call} {id} ");
+        if !ledger
+            .closings
+            .iter()
+            .any(|closing| closing.starts_with(&closed))
+        {
+            ledger.closings.push(format!(
+                "{closed}{} {} {}",
+                staff.as_deref().unwrap_or("SYSTEM"),
+                text(&request["reasonCode"]),
+                text(&request["reason"])
+            ));
+        }
+        let Some((transfer, status)) = ledger.transfers.get(&id).cloned() else {
+            return respond(500, r#"{"status":500}"#);
+        };
+        let unanswered = ledger.cancels_unanswered
+            || ledger
+                .silent_accounts
+                .contains(&text(&transfer["toBankAccountNumber"]));
+        let outcome = match status.as_str() {
+            "SUCCEEDED" | "REFUSED_BUT_MOVED" => "APPLIED",
+            "FAILED" | "NEVER_RECEIVED" => "FAILED",
+            "CANCELLED" => "VOIDED",
+            _ if call == "close-as-not-paid" => "CLOSED_AS_NOT_PAID",
+            _ if unanswered => "BANK_ANSWER_UNKNOWN",
+            _ => {
+                ledger
+                    .transfers
+                    .insert(id.clone(), (transfer, "CANCELLED".to_owned()));
+                "VOIDED"
+            }
+        };
         respond(
             200,
-            json!({"requestId": id, "moneyAmount": transfer["moneyAmount"], "transferStatus": status}).to_string(),
+            json!({"requestId": id, "outcome": outcome}).to_string(),
         )
     })
+}
+
+async fn agreeing_ledger(database: &PgPool, up_to: i64) -> Value {
+    let rows: Vec<(i64, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT franchise_id, \
+                coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND NOT tried), 0)::bigint, \
+                coalesce(sum(payout) FILTER (WHERE payment_status = 'PAID' AND tried), 0)::bigint, \
+                coalesce(sum(payout) FILTER (WHERE payment_status = 'SETTLED'), 0)::bigint, \
+                coalesce(sum(fee), 0)::bigint \
+         FROM (SELECT payment.*, EXISTS (SELECT 1 FROM payout_payment \
+                                         WHERE payout_payment.payment_id = payment.payment_id) AS tried \
+               FROM payment WHERE payment_status IN ('PAID', 'SETTLED') AND payment_id <= $1) paid \
+         GROUP BY franchise_id ORDER BY franchise_id::text",
+    )
+    .bind(up_to)
+    .fetch_all(database)
+    .await
+    .unwrap();
+    json!({
+        "feeRevenue": rows.iter().map(|row| row.4).sum::<i64>(),
+        "merchants": rows
+            .iter()
+            .map(|(merchant, payables, open, confirmed, _)| json!({
+                "merchantId": merchant.to_string(),
+                "payables": payables,
+                "openPayouts": open,
+                "confirmedPayouts": confirmed,
+            }))
+            .collect::<Vec<_>>(),
+        "nextAfter": null,
+    })
+}
+
+async fn merchant_ledgers(
+    State(jaypay): State<JayPay>,
+    Query(asked): Query<Vec<(String, String)>>,
+) -> Response {
+    let up_to = asked
+        .iter()
+        .find(|(name, _)| name == "upTo")
+        .map_or(i64::MAX, |(_, value)| value.parse().unwrap());
+    let (unanswered, frozen) = jaypay.with(|ledger| {
+        ledger.merchant_ledger_reads.push(up_to.to_string());
+        (
+            ledger.merchant_ledgers_unanswered,
+            ledger.merchant_ledger_frozen.clone(),
+        )
+    });
+    if unanswered {
+        return respond(503, r#"{"status":503}"#);
+    }
+    let mut answer = match frozen {
+        Some(frozen) => frozen,
+        None => agreeing_ledger(&jaypay.pool(), up_to).await,
+    };
+    jaypay.with(|ledger| {
+        answer["feeRevenue"] =
+            json!(answer["feeRevenue"].as_i64().unwrap() + ledger.fee_revenue_shift);
+        let merchants = answer["merchants"].as_array_mut().unwrap();
+        for (merchant, shift) in &ledger.merchant_ledger_shifts {
+            if !merchants.iter().any(|held| held["merchantId"] == *merchant) {
+                merchants.push(json!({
+                    "merchantId": merchant,
+                    "payables": 0,
+                    "openPayouts": 0,
+                    "confirmedPayouts": 0,
+                }));
+            }
+            let held = merchants
+                .iter_mut()
+                .find(|held| held["merchantId"] == *merchant)
+                .unwrap();
+            for (field, by) in ["payables", "openPayouts", "confirmedPayouts"]
+                .into_iter()
+                .zip(shift)
+            {
+                held[field] = json!(held[field].as_i64().unwrap() + by);
+            }
+        }
+    });
+    respond(200, answer.to_string())
 }

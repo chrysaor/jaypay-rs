@@ -21,10 +21,10 @@ use crate::{
         membership::MembershipService,
     },
     application::{
-        Members, Recharging, StoreFailed, fail_recharging, finish_recharging,
-        leave_rollback_unconfirmed,
+        Members, Recharging, StoreFailed, fail_recharging, finish_recharging, hold_in_suspense,
+        need_review, release_from_suspense,
     },
-    domain::{RechargeFailure, RegisteredAccount, WalletChange},
+    domain::{RechargeFailure, RefundAsked, RegisteredAccount, WalletChange},
 };
 
 pub const CHECK_MEMBERSHIP: &str = "check-membership";
@@ -39,6 +39,8 @@ pub struct RechargeTiming {
     pub deadline: Duration,
     pub rollback_retry_after: Duration,
     pub rollback_attempts: u32,
+    pub ask_after: Duration,
+    pub asks: u32,
 }
 
 impl Default for RechargeTiming {
@@ -47,6 +49,8 @@ impl Default for RechargeTiming {
             deadline: Duration::from_secs(60),
             rollback_retry_after: Duration::from_secs(30),
             rollback_attempts: 5,
+            ask_after: Duration::from_secs(300),
+            asks: 9,
         }
     }
 }
@@ -81,10 +85,12 @@ pub enum RechargeState {
     CheckingAccount(RechargeOrder),
     Charging(RechargeOrder),
     RollingBack { order: RechargeOrder, sent: u32 },
+    Asking { order: RechargeOrder, asked: u32 },
     Recharged,
     Failed,
     RolledBack,
     RollbackUnconfirmed,
+    ReviewNeeded,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -129,8 +135,16 @@ pub enum RechargeEffect {
     Credit {
         recharge_id: String,
     },
-    LeaveRollbackUnconfirmed {
+    HoldInSuspense {
         recharge_id: String,
+    },
+    ReleaseFromSuspense {
+        recharge_id: String,
+    },
+    NeedReview {
+        recharge_id: String,
+        attempts: u32,
+        error: RefundAsked,
     },
 }
 
@@ -147,13 +161,29 @@ pub struct WalletRecharged {
 pub struct Recharge {
     timing: RechargeTiming,
     flow: Flow,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<crate::failpoints::FailPointRegistry>,
 }
 
 type RechargeStep = Step<RechargeState, RechargeEffect>;
 
 impl Recharge {
     pub fn new(timing: RechargeTiming, flow: Flow) -> Self {
-        Self { timing, flow }
+        Self {
+            timing,
+            flow,
+            #[cfg(feature = "failpoints")]
+            failpoints: std::sync::Arc::default(),
+        }
+    }
+
+    #[cfg(feature = "failpoints")]
+    pub fn with_failpoints(
+        mut self,
+        registry: std::sync::Arc<crate::failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = registry;
+        self
     }
 
     pub async fn start(
@@ -186,6 +216,28 @@ impl Recharge {
         .send(ROLL_BACK, &order)
         .deadline(retry_after)
     }
+
+    fn wait_to_ask(&self, order: RechargeOrder, asked: u32) -> RechargeStep {
+        let doubled = if asked < self.timing.asks {
+            asked.saturating_sub(1).min(16)
+        } else {
+            0
+        };
+        Step::to(RechargeState::Asking { order, asked })
+            .deadline(self.timing.ask_after * (1 << doubled))
+    }
+
+    fn hold(&self, order: RechargeOrder) -> RechargeStep {
+        let held = RechargeEffect::HoldInSuspense {
+            recharge_id: order.recharge_id.clone(),
+        };
+        self.wait_to_ask(order, 0).effect(held)
+    }
+
+    fn ask(&self, order: RechargeOrder, asked: u32) -> RechargeStep {
+        self.wait_to_ask(order.clone(), asked + 1)
+            .send(ROLL_BACK, &order)
+    }
 }
 
 fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
@@ -195,10 +247,32 @@ fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
     })
 }
 
-fn leave_unconfirmed(order: &RechargeOrder) -> RechargeStep {
-    Step::end(RechargeState::RollbackUnconfirmed).effect(RechargeEffect::LeaveRollbackUnconfirmed {
+fn review(order: &RechargeOrder, attempts: u32, error: RefundAsked) -> RechargeStep {
+    Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::NeedReview {
         recharge_id: order.recharge_id.clone(),
+        attempts,
+        error,
     })
+}
+
+pub async fn tell_recharged(
+    connection: &mut PgConnection,
+    change: &WalletChange,
+) -> Result<(), sqlx::Error> {
+    let recharged = WalletRecharged {
+        recharging_request_id: change.request_id.clone(),
+        membership_id: change.membership_id.clone(),
+        amount: change.amount,
+        recharged_at: text_in_millis(OffsetDateTime::now_utc()),
+    };
+    durably_outbox::publish(
+        connection,
+        &format!("{WALLET_RECHARGED}:{}", change.membership_id),
+        WALLET_RECHARGED,
+        &recharged,
+    )
+    .await
+    .map(|_| ())
 }
 
 impl Saga for Recharge {
@@ -253,12 +327,32 @@ impl Saga for Recharge {
                 },
             ) => Step::end(S::RolledBack),
             (
-                S::RollingBack { order, .. },
+                S::Asking { order, .. },
+                M::RolledBack {
+                    answer: RefundAnswer::Finished,
+                    ..
+                },
+            ) => Step::end(S::RolledBack).effect(RechargeEffect::ReleaseFromSuspense {
+                recharge_id: order.recharge_id,
+            }),
+            (
+                S::RollingBack { order, sent },
                 M::RolledBack {
                     answer: RefundAnswer::Refused,
                     ..
                 },
-            ) => leave_unconfirmed(&order),
+            ) => review(&order, sent, RefundAsked::Refused),
+            (
+                S::Asking { order, asked },
+                M::RolledBack {
+                    answer: RefundAnswer::Refused,
+                    ..
+                },
+            ) => review(
+                &order,
+                self.timing.rollback_attempts + asked,
+                RefundAsked::Refused,
+            ),
             (state, _) => Step::to(state),
         }
     }
@@ -279,7 +373,13 @@ impl Saga for Recharge {
             S::RollingBack { order, sent } if sent < self.timing.rollback_attempts => {
                 self.roll_back(order, sent)
             }
-            S::RollingBack { order, .. } => leave_unconfirmed(&order),
+            S::RollingBack { order, .. } => self.hold(order),
+            S::Asking { order, asked } if asked < self.timing.asks => self.ask(order, asked),
+            S::Asking { order, asked } => review(
+                &order,
+                self.timing.rollback_attempts + asked,
+                RefundAsked::Unconfirmed,
+            ),
             state => Step::to(state),
         }
     }
@@ -308,19 +408,7 @@ impl Saga for Recharge {
                     .map_err(store)?
                 {
                     Recharging::SettledNow(change) => {
-                        let recharged = WalletRecharged {
-                            recharging_request_id: change.request_id.clone(),
-                            membership_id: change.membership_id.clone(),
-                            amount: change.amount,
-                            recharged_at: text_in_millis(OffsetDateTime::now_utc()),
-                        };
-                        durably_outbox::publish(
-                            connection,
-                            &format!("{WALLET_RECHARGED}:{}", change.membership_id),
-                            WALLET_RECHARGED,
-                            &recharged,
-                        )
-                        .await?;
+                        tell_recharged(connection, &change).await?;
                         info!(recharge_id, "A recharge credited the wallet");
                         self.flow.wallet_increased(&change);
                     }
@@ -331,17 +419,46 @@ impl Saga for Recharge {
                     ),
                 }
             }
-            RechargeEffect::LeaveRollbackUnconfirmed { recharge_id } => {
+            RechargeEffect::HoldInSuspense { recharge_id } => {
                 error!(
                     recharge_id,
-                    "The bank did not confirm the refund of a failed recharge, so it is left with an unconfirmed rollback"
+                    "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
                 );
-                leave_rollback_unconfirmed(connection, &recharge_id)
+                hold_in_suspense(connection, &recharge_id)
+                    .await
+                    .map_err(store)?;
+            }
+            RechargeEffect::ReleaseFromSuspense { recharge_id } => {
+                if release_from_suspense(connection, &recharge_id)
+                    .await
+                    .map_err(store)?
+                {
+                    info!(
+                        recharge_id,
+                        "The bank confirmed the refund of a failed recharge late, so its amount left the suspense account"
+                    );
+                }
+            }
+            RechargeEffect::NeedReview {
+                recharge_id,
+                attempts,
+                error: asked,
+            } => {
+                error!(
+                    recharge_id,
+                    "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
+                );
+                need_review(connection, &recharge_id, attempts, asked.error())
                     .await
                     .map_err(store)?;
             }
         }
         Ok(())
+    }
+
+    #[cfg(feature = "failpoints")]
+    fn failpoints(&self) -> std::sync::Arc<crate::failpoints::FailPointRegistry> {
+        self.failpoints.clone()
     }
 }
 
@@ -442,10 +559,14 @@ impl Transport for Calls {
             &order.trace,
         );
         async {
+            failpoint!(self.saga, RECHARGE_BEFORE_CALL);
             let reply = self.call(&message.kind, &order).await?;
+            failpoint!(self.saga, RECHARGE_AFTER_CALL);
             let mut transaction = self.pool.begin().await?;
             let delivery = deliver(&mut transaction, &self.saga, message.id, &reply).await?;
+            failpoint!(self.saga, RECHARGE_BEFORE_COMMIT);
             transaction.commit().await?;
+            failpoint!(self.saga, RECHARGE_AFTER_COMMIT);
             if delivery == Delivery::Ended {
                 info!(
                     recharge_id = order.recharge_id,

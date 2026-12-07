@@ -4,7 +4,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-pub use durably_core::{Backoff, BoxError};
+pub use durably_core::{Backoff, BoxError, Panics};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -15,7 +15,153 @@ use uuid::Uuid;
 /// The SQL that creates the tables of this crate, oldest first. Apply each
 /// once, in order, with the migration tool of the application. The tables
 /// are created in the first schema of the connection's `search_path`.
-pub const MIGRATIONS: &[&str] = &[include_str!("../migrations/0001_create_durably_outbox.sql")];
+pub const MIGRATIONS: &[&str] = &[
+    include_str!("../migrations/0001_create_durably_outbox.sql"),
+    include_str!("../migrations/0002_durably_outbox_published_at.sql"),
+];
+
+/// The places where a test can stop a [`Dispatcher`], compiled only with the
+/// feature `failpoints`. Each is the name of a fail point of the
+/// `fail-parallel` crate, looked up in the registry given to
+/// [`Dispatcher::with_failpoints`].
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    /// Before the dispatcher takes a message.
+    pub const BEFORE_CLAIM: &str = "outbox-before-claim";
+    /// The lease is committed and the transport is not called yet.
+    pub const BEFORE_SEND: &str = "outbox-before-send";
+    /// The transport sent the message and the message is still in the outbox.
+    pub const AFTER_SEND: &str = "outbox-after-send";
+    /// The delete of the sent message is committed.
+    pub const AFTER_DELETE: &str = "outbox-after-delete";
+    /// The transport failed and the retry is not stored yet.
+    pub const BEFORE_RETRY: &str = "outbox-before-retry";
+    /// The retry of the failed message is committed.
+    pub const AFTER_RETRY: &str = "outbox-after-retry";
+
+    /// Every fail point of this crate, in the order a dispatcher passes them.
+    pub const ALL: &[&str] = &[
+        BEFORE_CLAIM,
+        BEFORE_SEND,
+        AFTER_SEND,
+        AFTER_DELETE,
+        BEFORE_RETRY,
+        AFTER_RETRY,
+    ];
+}
+
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($dispatcher:expr, $name:ident) => {
+        fail_parallel::fail_point!($dispatcher.failpoints.clone(), failpoints::$name)
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($dispatcher:expr, $name:ident) => {};
+}
+
+/// The messages that are not sent yet.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Waiting {
+    /// The number of messages in the outbox.
+    pub messages: u64,
+    /// The time since the oldest of them was published, by the clock of the
+    /// database. `None` when the outbox is empty.
+    pub oldest: Option<Duration>,
+}
+
+/// Counts the messages that are not sent yet and measures how long the
+/// oldest has waited. A retry does not make a message younger.
+pub async fn waiting<'c>(executor: impl PgExecutor<'c>) -> Result<Waiting, sqlx::Error> {
+    let (messages, oldest): (i64, Option<f64>) = sqlx::query_as(
+        "SELECT count(*), extract(epoch FROM now() - min(published_at))::float8 \
+         FROM durably_outbox",
+    )
+    .fetch_one(executor)
+    .await?;
+    Ok(Waiting {
+        messages: messages.unsigned_abs(),
+        oldest: oldest.map(|seconds| Duration::from_secs_f64(seconds.max(0.0))),
+    })
+}
+
+/// A message that was published some time ago and is not sent yet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LateMessage {
+    /// The id that [`publish`] returned.
+    pub id: Uuid,
+    /// The key it was published for.
+    pub key: String,
+    /// The kind it was published with.
+    pub kind: String,
+    /// The payload it was published with.
+    pub payload: Value,
+    /// The number of sends that were tried.
+    pub attempts: u32,
+    /// The error of the last send that failed.
+    pub last_error: Option<String>,
+    /// The time since it was published, by the clock of the database.
+    pub waited: Duration,
+}
+
+type LateRow = (Uuid, String, String, Value, i32, Option<String>, f64);
+
+/// Lists the messages that were published more than `longer_than` ago and
+/// are not sent yet, the oldest at the head, at most `limit` of them.
+pub async fn late<'c>(
+    executor: impl PgExecutor<'c>,
+    longer_than: Duration,
+    limit: u32,
+) -> Result<Vec<LateMessage>, sqlx::Error> {
+    let rows: Vec<LateRow> = sqlx::query_as(
+        "SELECT message_id, key, kind, payload, attempts, last_error, \
+                extract(epoch FROM now() - published_at)::float8 \
+         FROM durably_outbox \
+         WHERE published_at <= now() - make_interval(secs => $1) \
+         ORDER BY published_at, id LIMIT $2",
+    )
+    .bind(longer_than.as_secs_f64())
+    .bind(i64::from(limit))
+    .fetch_all(executor)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(id, key, kind, payload, attempts, last_error, waited)| LateMessage {
+                id,
+                key,
+                kind,
+                payload,
+                attempts: attempts.unsigned_abs(),
+                last_error,
+                waited: Duration::from_secs_f64(waited.max(0.0)),
+            },
+        )
+        .collect())
+}
+
+/// Deletes a message that is not sent yet, so that it is never sent and the
+/// next message of its key can go, and returns whether it did.
+///
+/// A message that a dispatcher is sending is left as it is and returns
+/// `false`, like a message that is gone: cancel it once its send failed or
+/// its lease ended. Sends that failed before may have reached the receiver.
+/// Pass the caller's transaction as `executor` to commit the cancellation
+/// with a record of who asked for it.
+pub async fn cancel<'c>(executor: impl PgExecutor<'c>, id: Uuid) -> Result<bool, sqlx::Error> {
+    let result = sqlx::query(
+        "DELETE FROM durably_outbox \
+         WHERE message_id = $1 AND (lease_until IS NULL OR lease_until <= now())",
+    )
+    .bind(id)
+    .execute(executor)
+    .await?;
+    Ok(result.rows_affected() == 1)
+}
 
 /// Stores a message of `kind` for `key` and returns its message id.
 ///
@@ -137,6 +283,9 @@ pub struct Dispatcher<T> {
     transport: T,
     kinds: Vec<String>,
     config: DispatcherConfig,
+    panics: Panics,
+    #[cfg(feature = "failpoints")]
+    failpoints: std::sync::Arc<failpoints::FailPointRegistry>,
 }
 
 struct Claim {
@@ -154,26 +303,57 @@ impl<T: Transport> Dispatcher<T> {
             transport,
             kinds,
             config,
+            panics: Panics::default(),
+            #[cfg(feature = "failpoints")]
+            failpoints: Default::default(),
         }
     }
 
-    /// Takes one message that can be sent, if there is one, and sends it.
+    /// The panics that [`Dispatcher::run`] outlived. Take it before the
+    /// dispatcher moves into its task, and serve its count as a metric.
+    pub fn panics(&self) -> Panics {
+        self.panics.clone()
+    }
+
+    /// Stops this dispatcher where `registry` says, at the places that
+    /// [`failpoints`] names.
+    #[cfg(feature = "failpoints")]
+    pub fn with_failpoints(
+        mut self,
+        registry: std::sync::Arc<failpoints::FailPointRegistry>,
+    ) -> Self {
+        self.failpoints = registry;
+        self
+    }
+
+    /// Takes one message that can be sent, if there is one, and sends it. A
+    /// panic of the transport unwinds into the caller, and the message waits
+    /// for its lease to end.
     pub async fn run_once(&self) -> Result<Option<Outcome>, sqlx::Error> {
+        self.step(false).await
+    }
+
+    async fn step(&self, outliving_panics: bool) -> Result<Option<Outcome>, sqlx::Error> {
+        failpoint!(self, BEFORE_CLAIM);
         let Some(claim) = self.claim().await? else {
             return Ok(None);
         };
+        failpoint!(self, BEFORE_SEND);
         let id = claim.message.id;
-        let outcome = match self.transport.send(&claim.message).await {
+        let outcome = match self.send(&claim.message, outliving_panics).await {
             Ok(()) => {
+                failpoint!(self, AFTER_SEND);
                 let deleted =
                     sqlx::query("DELETE FROM durably_outbox WHERE id = $1 AND lease_token = $2")
                         .bind(claim.row)
                         .bind(claim.lease_token)
                         .execute(&self.pool)
                         .await?;
+                failpoint!(self, AFTER_DELETE);
                 (deleted.rows_affected() == 1).then_some(Outcome::Delivered(id))
             }
             Err(error) => {
+                failpoint!(self, BEFORE_RETRY);
                 let attempt = claim.message.attempt;
                 tracing::warn!(message = %id, attempt, %error, "outbox transport failed");
                 let retry_in = self.config.backoff.delay(attempt);
@@ -189,6 +369,7 @@ impl<T: Transport> Dispatcher<T> {
                 .bind(error.to_string())
                 .execute(&self.pool)
                 .await?;
+                failpoint!(self, AFTER_RETRY);
                 (updated.rows_affected() == 1).then_some(Outcome::Retrying {
                     id,
                     attempt,
@@ -203,8 +384,24 @@ impl<T: Transport> Dispatcher<T> {
     }
 
     /// Sends messages until `shutdown` completes.
+    ///
+    /// A transport that panics is counted in [`Dispatcher::panics`], and its
+    /// message is retried as if the send had returned an error. A panic
+    /// anywhere else in a step is counted too, and the message it had taken
+    /// waits for its lease to end. Either way the dispatcher goes on.
     pub async fn run(&self, shutdown: impl Future<Output = ()>) {
-        durably_core::run_until(self.config.poll_interval, shutdown, || self.run_once()).await;
+        durably_core::run_until(self.config.poll_interval, shutdown, &self.panics, || {
+            self.step(true)
+        })
+        .await;
+    }
+
+    async fn send(&self, message: &Message, outliving_panics: bool) -> Result<(), BoxError> {
+        if outliving_panics {
+            self.panics.caught(self.transport.send(message)).await?
+        } else {
+            self.transport.send(message).await
+        }
     }
 
     async fn claim(&self) -> Result<Option<Claim>, sqlx::Error> {

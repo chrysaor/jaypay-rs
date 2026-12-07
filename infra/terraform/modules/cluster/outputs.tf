@@ -13,3 +13,7 @@ output "security_group" {
 output "node_role" {
   value = aws_iam_role.node.arn
 }
+
+output "node_autoscaling_group" {
+  value = aws_eks_node_group.this.resources[0].autoscaling_groups[0].name
+}

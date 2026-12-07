@@ -16,7 +16,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest promote deploy-staging promote-production up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy gateway-config diagrams lock release-branch cluster-up cluster-down
+.PHONY: help build test coverage verify verify-selftest images scan scan-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -29,9 +29,10 @@ help:
 	@echo "make scan-images [IMAGES=...]  trivy image scan, fails on HIGH or CRITICAL"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
+	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
 	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
-	@echo "make deploy-staging ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin staging in the environment repository to the digests of <rc>"
-	@echo "make promote-production ENV_REPO_DIR=<clone>  copy the charts and digests of staging to production in the environment repository"
+	@echo "make deploy-dev ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin dev in the environment repository to the digests of <rc>"
+	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository"
 	@echo "make up | down                 start or stop the local stack in infra/docker"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
 	@echo "make smoke                     drive the running stack end to end"
@@ -43,6 +44,7 @@ help:
 	@echo "make cluster-up                hand the cluster in K8S_CONTEXT to Argo CD and the environment repository, see deploy/README.md"
 	@echo "make cluster-down              delete what JayPay runs in the cluster in K8S_CONTEXT, its load balancers and volumes"
 	@echo "make network-policy            regenerate deploy/envs/*/network-policy/calls.yaml from the calls the workloads make"
+	@echo "make dependency-images         write the image of each dependency in compose.yaml into deploy/envs/*/dependency"
 	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
 	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
 	@echo "make lock                      refresh backend/Cargo.lock and frontend/package-lock.json"
@@ -105,19 +107,25 @@ push-manifest:
 	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-rs-$$name:$(TAG)-$(arch)) || exit 1; \
 	done
 
+CHARTS := $(sort $(filter-out deploy/charts/gitops,$(wildcard deploy/charts/*)))
+
+push-charts:
+	@test -n "$(TAG)" || { echo "usage: make push-charts TAG=<version>"; exit 2; }
+	scripts/push-charts.sh $(REGISTRY) $(TAG) $(CHARTS)
+
 promote:
 	@test -n "$(FROM)" && test -n "$(TAG)" || { echo "usage: make promote FROM=<release candidate tag> TAG=<tag>"; exit 2; }
 	python3 scripts/release_candidate.py promote $(REGISTRY) $(FROM) $(TAG) $(filter-out gateway,$(IMAGES))
 
-deploy-staging:
-	@test -n "$(ENV_REPO_DIR)" && test -n "$(FROM)" || { echo "usage: make deploy-staging ENV_REPO_DIR=<clone of the environment repository> FROM=<release candidate tag> [CHART_REVISION=<commit>]"; exit 2; }
-	python3 scripts/promotion.py deploy --registry $(REGISTRY) --repository $(GITHUB_REPOSITORY) --body build/promotion/staging.md \
-	  $(if $(CHART_REVISION),--chart-revision $(CHART_REVISION)) $(ENV_REPO_DIR) staging $(FROM)
+deploy-dev:
+	@test -n "$(ENV_REPO_DIR)" && test -n "$(FROM)" || { echo "usage: make deploy-dev ENV_REPO_DIR=<clone of the environment repository> FROM=<release candidate tag> [CHART_REVISION=<commit>]"; exit 2; }
+	python3 scripts/promotion.py deploy --registry $(REGISTRY) --repository $(GITHUB_REPOSITORY) --body build/promotion/dev.md \
+	  $(if $(CHART_REVISION),--chart-revision $(CHART_REVISION)) $(ENV_REPO_DIR) dev $(FROM)
 
-promote-production:
-	@test -n "$(ENV_REPO_DIR)" || { echo "usage: make promote-production ENV_REPO_DIR=<clone of the environment repository>"; exit 2; }
-	python3 scripts/promotion.py promote --registry $(REGISTRY) --repository $(GITHUB_REPOSITORY) --body build/promotion/production.md \
-	  $(ENV_REPO_DIR) staging production
+promote-prod:
+	@test -n "$(ENV_REPO_DIR)" || { echo "usage: make promote-prod ENV_REPO_DIR=<clone of the environment repository>"; exit 2; }
+	python3 scripts/promotion.py promote --registry $(REGISTRY) --repository $(GITHUB_REPOSITORY) --body build/promotion/prod.md \
+	  $(ENV_REPO_DIR) dev prod
 
 infra/docker/.env: infra/docker/.env.example
 	python3 scripts/init-env.py
@@ -166,6 +174,9 @@ cluster-down:
 network-policy:
 	scripts/verify.sh render
 	python3 scripts/check-deploy.py . build/charts --write-network-policy
+
+dependency-images:
+	python3 scripts/check-deploy.py . build/charts --write-dependency-images
 
 gateway-config:
 	scripts/verify.sh render

@@ -1,12 +1,52 @@
+#[cfg(feature = "failpoints")]
+macro_rules! failpoint {
+    ($recharge:expr, $name:ident) => {
+        fail_parallel::fail_point!(
+            durably_saga::Saga::failpoints(&$recharge),
+            $crate::failpoints::$name
+        )
+    };
+}
+
+#[cfg(not(feature = "failpoints"))]
+macro_rules! failpoint {
+    ($recharge:expr, $name:ident) => {};
+}
+
 pub mod adapter;
 pub mod application;
 pub mod domain;
 
-use std::{error::Error, future::pending, sync::Arc, time::Duration};
+#[cfg(feature = "failpoints")]
+pub mod failpoints {
+    pub use fail_parallel::FailPointRegistry;
+
+    pub const RECHARGE_BEFORE_CALL: &str = "recharge-before-call";
+    pub const RECHARGE_AFTER_CALL: &str = "recharge-after-call";
+    pub const RECHARGE_BEFORE_COMMIT: &str = "recharge-before-commit";
+    pub const RECHARGE_AFTER_COMMIT: &str = "recharge-after-commit";
+    pub const MONEY_BEFORE_COMMIT: &str = "money-before-commit";
+    pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
+
+    pub const OF_A_RECHARGE_STEP: &[&str] = &[
+        RECHARGE_BEFORE_CALL,
+        RECHARGE_AFTER_CALL,
+        RECHARGE_BEFORE_COMMIT,
+        RECHARGE_AFTER_COMMIT,
+    ];
+    pub const OF_A_REQUEST: &[&str] = &[MONEY_BEFORE_COMMIT, MONEY_AFTER_COMMIT];
+}
+
+use std::{
+    error::Error,
+    future::{Future, pending},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::Router;
 use durably_deadline::{Backoff, DeadlineWorker, WorkerConfig};
-use durably_outbox::{Dispatcher, DispatcherConfig};
+use durably_outbox::{Dispatcher, DispatcherConfig, Panics};
 use durably_saga::{Timeouts, forget_ended};
 use jaypay_common::{
     config,
@@ -24,7 +64,7 @@ use crate::{
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
-        metrics::LedgerGauges,
+        metrics::{GaveUpGauges, LedgerGauges, WorkerPanics},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
@@ -35,11 +75,14 @@ use crate::{
 pub const NAME: &str = "money-service";
 pub const AMOUNT_MAX: i64 = 10_000_000;
 pub const RECONCILE_EVERY: Duration = Duration::from_secs(60);
+pub const WATCH_EVERY: Duration = Duration::from_secs(30);
 pub const KEEP_ENDED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
+pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEP_SENDERS: usize = 4;
+pub const RESTART_AFTER: Duration = Duration::from_secs(5);
 
 pub type Money = web::Money;
 
@@ -49,6 +92,9 @@ pub struct Settings {
     pub banking: Url,
     pub request_timeout: Duration,
     pub recharge: RechargeTiming,
+    pub deadline_attempts: u32,
+    #[cfg(feature = "failpoints")]
+    pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
 
 impl Settings {
@@ -58,6 +104,9 @@ impl Settings {
             banking: config::url("SERVICE_BANKING_URL")?,
             request_timeout: REQUEST_TIMEOUT,
             recharge: RechargeTiming::default(),
+            deadline_attempts: config::count_or("RECHARGE_DEADLINE_ATTEMPTS", DEADLINE_ATTEMPTS)?,
+            #[cfg(feature = "failpoints")]
+            failpoints: Arc::default(),
         })
     }
 }
@@ -75,31 +124,82 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         metrics.clone(),
     )?);
     let pool = database.pool().clone();
+    let panics = WorkerPanics::new(&metrics);
     for _ in 0..STEP_SENDERS {
-        let steps = recharge_steps(
+        let steps = Arc::new(recharge_steps(
             pool.clone(),
             &settings,
             flow.clone(),
             metrics.clone(),
             DispatcherConfig::default(),
-        )?;
-        tokio::spawn(async move { steps.run(pending()).await });
+        )?);
+        start(&panics, "recharge-steps", steps.panics(), move || {
+            let steps = steps.clone();
+            async move { steps.run(pending()).await }
+        });
     }
-    let relay = wallet_recharges(pool.clone(), &kafka, &metrics);
-    tokio::spawn(async move { relay.run(pending()).await });
-    let deadlines = recharge_deadlines(pool, &settings, flow);
-    tokio::spawn(async move { deadlines.run(pending()).await });
-    tokio::spawn(reconcile_every(
-        money.clone(),
-        LedgerGauges::new(&metrics),
-        RECONCILE_EVERY,
-    ));
-    tokio::spawn(forget_ended_recharges_every(
-        database.pool().clone(),
-        KEEP_ENDED_RECHARGES,
-        FORGET_EVERY,
-    ));
+    let relay = Arc::new(wallet_recharges(pool.clone(), &kafka, &metrics));
+    start(&panics, "wallet-recharges", relay.panics(), move || {
+        let relay = relay.clone();
+        async move { relay.run(pending()).await }
+    });
+    let deadlines = Arc::new(recharge_deadlines(pool.clone(), &settings, flow));
+    start(
+        &panics,
+        "recharge-deadlines",
+        deadlines.panics(),
+        move || {
+            let deadlines = deadlines.clone();
+            async move { deadlines.run(pending()).await }
+        },
+    );
+    let ledger = LedgerGauges::new(&metrics);
+    let reconciling = money.clone();
+    start(&panics, "reconcile", Panics::default(), move || {
+        reconcile_every(reconciling.clone(), ledger.clone(), RECONCILE_EVERY)
+    });
+    let gave_up = GaveUpGauges::new(&metrics);
+    let watched = pool.clone();
+    start(
+        &panics,
+        "watch-what-gave-up",
+        Panics::default(),
+        move || watch_what_gave_up_every(watched.clone(), gave_up.clone(), WATCH_EVERY),
+    );
+    start(
+        &panics,
+        "forget-ended-recharges",
+        Panics::default(),
+        move || forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY),
+    );
     Ok(App::with_database(router(money), metrics, database))
+}
+
+fn start<W>(
+    panics: &WorkerPanics,
+    worker: &'static str,
+    counted: Panics,
+    run: impl Fn() -> W + Send + 'static,
+) where
+    W: Future<Output = ()> + Send + 'static,
+{
+    panics.watch(worker, counted.clone());
+    tokio::spawn(keep_running(worker, counted, RESTART_AFTER, run));
+}
+
+pub async fn keep_running<W>(
+    worker: &'static str,
+    panics: Panics,
+    restart_after: Duration,
+    run: impl Fn() -> W,
+) where
+    W: Future<Output = ()>,
+{
+    loop {
+        let panicked = panics.caught(run()).await.is_err();
+        tracing::error!(worker, panicked, "A worker ended and is started again");
+        sleep(restart_after).await;
+    }
 }
 
 pub fn money(
@@ -108,10 +208,10 @@ pub fn money(
     flow: FlowEvents,
     metrics: Metrics,
 ) -> Result<Money, reqwest::Error> {
-    let client = HttpClient::new(metrics, settings.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database, Recharge::new(settings.recharge, flow.clone())),
+        PgMoney::new(database, recharge(settings, flow.clone())),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
@@ -125,14 +225,24 @@ pub fn recharge_steps(
     metrics: Metrics,
     retries: DispatcherConfig,
 ) -> Result<Dispatcher<Calls>, reqwest::Error> {
-    let client = HttpClient::new(metrics, settings.request_timeout)?;
+    let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let calls = Calls::new(
         pool.clone(),
-        Recharge::new(settings.recharge, Flow::new(flow)),
+        recharge(settings, Flow::new(flow)),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
     );
-    Ok(Dispatcher::new(pool, calls, retries))
+    let steps = Dispatcher::new(pool, calls, retries);
+    #[cfg(feature = "failpoints")]
+    let steps = steps.with_failpoints(settings.failpoints.clone());
+    Ok(steps)
+}
+
+fn recharge(settings: &Settings, flow: Flow) -> Recharge {
+    let recharge = Recharge::new(settings.recharge, flow);
+    #[cfg(feature = "failpoints")]
+    let recharge = recharge.with_failpoints(settings.failpoints.clone());
+    recharge
 }
 
 pub fn recharge_deadlines(
@@ -142,9 +252,9 @@ pub fn recharge_deadlines(
 ) -> DeadlineWorker<Timeouts<Recharge>> {
     DeadlineWorker::new(
         pool,
-        Timeouts::new(Recharge::new(settings.recharge, Flow::new(flow))),
+        Timeouts::new(recharge(settings, Flow::new(flow))),
         WorkerConfig {
-            max_attempts: u32::MAX,
+            max_attempts: settings.deadline_attempts,
             backoff: Backoff {
                 first: Duration::from_secs(1),
                 max: SWEEP_EVERY,
@@ -168,6 +278,15 @@ pub fn wallet_recharges(
 
 pub fn router(money: Arc<Money>) -> Router {
     web::routes(money)
+}
+
+pub async fn watch_what_gave_up_every(pool: PgPool, gauges: GaveUpGauges, every: Duration) {
+    loop {
+        if let Err(failure) = gauges.read(&pool).await {
+            tracing::warn!(error = %failure, "Could not read what the automatic recovery gave up");
+        }
+        sleep(every).await;
+    }
 }
 
 pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Duration) {

@@ -1,4 +1,7 @@
-use std::{collections::HashMap, time::SystemTime};
+use std::{
+    collections::HashMap,
+    time::{Duration, SystemTime},
+};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
@@ -7,7 +10,6 @@ const CREDIT_PREFIX: &str = "remittance-";
 const CREDIT_SUFFIX: &str = "-increase";
 const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
-const PAYABLES_OPENING_PREFIX: &str = "opening:payment:";
 const CONFIRMED_PREFIX: &str = "confirmed:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
@@ -63,6 +65,7 @@ pub enum ChangeStatus {
     Succeeded,
     Failed,
     RollbackUnconfirmed,
+    Voided,
 }
 
 impl ChangeStatus {
@@ -72,6 +75,7 @@ impl ChangeStatus {
             Self::Succeeded => 1,
             Self::Failed => 2,
             Self::RollbackUnconfirmed => 3,
+            Self::Voided => 4,
         }
     }
 
@@ -81,6 +85,7 @@ impl ChangeStatus {
             Self::Succeeded => "SUCCEEDED",
             Self::Failed => "FAILED",
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::Voided => "VOIDED",
         }
     }
 
@@ -90,6 +95,7 @@ impl ChangeStatus {
             Self::Succeeded,
             Self::Failed,
             Self::RollbackUnconfirmed,
+            Self::Voided,
         ]
         .into_iter()
         .find(|status| status.name() == name)
@@ -100,6 +106,34 @@ impl ChangeStatus {
             Self::Succeeded
         } else {
             Self::Failed
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Voiding {
+    Voided,
+    Failed,
+    Applied,
+    NotSettled,
+}
+
+impl Voiding {
+    pub fn of(stored: ChangeStatus) -> Self {
+        match stored {
+            ChangeStatus::Voided => Self::Voided,
+            ChangeStatus::Failed => Self::Failed,
+            ChangeStatus::Succeeded => Self::Applied,
+            ChangeStatus::Pending | ChangeStatus::RollbackUnconfirmed => Self::NotSettled,
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Voided => "VOIDED",
+            Self::Failed => "FAILED",
+            Self::Applied => "APPLIED",
+            Self::NotSettled => "NOT_SETTLED",
         }
     }
 }
@@ -126,6 +160,18 @@ impl WalletChange {
             change_type,
             amount,
             status: ChangeStatus::Pending,
+        }
+    }
+
+    pub fn voided(
+        request_id: &str,
+        membership_id: &str,
+        change_type: ChangeType,
+        amount: i64,
+    ) -> Self {
+        Self {
+            status: ChangeStatus::Voided,
+            ..Self::pending(request_id, membership_id, change_type, amount)
         }
     }
 
@@ -171,6 +217,7 @@ pub enum AccountType {
     Bank,
     DirectTopUpClearing,
     BankTransferClearing,
+    RechargeSuspense,
 }
 
 impl AccountType {
@@ -182,6 +229,7 @@ impl AccountType {
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
             Self::BankTransferClearing => "BANK_TRANSFER_CLEARING",
+            Self::RechargeSuspense => "RECHARGE_SUSPENSE",
         }
     }
 
@@ -193,6 +241,7 @@ impl AccountType {
             Self::Bank,
             Self::DirectTopUpClearing,
             Self::BankTransferClearing,
+            Self::RechargeSuspense,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
@@ -247,6 +296,10 @@ impl Account {
     pub fn bank_transfer_clearing(entry_key: &str) -> Self {
         Self::of(AccountType::BankTransferClearing, entry_key)
     }
+
+    pub fn recharge_suspense(request_id: &str) -> Self {
+        Self::of(AccountType::RechargeSuspense, request_id)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -270,6 +323,14 @@ fn credit(account: Account, amount: i64) -> Option<Line> {
 pub struct Payee {
     pub merchant_id: String,
     pub fee: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DebitMismatch {
+    NotInLedger,
+    ForAnotherMerchant,
+    OfAnotherAmount,
+    OfAnotherFee,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -306,6 +367,26 @@ impl Entry {
             [
                 debit(Account::bank(), amount),
                 credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn recharge_held(request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{request_id}-held"),
+            [
+                debit(Account::bank(), amount),
+                credit(Account::recharge_suspense(request_id), amount),
+            ],
+        )
+    }
+
+    pub fn recharge_released(request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{request_id}-released"),
+            [
+                debit(Account::recharge_suspense(request_id), amount),
+                credit(Account::bank(), amount),
             ],
         )
     }
@@ -369,20 +450,41 @@ impl Entry {
         )
     }
 
-    pub fn payables_opening(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
-        Self::of(
-            &format!("{PAYABLES_OPENING_PREFIX}{payment_id}"),
-            [
-                debit(Account::bank(), amount),
-                credit(Account::merchant_payables(merchant_id), amount),
-            ],
-        )
-    }
-
-    pub fn credits(&self, account: &Account) -> bool {
+    fn credited(&self, kind: AccountType) -> impl Iterator<Item = &Line> {
         self.lines
             .iter()
-            .any(|line| &line.account == account && line.amount < 0)
+            .filter(move |line| line.account.kind == kind && line.amount < 0)
+    }
+
+    pub fn backs_the_payout(
+        &self,
+        merchant_id: &str,
+        amount: i64,
+        fee: Option<i64>,
+    ) -> Result<(), DebitMismatch> {
+        let wallet_debited = self
+            .lines
+            .iter()
+            .any(|line| line.account.kind == AccountType::Wallet && line.amount > 0);
+        let payables = Account::merchant_payables(merchant_id);
+        let mut owed = self.credited(AccountType::MerchantPayables).peekable();
+        let mut fees = self.credited(AccountType::FeeRevenue).peekable();
+        if !wallet_debited || (owed.peek().is_none() && fees.peek().is_none()) {
+            return Err(DebitMismatch::NotInLedger);
+        }
+        let (to_the_merchant, to_others): (Vec<&Line>, Vec<&Line>) =
+            owed.partition(|line| line.account == payables);
+        if to_the_merchant.is_empty() && !to_others.is_empty() {
+            return Err(DebitMismatch::ForAnotherMerchant);
+        }
+        if -to_the_merchant.iter().map(|line| line.amount).sum::<i64>() != amount {
+            return Err(DebitMismatch::OfAnotherAmount);
+        }
+        let fee_taken = -fees.map(|line| line.amount).sum::<i64>();
+        if fee.is_some_and(|fee| fee != fee_taken) {
+            return Err(DebitMismatch::OfAnotherFee);
+        }
+        Ok(())
     }
 
     pub fn credits_the_bank(&self, amount: i64) -> bool {
@@ -450,11 +552,34 @@ pub struct Reconciliation {
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
+    pub recharge_suspense: Clearing,
     pub wallet_balances: i64,
     pub difference: i64,
     pub unbalanced_entries: i64,
     pub mismatched_wallet_count: i64,
     pub mismatched_wallets: Vec<WalletMismatch>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedger {
+    pub merchant_id: String,
+    pub payables: i64,
+    pub open_payouts: i64,
+    pub confirmed_payouts: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedgers {
+    pub fee_revenue: i64,
+    pub merchants: Vec<MerchantLedger>,
+    pub next_after: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MerchantLedgerPage {
+    pub up_to: Option<i64>,
+    pub after: Option<String>,
+    pub size: i64,
 }
 
 impl Reconciliation {
@@ -487,6 +612,10 @@ impl Reconciliation {
             AccountType::BankTransferClearing,
             -debit_of(AccountType::BankTransferClearing),
         );
+        let held_recharges = clearing(
+            AccountType::RechargeSuspense,
+            -debit_of(AccountType::RechargeSuspense),
+        );
         Self {
             bank,
             wallets,
@@ -494,9 +623,11 @@ impl Reconciliation {
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
+            recharge_suspense: held_recharges,
             wallet_balances,
             difference: bank + direct_top_ups.balance
                 - bank_transfers.balance
+                - held_recharges.balance
                 - wallet_balances
                 - merchant_payables
                 - fee_revenue,
@@ -605,6 +736,200 @@ pub struct Wallet {
     pub member_money_id: i64,
     pub membership_id: i64,
     pub balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Review {
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub state: ReviewState,
+    pub review_needed_at: SystemTime,
+    pub attempts: i32,
+    pub last_error: Option<String>,
+    pub deadline_id: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewState {
+    RollbackUnconfirmed,
+    DeadlineFailed,
+}
+
+impl ReviewState {
+    pub const ALL: [ReviewState; 2] = [
+        ReviewState::RollbackUnconfirmed,
+        ReviewState::DeadlineFailed,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::DeadlineFailed => "DEADLINE_FAILED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DeadlineRunAgain {
+    Scheduled { request_id: String },
+    NotFailed,
+    NamesNoTopUp,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageCancelled {
+    Cancelled { request_id: String, kind: String },
+    NotWaiting,
+    BeingSent,
+    NoCall,
+    TopUpHasNoDeadline,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateDeadline {
+    pub deadline_id: String,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub late: Duration,
+    pub failed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LateMessage {
+    pub message_id: String,
+    pub request_id: Option<String>,
+    pub kind: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub waited: Duration,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct LateWork {
+    pub deadlines: Vec<LateDeadline>,
+    pub messages: Vec<LateMessage>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Resolution {
+    Refunded,
+    Charged,
+}
+
+impl Resolution {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Refunded => "REFUNDED",
+            Self::Charged => "CHARGED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Refunded, Self::Charged]
+            .into_iter()
+            .find(|resolution| resolution.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundAsked {
+    Finished,
+    Unconfirmed,
+    Refused,
+    NotAnswered,
+}
+
+impl RefundAsked {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Finished => "REFUNDED",
+            Self::Unconfirmed => "UNCONFIRMED",
+            Self::Refused => "REFUSED",
+            Self::NotAnswered => "NOT_ANSWERED",
+        }
+    }
+
+    pub fn error(self) -> &'static str {
+        match self {
+            Self::Finished => "The bank confirmed the refund",
+            Self::Unconfirmed => "The bank has not confirmed the refund",
+            Self::Refused => "The bank refused the refund",
+            Self::NotAnswered => "banking-service did not answer",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewActionKind {
+    AskAgain,
+    Resolve,
+    RunDeadlineAgain,
+    CancelMessage,
+}
+
+impl ReviewActionKind {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::AskAgain => "ASK_AGAIN",
+            Self::Resolve => "RESOLVE",
+            Self::RunDeadlineAgain => "RUN_DEADLINE_AGAIN",
+            Self::CancelMessage => "CANCEL_MESSAGE",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReasonCode {
+    SystemFault,
+    ConfirmedWithTheOtherSide,
+    CustomerRequest,
+    Other,
+}
+
+impl ReasonCode {
+    pub const ALL: [ReasonCode; 4] = [
+        ReasonCode::SystemFault,
+        ReasonCode::ConfirmedWithTheOtherSide,
+        ReasonCode::CustomerRequest,
+        ReasonCode::Other,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::SystemFault => "SYSTEM_FAULT",
+            Self::ConfirmedWithTheOtherSide => "CONFIRMED_WITH_THE_OTHER_SIDE",
+            Self::CustomerRequest => "CUSTOMER_REQUEST",
+            Self::Other => "OTHER",
+        }
+    }
+
+    pub fn named(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|code| code.name() == value)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Reason {
+    pub code: ReasonCode,
+    pub note: String,
+    pub reference: Option<String>,
+    pub staff: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewAction {
+    pub request_id: String,
+    pub action: ReviewActionKind,
+    pub outcome: &'static str,
+    pub reason: Reason,
+    pub subject: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -748,6 +1073,72 @@ mod tests {
         ] {
             assert_eq!(Entry::found("k", lines.clone()), None, "{lines:?}");
         }
+    }
+
+    #[test]
+    fn a_payout_is_backed_only_by_the_debit_of_a_payment_to_its_merchant_by_its_amount_and_fee() {
+        let payee = |merchant_id: &str, fee| Payee {
+            merchant_id: merchant_id.to_owned(),
+            fee,
+        };
+        let paid = Entry::payment("p", "7", 3000, &payee("5", 90));
+
+        assert_eq!(paid.backs_the_payout("5", 2910, Some(90)), Ok(()));
+        assert_eq!(paid.backs_the_payout("5", 2910, None), Ok(()));
+        for (entry, merchant, amount, fee, mismatch) in [
+            (
+                Entry::wallet_to_bank("p", "7", 3000),
+                "5",
+                3000,
+                None,
+                DebitMismatch::NotInLedger,
+            ),
+            (
+                Entry::payment("p", "7", 3000, &payee("5", 90)).reversed_as("r"),
+                "5",
+                2910,
+                None,
+                DebitMismatch::NotInLedger,
+            ),
+            (
+                paid.clone(),
+                "6",
+                2910,
+                None,
+                DebitMismatch::ForAnotherMerchant,
+            ),
+            (
+                paid.clone(),
+                "5",
+                2911,
+                None,
+                DebitMismatch::OfAnotherAmount,
+            ),
+            (
+                paid.clone(),
+                "5",
+                2910,
+                Some(89),
+                DebitMismatch::OfAnotherFee,
+            ),
+            (
+                Entry::payment("p", "7", 1000, &payee("5", 1000)),
+                "5",
+                1,
+                None,
+                DebitMismatch::OfAnotherAmount,
+            ),
+        ] {
+            assert_eq!(
+                entry.backs_the_payout(merchant, amount, fee),
+                Err(mismatch),
+                "{entry:?}"
+            );
+        }
+        assert_eq!(
+            Entry::payment("p", "7", 1000, &payee("5", 0)).backs_the_payout("5", 1000, Some(0)),
+            Ok(())
+        );
     }
 
     #[test]

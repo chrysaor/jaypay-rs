@@ -1,7 +1,0 @@
-repoURL: file:///jaypay/git/jaypay.git
-revision: local
-environment: staging
-namespace: staging
-pollSeconds: 20
-chartRepoURL: https://github.com/chrysaor/jaypay-rs.git
-environmentRevision: main

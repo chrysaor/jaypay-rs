@@ -4,7 +4,9 @@ import { EventFlow } from './screens/EventFlow'
 import { MemberDetail } from './screens/MemberDetail'
 import { Members } from './screens/Members'
 import { MyAccount } from './screens/MyAccount'
+import { Payouts } from './screens/Payouts'
 import { RegionalMoney } from './screens/RegionalMoney'
+import { Reviews } from './screens/Reviews'
 import { Settlement } from './screens/Settlement'
 import { Callback, NoRole, SignedOut, SignInAgain, SignInRedirect } from './screens/SignIn'
 import { useKeepFresh, useSession, useSignOut, type Session } from './session'
@@ -13,6 +15,8 @@ const menu = [
   { to: '/members', label: 'Members' },
   { to: '/event-flow', label: 'Event flow' },
   { to: '/settlement', label: 'Settlement' },
+  { to: '/payouts', label: 'Payouts' },
+  { to: '/reviews', label: 'Reviews' },
   { to: '/money', label: 'Regional money' },
   { to: '/account', label: 'My account' },
 ]
@@ -82,6 +86,8 @@ export function App() {
         <Route path="members/:membershipId" element={<MemberDetail />} />
         <Route path="money" element={<RegionalMoney />} />
         <Route path="settlement" element={<Settlement />} />
+        <Route path="payouts" element={<Payouts />} />
+        <Route path="reviews" element={<Reviews />} />
         <Route path="event-flow" element={<EventFlow />} />
         <Route path="account" element={<MyAccount />} />
         <Route path="*" element={<NotFound />} />

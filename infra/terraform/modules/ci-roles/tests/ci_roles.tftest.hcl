@@ -75,8 +75,13 @@ run "the_role_that_applies_gets_the_named_policies_and_the_state" {
   command = plan
 
   assert {
-    condition     = toset(keys(aws_iam_role_policy_attachment.apply)) == toset(["arn:aws:iam::aws:policy/AdministratorAccess", "arn:aws:iam::111122223333:policy/example-state-dev"])
-    error_message = "the role that applies lacks a named policy or the policy of its state"
+    condition     = keys(aws_iam_role_policy_attachment.apply) == ["arn:aws:iam::aws:policy/AdministratorAccess"]
+    error_message = "the role that applies lacks a named policy"
+  }
+
+  assert {
+    condition     = aws_iam_role_policy_attachment.apply_writes_the_state.policy_arn == "arn:aws:iam::111122223333:policy/example-state-dev"
+    error_message = "the role that applies lacks the policy of its state"
   }
 }
 
@@ -126,4 +131,12 @@ run "a_role_that_applies_without_a_policy_is_refused" {
   }
 
   expect_failures = [var.apply_policies]
+}
+
+run "a_state_policy_made_in_the_same_apply_can_be_planned" {
+  command = plan
+
+  module {
+    source = "./tests/state_policy_made_in_the_same_apply"
+  }
 }

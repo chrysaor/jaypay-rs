@@ -3,6 +3,7 @@ locals {
   node_policies    = ["AmazonEKSWorkerNodePolicy", "AmazonEKS_CNI_Policy", "AmazonEC2ContainerRegistryPullOnly"]
   addons           = ["vpc-cni", "kube-proxy", "coredns", "eks-pod-identity-agent"]
   logs             = ["api", "audit", "authenticator", "controllerManager", "scheduler"]
+  addon_settings   = { vpc-cni = jsonencode({ enableNetworkPolicy = "true" }) }
   log_group        = "/aws/eks/${var.name}/cluster"
   log_group_arn    = "arn:${data.aws_partition.current.partition}:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:${local.log_group}"
 }
@@ -172,6 +173,8 @@ resource "aws_eks_addon" "this" {
 
   cluster_name = aws_eks_cluster.this.name
   addon_name   = each.key
+
+  configuration_values = lookup(local.addon_settings, each.key, null)
 
   depends_on = [aws_eks_node_group.this]
 }
