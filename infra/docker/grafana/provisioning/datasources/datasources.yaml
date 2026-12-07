@@ -9,6 +9,16 @@ datasources:
     isDefault: true
     editable: false
 
+  - name: Alertmanager
+    uid: alertmanager
+    type: alertmanager
+    access: proxy
+    url: http://alertmanager:9093
+    editable: false
+    jsonData:
+      implementation: prometheus
+      handleGrafanaManagedAlerts: false
+
   - name: ClickHouse
     uid: clickhouse
     type: grafana-clickhouse-datasource
