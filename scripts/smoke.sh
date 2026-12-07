@@ -1276,7 +1276,7 @@ expect "the payout stop without a token" 401 GET "$settlement/api/payment/settle
 for role in ADMIN OPERATOR VIEWER; do
   as_settlement "$role" expect "the payout stop for the admin console role $role" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 done
-as_staff ADMIN expect "the payout stop with a token of the admin console" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+as_staff ADMIN expect "the payout stop with a token of the admin console" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "the payout stop through the admin console" 404 GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "lifting the payout stop through the admin console" 404 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
 
