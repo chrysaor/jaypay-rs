@@ -198,6 +198,9 @@ spec:
       name: admin-admin-remittance
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-banking
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -654,6 +657,40 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-operator-banking
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/differences/[0-9]+/investigate
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/differences/[0-9]+/resolve
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-banking
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: banking-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-operator-membership
   labels:
     app.kubernetes.io/name: gateway
@@ -731,6 +768,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/late-work/messages/[^/]+/cancel
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences/[0-9]+/investigate
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences/[0-9]+/resolve
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -873,6 +918,22 @@ spec:
           path:
             type: RegularExpression
             value: /api/banking/banking/account/[0-9]+/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/runs
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/differences
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/statements/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/banking/banking/statement-reconciliation/differences/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -991,6 +1052,18 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/approvals
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/comparisons
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/bank-balance/differences/[0-9]+/changes
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2537,6 +2610,9 @@ metadata:
     app.kubernetes.io/part-of: jaypay
 spec:
   targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-banking
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-membership

@@ -1,13 +1,15 @@
 use std::time::Duration;
 
+use time::{Date, OffsetDateTime};
 use tracing::{info, warn};
 
 use crate::domain::{
-    BankClaim, ChangeStatus, ChangeType, ClaimStatus, DeadlineRunAgain, DebitMismatch, Entry,
-    LateWork, MerchantLedgerPage, MerchantLedgers, MessageCancelled, Payee, PaymentRefund, Reason,
-    RechargeFailure, Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution,
-    Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
-    debit_of_the_remittance,
+    BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
+    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimStatus, ComparedDay,
+    DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
+    MessageCancelled, Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked,
+    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
+    Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -1239,4 +1241,154 @@ pub async fn need_review<B: Books>(
 ) -> Result<(), StoreFailed> {
     hold_in_suspense(books, request_id).await?;
     books.need_review(request_id, attempts, error).await
+}
+
+pub const DAYS_COMPARED_AT_ONCE: usize = 31;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BankingNotAnswered;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BalanceActFailed {
+    NotFound,
+    StateConflict,
+    EvidenceRequired,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for BalanceActFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+pub trait BankBalanceSource: Send + Sync {
+    fn balance_after(
+        &self,
+        after: Option<Date>,
+    ) -> impl Future<Output = Result<BankDay, BankingNotAnswered>> + Send;
+}
+
+pub trait BalanceBooks: Send + Sync {
+    fn last_compared(&self) -> impl Future<Output = Result<Option<Date>, StoreFailed>> + Send;
+
+    fn not_reconciled(&self, day: Date) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn banking_did_not_answer(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn compare(
+        &self,
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: BankSide,
+    ) -> impl Future<Output = Result<Option<BalanceComparison>, StoreFailed>> + Send;
+
+    fn recount(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn comparisons(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<ComparedDay>, StoreFailed>> + Send;
+
+    fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<BalanceDifference>, StoreFailed>> + Send;
+
+    fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Option<Vec<BalanceDifferenceChange>>, StoreFailed>> + Send;
+
+    fn act(
+        &self,
+        difference_id: i64,
+        action: BalanceDifferenceAction,
+        by: &Reason,
+    ) -> impl Future<Output = Result<BalanceDifference, BalanceActFailed>> + Send;
+}
+
+pub struct BankBalances<S, B> {
+    store: S,
+    bank: B,
+}
+
+impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
+    pub fn new(store: S, bank: B) -> Self {
+        Self { store, bank }
+    }
+
+    pub async fn compare_due_days(&self) -> Result<Vec<BalanceComparison>, StoreFailed> {
+        let mut compared = Vec::new();
+        for _ in 0..DAYS_COMPARED_AT_ONCE {
+            let last = self.store.last_compared().await?;
+            match self.bank.balance_after(last).await {
+                Err(BankingNotAnswered) => {
+                    warn!("banking-service did not answer the balance of its statement");
+                    self.store.banking_did_not_answer().await?;
+                    break;
+                }
+                Ok(BankDay::NothingYet | BankDay::NotDueYet) => break,
+                Ok(BankDay::NotReconciled(day)) => {
+                    self.store.not_reconciled(day).await?;
+                    break;
+                }
+                Ok(BankDay::Reconciled { day, cut_off, bank }) => {
+                    if let Some(comparison) = self.store.compare(day, cut_off, bank).await? {
+                        info!(%day, outcome = comparison.outcome.name(), unexplained = comparison.unexplained, "Compared the balance of the bank with the ledger");
+                        compared.push(comparison);
+                    }
+                }
+            }
+        }
+        self.store.recount().await?;
+        Ok(compared)
+    }
+
+    pub async fn comparisons(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ComparedDay>, StoreFailed> {
+        self.store.comparisons(before, limit).await
+    }
+
+    pub async fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<BalanceDifference>, StoreFailed> {
+        self.store.differences(unresolved_only, before, limit).await
+    }
+
+    pub async fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<Vec<BalanceDifferenceChange>>, StoreFailed> {
+        self.store
+            .difference_changes(difference_id, before, limit)
+            .await
+    }
+
+    pub async fn act(
+        &self,
+        difference_id: i64,
+        action: BalanceDifferenceAction,
+        by: &Reason,
+    ) -> Result<BalanceDifference, BalanceActFailed> {
+        if action == BalanceDifferenceAction::Resolve && by.reference.is_none() {
+            return Err(BalanceActFailed::EvidenceRequired);
+        }
+        let acted = self.store.act(difference_id, action, by).await?;
+        self.store.recount().await?;
+        Ok(acted)
+    }
 }

@@ -29,6 +29,13 @@ JayPay is a study project and is not safe to run with real money or real users. 
 - A payout the bank refuses keeps its payment unsettled until the merchant registers another account, and the next settlement run then pays it to that account.
 - A merchant record that was stored with a fee rate of 10000 basis points before the limit of 1000 keeps it. A payment of such a merchant has a payout of 0, which the ledger does not record, so it stays `PAID` and no list shows it. Set the rate of the merchant to 1000 or less: payments taken after that settle, the ones taken before keep the rate they were taken at.
 
+**Background tasks**
+
+- Three background tasks still end for good when they panic, and only a restart of the process starts them again. Their panics are not counted in `jaypay_worker_panics_total` ([#277](https://github.com/chrysaor/jaypay-rs/issues/277)):
+  - The sender of flow steps in `libs/common/src/flow.rs` owns the queue that the services put steps into, so a new start of it would have no queue. After such a panic `flow_steps_dropped_total` counts every later step as dropped with the reason `sender_stopped`, and `FlowStepsDropped` fires.
+  - The task of a Kafka consumer in `libs/common/src/consumer.rs` that connects and starts a reader for each partition. A reader that panics is started again by that task already, which itself only connects and lists the partitions.
+  - The run of traffic-generator, a load tool that no environment depends on.
+
 **Local dependencies**
 
 - Vault runs in dev mode: it keeps the key in memory, unsealed, and writes it again from `ENCRYPTION_KEY` at every start, and its root token sits in `infra/docker/.env`.

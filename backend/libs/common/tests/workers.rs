@@ -7,9 +7,10 @@ use std::{
     time::Duration,
 };
 
-use durably_outbox::Panics;
-use jaypay_common::metrics::Metrics;
-use money_service::{adapter::metrics::WorkerPanics, keep_running};
+use jaypay_common::{
+    metrics::Metrics,
+    workers::{Panics, Workers, keep_running},
+};
 use tokio::{sync::Notify, time::timeout};
 
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -17,7 +18,7 @@ const PATIENCE: Duration = Duration::from_secs(20);
 #[tokio::test]
 async fn a_worker_that_panics_or_ends_is_started_again_and_its_panics_are_served_by_worker() {
     let metrics = Metrics::default();
-    let panics = WorkerPanics::new(&metrics);
+    let panics = Workers::new(&metrics);
     let before_any_worker = metrics.encode();
     let of_the_probe = Panics::default();
     let of_its_twin = Panics::default();

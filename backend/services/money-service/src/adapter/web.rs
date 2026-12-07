@@ -22,6 +22,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
+    paging::Page,
     staff::{SERVICE_NOT_NAMED, StaffReason, service_named, staff_reason},
 };
 use serde::Serialize;
@@ -32,27 +33,33 @@ use crate::{
     AMOUNT_MAX,
     adapter::{
         approvals::{self, Adjustment, StaffActions},
+        bank_balance::{PgBalances, day_text},
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
         persistence::PgMoney,
     },
     application::{
-        ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED, LateWorkFailed, MESSAGE_CANCELLED,
-        MoneyService, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
-        VoidFailed,
+        BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
+        LateWorkFailed, MESSAGE_CANCELLED, MoneyService, PayoutFailed, PayoutRequest, RefundFailed,
+        ReviewFailed, StoreFailed, VoidFailed,
     },
     domain::{
-        Clearing, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode,
-        Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
-        WalletMismatch, well_formed_number, well_formed_request_id,
+        BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange, Clearing, ComparedDay,
+        DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger, MerchantLedgerPage,
+        MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch,
+        Resolution, Review, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
+        well_formed_request_id,
     },
 };
 
 pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
 type Service = State<Arc<Money>>;
+
+pub type Balances = BankBalances<PgBalances, BankingService>;
+
+type BalanceService = State<Arc<Balances>>;
 
 pub const MERCHANT_LEDGER_PAGE: i64 = 200;
 pub const LARGEST_MERCHANT_LEDGER_PAGE: i64 = 1000;
@@ -109,6 +116,7 @@ impl Rejection {
 enum Refused {
     Rejected(Rejection),
     Conflict(Rejection),
+    NotFound(Rejection),
     Unavailable(Rejection),
     NotYours(NotYourMembership),
     Body(BodyRefused),
@@ -121,6 +129,7 @@ impl Refused {
         match self {
             Self::Rejected(rejection) => (StatusCode::BAD_REQUEST, Json(rejection)).into_response(),
             Self::Conflict(rejection) => (StatusCode::CONFLICT, Json(rejection)).into_response(),
+            Self::NotFound(rejection) => (StatusCode::NOT_FOUND, Json(rejection)).into_response(),
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
@@ -1586,5 +1595,321 @@ async fn reconcile(State(money): Service, uri: Uri) -> Response {
         let reconciliation = money.reconcile().await?;
         Ok(ReconciliationDetail::from(reconciliation))
     };
+    answered(uri.path(), answer.await)
+}
+
+pub fn bank_balance_routes(balances: Arc<Balances>) -> Router {
+    Router::new()
+        .route("/ledger/bank-balance/comparisons", get(balance_comparisons))
+        .route("/ledger/bank-balance/differences", get(balance_differences))
+        .route(
+            "/ledger/bank-balance/differences/{differenceId}/changes",
+            get(balance_difference_changes),
+        )
+        .route(
+            "/ledger/bank-balance/differences/{differenceId}/investigate",
+            post(investigate_balance_difference),
+        )
+        .route(
+            "/ledger/bank-balance/differences/{differenceId}/resolve",
+            post(resolve_balance_difference),
+        )
+        .with_state(balances)
+}
+
+impl From<BalanceActFailed> for Refused {
+    fn from(failed: BalanceActFailed) -> Self {
+        match failed {
+            BalanceActFailed::NotFound => Self::NotFound(Rejection::new(
+                "DIFFERENCE_NOT_FOUND",
+                "No bank balance difference has this id.",
+            )),
+            BalanceActFailed::StateConflict => Self::Conflict(Rejection::new(
+                "DIFFERENCE_STATE_CONFLICT",
+                "The difference is not in a state that allows this action, so nothing changed.",
+            )),
+            BalanceActFailed::EvidenceRequired => Self::Rejected(Rejection::new(
+                "EVIDENCE_REQUIRED",
+                "Send the reference of the evidence that resolves the difference, 1 to 200 characters.",
+            )),
+            BalanceActFailed::StoreFailed => Self::Failed,
+        }
+    }
+}
+
+fn single<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a str>, ()> {
+    let mut sent = pairs.iter().filter(|(name, _)| name == key);
+    let first = sent.next().map(|(_, value)| value.as_str());
+    if sent.next().is_some() {
+        return Err(());
+    }
+    Ok(first)
+}
+
+fn page(pairs: &[(String, String)]) -> Result<Page, Refused> {
+    Page::asked(pairs).map_err(Refused::Answered)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComparisonList {
+    comparisons: Vec<ComparisonView>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceDifferenceList {
+    differences: Vec<BalanceDifferenceView>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceChangeList {
+    changes: Vec<BalanceChangeView>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ComparisonView {
+    comparison_id: i64,
+    day: String,
+    outcome: &'static str,
+    attempts: i32,
+    cut_off: Option<String>,
+    statement_revision: Option<i32>,
+    ledger_balance: Option<i64>,
+    bank_balance: Option<i64>,
+    opening_balances: Option<i64>,
+    statement_differences: Option<i64>,
+    booked_after_the_cut_off: Option<i64>,
+    payouts_in_flight: Option<i64>,
+    remittances_in_flight: Option<i64>,
+    top_ups_in_flight: Option<i64>,
+    unexplained: Option<i64>,
+    first_tried_at: String,
+    last_tried_at: String,
+    compared_at: Option<String>,
+}
+
+impl From<ComparedDay> for ComparisonView {
+    fn from(compared: ComparedDay) -> Self {
+        let figures = compared.figures;
+        Self {
+            comparison_id: compared.comparison_id,
+            day: day_text(compared.day),
+            outcome: compared.outcome.name(),
+            attempts: compared.attempts,
+            cut_off: compared.cut_off.map(text),
+            statement_revision: compared.statement_revision,
+            ledger_balance: figures.map(|f| f.ledger_balance),
+            bank_balance: figures.map(|f| f.bank_balance),
+            opening_balances: figures.map(|f| f.opening_balances),
+            statement_differences: figures.map(|f| f.statement_differences),
+            booked_after_the_cut_off: figures.map(|f| f.booked_after_the_cut_off),
+            payouts_in_flight: figures.map(|f| f.payouts_in_flight),
+            remittances_in_flight: figures.map(|f| f.remittances_in_flight),
+            top_ups_in_flight: figures.map(|f| f.top_ups_in_flight),
+            unexplained: figures.map(|f| f.unexplained),
+            first_tried_at: text(compared.first_tried_at),
+            last_tried_at: text(compared.last_tried_at),
+            compared_at: compared.compared_at.map(text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceDifferenceView {
+    difference_id: i64,
+    day: String,
+    amount: i64,
+    state: &'static str,
+    resolution: Option<String>,
+    closed_by_day: Option<String>,
+    found_at: String,
+    resolved_at: Option<String>,
+}
+
+impl From<BalanceDifference> for BalanceDifferenceView {
+    fn from(difference: BalanceDifference) -> Self {
+        Self {
+            difference_id: difference.difference_id,
+            day: day_text(difference.day),
+            amount: difference.amount,
+            state: difference.state.name(),
+            resolution: difference.resolution,
+            closed_by_day: difference.closed_by_day.map(day_text),
+            found_at: text(difference.found_at),
+            resolved_at: difference.resolved_at.map(text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceChangeView {
+    change_id: i64,
+    action: String,
+    state_before: Option<String>,
+    state_after: String,
+    changed_by: String,
+    staff: Option<String>,
+    service: Option<String>,
+    reason_code: String,
+    reason: String,
+    reference: Option<String>,
+    changed_at: String,
+}
+
+impl From<BalanceDifferenceChange> for BalanceChangeView {
+    fn from(change: BalanceDifferenceChange) -> Self {
+        Self {
+            change_id: change.change_id,
+            action: change.action,
+            state_before: change.state_before,
+            state_after: change.state_after,
+            changed_by: change.changed_by,
+            staff: change.staff,
+            service: change.service,
+            reason_code: change.reason_code,
+            reason: change.reason,
+            reference: change.reference,
+            changed_at: text(change.changed_at),
+        }
+    }
+}
+
+async fn balance_comparisons(
+    State(balances): BalanceService,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let page = page(&pairs)?;
+        let listed = page.cut(
+            balances.comparisons(page.before, page.one_more()).await?,
+            |row| row.comparison_id,
+        );
+        Ok(ComparisonList {
+            comparisons: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn balance_differences(
+    State(balances): BalanceService,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let page = page(&pairs)?;
+        let unresolved_only = match single(&pairs, "state") {
+            Ok(None | Some("unresolved")) => true,
+            Ok(Some("all")) => false,
+            _ => {
+                return Err(Refused::from(Rejection::new(
+                    "INVALID_STATE",
+                    "Send state once, as unresolved or all.",
+                )));
+            }
+        };
+        let listed = page.cut(
+            balances
+                .differences(unresolved_only, page.before, page.one_more())
+                .await?,
+            |row| row.difference_id,
+        );
+        Ok(BalanceDifferenceList {
+            differences: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+fn difference_id(sent: &str) -> Result<i64, Refused> {
+    sent.parse::<i64>()
+        .ok()
+        .filter(|id| *id > 0)
+        .ok_or_else(|| {
+            Refused::NotFound(Rejection::new(
+                "DIFFERENCE_NOT_FOUND",
+                "No bank balance difference has this id.",
+            ))
+        })
+}
+
+async fn balance_difference_changes(
+    State(balances): BalanceService,
+    uri: Uri,
+    Path(sent): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let id = difference_id(&sent)?;
+        let page = page(&pairs)?;
+        let listed = page.cut(
+            balances
+                .difference_changes(id, page.before, page.one_more())
+                .await?
+                .ok_or(BalanceActFailed::NotFound)?,
+            |row| row.change_id,
+        );
+        Ok(BalanceChangeList {
+            changes: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn act_on_balance_difference(
+    balances: &Balances,
+    headers: &HeaderMap,
+    sent: &str,
+    body: &Bytes,
+    action: BalanceDifferenceAction,
+) -> Result<BalanceDifferenceView, Refused> {
+    let id = difference_id(sent)?;
+    let acting = acting(headers, body)?;
+    Ok(balances.act(id, action, &acting.reason).await?.into())
+}
+
+async fn investigate_balance_difference(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = act_on_balance_difference(
+        &balances,
+        &headers,
+        &sent,
+        &body,
+        BalanceDifferenceAction::Investigate,
+    );
+    answered(uri.path(), answer.await)
+}
+
+async fn resolve_balance_difference(
+    State(balances): BalanceService,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = act_on_balance_difference(
+        &balances,
+        &headers,
+        &sent,
+        &body,
+        BalanceDifferenceAction::Resolve,
+    );
     answered(uri.path(), answer.await)
 }

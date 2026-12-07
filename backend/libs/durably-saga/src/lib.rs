@@ -276,8 +276,10 @@ impl From<sqlx::Error> for Error {
 /// The step records `message_id` in the inbox of the saga, locks the
 /// instance, and stores what the saga decided. It commits or rolls back with
 /// the rest of `tx`. Two steps of one instance run one after the other: the
-/// second waits for the first to commit and sees its state. A message id the
-/// instance received before returns [`Delivery::Duplicate`].
+/// second waits for the first to commit and sees its state. A message id that
+/// any instance of this kind of saga received before returns
+/// [`Delivery::Duplicate`], so give each message its own id, not one id to
+/// every instance it reaches.
 ///
 /// On an error, roll `tx` back.
 pub async fn deliver<S: Saga>(
@@ -378,6 +380,9 @@ impl<S: Saga> DeadlineHandler for Timeouts<S> {
         let Some(instance) = lock(conn, S::KIND, &id).await? else {
             return Ok(());
         };
+        if instance.ended {
+            return Ok(());
+        }
         let Ok(state) = serde_json::from_value(instance.state) else {
             return Err(Box::new(Leave));
         };

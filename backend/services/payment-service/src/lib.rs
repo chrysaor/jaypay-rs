@@ -198,6 +198,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::{Gauge, Metrics},
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 use tokio::{sync::Semaphore, time::sleep};
 use tracing::{error, warn};
@@ -483,32 +484,18 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         },
         encryption,
     )?);
-    let dispatcher = webhook_dispatcher(&database);
-    tokio::spawn(async move { dispatcher.run(std::future::pending::<()>()).await });
-    tokio::spawn(deliver_webhooks_every(
-        payments.clone(),
-        WebhookGauges::new(&metrics),
-        WEBHOOK_DELIVER_EVERY,
-    ));
-    tokio::spawn(sweep_every(
-        payments.clone(),
-        metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP),
-        SWEEP_EVERY,
-    ));
-    tokio::spawn(settle_every(
-        payments.clone(),
-        BalanceGauges::new(&metrics),
-        SETTLE_EVERY,
-    ));
-    tokio::spawn(sweep_refunds_every(
-        payments.clone(),
-        RefundGauges::new(&metrics),
-        SWEEP_EVERY,
-    ));
-    tokio::spawn(reconcile_merchants_on_schedule(
-        payments.clone(),
-        MERCHANT_RECONCILE_DUE_CHECK_EVERY,
-    ));
+    run_in_background(&payments, &metrics, BACKGROUND);
+    let workers = Workers::new(&metrics);
+    let dispatcher = Arc::new(webhook_dispatcher(&database));
+    workers.start_counted(
+        "webhook-outbox",
+        dispatcher.panics(),
+        RESTART_AFTER,
+        move || {
+            let dispatcher = dispatcher.clone();
+            async move { dispatcher.run(std::future::pending::<()>()).await }
+        },
+    );
     let approving = approvals(
         payments.clone(),
         database.pool().clone(),
@@ -519,7 +506,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )?)),
     );
     let gate = staff_gate(approving.clone(), tiers, money, &metrics)?;
-    tokio::spawn(approvals_every(approving.clone(), SWEEP_EVERY));
+    let swept = approving.clone();
+    workers.start("approvals", RESTART_AFTER, move || {
+        approvals_every(swept.clone(), SWEEP_EVERY)
+    });
     Ok(App::with_database(
         router(payments, AMOUNT_MAX, approving, gate),
         metrics,
@@ -623,6 +613,51 @@ pub async fn sweep_once(payments: &Payments, given_up: &Gauge) {
     }
 }
 
+pub struct Background {
+    pub sweep_every: Duration,
+    pub settle_every: Duration,
+    pub merchant_reconcile_check_every: Duration,
+    pub restart_after: Duration,
+}
+
+pub const BACKGROUND: Background = Background {
+    sweep_every: SWEEP_EVERY,
+    settle_every: SETTLE_EVERY,
+    merchant_reconcile_check_every: MERCHANT_RECONCILE_DUE_CHECK_EVERY,
+    restart_after: RESTART_AFTER,
+};
+
+pub fn run_in_background(payments: &Arc<Payments>, metrics: &Metrics, background: Background) {
+    let workers = Workers::new(metrics);
+    let given_up = metrics.gauge(SWEEPS_GIVEN_UP, SWEEPS_GIVEN_UP_HELP);
+    let sweeping = payments.clone();
+    workers.start("sweep", background.restart_after, move || {
+        sweep_every(sweeping.clone(), given_up.clone(), background.sweep_every)
+    });
+    let settling = payments.clone();
+    let balances = BalanceGauges::new(metrics);
+    workers.start("settle", background.restart_after, move || {
+        settle_every(settling.clone(), balances.clone(), background.settle_every)
+    });
+    let refunding = payments.clone();
+    let refunds = RefundGauges::new(metrics);
+    workers.start("sweep-refunds", background.restart_after, move || {
+        sweep_refunds_every(refunding.clone(), refunds.clone(), background.sweep_every)
+    });
+    let delivering = payments.clone();
+    let webhooks = WebhookGauges::new(metrics);
+    workers.start("deliver-webhooks", background.restart_after, move || {
+        deliver_webhooks_every(delivering.clone(), webhooks.clone(), WEBHOOK_DELIVER_EVERY)
+    });
+    let reconciling = payments.clone();
+    workers.start("reconcile-merchants", background.restart_after, move || {
+        reconcile_merchants_on_schedule(
+            reconciling.clone(),
+            background.merchant_reconcile_check_every,
+        )
+    });
+}
+
 async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) {
     loop {
         sweep_once(&payments, &given_up).await;
@@ -630,6 +665,7 @@ async fn sweep_every(payments: Arc<Payments>, given_up: Gauge, every: Duration) 
     }
 }
 
+#[derive(Clone)]
 pub struct RefundGauges {
     requested: Gauge,
     requested_oldest: Gauge,
@@ -683,6 +719,7 @@ async fn sweep_refunds_every(payments: Arc<Payments>, gauges: RefundGauges, ever
     }
 }
 
+#[derive(Clone)]
 pub struct WebhookGauges {
     failed: Gauge,
     pending: Gauge,
@@ -738,6 +775,7 @@ async fn deliver_webhooks_every(payments: Arc<Payments>, gauges: WebhookGauges, 
     }
 }
 
+#[derive(Clone)]
 pub struct BalanceGauges {
     negative: Gauge,
     overdue: Gauge,

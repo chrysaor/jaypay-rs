@@ -211,11 +211,73 @@ async fn settles_only_a_paid_payment_and_only_once() {
     assert!(!store.settle(id).await.unwrap());
     assert!(store.conclude(id, PaymentStatus::Paid).await.unwrap());
     assert!(!store.conclude(id, PaymentStatus::Failed).await.unwrap());
+    let paid_out = PayoutAttempt {
+        payment_id: id,
+        attempt: 1,
+        account: BankAccount {
+            bank_name: "jaybank".to_owned(),
+            account_number: "100-1".to_owned(),
+        },
+    };
+    store
+        .attempt(&paid_out, &MembershipId::parse("2").unwrap(), 970)
+        .await
+        .unwrap();
+    store
+        .answered(&paid_out, &BankAnswer::Landed, Duration::from_secs(3600))
+        .await
+        .unwrap();
     assert!(store.settle(id).await.unwrap());
     assert!(!store.settle(id).await.unwrap());
     let settled = store.find(id).await.unwrap().unwrap();
     assert_eq!(settled.status, PaymentStatus::Settled);
     assert!(settled.approved_at.is_some());
+}
+
+#[tokio::test]
+async fn settles_a_paid_payment_only_when_its_last_payout_moved_money() {
+    let postgres = Postgres::start().await;
+    let (_, store, _) = store(&postgres).await;
+    let id = claim(&store, "settle-paid-out").await;
+    store.conclude(id, PaymentStatus::Paid).await.unwrap();
+    let merchant = MembershipId::parse("2").unwrap();
+    let attempt = |number: i32| PayoutAttempt {
+        payment_id: id,
+        attempt: number,
+        account: BankAccount {
+            bank_name: "jaybank".to_owned(),
+            account_number: format!("100-{number}"),
+        },
+    };
+    let wait = Duration::from_secs(3600);
+    let refusal = BankRefusal {
+        code: "NO_SUCH_ACCOUNT".to_owned(),
+        message: "No such account".to_owned(),
+    };
+
+    let without_a_payout = store.settle(id).await.unwrap();
+    store.attempt(&attempt(1), &merchant, 970).await.unwrap();
+    let unconfirmed = store.settle(id).await.unwrap();
+    store
+        .answered(&attempt(1), &BankAnswer::Refused(refusal), wait)
+        .await
+        .unwrap();
+    let refused = store.settle(id).await.unwrap();
+    store.attempt(&attempt(2), &merchant, 970).await.unwrap();
+    store
+        .answered(&attempt(2), &BankAnswer::Landed, wait)
+        .await
+        .unwrap();
+    let paid = store.settle(id).await.unwrap();
+
+    assert_eq!(
+        (without_a_payout, unconfirmed, refused, paid),
+        (false, false, false, true)
+    );
+    assert_eq!(
+        store.find(id).await.unwrap().unwrap().status,
+        PaymentStatus::Settled
+    );
 }
 
 #[tokio::test]
@@ -310,8 +372,8 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
     };
     let wait = Duration::from_secs(3600);
 
-    let (claimed, _) = store.attempt(&first, &merchant, 970).await.unwrap();
-    let (again, _) = store
+    let (claimed, _, inserted) = store.attempt(&first, &merchant, 970).await.unwrap();
+    let (again, _, inserted_again) = store
         .attempt(
             &PayoutAttempt {
                 account: account("300-1"),
@@ -342,7 +404,7 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         .answered(&claimed, &BankAnswer::Landed, wait)
         .await
         .unwrap();
-    let (second, unconfirmed) = store
+    let (second, unconfirmed, second_inserted) = store
         .attempt(
             &PayoutAttempt {
                 payment_id: id,
@@ -354,14 +416,21 @@ async fn keeps_one_payout_attempt_for_each_number_with_the_account_it_was_claime
         )
         .await
         .unwrap();
-    let (current, _) = store.attempt(&first, &merchant, 970).await.unwrap();
+    let (current, _, current_inserted) = store.attempt(&first, &merchant, 970).await.unwrap();
 
     assert_eq!(claimed, first);
     assert_eq!(again, first);
-    assert_eq!(too_early, (first.clone(), PayoutStatus::Unconfirmed));
+    assert_eq!(too_early, (first.clone(), PayoutStatus::Unconfirmed, false));
+    assert_eq!(
+        (inserted, inserted_again, second_inserted, current_inserted),
+        (true, false, true, false)
+    );
     assert_eq!(
         (refused, kept),
-        (PayoutStatus::Refused, PayoutStatus::Refused)
+        (
+            (PayoutStatus::Refused, true),
+            (PayoutStatus::Refused, false)
+        )
     );
     assert_eq!(second.attempt, 2);
     assert_eq!(second.account, account("300-1"));
