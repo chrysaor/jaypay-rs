@@ -6,6 +6,7 @@ CREATE TABLE bank_balance_comparison (
     )),
     attempts integer NOT NULL,
     cut_off timestamptz,
+    statement_revision integer CHECK (statement_revision >= 1),
     ledger_balance bigint,
     bank_balance bigint,
     opening_balances bigint,
@@ -22,6 +23,7 @@ CREATE TABLE bank_balance_comparison (
         (outcome IN ('AGREES', 'EXPLAINED', 'DIFFERENCE_FOUND')) = (compared_at IS NOT NULL)
         AND (compared_at IS NULL) = (unexplained IS NULL)
         AND (compared_at IS NULL) = (cut_off IS NULL)
+        AND (compared_at IS NULL) = (statement_revision IS NULL)
         AND (compared_at IS NULL) = (ledger_balance IS NULL)
         AND (compared_at IS NULL) = (bank_balance IS NULL)
     )

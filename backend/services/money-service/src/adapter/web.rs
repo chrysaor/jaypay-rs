@@ -17,6 +17,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
+    paging::Page,
     staff::{STAFF_NOT_NAMED, staff_named},
 };
 use serde::Serialize;
@@ -50,9 +51,6 @@ type Service = State<Arc<Money>>;
 pub type Balances = BankBalances<PgBalances, BankingService>;
 
 type BalanceService = State<Arc<Balances>>;
-
-pub const BANK_BALANCE_PAGE: i64 = 50;
-pub const LARGEST_BANK_BALANCE_PAGE: i64 = 200;
 
 const LONGEST_REVIEW_REASON: usize = 1000;
 const LONGEST_REVIEW_REFERENCE: usize = 200;
@@ -114,6 +112,7 @@ enum Refused {
     Forbidden(Rejection),
     NotFound(Rejection),
     Unavailable(Rejection),
+    Answered(Box<Response>),
     NotYours(NotYourMembership),
     Body(BodyRefused),
     Failed,
@@ -126,6 +125,7 @@ impl Refused {
             Self::Conflict(rejection) => (StatusCode::CONFLICT, Json(rejection)).into_response(),
             Self::Forbidden(rejection) => (StatusCode::FORBIDDEN, Json(rejection)).into_response(),
             Self::NotFound(rejection) => (StatusCode::NOT_FOUND, Json(rejection)).into_response(),
+            Self::Answered(response) => *response,
             Self::Unavailable(rejection) => {
                 (StatusCode::SERVICE_UNAVAILABLE, Json(rejection)).into_response()
             }
@@ -1272,11 +1272,6 @@ impl From<BalanceActFailed> for Refused {
     }
 }
 
-struct BalancePage {
-    before: Option<i64>,
-    size: i64,
-}
-
 fn single<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a str>, ()> {
     let mut sent = pairs.iter().filter(|(name, _)| name == key);
     let first = sent.next().map(|(_, value)| value.as_str());
@@ -1286,55 +1281,29 @@ fn single<'a>(pairs: &'a [(String, String)], key: &str) -> Result<Option<&'a str
     Ok(first)
 }
 
-fn balance_page(pairs: &[(String, String)]) -> Result<BalancePage, Rejection> {
-    let refused = || {
-        Rejection::new(
-            "INVALID_PAGE",
-            format!(
-                "Send size once, as a whole number from 1 to {LARGEST_BANK_BALANCE_PAGE}, and before once, as the nextBefore of the page before."
-            ),
-        )
-    };
-    let before = match single(pairs, "before").map_err(|()| refused())? {
-        None => None,
-        Some(sent) => Some(
-            sent.parse::<i64>()
-                .ok()
-                .filter(|id| *id > 0)
-                .ok_or_else(refused)?,
-        ),
-    };
-    let size = match single(pairs, "size").map_err(|()| refused())? {
-        None => BANK_BALANCE_PAGE,
-        Some(sent) => sent
-            .parse::<i64>()
-            .ok()
-            .filter(|size| (1..=LARGEST_BANK_BALANCE_PAGE).contains(size))
-            .ok_or_else(refused)?,
-    };
-    Ok(BalancePage { before, size })
+fn page(pairs: &[(String, String)]) -> Result<Page, Refused> {
+    Page::asked(pairs).map_err(Refused::Answered)
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Listed<T> {
-    items: Vec<T>,
+struct ComparisonList {
+    comparisons: Vec<ComparisonView>,
     next_before: Option<i64>,
 }
 
-fn listed<R, T>(
-    rows: Vec<R>,
-    page: &BalancePage,
-    id: fn(&R) -> i64,
-    view: fn(R) -> T,
-) -> Listed<T> {
-    let next_before = (rows.len() as i64 == page.size)
-        .then(|| rows.last().map(id))
-        .flatten();
-    Listed {
-        items: rows.into_iter().map(view).collect(),
-        next_before,
-    }
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceDifferenceList {
+    differences: Vec<BalanceDifferenceView>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceChangeList {
+    changes: Vec<BalanceChangeView>,
+    next_before: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -1345,6 +1314,7 @@ struct ComparisonView {
     outcome: &'static str,
     attempts: i32,
     cut_off: Option<String>,
+    statement_revision: Option<i32>,
     ledger_balance: Option<i64>,
     bank_balance: Option<i64>,
     opening_balances: Option<i64>,
@@ -1368,6 +1338,7 @@ impl From<ComparedDay> for ComparisonView {
             outcome: compared.outcome.name(),
             attempts: compared.attempts,
             cut_off: compared.cut_off.map(text),
+            statement_revision: compared.statement_revision,
             ledger_balance: figures.map(|f| f.ledger_balance),
             bank_balance: figures.map(|f| f.bank_balance),
             opening_balances: figures.map(|f| f.opening_balances),
@@ -1452,14 +1423,15 @@ async fn balance_comparisons(
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
-        let page = balance_page(&pairs)?;
-        let rows = balances.comparisons(page.before, page.size).await?;
-        Ok(listed(
-            rows,
-            &page,
+        let page = page(&pairs)?;
+        let listed = page.cut(
+            balances.comparisons(page.before, page.one_more()).await?,
             |row| row.comparison_id,
-            ComparisonView::from,
-        ))
+        );
+        Ok(ComparisonList {
+            comparisons: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
     };
     answered(uri.path(), answer.await)
 }
@@ -1470,7 +1442,7 @@ async fn balance_differences(
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
-        let page = balance_page(&pairs)?;
+        let page = page(&pairs)?;
         let unresolved_only = match single(&pairs, "state") {
             Ok(None | Some("unresolved")) => true,
             Ok(Some("all")) => false,
@@ -1481,15 +1453,16 @@ async fn balance_differences(
                 )));
             }
         };
-        let rows = balances
-            .differences(unresolved_only, page.before, page.size)
-            .await?;
-        Ok(listed(
-            rows,
-            &page,
+        let listed = page.cut(
+            balances
+                .differences(unresolved_only, page.before, page.one_more())
+                .await?,
             |row| row.difference_id,
-            BalanceDifferenceView::from,
-        ))
+        );
+        Ok(BalanceDifferenceList {
+            differences: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
     };
     answered(uri.path(), answer.await)
 }
@@ -1514,17 +1487,18 @@ async fn balance_difference_changes(
 ) -> Response {
     let answer = async {
         let id = difference_id(&sent)?;
-        let page = balance_page(&pairs)?;
-        let rows = balances
-            .difference_changes(id, page.before, page.size)
-            .await?
-            .ok_or(BalanceActFailed::NotFound)?;
-        Ok(listed(
-            rows,
-            &page,
+        let page = page(&pairs)?;
+        let listed = page.cut(
+            balances
+                .difference_changes(id, page.before, page.one_more())
+                .await?
+                .ok_or(BalanceActFailed::NotFound)?,
             |row| row.change_id,
-            BalanceChangeView::from,
-        ))
+        );
+        Ok(BalanceChangeList {
+            changes: listed.items.into_iter().map(Into::into).collect(),
+            next_before: listed.next_before,
+        })
     };
     answered(uri.path(), answer.await)
 }

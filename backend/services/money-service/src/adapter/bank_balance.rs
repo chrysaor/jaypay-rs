@@ -60,6 +60,7 @@ pub fn day_text(day: Date) -> String {
 struct BalanceAnswer {
     state: String,
     day: Option<String>,
+    revision: Option<i32>,
     cut_off: Option<String>,
     closing_balance: Option<i64>,
     statement_differences: Option<i64>,
@@ -81,6 +82,7 @@ impl BalanceAnswer {
                 day: day?,
                 cut_off: instant::parse(self.cut_off.as_deref()?)?,
                 bank: BankSide {
+                    statement_revision: self.revision?,
                     closing_balance: self.closing_balance?,
                     statement_differences: self.statement_differences?,
                     booked_after_the_cut_off: self.booked_after_the_cut_off?,
@@ -213,7 +215,7 @@ SELECT \
 
 macro_rules! comparison_columns {
     () => {
-        "comparison_id, day, outcome, attempts, cut_off, ledger_balance, bank_balance, \
+        "comparison_id, day, outcome, attempts, cut_off, statement_revision, ledger_balance, bank_balance, \
          opening_balances, statement_differences, booked_after_the_cut_off, payouts_in_flight, \
          remittances_in_flight, top_ups_in_flight, unexplained, first_tried_at, last_tried_at, \
          compared_at"
@@ -233,6 +235,7 @@ struct ComparisonRow {
     outcome: String,
     attempts: i32,
     cut_off: Option<OffsetDateTime>,
+    statement_revision: Option<i32>,
     ledger_balance: Option<i64>,
     bank_balance: Option<i64>,
     opening_balances: Option<i64>,
@@ -273,6 +276,7 @@ impl TryFrom<ComparisonRow> for ComparedDay {
             outcome,
             attempts: row.attempts,
             cut_off: row.cut_off,
+            statement_revision: row.statement_revision,
             figures,
             first_tried_at: row.first_tried_at,
             last_tried_at: row.last_tried_at,
@@ -439,8 +443,9 @@ impl BalanceBooks for PgBalances {
         sqlx::query(
             "INSERT INTO bank_balance_comparison (day, outcome, attempts, cut_off, ledger_balance, \
                bank_balance, opening_balances, statement_differences, booked_after_the_cut_off, \
-               payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at) \
-             VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now()) \
+               payouts_in_flight, remittances_in_flight, top_ups_in_flight, unexplained, compared_at, \
+               statement_revision) \
+             VALUES ($1, $2, 1, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, now(), $13) \
              ON CONFLICT (day) DO UPDATE SET outcome = EXCLUDED.outcome, \
                attempts = bank_balance_comparison.attempts + 1, cut_off = EXCLUDED.cut_off, \
                ledger_balance = EXCLUDED.ledger_balance, bank_balance = EXCLUDED.bank_balance, \
@@ -450,7 +455,8 @@ impl BalanceBooks for PgBalances {
                payouts_in_flight = EXCLUDED.payouts_in_flight, \
                remittances_in_flight = EXCLUDED.remittances_in_flight, \
                top_ups_in_flight = EXCLUDED.top_ups_in_flight, unexplained = EXCLUDED.unexplained, \
-               last_tried_at = now(), compared_at = now()",
+               last_tried_at = now(), compared_at = now(), \
+               statement_revision = EXCLUDED.statement_revision",
         )
         .bind(day)
         .bind(comparison.outcome.name())
@@ -464,6 +470,7 @@ impl BalanceBooks for PgBalances {
         .bind(comparison.remittances_in_flight)
         .bind(comparison.top_ups_in_flight)
         .bind(comparison.unexplained)
+        .bind(bank.statement_revision)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;

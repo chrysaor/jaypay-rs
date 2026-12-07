@@ -78,6 +78,7 @@ fn reconciled(day: &str, closing_balance: i64, moved: [i64; 3], explained: [i64;
         "state": "RECONCILED",
         "day": day,
         "outcome": null,
+        "revision": 2,
         "cutOff": format!("{day}T15:00:00Z"),
         "closingBalance": closing_balance,
         "statementDifferences": explained[0],
@@ -207,7 +208,7 @@ impl Books {
     async fn comparisons(&self) -> Vec<Value> {
         let (status, body) = self.get("/ledger/bank-balance/comparisons").await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body["items"].as_array().unwrap().clone()
+        body["comparisons"].as_array().unwrap().clone()
     }
 
     async fn differences(&self, state: &str) -> Vec<Value> {
@@ -215,7 +216,7 @@ impl Books {
             .get(&format!("/ledger/bank-balance/differences?state={state}"))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body["items"].as_array().unwrap().clone()
+        body["differences"].as_array().unwrap().clone()
     }
 
     async fn changes(&self, difference_id: &Value) -> Vec<(String, String)> {
@@ -225,7 +226,7 @@ impl Books {
             ))
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        body["items"]
+        body["changes"]
             .as_array()
             .unwrap()
             .iter()
@@ -281,6 +282,7 @@ async fn the_bank_account_of_the_ledger_at_the_cut_off_agrees_with_the_closing_b
     assert_eq!(compared[0]["bankBalance"], 1000);
     assert_eq!(compared[0]["unexplained"], 0);
     assert_eq!(compared[0]["cutOff"], "2026-01-10T15:00:00Z");
+    assert_eq!(compared[0]["statementRevision"], 2);
     assert!(books.differences("all").await.is_empty());
     assert_eq!(
         books.gauge("jaypay_bank_balance_differences_unresolved"),

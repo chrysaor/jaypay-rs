@@ -946,6 +946,7 @@ pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct BankSide {
+    pub statement_revision: i32,
     pub closing_balance: i64,
     pub statement_differences: i64,
     pub booked_after_the_cut_off: i64,
@@ -1135,6 +1136,7 @@ pub struct ComparedDay {
     pub outcome: ComparisonOutcome,
     pub attempts: i32,
     pub cut_off: Option<OffsetDateTime>,
+    pub statement_revision: Option<i32>,
     pub figures: Option<BalanceComparison>,
     pub first_tried_at: OffsetDateTime,
     pub last_tried_at: OffsetDateTime,
