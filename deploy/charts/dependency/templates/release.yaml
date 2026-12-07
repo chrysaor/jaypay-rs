@@ -1,4 +1,4 @@
-{{- $known := list "postgres" "kafka" "vault" "clickhouse" "settlement-clickhouse" "otel-collector" "prometheus" "grafana" "keycloak" "databases" }}
+{{- $known := list "postgres" "kafka" "vault" "clickhouse" "settlement-clickhouse" "otel-collector" "prometheus" "alertmanager" "grafana" "keycloak" "databases" }}
 {{- if not (has .Release.Name $known) }}
 {{- fail (printf "dependency: no template for release %s, known releases: %s" .Release.Name (join ", " $known)) }}
 {{- end }}

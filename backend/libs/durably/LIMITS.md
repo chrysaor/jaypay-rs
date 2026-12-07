@@ -31,6 +31,10 @@ No crate moves work it gave up on to another table.
 
 [GUARANTEES.md](GUARANTEES.md#what-your-code-must-make-idempotent) says what makes each of these safe.
 
+## Work can be dropped
+
+- `deliver` keeps the record of a message id for the kind of saga, not for the instance. A message id that reaches a second instance of the same kind is `Delivery::Duplicate` there and changes nothing, so a sender that gives one id to a message for several instances moves only the first. `durably-saga/tests/saga.rs`: `a_message_id_is_one_message_for_every_instance_of_a_kind`.
+
 ## Order
 
 - The outbox keeps the order within a key and no order between keys.
@@ -101,7 +105,7 @@ What the source says before any measurement:
 These limits and assumptions are read from the source. No test shows them.
 
 - The clock of the database is never moved in a test, forward or back.
-- The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.4 and no other version. No test runs against a replica or through a failover.
+- The tests run every transaction at `READ COMMITTED`, and on PostgreSQL 18.7 and no other version. No test runs against a replica or through a failover.
 - No test shows the order of a key breaking when a send outlives its lease. The test of a late dispatcher sends one message twice.
 - No test deadlocks two publishers or two steps.
 - No test builds with `panic = "abort"`.

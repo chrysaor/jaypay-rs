@@ -5,6 +5,7 @@ use axum::{
     middleware::Next,
     response::Response,
 };
+use base64::Engine;
 use jaypay_common::{
     error::{Refusal, default_error},
     staff::{self, Requester, SERVICE_NOT_NAMED},
@@ -322,19 +323,30 @@ pub fn view_of(name: &str) -> Option<&'static View> {
     VIEWS.iter().find(|view| view.name == name)
 }
 
-fn listed<'a>(headers: &'a HeaderMap, name: &str) -> impl Iterator<Item = &'a str> {
+fn encoded_list(value: &str) -> Option<Vec<String>> {
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(value.trim())
+        .ok()?;
+    serde_json::from_str::<Vec<String>>(&String::from_utf8(decoded).ok()?).ok()
+}
+
+fn listed(headers: &HeaderMap, name: &str) -> Vec<String> {
     headers
         .get_all(name)
         .iter()
         .filter_map(|value| value.to_str().ok())
-        .flat_map(|value| value.split(','))
-        .map(|item| item.trim().trim_start_matches('/'))
+        .flat_map(|value| {
+            encoded_list(value).unwrap_or_else(|| value.split(',').map(str::to_owned).collect())
+        })
+        .map(|item| item.trim().trim_start_matches('/').to_owned())
         .filter(|item| !item.is_empty())
+        .collect()
 }
 
 pub fn highest_role(headers: &HeaderMap) -> Option<SettlementRole> {
     listed(headers, ROLES_HEADER)
-        .filter_map(SettlementRole::parse)
+        .iter()
+        .filter_map(|role| SettlementRole::parse(role))
         .max()
 }
 
@@ -346,8 +358,9 @@ pub fn reader(headers: &HeaderMap, route: &SiteRoute) -> Result<Reader, Refusal>
             .ok_or(SERVICE_NOT_NAMED),
         Requester::AdminConsole => {
             let view = view_of(route.view).ok_or(VIEW_NOT_REGISTERED)?;
-            let in_a_group =
-                listed(headers, GROUPS_HEADER).any(|group| view.groups.contains(&group));
+            let in_a_group = listed(headers, GROUPS_HEADER)
+                .iter()
+                .any(|group| view.groups.contains(&group.as_str()));
             match highest_role(headers) {
                 Some(role) if role >= route.role && in_a_group => Ok(Reader::Staff(role)),
                 _ => Err(VIEW_NOT_OPEN),
@@ -390,7 +403,14 @@ pub async fn admit(matched: MatchedPath, request: Request, next: Next) -> Respon
     };
     let reader = match reader(request.headers(), route) {
         Ok(reader) => reader,
-        Err(refusal) => return refusal.answer(StatusCode::FORBIDDEN),
+        Err(refusal) => {
+            tracing::warn!(
+                refusal = refusal.error,
+                route = matched.as_str(),
+                "the settlement site refused a request"
+            );
+            return refusal.answer(StatusCode::FORBIDDEN);
+        }
     };
     let path = request.uri().path().to_owned();
     let answer = next.run(request).await;
@@ -433,6 +453,26 @@ mod tests {
             (ROLES_HEADER, roles),
             (GROUPS_HEADER, groups),
         ])
+    }
+
+    #[test]
+    fn roles_and_groups_that_the_gateway_sends_as_an_encoded_list_open_the_view() {
+        let from_the_gateway = staff(
+            "WyJvZmZsaW5lX2FjY2VzcyIsInVtYV9hdXRob3JpemF0aW9uIiwiZGVmYXVsdC1yb2xlcy1zdGFmZiIsInNldHRsZW1lbnQtdmlld2VyIl0=",
+            "WyJmaW5hbmNlIl0=",
+        );
+        let payout_stop = route_of("GET", "/settlement/payout-stop").unwrap();
+        assert_eq!(
+            who(&from_the_gateway, payout_stop),
+            Ok(Reader::Staff(SettlementRole::Viewer))
+        );
+        let payouts = route_of("GET", "/settlement/payouts").unwrap();
+        assert_eq!(who(&from_the_gateway, payouts), Err("VIEW_NOT_OPEN"));
+        let in_a_group_with_a_path = staff("WyJzZXR0bGVtZW50LXZpZXdlciJd", "WyIvZmluYW5jZSJd");
+        assert_eq!(
+            who(&in_a_group_with_a_path, payout_stop),
+            Ok(Reader::Staff(SettlementRole::Viewer))
+        );
     }
 
     fn who(headers: &HeaderMap, route: &SiteRoute) -> Result<Reader, &'static str> {

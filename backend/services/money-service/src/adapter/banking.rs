@@ -95,6 +95,14 @@ impl BankingService {
         Self { client, base }
     }
 
+    pub(super) fn client(&self) -> &HttpClient {
+        &self.client
+    }
+
+    pub(super) fn base(&self) -> &Url {
+        &self.base
+    }
+
     pub async fn check_account(
         &self,
         bank_name: &str,

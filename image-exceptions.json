@@ -1,0 +1,595 @@
+{
+  "exceptions": [
+    {
+      "image": "jaypay/grafana",
+      "severity": "HIGH",
+      "reason": "The grafana binary of grafana/grafana 13.3.2, the newest release on 2026-12-07, is built with openfga 1.18.3, and only a Grafana release built with 1.23.0 or later removes it. The image of this repository patches the Alpine packages and drops the unused bundled plugins, which removes the other findings of the upstream image.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/185",
+      "expires": "2027-01-31",
+      "findings": [
+        {
+          "id": "CVE-2026-137181",
+          "package": "github.com/openfga/openfga"
+        }
+      ]
+    },
+    {
+      "image": "apache/kafka",
+      "severity": "HIGH",
+      "reason": "apache/kafka 4.4.0 is the newest Kafka release and no later 4.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-106451",
+          "package": "at.yawk.lz4:lz4-java"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "openssl"
+        },
+        {
+          "id": "CVE-2026-107891",
+          "package": "musl"
+        },
+        {
+          "id": "CVE-2026-107891",
+          "package": "musl-utils"
+        },
+        {
+          "id": "CVE-2026-108106",
+          "package": "org.xerial.snappy:snappy-java"
+        },
+        {
+          "id": "CVE-2026-109908",
+          "package": "libfontenc"
+        },
+        {
+          "id": "CVE-2026-113351",
+          "package": "libexpat"
+        },
+        {
+          "id": "CVE-2026-115506",
+          "package": "libexpat"
+        },
+        {
+          "id": "CVE-2026-117610",
+          "package": "libexpat"
+        },
+        {
+          "id": "CVE-2026-118370",
+          "package": "libexpat"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "openssl"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-77214",
+          "package": "libexpat"
+        },
+        {
+          "id": "CVE-2026-93451",
+          "package": "org.xerial.snappy:snappy-java"
+        }
+      ]
+    },
+    {
+      "image": "apache/kafka",
+      "severity": "CRITICAL",
+      "reason": "apache/kafka 4.4.0 is the newest Kafka release and no later 4.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-01-06",
+      "findings": [
+        {
+          "id": "CVE-2026-111497",
+          "package": "brotli-libs"
+        }
+      ]
+    },
+    {
+      "image": "docker.io/envoyproxy/ratelimit",
+      "severity": "HIGH",
+      "reason": "Envoy Gateway v1.10.0, the newest release, names this ratelimit build in its install.yaml, and the charts step requires the overlay to run that image, so it moves with the next Envoy Gateway release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-111943",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        },
+        {
+          "id": "CVE-2026-78667",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-78669",
+          "package": "golang.org/x/net"
+        },
+        {
+          "id": "CVE-2026-78669",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-97031",
+          "package": "stdlib"
+        }
+      ]
+    },
+    {
+      "image": "hashicorp/vault",
+      "severity": "HIGH",
+      "reason": "hashicorp/vault 2.2.2 is the newest Vault release and no later 2.x tag exists, so the Alpine packages of its image stay until upstream publishes a rebuild.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-107494",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "ssl_client"
+        }
+      ]
+    },
+    {
+      "image": "kafbat/kafka-ui",
+      "severity": "HIGH",
+      "reason": "kafbat/kafka-ui v1.5.1 is the newest release and no later 1.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild. It runs only in Compose, on 127.0.0.1.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-102554",
+          "package": "com.google.guava:guava"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-108106",
+          "package": "org.xerial.snappy:snappy-java"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-93451",
+          "package": "org.xerial.snappy:snappy-java"
+        }
+      ]
+    },
+    {
+      "image": "kafbat/kafka-ui",
+      "severity": "CRITICAL",
+      "reason": "kafbat/kafka-ui v1.5.1 is the newest release and no later 1.x tag exists, so the Alpine packages and Java libraries of its image stay until upstream publishes a rebuild. It runs only in Compose, on 127.0.0.1.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-01-06",
+      "findings": [
+        {
+          "id": "CVE-2026-47890",
+          "package": "org.springframework:spring-webflux"
+        },
+        {
+          "id": "CVE-2026-47892",
+          "package": "org.springframework:spring-webflux"
+        }
+      ]
+    },
+    {
+      "image": "postgres",
+      "severity": "HIGH",
+      "reason": "postgres 18.7-alpine3.24 is the newest PostgreSQL 18 image, and the major stays 18 because Aurora runs 18. The findings are Alpine packages and the gosu binary, built with Go 1.24.6, that the official image ships.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2025-61726",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2025-61729",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-111943",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-11979",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-25679",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-27145",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-32280",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-32281",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-32283",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-33811",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-33814",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-33818",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-39820",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-39821",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-39822",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-39836",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-42499",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-42504",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-56853",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-56858",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-56859",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-56860",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-56862",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-78667",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-78669",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-86138",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-86139",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-86140",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-86142",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-86143",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-86144",
+          "package": "libxml2"
+        },
+        {
+          "id": "CVE-2026-97031",
+          "package": "stdlib"
+        }
+      ]
+    },
+    {
+      "image": "postgres",
+      "severity": "CRITICAL",
+      "reason": "postgres 18.7-alpine3.24 is the newest PostgreSQL 18 image, and the major stays 18 because Aurora runs 18. The findings are Alpine packages and the gosu binary, built with Go 1.24.6, that the official image ships.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-01-06",
+      "findings": [
+        {
+          "id": "CVE-2025-68121",
+          "package": "stdlib"
+        }
+      ]
+    },
+    {
+      "image": "prom/alertmanager",
+      "severity": "HIGH",
+      "reason": "Alertmanager v0.35.1 is the newest release, so the Go modules of its binaries stay until upstream publishes a release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/27",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        }
+      ]
+    },
+    {
+      "image": "prom/prometheus",
+      "severity": "HIGH",
+      "reason": "prom/prometheus v3.16.0 is the newest Prometheus release and no later 3.x tag exists, so the Go module of its binary stays until upstream publishes a release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        }
+      ]
+    },
+    {
+      "image": "public.ecr.aws/docker/library/redis",
+      "severity": "HIGH",
+      "reason": "Argo CD v3.6.4, the newest 3.x release, installs this Redis image in core-install.yaml, which verify.sh pins by its SHA-256, so it moves with the next Argo CD release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-107494",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-107494",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-107891",
+          "package": "musl"
+        },
+        {
+          "id": "CVE-2026-107891",
+          "package": "musl-utils"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libcrypto3"
+        },
+        {
+          "id": "CVE-2026-124709",
+          "package": "libssl3"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "ssl_client"
+        },
+        {
+          "id": "CVE-2026-85091",
+          "package": "zlib"
+        }
+      ]
+    },
+    {
+      "image": "quay.io/argoproj/argocd",
+      "severity": "HIGH",
+      "reason": "Argo CD v3.6.4 is the newest 3.x release, so the Go modules and the Go runtime of its binaries stay until upstream publishes a release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-111943",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-56851",
+          "package": "golang.org/x/text"
+        },
+        {
+          "id": "CVE-2026-56854",
+          "package": "golang.org/x/crypto"
+        },
+        {
+          "id": "CVE-2026-78661",
+          "package": "golang.org/x/net"
+        },
+        {
+          "id": "CVE-2026-78667",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-78669",
+          "package": "golang.org/x/net"
+        },
+        {
+          "id": "CVE-2026-78669",
+          "package": "stdlib"
+        },
+        {
+          "id": "CVE-2026-97031",
+          "package": "stdlib"
+        }
+      ]
+    },
+    {
+      "image": "quay.io/keycloak/keycloak",
+      "severity": "HIGH",
+      "reason": "quay.io/keycloak/keycloak 26.8.2 is the newest Keycloak 26 release, so the packages of its image stay until upstream publishes a release.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-102554",
+          "package": "com.google.guava:guava"
+        },
+        {
+          "id": "CVE-2026-119373",
+          "package": "sqlite-libs"
+        },
+        {
+          "id": "CVE-2026-119379",
+          "package": "sqlite-libs"
+        },
+        {
+          "id": "CVE-2026-119586",
+          "package": "sqlite-libs"
+        }
+      ]
+    },
+    {
+      "image": "valkey/valkey",
+      "severity": "HIGH",
+      "reason": "valkey/valkey 8.1.12-alpine is the newest Valkey 8 image, pinned at its latest rebuild, so the Alpine packages of its image stay until upstream publishes a rebuild.",
+      "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
+      "expires": "2027-03-01",
+      "findings": [
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "busybox-binsh"
+        },
+        {
+          "id": "CVE-2026-140044",
+          "package": "ssl_client"
+        }
+      ]
+    }
+  ]
+}

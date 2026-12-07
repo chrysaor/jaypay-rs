@@ -155,6 +155,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::{Gauge, Metrics},
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 use tokio::time::sleep;
 
@@ -209,6 +210,7 @@ pub fn sweep_policy(bank_processing_review: Option<&str>) -> Result<SweepPolicy,
     }
 }
 
+#[derive(Clone)]
 pub struct Gauges {
     pub given_up: Gauge,
     pub bank_still_processing: Gauge,
@@ -275,12 +277,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         )?)),
     );
     let gate = staff_gate(approving.clone(), tiers, money, &metrics)?;
-    tokio::spawn(sweep_every(
-        remittances.clone(),
-        Gauges::of(&metrics),
-        SWEEP_EVERY,
-    ));
-    tokio::spawn(approvals_every(approving.clone(), SWEEP_EVERY));
+    run_in_background(&remittances, &metrics, SWEEP_EVERY, RESTART_AFTER);
+    let swept = approving.clone();
+    Workers::new(&metrics).start("approvals", RESTART_AFTER, move || {
+        approvals_every(swept.clone(), SWEEP_EVERY)
+    });
     Ok(App::with_database(
         router(remittances, AMOUNT_MAX, approving, gate),
         metrics,
@@ -376,6 +377,19 @@ async fn approvals_every(approvals: Arc<RemittanceApprovals>, every: Duration) {
         }
         sleep(every).await;
     }
+}
+
+pub fn run_in_background(
+    remittances: &Arc<Remittances>,
+    metrics: &Metrics,
+    sweep_every: Duration,
+    restart_after: Duration,
+) {
+    let gauges = Gauges::of(metrics);
+    let sweeping = remittances.clone();
+    Workers::new(metrics).start("sweep", restart_after, move || {
+        self::sweep_every(sweeping.clone(), gauges.clone(), sweep_every)
+    });
 }
 
 async fn sweep_every(remittances: Arc<Remittances>, gauges: Gauges, every: Duration) {

@@ -23,7 +23,7 @@ use axum::{
     routing::get,
 };
 use banking_service::{
-    adapter::{bank::PretendBank, persistence::migrations},
+    adapter::{bank::PretendBank, persistence::migrations, web},
     application::{Bank, BankAnswer, SendTiming},
     domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
     failpoints::FailPointRegistry,
@@ -46,7 +46,7 @@ use uuid::Uuid;
 const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
@@ -55,6 +55,7 @@ pub const COMPANY_BANK_ACCOUNT_NUMBER: &str = "123-333-9999";
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
 pub const CALLER: &str = "money-service";
+pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
 
 pub fn named_client() -> reqwest::Client {
     let mut headers = reqwest::header::HeaderMap::new();
@@ -675,6 +676,7 @@ pub struct Banking {
     pub bank: RecordingBank,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
+    pub statements: Arc<web::Reconciliation<PretendBank>>,
     callers_left: Arc<AtomicUsize>,
     client: reqwest::Client,
 }
@@ -723,12 +725,22 @@ impl Banking {
         .unwrap()
         .with_timing(timing)
         .with_failpoints(failpoints.clone());
+        let statements = Arc::new(banking_service::reconciliation(
+            database.clone(),
+            PretendBank::new(database.clone()),
+            BUSINESS_DAY_ZONE,
+            time::Time::MIDNIGHT,
+            banking_service::STATEMENT_RECHECK_DAYS_UNSET,
+            &metrics,
+        ));
         let callers_left = Arc::<AtomicUsize>::default();
         let app = App::with_database(
-            banking_service::router(Arc::new(banking)).layer(middleware::from_fn_with_state(
-                callers_left.clone(),
-                counting_the_callers_that_left,
-            )),
+            banking_service::router(Arc::new(banking))
+                .merge(web::statement_routes(statements.clone()))
+                .layer(middleware::from_fn_with_state(
+                    callers_left.clone(),
+                    counting_the_callers_that_left,
+                )),
             metrics,
             database.clone(),
         );
@@ -740,6 +752,7 @@ impl Banking {
             bank,
             postgres,
             failpoints,
+            statements,
             callers_left,
             client: named_client(),
         }

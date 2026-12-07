@@ -594,7 +594,7 @@ fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
 
 fn key_fields(headers: &HeaderMap, body: &[u8], path: &str) -> Result<Fields, Box<Response>> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Fields::default());
+        return Ok(Fields(jackson::Fields::none()));
     }
     Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))
 }
@@ -3295,7 +3295,6 @@ async fn refund_control_changes<S: PaymentUseCases>(
     }
 }
 
-#[derive(Default)]
 struct Fields(jackson::Fields);
 
 struct Unreadable;
@@ -3325,7 +3324,7 @@ impl Fields {
     }
 
     fn raw(&self, name: &str) -> Option<&str> {
-        self.0.raw(name)
+        self.0.written(name)
     }
 
     fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {

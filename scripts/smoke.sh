@@ -1284,8 +1284,11 @@ request "the ledger reconciliation" GET "$money/ledger/reconciliation" "$(hex 16
 python3 - "$work/body" <<'PY' || fail "the ledger does not reconcile the wallets with the bank: $(response)"
 import json, sys
 ledger = json.load(open(sys.argv[1]))
-held = ledger["bank"] + ledger["directTopUpClearing"]["balance"] - ledger["bankTransferClearing"]["balance"]
-assert held == ledger["walletBalances"] + ledger["merchantPayables"] + ledger["feeRevenue"], ledger
+held = (ledger["bank"] + ledger["directTopUpClearing"]["balance"] + ledger["paidAheadOfBank"]
+        + ledger["merchantReceivables"] + ledger["adjustments"])
+owed = (ledger["walletBalances"] + ledger["merchantPayables"] + ledger["feeRevenue"]
+        + ledger["bankTransferClearing"]["balance"] + ledger["rechargeSuspense"]["balance"])
+assert held == owed, ledger
 assert ledger["directTopUpClearing"]["balance"] >= 0, ledger
 assert ledger["wallets"] == ledger["walletBalances"] and ledger["difference"] == 0, ledger
 assert ledger["unbalancedEntries"] == 0 and ledger["mismatchedWalletCount"] == 0, ledger
@@ -1317,7 +1320,7 @@ expect "the payout stop without a token" 401 GET "$settlement/api/payment/settle
 for role in ADMIN OPERATOR VIEWER; do
   as_settlement "$role" expect "the payout stop for the admin console role $role" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 done
-as_staff ADMIN expect "the payout stop with a token of the admin console" 401 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
+as_staff ADMIN expect "the payout stop with a token of the admin console" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "the payout stop through the admin console" 404 GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "lifting the payout stop through the admin console" 404 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
 
@@ -1476,6 +1479,12 @@ request "the alert rules of Prometheus in Grafana" GET "$grafana/api/prometheus/
 for rule in GatewayRateLimitFailedOpen SettlementPayoutsStopped LedgerDoesNotReconcile LedgerEntryUnbalanced LedgerNotReconciled BankTransferNotConfirmed; do
   grafana_lists_rule "$rule" || fail "Grafana does not list the alert $rule of Prometheus: $(response)"
 done
+
+log "Prometheus sends its alerts to Alertmanager and Grafana reads Alertmanager"
+request "the Alertmanagers of Prometheus" GET "$prometheus/api/v1/alertmanagers" "$(hex 16)"
+python3 -c 'import json, sys; sys.exit(0 if any(":9093/" in a["url"] for a in json.load(open(sys.argv[1]))["data"]["activeAlertmanagers"]) else 1)' "$work/body" ||
+  fail "Prometheus sends its alerts to no Alertmanager: $(response)"
+request "the alerts of Alertmanager in Grafana" GET "$grafana/api/alertmanager/alertmanager/api/v2/status" "$(hex 16)"
 
 log "the ClickHouse user behind Grafana reads the telemetry but cannot change it"
 [ "$(as_grafana_reader "SELECT count() > 0 FROM otel_logs")" = 200 ] && [ "$(cat "$work/body")" = 1 ] ||

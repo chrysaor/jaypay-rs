@@ -1,6 +1,7 @@
 import { Link, Navigate, NavLink, Outlet, Route, Routes, useLocation } from 'react-router'
 import { roles } from './permissions'
 import { Approvals } from './screens/Approvals'
+import { BankStatement } from './screens/BankStatement'
 import { EventFlow } from './screens/EventFlow'
 import { MemberDetail } from './screens/MemberDetail'
 import { Members } from './screens/Members'
@@ -15,6 +16,7 @@ const menu = [
   { to: '/members', label: 'Members' },
   { to: '/event-flow', label: 'Event flow' },
   { to: '/settlement', label: 'Settlement' },
+  { to: '/bank-statement', label: 'Bank statement' },
   { to: '/reviews', label: 'Reviews' },
   { to: '/approvals', label: 'Approvals' },
   { to: '/money', label: 'Regional money' },
@@ -86,6 +88,7 @@ export function App() {
         <Route path="members/:membershipId" element={<MemberDetail />} />
         <Route path="money" element={<RegionalMoney />} />
         <Route path="settlement" element={<Settlement />} />
+        <Route path="bank-statement" element={<BankStatement />} />
         <Route path="reviews" element={<Reviews />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="event-flow" element={<EventFlow />} />

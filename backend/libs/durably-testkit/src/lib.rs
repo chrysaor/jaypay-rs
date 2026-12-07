@@ -21,7 +21,7 @@ pub struct Postgres {
 impl Postgres {
     /// Starts a server and applies `migrations` in order.
     pub async fn start(migrations: &[&'static str]) -> Postgres {
-        let container = GenericImage::new("postgres", "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15")
+        let container = GenericImage::new("postgres", "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71")
             .with_wait_for(WaitFor::message_on_stderr(READY))
             .with_wait_for(WaitFor::message_on_stdout(READY))
             .with_mapped_port(free_port(), 5432.tcp())
