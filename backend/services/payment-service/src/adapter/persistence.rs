@@ -2242,8 +2242,10 @@ impl MerchantReconciliations for PgStore {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        let (up_to, read_at): (i64, OffsetDateTime) = sqlx::query_as(
-            "SELECT coalesce(max(payment_id), 0), statement_timestamp() FROM payment",
+        let (up_to, read_at, writes_seen): (i64, OffsetDateTime, i64) = sqlx::query_as(
+            "SELECT coalesce(max(payment_id), 0), statement_timestamp(), \
+                    coalesce((SELECT writes FROM merchant_reconciliation_run), 0) \
+             FROM payment",
         )
         .fetch_one(&mut *transaction)
         .await
@@ -2324,6 +2326,7 @@ impl MerchantReconciliations for PgStore {
         let mut books = PaymentBooks {
             up_to,
             read_at: Some(read_at),
+            writes_seen,
             ..PaymentBooks::default()
         };
         for row in rows {
@@ -2371,9 +2374,9 @@ impl MerchantReconciliations for PgStore {
             .await
             .map_err(failed)?;
         let superseded: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM merchant_reconciliation_run WHERE snapshot_at > $1)",
+            "SELECT coalesce((SELECT writes FROM merchant_reconciliation_run), 0) <> $1",
         )
-        .bind(books.read_at)
+        .bind(books.writes_seen)
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -2423,10 +2426,10 @@ impl MerchantReconciliations for PgStore {
         .await
         .map_err(failed)?;
         sqlx::query(
-            "INSERT INTO merchant_reconciliation_run (run, checked_at, up_to, snapshot_at) \
-             VALUES (true, now(), $1, $2) \
+            "INSERT INTO merchant_reconciliation_run (run, checked_at, up_to, snapshot_at, writes) \
+             VALUES (true, now(), $1, $2, 1) \
              ON CONFLICT (run) DO UPDATE SET checked_at = EXCLUDED.checked_at, up_to = EXCLUDED.up_to, \
-             snapshot_at = EXCLUDED.snapshot_at",
+             snapshot_at = EXCLUDED.snapshot_at, writes = merchant_reconciliation_run.writes + 1",
         )
         .bind(books.up_to)
         .bind(books.read_at)
