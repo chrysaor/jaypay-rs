@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-07
+
 ### Added
 
 - `make traffic` drives every flow the gateways route at the rate, duration, seed, scenario weights and share of injected faults of `scripts/traffic.json`: top-ups, remittances to members and to bank accounts and payments, each with the refusals and the silences of the fake bank, reads of merchants, the lists of the admin console and the actions of an operator with a reason. After the traffic it waits until what is in flight settles, checks the ledger reconciliation, the reconciliation of each merchant, the wallet of each of its customers against the balance it adds up itself and that every leftover is explained by an injected fault, prints the leftovers it cannot explain with their ids, writes a JSON report and exits non-zero when one check fails ([#299](https://github.com/chrysaor/jaypay-rs/issues/299))
