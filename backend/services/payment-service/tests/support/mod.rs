@@ -23,7 +23,7 @@ use jaypay_common::{
 };
 use payment_service::{
     AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
-    adapter::{encryption::Aes, persistence::migrations},
+    adapter::{encryption::Aes, persistence::migrations, reports::ReadModel},
     application::{PayoutPolicy, SweepPolicy},
     domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
@@ -206,11 +206,29 @@ pub fn owner_tiers() -> Tiers {
     Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
 }
 
+pub const NO_READ_MODEL: &str = "http://127.0.0.1:9";
+
 pub fn staffed_router(
     payments: Arc<Payments>,
     pool: sqlx::PgPool,
     money: Url,
     metrics: &Metrics,
+) -> (Router, Arc<PaymentApprovals>) {
+    let read_model = payment_service::read_model(
+        metrics,
+        Url::parse(NO_READ_MODEL).unwrap(),
+        &Uuid::new_v4().simple().to_string(),
+    )
+    .unwrap();
+    staffed_router_reading(payments, pool, money, metrics, read_model)
+}
+
+pub fn staffed_router_reading(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+    read_model: ReadModel,
 ) -> (Router, Arc<PaymentApprovals>) {
     let approvals = payment_service::approvals(
         payments.clone(),
@@ -221,7 +239,7 @@ pub fn staffed_router(
     let gate =
         payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
     (
-        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate),
+        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate, read_model),
         approvals,
     )
 }

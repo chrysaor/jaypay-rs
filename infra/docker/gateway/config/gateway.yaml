@@ -424,6 +424,9 @@ spec:
       name: settlement-refunds-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: settlement-reports-viewer
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: settlement-unpaid-payments-manager
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -2164,6 +2167,52 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: settlement-reports-viewer
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: settlement
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/reports/copies
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/reports/sales
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/reports/settlement-times
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/reports/payables
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/reports/failed-payments
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: settlement-unpaid-payments-manager
   labels:
     app.kubernetes.io/name: gateway
@@ -3331,6 +3380,56 @@ spec:
               - name: realm_access.roles
                 valueType: StringArray
                 values:
+                  - settlement-operator
+                  - settlement-manager
+              - name: groups
+                valueType: StringArray
+                values:
+                  - finance
+                  - merchant-operations
+                  - risk
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: settlement-reports-viewer
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-reports-viewer
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-settlement-site
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+          - claim: groups
+            header: X-JayPay-Staff-Groups
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: settlement-viewer-or-above-in-reports
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  - settlement-viewer
                   - settlement-operator
                   - settlement-manager
               - name: groups

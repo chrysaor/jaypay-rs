@@ -141,6 +141,7 @@ services:
     environment:
       POSTGRES_USER: jaypay
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/init-env.py}
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -277,6 +278,39 @@ services:
       - clickhouse-data:/var/lib/clickhouse
       - ./clickhouse/config.d/jaypay.xml:/etc/clickhouse-server/config.d/jaypay.xml:ro
       - ./clickhouse/users.d/jaypay.xml:/etc/clickhouse-server/users.d/jaypay.xml:ro
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
+      interval: 5s
+      timeout: 5s
+      start_period: 20s
+      retries: 12
+
+  settlement-clickhouse:
+    labels:
+      jaypay.logs: component
+    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    <<: *hardened
+    user: "101:101"
+    tmpfs: [/tmp]
+    restart: unless-stopped
+    mem_limit: 768m
+    logging: *logging
+    environment:
+      CLICKHOUSE_SKIP_USER_SETUP: "1"
+      SETTLEMENT_POSTGRES_ADDRESS: postgres:5432
+      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/init-env.py}
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    volumes:
+      - settlement-clickhouse-data:/var/lib/clickhouse
+      - ./settlement-clickhouse/config.d/settlement.xml:/etc/clickhouse-server/config.d/settlement.xml:ro
+      - ./settlement-clickhouse/users.d/settlement.xml:/etc/clickhouse-server/users.d/settlement.xml:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8123/ping"]
       interval: 5s
@@ -496,6 +530,8 @@ services:
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
+      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_READ_MODEL_URL: http://settlement-clickhouse:8123
     depends_on: *kafka-depends-on
 
   money-aggregation-service:
@@ -674,6 +710,7 @@ volumes:
   kafka-data:
   postgres-18-data:
   clickhouse-data:
+  settlement-clickhouse-data:
   prometheus-data:
   alertmanager-data:
   grafana-data:

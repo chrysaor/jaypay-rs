@@ -295,6 +295,47 @@ site_headers_hold() {
   [ "$http_status" = 404 ] || fail "an asset that $url does not have returned HTTP $http_status instead of 404: $(response)"
 }
 
+postgres_number() {
+  if [ "$stack" = kubernetes ]; then
+    cluster exec postgres-0 -- psql -U jaypay -d "$1" -tAc "$2"
+  else
+    docker exec "$(docker compose -f "$compose_file" ps -q postgres)" psql -U jaypay -d "$1" -tAc "$2"
+  fi
+}
+
+copies_are_current() {
+  call GET "$settlement/api/payment/settlement/reports/copies" "$(hex 16)"
+  observed "HTTP $http_status $(response)"
+  [ "$http_status" = 200 ] && python3 - "$work/body" <<'PY'
+import json, sys
+copies = json.load(open(sys.argv[1]))["copies"]
+sys.exit(0 if len(copies) == 4 and all(copy["state"] == "CURRENT" for copy in copies) else 1)
+PY
+}
+
+report_sum() {
+  python3 - "$work/body" "$1" <<'PY'
+import json, sys
+print(sum(row[sys.argv[2]] for row in json.load(open(sys.argv[1]))["rows"]))
+PY
+}
+
+reports_match_postgres() {
+  local days="(requested_at AT TIME ZONE 'UTC')::date > (now() AT TIME ZONE 'UTC')::date - 30" sales failed payables in_postgres
+  as "$reports_viewer" call GET "$settlement/api/payment/settlement/reports/sales?merchantId=$merchant" "$(hex 16)"
+  [ "$http_status" = 200 ] || { observed "the sales report returned HTTP $http_status $(response)"; return 1; }
+  sales=$(report_sum sales)
+  as "$reports_viewer" call GET "$settlement/api/payment/settlement/reports/failed-payments?merchantId=$merchant" "$(hex 16)"
+  [ "$http_status" = 200 ] || { observed "the failed payments report returned HTTP $http_status $(response)"; return 1; }
+  failed=$(report_sum failed)
+  as "$reports_viewer" call GET "$settlement/api/payment/settlement/reports/payables?merchantId=$merchant" "$(hex 16)"
+  [ "$http_status" = 200 ] || { observed "the payables report returned HTTP $http_status $(response)"; return 1; }
+  payables=$(json_field rows.0.balance)
+  in_postgres="$(postgres_number payment "SELECT coalesce(sum(request_price), 0) FROM payment WHERE franchise_id = $merchant AND payment_status IN ('PAID', 'SETTLED') AND $days") $(postgres_number payment "SELECT count(*) FROM payment WHERE franchise_id = $merchant AND payment_status = 'FAILED' AND $days") $(postgres_number money "SELECT coalesce(-sum(amount), 0) FROM ledger_line WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = '$merchant'")"
+  observed "the reports of merchant $merchant say sales $sales, failed $failed, payables ${payables:-none} and PostgreSQL says $in_postgres"
+  [ "$sales" -gt 0 ] && [ "$sales $failed $payables" = "$in_postgres" ]
+}
+
 postgres_memory_percent() {
   local cgroup='cat /sys/fs/cgroup/memory.current /sys/fs/cgroup/memory.max && sed -n "s/^inactive_file //p" /sys/fs/cgroup/memory.stat'
   if [ "$stack" = kubernetes ]; then
@@ -1282,6 +1323,19 @@ done
 as_staff ADMIN expect "the payout stop with a token of the admin console" 403 GET "$settlement/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "the payout stop through the admin console" 404 GET "$admin/api/payment/settlement/payout-stop" "$(hex 16)"
 as "$signed_in" expect "lifting the payout stop through the admin console" 404 POST "$admin/api/payment/settlement/payout-stop/lift" "$(hex 16)" '{"reasonCode":"OTHER","reason":"smoke"}'
+
+log "the reports of the settlement site read the copies in ClickHouse, say as of when, and give the numbers of PostgreSQL"
+as_settlement SETTLEMENT_VIEWER eventually 240 "ClickHouse copied every table of the reports from PostgreSQL" copies_are_current
+sign_in_settlement SETTLEMENT_VIEWER
+reports_viewer=$signed_in
+eventually 240 "the reports give the numbers of PostgreSQL" reports_match_postgres
+as "$reports_viewer" request "the sales report" GET "$settlement/api/payment/settlement/reports/sales" "$(hex 16)"
+[ "$(json_field state)" = CURRENT ] && [ -n "$(json_field copiedAt)" ] && [ "$(json_field ageSeconds)" -le 180 ] ||
+  fail "the sales report does not say as of when its copies are: $(response)"
+as "$reports_viewer" expect "a report over more than a year" 400 GET "$settlement/api/payment/settlement/reports/sales?from=2020-01-01" "$(hex 16)"
+expect "the reports without a token" 401 GET "$settlement/api/payment/settlement/reports/copies" "$(hex 16)"
+as "$reports_viewer" expect "the reports through the admin console" 404 GET "$admin/api/payment/settlement/reports/copies" "$(hex 16)"
+[ "$(as_grafana_reader "SELECT count() FROM settlement.payment")" != 200 ] || fail "the grafana user read the payments of the settlement reports: $(response)"
 
 log "signing out ends the Keycloak session and its refresh token"
 call GET "$admin/realms/staff/protocol/openid-connect/logout?client_id=jaypay-admin-console&id_token_hint=$viewer_id_token&post_logout_redirect_uri=$admin%2Fsigned-out" "$(hex 16)"

@@ -54,7 +54,8 @@ FLOW_STEP_SERIES = "#### The series of jaypay_flow_steps_total"
 FLOW_OUTCOMES = {"SUCCEEDED", "IN_PROGRESS", "FAILED"}
 REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
 REPEAT_ANSWERS = {"SAME_REQUEST", "OTHER_CONTENT"}
-STORE_PURPOSES = {"vault": "email encryption key"}
+STORE_PURPOSES = {"vault": "email encryption key", "settlement-clickhouse": "copies for the reports"}
+STORE_TITLES = {"vault": "Vault", "settlement-clickhouse": "ClickHouse"}
 
 STYLE = """
 .bg{fill:#ffffff}
@@ -380,6 +381,7 @@ def overview(m):
     writers = [s for s in services if info[s]["produces"]]
     readers = [s for s in services if info[s]["consumes"]]
     vault_users = [s for s in services if "vault" in info[s]["stores"]]
+    report_readers = [s for s in services if "settlement-clickhouse" in info[s]["stores"]]
     realms = ", ".join(dict.fromkeys(site["realm"] for site in sites))
     width, margin, gap = 880, 16, 12
     svg = Svg(width, 520, "JayPay overview",
@@ -388,6 +390,8 @@ def overview(m):
               + f". The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms {realms}, checks the token and forwards "
               f"the API calls to the {len(services)} services: {', '.join(services)}. {len(with_db)} of them use a PostgreSQL database of their own, "
               f"{len(writers)} write to Kafka and {len(readers)} read from it, and {', '.join(vault_users)} reads the {STORE_PURPOSES['vault']} from Vault. "
+              f"A ClickHouse of its own copies payments, payouts and the ledger from PostgreSQL, and {', '.join(report_readers)} reads the "
+              "reports of the settlement site from it. "
               "Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics "
               "and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.")
     inner = width - margin * 2
@@ -414,9 +418,10 @@ def overview(m):
     for i, name in enumerate(services):
         svg.box(margin + 12 + (i % columns) * (box_w + gap), services_y + 28 + (i // columns) * (box_h + gap), box_w, box_h, name)
     stores_y = services_y + services_h + 44
-    stores = [("PostgreSQL", f"a database for each of {len(with_db)} services", 330, False),
-              ("Kafka", f"{len(writers)} services write, {len(readers)} read", 250, True),
-              ("Vault", STORE_PURPOSES["vault"], inner - 330 - 250 - gap * 2, False)]
+    stores = [("PostgreSQL", f"a database for each of {len(with_db)} services", 270, False),
+              ("Kafka", f"{len(writers)} services write, {len(readers)} read", 200, True),
+              ("Vault", STORE_PURPOSES["vault"], 170, False),
+              ("ClickHouse", STORE_PURPOSES["settlement-clickhouse"], inner - 270 - 200 - 170 - gap * 3, False)]
     x = margin
     for title, subtitle, w, both in stores:
         svg.box(x, stores_y, w, 46, title, subtitle)
@@ -535,8 +540,8 @@ def kafka(m):
 def storage(m):
     info = m["info"]
     with_db = [s for s in m["services"] if info[s]["database"]]
-    vault_users = [s for s in with_db if "vault" in info[s]["stores"]]
-    order = vault_users + [s for s in with_db if s not in vault_users]
+    store_users = [s for s in with_db if info[s]["stores"]]
+    order = store_users + [s for s in with_db if s not in store_users]
     pitch, box_h, top = 48, 36, 24
     store_x, store_w, service_x, service_w, pg_x, pg_w = 16, 160, 330, 210, 690, 170
     width, height = pg_x + pg_w + 16, top * 2 + pitch * (len(order) - 1) + box_h
@@ -546,17 +551,22 @@ def storage(m):
 
     svg = Svg(width, height, "JayPay data stores",
               " ".join(f"{s} uses the PostgreSQL database {info[s]['database']}." for s in order)
-              + "".join(f" {s} reads the {STORE_PURPOSES['vault']} from Vault." for s in vault_users))
+              + "".join(f" {s} reads the {STORE_PURPOSES['vault']} from Vault." for s in store_users if "vault" in info[s]["stores"])
+              + "".join(f" {s} reads the {STORE_PURPOSES['settlement-clickhouse']} from a ClickHouse that copies them from PostgreSQL."
+                        for s in store_users if "settlement-clickhouse" in info[s]["stores"]))
     for row, name in enumerate(order):
         svg.box(service_x, top + row * pitch, service_w, box_h, name)
         svg.arrow([(service_x + service_w, y(row)), (pg_x, y(row))], "gray", "grayf")
         svg.label((service_x + service_w + pg_x) / 2, y(row) - 6, info[name]["database"], "grayf", "middle")
     svg.box(pg_x, top, pg_w, height - top * 2, "PostgreSQL", "one database per service")
-    for name in vault_users:
+    for name in store_users:
         row = order.index(name)
-        svg.box(store_x, top + row * pitch, store_w, box_h, "Vault")
+        if len(info[name]["stores"]) > 1:
+            svg.problems.append(f"storage.svg draws one store beside a service, and {name} reads {', '.join(info[name]['stores'])}")
+        store = info[name]["stores"][0]
+        svg.box(store_x, top + row * pitch, store_w, box_h, STORE_TITLES[store])
         svg.arrow([(service_x, y(row)), (store_x + store_w, y(row))], "gray", "grayf")
-        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, STORE_PURPOSES["vault"], "grayf", "middle")
+        svg.label((store_x + store_w + service_x) / 2, y(row) - 6, STORE_PURPOSES[store], "grayf", "middle")
     return svg
 
 

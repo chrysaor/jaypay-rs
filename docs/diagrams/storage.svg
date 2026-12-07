@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 876 372" width="876" height="372" role="img" aria-labelledby="title desc" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <title id="title">JayPay data stores</title>
-<desc id="desc">membership-service uses the PostgreSQL database membership. banking-service uses the PostgreSQL database banking. event-flow-service uses the PostgreSQL database event_flow. money-query-service uses the PostgreSQL database money_query. money-service uses the PostgreSQL database money. payment-service uses the PostgreSQL database payment. remittance-service uses the PostgreSQL database remittance. membership-service reads the email encryption key from Vault.</desc>
+<desc id="desc">membership-service uses the PostgreSQL database membership. payment-service uses the PostgreSQL database payment. banking-service uses the PostgreSQL database banking. event-flow-service uses the PostgreSQL database event_flow. money-query-service uses the PostgreSQL database money_query. money-service uses the PostgreSQL database money. remittance-service uses the PostgreSQL database remittance. membership-service reads the email encryption key from Vault. payment-service reads the copies for the reports from a ClickHouse that copies them from PostgreSQL.</desc>
 <style>
 .bg{fill:#ffffff}
 .box{fill:#f6f8fa;stroke:#8c959f;stroke-width:1.2}
@@ -33,30 +33,30 @@
 <path class="grayf" d="M682 37 L682 47 L690 42 Z"/>
 <text class="l grayf" text-anchor="middle" x="615" y="36">membership</text>
 <rect class="box" x="330" y="72" width="210" height="36" rx="8"/>
-<text class="t" x="435" y="94">banking-service</text>
+<text class="t" x="435" y="94">payment-service</text>
 <path class="gray" d="M540 90 H690"/>
 <path class="grayf" d="M682 85 L682 95 L690 90 Z"/>
-<text class="l grayf" text-anchor="middle" x="615" y="84">banking</text>
+<text class="l grayf" text-anchor="middle" x="615" y="84">payment</text>
 <rect class="box" x="330" y="120" width="210" height="36" rx="8"/>
-<text class="t" x="435" y="142">event-flow-service</text>
+<text class="t" x="435" y="142">banking-service</text>
 <path class="gray" d="M540 138 H690"/>
 <path class="grayf" d="M682 133 L682 143 L690 138 Z"/>
-<text class="l grayf" text-anchor="middle" x="615" y="132">event_flow</text>
+<text class="l grayf" text-anchor="middle" x="615" y="132">banking</text>
 <rect class="box" x="330" y="168" width="210" height="36" rx="8"/>
-<text class="t" x="435" y="190">money-query-service</text>
+<text class="t" x="435" y="190">event-flow-service</text>
 <path class="gray" d="M540 186 H690"/>
 <path class="grayf" d="M682 181 L682 191 L690 186 Z"/>
-<text class="l grayf" text-anchor="middle" x="615" y="180">money_query</text>
+<text class="l grayf" text-anchor="middle" x="615" y="180">event_flow</text>
 <rect class="box" x="330" y="216" width="210" height="36" rx="8"/>
-<text class="t" x="435" y="238">money-service</text>
+<text class="t" x="435" y="238">money-query-service</text>
 <path class="gray" d="M540 234 H690"/>
 <path class="grayf" d="M682 229 L682 239 L690 234 Z"/>
-<text class="l grayf" text-anchor="middle" x="615" y="228">money</text>
+<text class="l grayf" text-anchor="middle" x="615" y="228">money_query</text>
 <rect class="box" x="330" y="264" width="210" height="36" rx="8"/>
-<text class="t" x="435" y="286">payment-service</text>
+<text class="t" x="435" y="286">money-service</text>
 <path class="gray" d="M540 282 H690"/>
 <path class="grayf" d="M682 277 L682 287 L690 282 Z"/>
-<text class="l grayf" text-anchor="middle" x="615" y="276">payment</text>
+<text class="l grayf" text-anchor="middle" x="615" y="276">money</text>
 <rect class="box" x="330" y="312" width="210" height="36" rx="8"/>
 <text class="t" x="435" y="334">remittance-service</text>
 <path class="gray" d="M540 330 H690"/>
@@ -70,4 +70,9 @@
 <path class="gray" d="M330 42 H176"/>
 <path class="grayf" d="M184 47 L184 37 L176 42 Z"/>
 <text class="l grayf" text-anchor="middle" x="253" y="36">email encryption key</text>
+<rect class="box" x="16" y="72" width="160" height="36" rx="8"/>
+<text class="t" x="96" y="94">ClickHouse</text>
+<path class="gray" d="M330 90 H176"/>
+<path class="grayf" d="M184 95 L184 85 L176 90 Z"/>
+<text class="l grayf" text-anchor="middle" x="253" y="84">copies for the reports</text>
 </svg>

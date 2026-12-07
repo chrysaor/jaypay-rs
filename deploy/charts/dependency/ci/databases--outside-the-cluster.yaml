@@ -9,6 +9,7 @@ env:
   PGSSLROOTCERT: /etc/jaypay/authority/authority.pem
 secretEnv:
   PGPASSWORD: POSTGRES_PASSWORD
+  SETTLEMENT_COPY_PASSWORD: SETTLEMENT_COPY_PASSWORD
 resources:
   requests:
     cpu: 50m

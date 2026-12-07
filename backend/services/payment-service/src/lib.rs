@@ -213,6 +213,7 @@ use crate::{
         metrics::{MerchantReconciliationGauges, UnpaidGauges},
         money::MoneyService,
         persistence::{PAYOUTS_STOPPED, PAYOUTS_STOPPED_HELP, PgStore, WebhookFanOut, migrations},
+        reports::{self, CopyGauges, ReadModel},
         web,
         webhook::HttpWebhookSender,
     },
@@ -463,6 +464,11 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
             NEGATIVE_BALANCE_OVERDUE_LIMITS.end()
         )
     })?;
+    let read_model = read_model(
+        &metrics,
+        config::url(reports::URL)?,
+        &config::required(reports::PASSWORD)?,
+    )?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
@@ -510,8 +516,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     workers.start("approvals", RESTART_AFTER, move || {
         approvals_every(swept.clone(), SWEEP_EVERY)
     });
+    let copied = read_model.clone();
+    let copy_gauges = CopyGauges::new(&metrics);
+    workers.start("report-copies", RESTART_AFTER, move || {
+        reports::watch_copies_every(copied.clone(), copy_gauges.clone(), reports::WATCH_EVERY)
+    });
     Ok(App::with_database(
-        router(payments, AMOUNT_MAX, approving, gate),
+        router(payments, AMOUNT_MAX, approving, gate, read_model),
         metrics,
         database,
     ))
@@ -590,11 +601,29 @@ pub fn router(
     amount_max: i64,
     approvals: Arc<PaymentApprovals>,
     gate: web::StaffGate,
+    read_model: ReadModel,
 ) -> Router {
-    web::routes(payments, amount_max, gate).merge(
-        jaypay_common::approval_book::routes("/settlement", approvals)
-            .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),
-    )
+    web::routes(payments, amount_max, gate)
+        .merge(
+            jaypay_common::approval_book::routes("/settlement", approvals)
+                .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),
+        )
+        .merge(
+            reports::routes(read_model)
+                .route_layer(axum::middleware::from_fn(adapter::settlement_site::admit)),
+        )
+}
+
+pub fn read_model(
+    metrics: &Metrics,
+    url: Url,
+    password: &str,
+) -> Result<ReadModel, reqwest::Error> {
+    Ok(ReadModel::new(
+        HttpClient::new(NAME, metrics.clone(), reports::ANSWER_WITHIN)?,
+        url,
+        password,
+    ))
 }
 
 async fn approvals_every(approvals: Arc<PaymentApprovals>, every: Duration) {

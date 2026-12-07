@@ -36,6 +36,7 @@ Every container runs as a numeric non-root user, drops every Linux capability, s
 | Kafka UI | 100 | yes | `/tmp` |
 | Vault | 100 (vault) | yes | `/vault/file`, `/vault/logs`, `/home/vault` for the token the CLI keeps |
 | ClickHouse | 101 (clickhouse) | yes | `/tmp`. The users come from `clickhouse/users.d/jaypay.xml`, so `CLICKHOUSE_SKIP_USER_SETUP` keeps the entrypoint from writing one |
+| settlement-clickhouse | 101 (clickhouse) | yes | `/tmp`. The one user comes from `settlement-clickhouse/users.d/settlement.xml` |
 | OpenTelemetry Collector | 0 (root) in Compose, 10001 with the group 0 in the cluster | yes | nothing. Its volume `otel-collector-state` is `/var/lib/otelcol`, where the `file_log` receiver keeps its place in each log file, an `emptyDir` in the cluster |
 | Prometheus | 65534 (nobody) | yes | nothing |
 | Alertmanager | 65534 (nobody) | yes | `/tmp`, for the configuration and the webhook address files that `alertmanager/start.sh` writes |
@@ -165,6 +166,8 @@ Grafana provisions the Prometheus, Alertmanager and ClickHouse data sources and 
 | `CUSTOMER_ACCOUNTS_CLIENT_SECRET` | Secret of the Keycloak client `jaypay-membership-service`, with which membership-service creates the account of a new member in the realm `customer`. The realm import sets it | yes | 48 hex characters |
 | `CLICKHOUSE_PASSWORD` | Password of the ClickHouse user `otel`, used by the Collector and `make smoke` | yes | 48 hex characters |
 | `CLICKHOUSE_GRAFANA_PASSWORD` | Password of the ClickHouse user `grafana`, which may only read the `otel` database, used by the Grafana datasource | yes | 48 hex characters |
+| `SETTLEMENT_COPY_PASSWORD` | Password of the PostgreSQL roles `clickhouse_payment` and `clickhouse_money`, which may only `SELECT` what the reports of the settlement site need. `postgres/create-databases.sh` sets it when PostgreSQL starts, and `settlement-clickhouse` copies the tables with it | yes | 48 hex characters |
+| `SETTLEMENT_READ_MODEL_PASSWORD` | Password of the user `settlement_site` of `settlement-clickhouse`, which may only read the copies, used by payment-service | yes | 48 hex characters |
 | `GRAFANA_ADMIN_PASSWORD` | Password of the Grafana `admin` account, the only one that may change dashboards or datasources; anonymous visitors are viewers | yes | 48 hex characters |
 | `KEYCLOAK_ADMIN_PASSWORD` | Password of the Keycloak `admin` account in the master realm, which Keycloak creates on its first start | yes | 24 random characters |
 | `STAFF_ADMIN_USERNAME`, `STAFF_ADMIN_PASSWORD` | The admin account the realm import creates in Keycloak | yes | `admin-` and 6 hex characters, 24 random characters |

@@ -204,6 +204,7 @@ settlementSite:
     approvals: [finance, merchant-operations, risk]
     refunds: [finance, merchant-operations, risk]
     webhook-deliveries: [merchant-operations]
+    reports: [finance, merchant-operations, risk]
   routes:
     - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts }
     - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
@@ -236,3 +237,8 @@ settlementSite:
     - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/refuse" }
     - { view: webhook-deliveries, role: settlement-operator, service: payment, method: GET, path: /settlement/webhook-deliveries }
     - { view: webhook-deliveries, role: settlement-manager, service: payment, method: POST, path: "/settlement/webhook-deliveries/[0-9]+/resend" }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/copies }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/sales }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/settlement-times }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/payables }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/failed-payments }

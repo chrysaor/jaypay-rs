@@ -54,7 +54,7 @@ pub struct View {
     pub groups: &'static [&'static str],
 }
 
-pub const VIEWS: [View; 8] = [
+pub const VIEWS: [View; 9] = [
     View {
         name: "payouts",
         groups: &["finance", "merchant-operations"],
@@ -87,6 +87,10 @@ pub const VIEWS: [View; 8] = [
         name: "webhook-deliveries",
         groups: &["merchant-operations"],
     },
+    View {
+        name: "reports",
+        groups: &["finance", "merchant-operations", "risk"],
+    },
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -113,7 +117,7 @@ const fn route(
 
 use SettlementRole::{Manager, Operator, Viewer};
 
-pub const ROUTES: [SiteRoute; 31] = [
+pub const ROUTES: [SiteRoute; 36] = [
     route("GET", "/settlement/payouts", "payouts", Operator),
     route(
         "POST",
@@ -269,6 +273,21 @@ pub const ROUTES: [SiteRoute; 31] = [
         "/settlement/webhook-deliveries/{deliveryId}/resend",
         "webhook-deliveries",
         Manager,
+    ),
+    route("GET", "/settlement/reports/copies", "reports", Viewer),
+    route("GET", "/settlement/reports/sales", "reports", Viewer),
+    route(
+        "GET",
+        "/settlement/reports/settlement-times",
+        "reports",
+        Viewer,
+    ),
+    route("GET", "/settlement/reports/payables", "reports", Viewer),
+    route(
+        "GET",
+        "/settlement/reports/failed-payments",
+        "reports",
+        Viewer,
     ),
 ];
 
