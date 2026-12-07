@@ -188,7 +188,7 @@ pub mod failpoints {
 use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
-use durably_outbox::{Dispatcher, DispatcherConfig};
+use durably::outbox::{Dispatcher, DispatcherConfig};
 use jaypay_common::{
     approval::Tiers,
     approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},

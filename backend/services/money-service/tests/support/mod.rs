@@ -22,9 +22,9 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use durably_deadline::DeadlineWorker;
-use durably_outbox::{Backoff, Dispatcher, DispatcherConfig};
-use durably_saga::Timeouts;
+use durably::deadline::DeadlineWorker;
+use durably::outbox::{Backoff, Dispatcher, DispatcherConfig};
+use durably::saga::Timeouts;
 use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,

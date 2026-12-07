@@ -253,8 +253,8 @@ in_copy init --quiet --initial-branch develop && in_copy add -A && in_copy commi
 echo '-- edited' >>"$dir/backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql"
 expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and changed"
 in_copy checkout --quiet -- .
-echo '-- edited' >>"$dir/backend/libs/durably-saga/migrations/0001_create_durably_saga.sql"
-expect migrations fail "$dir" "0001_create_durably_saga.sql was released in v9.0.0 and changed"
+git -C "$dir" rm --quiet backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql
+expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and is gone"
 
 dir=$(copy_repo env-example)
 echo 'DOCKER_HOST_IP=127.0.0.1' >>"$dir/infra/docker/.env.example"

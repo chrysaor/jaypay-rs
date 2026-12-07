@@ -33,7 +33,7 @@ Kafka carries a record for each step of a saga top-up, a remittance, a payment a
 
 ![money-service, payment-service and remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
 
-money-service runs the top-up saga on the durably crates in its own database and calls membership-service and banking-service over HTTP for its steps.
+money-service runs the top-up saga on the crate durably in its own database and calls membership-service and banking-service over HTTP for its steps.
 
 ![Seven services each use their own PostgreSQL database, and membership-service reads the email encryption key from Vault.](diagrams/storage.svg)
 

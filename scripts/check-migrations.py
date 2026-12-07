@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import json
 import os
 import re
 import subprocess
@@ -8,6 +9,7 @@ OWNERS = ("backend/services", "backend/libs")
 MIGRATIONS = re.compile(rf"^((?:{'|'.join(map(re.escape, OWNERS))})/[^/]+)/migrations/([^/]+)$")
 RELEASE_TAG = re.compile(r"^v(\d+)\.(\d+)\.(\d+)$")
 VERSIONED = re.compile(r"^(\d+)_\w+\.sql$")
+MOVED_TO_DURABLY = re.compile(r"^backend/libs/durably-(outbox|inbox|deadline|saga|events)/migrations/([^/]+)$")
 
 
 def git(root, *args):
@@ -44,6 +46,28 @@ def current_migrations(root):
     return found
 
 
+def durably_crate(root):
+    manifest = os.path.join(root, "backend", "Cargo.toml")
+    result = subprocess.run(["cargo", "metadata", "--locked", "--format-version", "1", "--manifest-path", manifest], capture_output=True)
+    if result.returncode != 0:
+        sys.exit(f"cargo metadata failed:\n{result.stderr.decode(errors='replace')}")
+    for package in json.loads(result.stdout)["packages"]:
+        if package["name"] == "durably" and package["source"]:
+            return os.path.dirname(package["manifest_path"]), package["version"]
+    sys.exit("the workspace does not depend on the crate durably, which holds the migrations that left backend/libs")
+
+
+def moved_to_durably(root, tag, path, crate):
+    part, name = MOVED_TO_DURABLY.match(path).groups()
+    folder, crate_version = crate
+    moved = os.path.join(folder, "migrations", part, name)
+    if not os.path.isfile(moved):
+        return f"{path} was released in {tag} and durably {crate_version} does not hold migrations/{part}/{name}"
+    if git(root, "show", f"{tag}:{path}") != open(moved, "rb").read():
+        return f"{path} was released in {tag} and migrations/{part}/{name} of durably {crate_version} holds another text"
+    return None
+
+
 def version(name):
     match = VERSIONED.match(name)
     return int(match.group(1)) if match else None
@@ -55,12 +79,18 @@ def check(root):
     current = current_migrations(root)
     errors = []
     highest = {}
+    crate = None
     for path in released:
         owner, name = MIGRATIONS.match(path).groups()
         if version(name) is not None:
             highest[owner] = max(highest.get(owner, 0), version(name))
         local = os.path.join(root, path)
-        if not os.path.isfile(local):
+        if not os.path.isfile(local) and MOVED_TO_DURABLY.match(path):
+            crate = crate or durably_crate(root)
+            error = moved_to_durably(root, tag, path, crate)
+            if error:
+                errors.append(error)
+        elif not os.path.isfile(local):
             errors.append(f"{path} was released in {tag} and is gone: a released migration is never removed")
         elif git(root, "show", f"{tag}:{path}") != open(local, "rb").read():
             errors.append(f"{path} was released in {tag} and changed: correct it with a new migration")
