@@ -694,7 +694,6 @@ pub struct ReceivedFilter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReceivedPayment {
     pub payment: Payment,
-    pub order_id: Option<OrderId>,
     pub unpaid: Option<UnpaidReason>,
 }
 
@@ -856,6 +855,7 @@ pub struct Payment {
     pub approved_at: Option<OffsetDateTime>,
     pub refunded: Refunded,
     pub payout: Option<StartedPayout>,
+    pub order_id: Option<OrderId>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1395,6 +1395,7 @@ pub struct Refund {
     pub requested_at: OffsetDateTime,
     pub concluded_at: Option<OffsetDateTime>,
     pub sweep_attempts: i32,
+    pub order_id: Option<OrderId>,
 }
 
 impl Refund {
@@ -1830,8 +1831,12 @@ impl Checkout {
         })
     }
 
+    pub fn payment_status(&self) -> Option<PaymentStatus> {
+        self.payment().map(|payment| payment.status)
+    }
+
     pub fn status(&self) -> SessionStatus {
-        match (&self.taken_by, self.payment().map(|payment| payment.status)) {
+        match (&self.taken_by, self.payment_status()) {
             (_, Some(PaymentStatus::Paid | PaymentStatus::Settled)) => SessionStatus::Paid,
             (_, Some(PaymentStatus::Requested)) => SessionStatus::Open,
             (_, Some(PaymentStatus::Failed)) | (Some(_), None) => SessionStatus::Failed,
@@ -2663,6 +2668,7 @@ mod tests {
             approved_at: None,
             refunded: Refunded::default(),
             payout: None,
+            order_id: Some(session.order.order_id.clone()),
         }
     }
 
@@ -3196,6 +3202,7 @@ mod tests {
             approved_at: None,
             refunded,
             payout: None,
+            order_id: None,
         }
     }
 

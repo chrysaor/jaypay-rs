@@ -89,6 +89,7 @@ const statementSchema = z.object({
       fee: z.number().nullable(),
       feeBack: z.number().nullable(),
       net: z.number(),
+      orderId: z.string().nullish(),
     }),
   ),
   sales: z.number(),
@@ -101,6 +102,7 @@ const statementSchema = z.object({
 const refundSchema = z.object({
   refundId: z.number(),
   paymentId: z.number(),
+  orderId: z.string().nullish(),
   amount: z.number(),
   reason: z.string(),
   memo: z.string().nullable(),
@@ -196,8 +198,8 @@ export function findStatistics(merchantId: string, period: Period, unit: Unit, t
   return call('payment', `${merchantPath(merchantId)}/statistics${query({ ...period, unit, timeZone })}`, statisticsSchema)
 }
 
-export function findReceived(merchantId: string, period: Period, page: PageAsked) {
-  return call('payment', `${merchantPath(merchantId)}/payments${query({ ...period, before: page.before })}`, receivedSchema)
+export function findReceived(merchantId: string, period: Period | null, page: PageAsked & { orderId?: string | null }) {
+  return call('payment', `${merchantPath(merchantId)}/payments${query({ ...period, before: page.before, orderId: page.orderId })}`, receivedSchema)
 }
 
 export function findPayouts(merchantId: string, period: Period, page: PageAsked) {

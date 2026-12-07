@@ -525,6 +525,7 @@ struct SessionDetail<'a> {
     payment_id: Option<i64>,
     created_at: String,
     expires_at: String,
+    payment_status: Option<&'static str>,
 }
 
 impl<'a> From<&'a Checkout> for SessionDetail<'a> {
@@ -541,6 +542,7 @@ impl<'a> From<&'a Checkout> for SessionDetail<'a> {
             payment_id: checkout.payment().map(|payment| payment.id),
             created_at: instant(&session.created_at),
             expires_at: instant(&session.expires_at),
+            payment_status: checkout.payment_status().map(PaymentStatus::as_str),
         }
     }
 }
@@ -1893,7 +1895,7 @@ impl<'a> From<&'a ReceivedPayment> for ReceivedDetail<'a> {
         Self {
             payment_id: payment.id,
             request_id: payment.request.request_id.as_str(),
-            order_id: received.order_id.as_ref().map(OrderId::as_str),
+            order_id: payment.order_id.as_ref().map(OrderId::as_str),
             amount: payment.request.price.amount(),
             fee_rate_basis_points: payment.fee_rate.basis_points(),
             fee: payment.charge.fee,
@@ -2551,6 +2553,7 @@ struct RefundDetail<'a> {
     ledger_entry_key: Option<&'a str>,
     requested_at: String,
     concluded_at: Option<String>,
+    order_id: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2604,6 +2607,7 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
             ledger_entry_key: refund.ledger_entry_key.as_deref(),
             requested_at: instant(&refund.requested_at),
             concluded_at: refund.concluded_at.as_ref().map(instant),
+            order_id: refund.order_id.as_ref().map(OrderId::as_str),
         }
     }
 }

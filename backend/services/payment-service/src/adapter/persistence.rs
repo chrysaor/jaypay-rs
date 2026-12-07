@@ -103,7 +103,7 @@ macro_rules! columns {
     () => {
         "payment_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
          fee, payout, payment_status, requested_at, approved_at, sweep_attempts, refunded_amount, \
-         refunded_fee, refund_count, payout_owed, payout_offset"
+         refunded_fee, refund_count, payout_owed, payout_offset, order_id"
     };
 }
 
@@ -206,7 +206,8 @@ macro_rules! refund_columns {
         "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
-         sweep_attempts, after_payout, reference, approval_reason"
+         sweep_attempts, after_payout, reference, approval_reason, \
+         (SELECT payment.order_id FROM payment WHERE payment.payment_id = refund.payment_id) AS order_id"
     };
 }
 
@@ -423,6 +424,7 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
                 })
             })
             .transpose()?,
+        order_id: order_id(row)?,
     })
 }
 
@@ -467,6 +469,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         requested_at: row.try_get("requested_at").map_err(failed)?,
         concluded_at: row.try_get("concluded_at").map_err(failed)?,
         sweep_attempts: row.try_get("sweep_attempts").map_err(failed)?,
+        order_id: order_id(row)?,
     })
 }
 
@@ -584,23 +587,21 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, LastPayout), StoreFailed> {
     Ok((reason, last_payout))
 }
 
-fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
-    let payment = payment(row)?;
-    let order_id = row
-        .try_get::<Option<String>, _>("order_id")
+fn order_id(row: &PgRow) -> Result<Option<OrderId>, StoreFailed> {
+    row.try_get::<Option<String>, _>("order_id")
         .map_err(failed)?
         .map(|order_id| OrderId::parse(&order_id).ok_or_else(|| unreadable("order_id")))
-        .transpose()?;
+        .transpose()
+}
+
+fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
+    let payment = payment(row)?;
     let unpaid = if payment.status == PaymentStatus::Paid {
         Some(waiting(row)?.0)
     } else {
         None
     };
-    Ok(ReceivedPayment {
-        payment,
-        order_id,
-        unpaid,
-    })
+    Ok(ReceivedPayment { payment, unpaid })
 }
 
 fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
@@ -1367,10 +1368,6 @@ impl Payments for PgStore {
                 " AS refund_open, ",
                 balance_negative!(),
                 " AS balance_negative, \
-                 (SELECT checkout_session.order_id FROM checkout_session \
-                  WHERE checkout_session.session_id = payment.request_id \
-                    AND checkout_session.merchant_id = payment.franchise_id \
-                    AND checkout_session.amount = payment.request_price) AS order_id, \
                  (SELECT payout_payment.payout_id FROM payout_payment \
                   WHERE payout_payment.payment_id = payment.payment_id \
                   ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
@@ -1378,11 +1375,7 @@ impl Payments for PgStore {
                    AND ($2::timestamptz IS NULL OR requested_at >= $2) \
                    AND ($3::timestamptz IS NULL OR requested_at < $3) \
                    AND ($4::text IS NULL OR payment_status = $4) \
-                   AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM checkout_session \
-                        WHERE checkout_session.merchant_id = payment.franchise_id \
-                          AND checkout_session.order_id = $5 \
-                          AND checkout_session.session_id = payment.request_id \
-                          AND checkout_session.amount = payment.request_price)) \
+                   AND ($5::text IS NULL OR order_id = $5) \
                    AND ($6::bigint IS NULL OR payment_id < $6) \
                  ORDER BY payment_id DESC LIMIT $7) listed \
                  LEFT JOIN payout ON payout.payout_id = listed.last_payout_id \
