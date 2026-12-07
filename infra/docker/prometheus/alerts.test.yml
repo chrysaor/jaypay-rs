@@ -642,10 +642,10 @@ tests:
               summary: 3 differences between the statement of the bank and the bank transfers are unresolved, and the Bank statement page of the admin console lists them
 
   - name: a closed day without a reconciled statement raises the alert after 6 hours
-    interval: 10m
+    interval: 1m
     input_series:
       - series: 'jaypay_bank_statement_days_not_reconciled{instance="banking-service:9080", job="jaypay", service="banking-service"}'
-        values: '0 1x40'
+        values: '0x10 1x400'
     alert_rule_test:
       - eval_time: 5h
         alertname: BankStatementNotReconciled
