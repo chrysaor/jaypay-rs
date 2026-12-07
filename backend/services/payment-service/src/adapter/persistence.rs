@@ -264,8 +264,8 @@ macro_rules! answered_status {
             "WITH changed AS (UPDATE payout SET ",
             $change,
             " WHERE request_id = $1 AND payout_status = ANY($2) RETURNING payout_status) \
-             SELECT payout_status FROM changed UNION ALL \
-             SELECT payout_status FROM payout WHERE request_id = $1 AND NOT EXISTS (SELECT 1 FROM changed)"
+             SELECT payout_status, true AS changed FROM changed UNION ALL \
+             SELECT payout_status, false AS changed FROM payout WHERE request_id = $1 AND NOT EXISTS (SELECT 1 FROM changed)"
         )
     };
 }
@@ -1339,9 +1339,21 @@ impl Payments for PgStore {
         self.changed(
             sqlx::query(
                 "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
-                 WHERE payment_id = $1 AND payment_status = 'PAID'",
+                 WHERE payment_id = $1 AND payment_status = 'PAID' \
+                   AND (payout_owed = payout_offset \
+                        OR EXISTS (SELECT 1 FROM payout_payment \
+                                   JOIN payout ON payout.payout_id = payout_payment.payout_id \
+                                   WHERE payout_payment.payment_id = $1 \
+                                     AND payout.payout_status = ANY($2)))",
             )
-            .bind(id),
+            .bind(id)
+            .bind(
+                PayoutStatus::ALL
+                    .into_iter()
+                    .filter(|status| status.moved_money())
+                    .map(PayoutStatus::as_str)
+                    .collect::<Vec<_>>(),
+            ),
         )
         .await
     }
@@ -1640,8 +1652,9 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> Result<(PayoutAttempt, PayoutStatus), StoreFailed> {
-        self.changed(
+    ) -> Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed> {
+        let claimed = self
+            .changed(
             sqlx::query(
                 "WITH previous AS ( \
                      SELECT payout_payment.attempt, payout.payout_status \
@@ -1671,9 +1684,11 @@ impl Payouts for PgStore {
             .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT)),
         )
         .await?;
-        self.last_attempt(attempt.payment_id)
+        let (last, status) = self
+            .last_attempt(attempt.payment_id)
             .await?
-            .ok_or_else(|| unreadable("payout_payment"))
+            .ok_or_else(|| unreadable("payout_payment"))?;
+        Ok((last, status, claimed))
     }
 
     async fn last_attempt(
@@ -1692,7 +1707,7 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         answer: &BankAnswer,
         review_after: Duration,
-    ) -> Result<PayoutStatus, StoreFailed> {
+    ) -> Result<(PayoutStatus, bool), StoreFailed> {
         let open = statuses(&PayoutStatus::OPEN);
         let query = match (answer.status(), answer) {
             (Some(status), _) => sqlx::query(answered_status!(
@@ -1712,11 +1727,15 @@ impl Payouts for PgStore {
             .bind(attempt.request_id())
             .bind(open)
             .bind(review_after.as_secs_f64()),
-            (None, _) => sqlx::query("SELECT payout_status FROM payout WHERE request_id = $1")
-                .bind(attempt.request_id()),
+            (None, _) => sqlx::query(
+                "SELECT payout_status, false AS changed FROM payout WHERE request_id = $1",
+            )
+            .bind(attempt.request_id()),
         };
         let row = self.row(query).await?.ok_or_else(|| unreadable("payout"))?;
-        payout_status(&row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))
+        let status =
+            payout_status(&row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))?;
+        Ok((status, row.try_get("changed").map_err(failed)?))
     }
 
     async fn hold(&self, payment_id: i64, hold: SettlementHold) -> Result<(), StoreFailed> {
