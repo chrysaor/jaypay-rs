@@ -89,6 +89,10 @@ dir=$(copy_repo docs-flow-step-reason)
 perl -pi -e 's/The bank refused the payout to the merchant/The bank turned the payout down/' "$dir/backend/services/payment-service/src/adapter/flow.rs"
 expect docs fail "$dir" 'a service publishes the reason "The bank turned the payout down", which the series table does not list'
 
+dir=$(copy_repo docs-repeated-request)
+perl -pi -e 's/=> "REFUND"/=> "REFUND_OF_A_DECREASE"/' "$dir/backend/services/money-service/src/application.rs"
+expect docs fail "$dir" "money-service counts the repeats of REFUND_OF_A_DECREASE, which the repeat series table does not list"
+
 dir=$(copy_repo docs-alt)
 perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
 expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path.svg differs from its description"

@@ -1217,13 +1217,72 @@
       ]
     },
     {
+      "id": 24,
+      "type": "table",
+      "title": "Requests received again, by service, request and answer",
+      "description": "The requests that money-service, payment-service and remittance-service received again in the time range under a request id they already held. SAME_REQUEST was answered from the earlier row, OTHER_CONTENT was refused because its content differs. The repeat column of the failure path table in docs/architecture.md.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "x": 0,
+        "y": 78,
+        "w": 24,
+        "h": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "options": {
+        "showHeader": true
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sort_desc(sum by (service, request, answer) (increase(jaypay_repeated_requests_total{service=~\"money-service|payment-service|remittance-service\", namespace=~\"$env\"}[$__range])) > 0)",
+          "legendFormat": "",
+          "instant": true,
+          "range": false,
+          "format": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "labelsToFields",
+          "options": {}
+        },
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            },
+            "indexByName": {
+              "service": 0,
+              "request": 1,
+              "answer": 2,
+              "Value": 3
+            }
+          }
+        }
+      ]
+    },
+    {
       "id": 18,
       "type": "row",
       "title": "Alerts",
       "collapsed": false,
       "gridPos": {
         "x": 0,
-        "y": 78,
+        "y": 86,
         "w": 24,
         "h": 1
       },
@@ -1240,7 +1299,7 @@
       },
       "gridPos": {
         "x": 0,
-        "y": 79,
+        "y": 87,
         "w": 24,
         "h": 8
       },

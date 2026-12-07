@@ -52,6 +52,8 @@ FLOW_CALL_ROUTE = re.compile(r'"(/(?:banking|money|ledger|memberships)(?:/[^"]*)
 FAILURE_PATHS = "## Failure paths between services"
 FLOW_STEP_SERIES = "#### The series of jaypay_flow_steps_total"
 FLOW_OUTCOMES = {"SUCCEEDED", "IN_PROGRESS", "FAILED"}
+REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
+REPEAT_ANSWERS = {"SAME_REQUEST", "OTHER_CONTENT"}
 STORE_PURPOSES = {"vault": "email encryption key"}
 
 STYLE = """
@@ -654,7 +656,8 @@ def check_failure_paths(root):
     if text is None:
         return [f"{ARCHITECTURE_DOC}: no section {FAILURE_PATHS}"]
     problems, documented = [], set()
-    for cells in table_lines(text):
+    counted = {request for service, request in repeatable(root) if service == "money-service"}
+    for cells in table_lines(text.split(f"\n{REPEATED_SERIES}\n")[0]):
         if len(cells) != 5:
             problems.append(f"{ARCHITECTURE_DOC}: the failure path row {' | '.join(cells)} does not have 5 cells")
             continue
@@ -663,6 +666,9 @@ def check_failure_paths(root):
         for cell, column in ((cells[2], 'status="IO_ERROR"'), (cells[3], 'outcome="SERVER_ERROR"')):
             if f'uri="{route}"' not in cell or column not in cell:
                 problems.append(f"{ARCHITECTURE_DOC}: the failure path of {caller} calling {route} does not name {column} with uri=\"{route}\"")
+        for request in re.findall(r'request="([^"]*)"', cells[4]):
+            if request not in counted:
+                problems.append(f"{ARCHITECTURE_DOC}: the repeat of {caller} calling {route} names request=\"{request}\", which money-service does not count")
     calls = flow_calls(root)
     problems += [f"{ARCHITECTURE_DOC}: {caller} calls {route}, which the failure path table does not list" for caller, route in sorted(calls - documented)]
     problems += [f"{ARCHITECTURE_DOC}: the failure path table lists {caller} calling {route}, which its adapters do not" for caller, route in sorted(documented - calls)]
@@ -705,6 +711,34 @@ def check_flow_step_series(root):
     return problems
 
 
+def repeatable(root):
+    requests = set()
+    for service in FLOW_SERVICES:
+        application = read(os.path.join(root, "backend", "services", service, "src", "application.rs"))
+        names = re.search(r"impl Repeatable \{(.*?)\n\}", application, re.DOTALL)
+        requests |= {(service, name) for name in re.findall(r'=> "([^"]+)"', names.group(1))} if names else set()
+    return requests
+
+
+def check_repeated_series(root):
+    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), REPEATED_SERIES)
+    if text is None:
+        return [f"{ARCHITECTURE_DOC}: no section {REPEATED_SERIES}"]
+    rows = [[cell.strip("`") for cell in row] for row in table_lines(text)]
+    problems = [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} does not have 3 cells" for row in rows if len(row) != 3]
+    rows = [row for row in rows if len(row) == 3]
+    problems += [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} has answer {row[2]}" for row in rows if row[2] not in REPEAT_ANSWERS]
+    if len({tuple(row) for row in rows}) != len(rows):
+        problems.append(f"{ARCHITECTURE_DOC}: the repeat series table lists a combination twice")
+    stated = re.search(r"at most (\d+) series", text)
+    if not stated or int(stated.group(1)) != len(rows):
+        problems.append(f"{ARCHITECTURE_DOC}: {REPEATED_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
+    named, listed = repeatable(root), {(row[0], row[1]) for row in rows}
+    problems += [f"{ARCHITECTURE_DOC}: {service} counts the repeats of {request}, which the repeat series table does not list" for service, request in sorted(named - listed)]
+    problems += [f"{ARCHITECTURE_DOC}: the repeat series table lists {request} of {service}, which its Repeatable does not name" for service, request in sorted(listed - named)]
+    return problems
+
+
 def report(problems, message):
     if problems:
         print("\n".join(problems), file=sys.stderr)
@@ -738,7 +772,8 @@ def main():
     problems += check_readme(root, m, descriptions)
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, the failure paths between services and the series of the flow steps match the sources")
+    problems += check_repeated_series(root)
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, the failure paths between services and the series of the flow steps and the repeated requests match the sources")
 
 
 if __name__ == "__main__":
