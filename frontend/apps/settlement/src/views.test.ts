@@ -3,6 +3,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import * as approval from './api/approval'
+import { exportCsv, exportPaths, findExports, withFilter } from './api/export'
 import * as payout from './api/payout'
 import * as refund from './api/refund'
 import * as webhook from './api/webhook'
@@ -13,37 +14,50 @@ const evidence = { reasonCode: 'OTHER' as const, reason: 'Checked', reference: '
 const screenCalls: Record<string, (() => Promise<unknown>)[]> = {
   payouts: [
     () => payout.findPayouts('PAID'),
+    () => exportCsv(withFilter(exportPaths.payouts, { status: 'PAID' })),
     ...payout.payoutActions.map((action) => () => payout.actOnPayout({ ...evidence, payoutId: 5, action })),
   ],
-  'unpaid-payments': [() => payout.findUnpaidPayments(), () => payout.settleAgain({ ...evidence, paymentId: 41 })],
+  'unpaid-payments': [
+    () => payout.findUnpaidPayments(),
+    () => exportCsv(exportPaths.unpaidPayments),
+    () => payout.settleAgain({ ...evidence, paymentId: 41 }),
+  ],
   'merchant-reconciliation': [
     () => payout.findMerchantReconciliation(),
+    () => exportCsv(exportPaths.merchantReconciliation),
     () => payout.reconcileAgain({ ...evidence, merchantId: '9' }),
   ],
   'reconciliation-schedule': [
     () => payout.findReconcileSchedule(),
     () => payout.findReconcileScheduleChanges(),
+    () => exportCsv(exportPaths.scheduleChanges),
     () => payout.changeReconcileSchedule({ ...evidence, everySeconds: 600 }),
   ],
   'payout-stop': [
     () => payout.findPayoutStop(),
     () => payout.findMerchantPayoutStops(),
+    () => exportCsv(exportPaths.merchantPayoutStops),
     () => payout.stopPayouts({ ...evidence, merchantId: '1009001' }),
     () => payout.liftPayoutStop({ ...evidence, merchantId: '1009001' }),
   ],
   approvals: [
     () => approval.findApprovals(),
+    () => exportCsv(exportPaths.approvals),
     ...approval.approvalDecisions.map((decision) => () => approval.decideApproval({ ...evidence, approvalId: 3, decision })),
   ],
   refunds: [
     () => refund.findRefunds('REQUESTED'),
     () => refund.findNegativeBalances(),
+    () => exportCsv(withFilter(exportPaths.refunds, { status: 'REQUESTED' })),
+    () => exportCsv(exportPaths.negativeBalances),
     ...refund.refundActions.map((action) => () => refund.actOnRefund({ ...evidence, refundId: 31, action })),
   ],
   'webhook-deliveries': [
     () => webhook.findFailedDeliveries(),
+    () => exportCsv(exportPaths.webhookDeliveries),
     () => webhook.resendDelivery({ ...evidence, deliveryId: 8 }),
   ],
+  exports: [() => findExports(), () => exportCsv(exportPaths.exports)],
 }
 
 type Route = { key: string; view: string; role: string; read: boolean; pattern: RegExp }

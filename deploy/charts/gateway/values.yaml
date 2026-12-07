@@ -193,6 +193,7 @@ settlementSite:
     approvals: [finance, merchant-operations, risk]
     refunds: [finance, merchant-operations, risk]
     webhook-deliveries: [merchant-operations]
+    exports: [finance, merchant-operations, risk]
   routes:
     - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts }
     - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
@@ -225,3 +226,14 @@ settlementSite:
     - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/refuse" }
     - { view: webhook-deliveries, role: settlement-operator, service: payment, method: GET, path: /settlement/webhook-deliveries }
     - { view: webhook-deliveries, role: settlement-manager, service: payment, method: POST, path: "/settlement/webhook-deliveries/[0-9]+/resend" }
+    - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts/export }
+    - { view: unpaid-payments, role: settlement-operator, service: payment, method: GET, path: /settlement/unpaid-payments/export }
+    - { view: merchant-reconciliation, role: settlement-operator, service: payment, method: GET, path: /settlement/merchant-reconciliation/export }
+    - { view: reconciliation-schedule, role: settlement-viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule/changes/export }
+    - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop/merchants/export }
+    - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals/export }
+    - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/refunds/export }
+    - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/negative-balances/export }
+    - { view: webhook-deliveries, role: settlement-operator, service: payment, method: GET, path: /settlement/webhook-deliveries/export }
+    - { view: exports, role: settlement-manager, service: payment, method: GET, path: /settlement/exports }
+    - { view: exports, role: settlement-manager, service: payment, method: GET, path: /settlement/exports/export }

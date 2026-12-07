@@ -1069,12 +1069,23 @@ The site signs staff in to the realm `staff` as the public client `jaypay-settle
 | `/merchant-reconciliation` | merchant-reconciliation | settlement operator | finance, merchant operations, risk |
 | `/reconciliation-schedule` | reconciliation-schedule | settlement viewer | finance |
 | `/payout-stop` | payout-stop | settlement viewer | finance, risk |
+| `/exports` | exports | settlement manager | finance, merchant operations, risk |
 
 - `/payouts` lists the newest 200 payouts of a status from `GET /settlement/payouts`. A settlement manager asks the bank again, sends a new attempt, closes a payout that needs review as paid or as not paid, acknowledges a refusal whose money moved, and acknowledges a payout the bank paid after a close without the bank, which needs a reference.
 - `/unpaid-payments` lists the paid payments that are not paid out from `GET /settlement/unpaid-payments` with their reason, 20 to a page. A settlement manager settles again a payment the ledger refused.
 - `/merchant-reconciliation` lists the open mismatches of the reconciliation of each merchant from `GET /settlement/merchant-reconciliation`. A settlement manager reconciles a merchant again.
 - `/reconciliation-schedule` shows the schedule of that reconciliation and its changes. A settlement manager changes it.
 - `/payout-stop` shows whether payouts are stopped, since when, why, by whom with which reason code and reference, and who lifted the last stop and why, and lists the merchants whose payouts are stopped. A settlement manager stops every payout or those of one merchant with a reason code, a reason and a reference, and lifts a stop in force with a reason.
+
+- `/exports` shows the newest 200 rows of the export record from `GET /settlement/exports`: who exported which list with which filter, how many rows, whether the member ids left whole or masked, and the exports that were refused.
+
+Each list has an export menu, `src/ExportMenu.tsx`. It downloads every row the filter of the screen selects as CSV, not only the rows shown, says that a download holds up to 50,000 rows and that it is recorded, and shows "Email me the file" switched off, because nothing sends a larger export yet. An export is a `GET` of the view of its list, so the role and the groups that read the list export it, and payment-service decides the columns and the member ids as it does for the list:
+
+- The columns are the fields of the answer of the list under their JSON names, amounts as whole numbers and times as ISO 8601 in UTC. A nested value, the detail and the decisions of an approval, is written as JSON. A payout leaves with `bankAccountLast4`, the last four digits of the account number, in place of the number.
+- Below the settlement manager a member id is masked as on the screen.
+- The file is UTF-8 with a byte order mark and CRLF line ends, named `<list>-<filter or all>-<UTC time>.csv`. A text cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets `'` in front, so a spreadsheet reads it as text. A number is left as it is.
+- A filter that selects more than 50,000 rows answers 400 `EXPORT_TOO_LARGE` with `rows`, the count, `limit` and a message to narrow the filter. payment-service reads at most one row more than the limit of a list it can cut in the query.
+- payment-service writes a row to `settlement_export` before it sends the file: the staff member, the role, the groups, the view, the list, the filter, the format, `WHOLE` or `MASKED`, `EXPORTED` or `TOO_MANY_ROWS`, the number of rows, the file name and the time. Triggers refuse an update, a delete and a truncate of the table. When the row cannot be written the export answers 500 and sends nothing. A call without `X-JayPay-Staff` answers 403 `STAFF_NOT_NAMED`.
 
 Every action takes a reason code, a reason and, when there is one, a reference, and payment-service records them with the staff member as it did for the admin console. Below the settlement manager the member id of a merchant shows as its first two and last two digits around `••••`, such as `10••••42`, and as `••••` when it has four digits or fewer. payment-service masks it in its answers by the role in `X-JayPay-Staff-Roles`, in `merchantId`, `franchiseId`, `requestMembershipId` and `membershipId`, and the site masks it again.
 
@@ -1183,6 +1194,10 @@ On the listener `settlement`, port 8097:
 | `GET /api/payment/settlement/payout-stop/merchants` | payout-stop | settlement-viewer |
 | `POST /api/payment/settlement/payout-stop` | payout-stop | settlement-manager |
 | `POST /api/payment/settlement/payout-stop/lift` | payout-stop | settlement-manager |
+| `GET /api/payment/settlement/payouts/export`, `unpaid-payments/export`, `merchant-reconciliation/export`, `approvals/export`, `refunds/export`, `negative-balances/export`, `webhook-deliveries/export` | the view of the list | settlement-operator |
+| `GET /api/payment/settlement/merchant-reconciliation/schedule/changes/export` | reconciliation-schedule | settlement-viewer |
+| `GET /api/payment/settlement/payout-stop/merchants/export` | payout-stop | settlement-viewer |
+| `GET /api/payment/settlement/exports`, `GET /api/payment/settlement/exports/export` | exports | settlement-manager |
 
 | View | Groups |
 | --- | --- |
@@ -1194,6 +1209,7 @@ On the listener `settlement`, port 8097:
 | approvals | finance, merchant-operations, risk |
 | refunds | finance, merchant-operations, risk |
 | webhook-deliveries | merchant-operations |
+| exports | finance, merchant-operations, risk |
 
 The realm roles `settlement-viewer`, `settlement-operator` and `settlement-manager` in `realm_access.roles` are the roles, and the Keycloak groups of the realm `staff` in the claim `groups` are the groups. A route for settlement-viewer admits all three roles, a route for settlement-operator admits operator and manager, and a route for settlement-manager admits only the manager. A route opens when the role is admitted and one group of the person is a group of its view. The roles `viewer`, `operator` and `admin` of the admin console open no route here. `settlementSite` of the chart `deploy/charts/gateway` holds the roles, the views and the routes, and `frontend/apps/settlement/src/views.test.ts` fails when the registry of the site and these values differ, as `backend/services/payment-service/tests/settlement_site.rs` fails when the registry of payment-service and these values differ or a route under `/settlement/` is served outside the registry. Decision [0075](decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md).
 

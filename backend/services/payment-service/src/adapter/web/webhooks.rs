@@ -246,7 +246,7 @@ struct EndpointChangeList<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DeliveryDetail<'a> {
+pub(super) struct DeliveryDetail<'a> {
     delivery_id: i64,
     event_id: &'a str,
     event_type: &'a str,

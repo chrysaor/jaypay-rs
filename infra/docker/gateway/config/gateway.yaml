@@ -391,6 +391,9 @@ spec:
       name: settlement-approvals-operator
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: settlement-exports-manager
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: settlement-merchant-reconciliation-manager
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -1728,6 +1731,44 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/approvals
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/approvals/export
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-payment
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: payment-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: settlement-exports-manager
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: settlement
+  rules:
+    - matches:
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/exports
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/exports/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1788,6 +1829,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/merchant-reconciliation
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1856,6 +1901,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payout-stop/merchants
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payout-stop/merchants/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1936,6 +1985,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/payouts
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/payouts/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2000,6 +2053,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/merchant-reconciliation/schedule/changes
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/merchant-reconciliation/schedule/changes/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2076,6 +2133,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/negative-balances
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/refunds/export
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/negative-balances/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2136,6 +2201,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/unpaid-payments
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/unpaid-payments/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2196,6 +2265,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/payment/settlement/webhook-deliveries
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/payment/settlement/webhook-deliveries/export
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -2777,6 +2850,54 @@ spec:
                 valueType: StringArray
                 values:
                   - settlement-operator
+                  - settlement-manager
+              - name: groups
+                valueType: StringArray
+                values:
+                  - finance
+                  - merchant-operations
+                  - risk
+
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: settlement-exports-manager
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-exports-manager
+  jwt:
+    providers:
+      - name: staff
+        issuer: http://localhost:8091/realms/staff
+        audiences:
+          - jaypay-settlement-site
+        remoteJWKS:
+          uri: http://keycloak:8080/realms/staff/protocol/openid-connect/certs
+        claimToHeaders:
+          - claim: preferred_username
+            header: X-JayPay-Staff
+          - claim: realm_access.roles
+            header: X-JayPay-Staff-Roles
+          - claim: groups
+            header: X-JayPay-Staff-Groups
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: settlement-manager-or-above-in-exports
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
                   - settlement-manager
               - name: groups
                 valueType: StringArray
