@@ -813,3 +813,124 @@ async fn what_a_difference_found_and_every_change_of_it_are_neither_changed_nor_
             .is_err()
     );
 }
+
+impl Books {
+    async fn moved(
+        &self,
+        request_id: &str,
+        into_the_company: bool,
+        amount: i64,
+        booked: (Date, &str),
+    ) {
+        let company = company_account();
+        let transfer = if into_the_company {
+            company.receive(
+                request_id,
+                Some("KB".to_owned()),
+                Some("200-1".to_owned()),
+                amount,
+            )
+        } else {
+            company.send(
+                request_id,
+                Some("KB".to_owned()),
+                Some("100-1".to_owned()),
+                amount,
+            )
+        };
+        self.banking.transfer(&transfer).await.unwrap();
+        self.booked_on(request_id, booked.0, booked.1).await;
+    }
+
+    async fn balance(&self, query: &str) -> (StatusCode, Value) {
+        self.get(&format!("/banking/statement-reconciliation/balance{query}"))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn the_balance_of_a_reconciled_day_says_what_explains_the_gap_between_our_transfers_and_the_statement()
+ {
+    let books = Books::start().await;
+    let day = books.day(3).await;
+    let earlier = new_request_id();
+    books
+        .moved(&earlier, true, 1000, (day - Days::days(1), "9 hours"))
+        .await;
+    books
+        .requested_on(&earlier, day - Days::days(1), "9 hours")
+        .await;
+    for (request_id, into_the_company, amount) in [
+        ("settlement-77", false, 300),
+        ("remittance-5-transfer", false, 200),
+        ("recharge-9", true, 1000),
+    ] {
+        books
+            .moved(request_id, into_the_company, amount, (day, "10 hours"))
+            .await;
+        books.requested_on(request_id, day, "10 hours").await;
+    }
+    books
+        .moved("recharge-10", true, 70, (day + Days::days(1), "1 minute"))
+        .await;
+    books
+        .requested_on("recharge-10", day, "23 hours 59 minutes")
+        .await;
+    books.only_the_bank_booked(day, 50).await;
+    books.reconcile(day).await;
+
+    let (status, balance) = books
+        .balance(&format!("?after={}", day - Days::days(1)))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{balance}");
+    assert_eq!(
+        balance,
+        json!({
+            "state": "RECONCILED",
+            "day": day.to_string(),
+            "outcome": null,
+            "cutOff": balance["cutOff"],
+            "closingBalance": 1550,
+            "statementDifferences": -50,
+            "bookedAfterTheCutOff": 70,
+            "beforeTheFirstStatement": 0,
+            "movedRemittances": -200,
+            "movedPayouts": -300,
+            "movedOther": 2070,
+        })
+    );
+    assert_eq!(balance["cutOff"], format!("{day}T15:00:00Z"));
+}
+
+#[tokio::test]
+async fn the_balance_names_a_day_not_reconciled_not_due_or_not_begun() {
+    let books = Books::start().await;
+    let day = books.day(3).await;
+    books.paid_on(day, 300).await;
+    books.reconcile(day).await;
+    books
+        .sql(&format!(
+            "INSERT INTO pretend_bank_statement_hold (account, day, until) \
+             VALUES ('{COMPANY_BANK_ACCOUNT_NUMBER}', '{}', NULL)",
+            day + Days::days(1)
+        ))
+        .await;
+    books.reconcile(day + Days::days(1)).await;
+
+    let (_, not_begun) = books.balance("").await;
+    let (_, not_reconciled) = books.balance(&format!("?after={day}")).await;
+    let (_, not_due) = books
+        .balance(&format!("?after={}", books.day(1).await))
+        .await;
+    let (status, refused) = books.balance("?after=yesterday").await;
+
+    assert_eq!(not_begun["state"], "NOTHING_YET");
+    assert_eq!(not_reconciled["state"], "NOT_RECONCILED");
+    assert_eq!(not_reconciled["day"], (day + Days::days(1)).to_string());
+    assert_eq!(not_reconciled["outcome"], "STATEMENT_NOT_ISSUED");
+    assert_eq!(not_reconciled["closingBalance"], Value::Null);
+    assert_eq!(not_due["state"], "NOT_DUE_YET");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "INVALID_DAY");
+}

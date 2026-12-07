@@ -935,6 +935,26 @@ pub struct DifferenceChange {
     pub changed_at: OffsetDateTime,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BankBalance {
+    pub cut_off: OffsetDateTime,
+    pub closing_balance: i64,
+    pub statement_differences: i64,
+    pub booked_after_the_cut_off: i64,
+    pub before_the_first_statement: i64,
+    pub moved_remittances: i64,
+    pub moved_payouts: i64,
+    pub moved_other: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceOfADay {
+    NothingYet,
+    NotDueYet(Date),
+    NotReconciled(Date, Option<RunOutcome>),
+    Reconciled(Date, BankBalance),
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

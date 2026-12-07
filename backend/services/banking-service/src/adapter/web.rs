@@ -27,11 +27,11 @@ use crate::{
         StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
-        AccountChange, BankDecision, BankTransfer, ChangedBy, ClosedBy, CompanyAccount, Difference,
-        DifferenceAction, DifferenceChange, ExternalBankingInfo, LONGEST_REQUEST_ID,
-        RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer, RegisteredBankAccount, Registration,
-        Settlement, StaffReason, StatementRun, TransferStatus, day_text, masked,
-        well_formed_request_id,
+        AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
+        CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
+        LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
+        RegisteredBankAccount, Registration, Settlement, StaffReason, StatementRun, TransferStatus,
+        day_named, day_text, masked, well_formed_request_id,
     },
 };
 
@@ -812,6 +812,10 @@ pub fn statement_routes<T: Statements + 'static>(reconciliation: Arc<Reconciliat
             get(statement_runs::<T>),
         )
         .route(
+            "/banking/statement-reconciliation/balance",
+            get(statement_balance::<T>),
+        )
+        .route(
             "/banking/statement-reconciliation/differences",
             get(statement_differences::<T>),
         )
@@ -986,6 +990,95 @@ async fn statement_runs<T: Statements + 'static>(
             })
             .into_response()
         }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceView {
+    state: &'static str,
+    day: Option<String>,
+    outcome: Option<&'static str>,
+    cut_off: Option<String>,
+    closing_balance: Option<i64>,
+    statement_differences: Option<i64>,
+    booked_after_the_cut_off: Option<i64>,
+    before_the_first_statement: Option<i64>,
+    moved_remittances: Option<i64>,
+    moved_payouts: Option<i64>,
+    moved_other: Option<i64>,
+}
+
+impl BalanceView {
+    fn of(state: &'static str, day: Option<time::Date>) -> Self {
+        Self {
+            state,
+            day: day.map(day_text),
+            outcome: None,
+            cut_off: None,
+            closing_balance: None,
+            statement_differences: None,
+            booked_after_the_cut_off: None,
+            before_the_first_statement: None,
+            moved_remittances: None,
+            moved_payouts: None,
+            moved_other: None,
+        }
+    }
+}
+
+impl From<BalanceOfADay> for BalanceView {
+    fn from(balance: BalanceOfADay) -> Self {
+        match balance {
+            BalanceOfADay::NothingYet => Self::of("NOTHING_YET", None),
+            BalanceOfADay::NotDueYet(day) => Self::of("NOT_DUE_YET", Some(day)),
+            BalanceOfADay::NotReconciled(day, outcome) => Self {
+                outcome: outcome.map(|outcome| outcome.name()),
+                ..Self::of("NOT_RECONCILED", Some(day))
+            },
+            BalanceOfADay::Reconciled(day, balance) => Self {
+                outcome: None,
+                cut_off: Some(instant::text(balance.cut_off)),
+                closing_balance: Some(balance.closing_balance),
+                statement_differences: Some(balance.statement_differences),
+                booked_after_the_cut_off: Some(balance.booked_after_the_cut_off),
+                before_the_first_statement: Some(balance.before_the_first_statement),
+                moved_remittances: Some(balance.moved_remittances),
+                moved_payouts: Some(balance.moved_payouts),
+                moved_other: Some(balance.moved_other),
+                ..Self::of("RECONCILED", Some(day))
+            },
+        }
+    }
+}
+
+async fn statement_balance<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let afters: Vec<&str> = pairs
+        .iter()
+        .filter(|(key, _)| key == "after")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    let after = match afters.as_slice() {
+        [] => None,
+        [sent] => match day_named(sent) {
+            Some(day) => Some(day),
+            None => {
+                return Rejection::new("INVALID_DAY", "Send after as a day, YYYY-MM-DD.")
+                    .answer(StatusCode::BAD_REQUEST);
+            }
+        },
+        _ => {
+            return Rejection::new("INVALID_DAY", "Send after once, as a day, YYYY-MM-DD.")
+                .answer(StatusCode::BAD_REQUEST);
+        }
+    };
+    match reconciliation.balance_after(after).await {
+        Ok(balance) => Json(BalanceView::from(balance)).into_response(),
         Err(StoreFailed) => store_failed(uri.path()),
     }
 }

@@ -6,11 +6,12 @@ use tracing::{error, info, warn};
 use time::{Date, PrimitiveDateTime, Time};
 
 use crate::domain::{
-    AccountChange, BankLookup, BankTransfer, ChangedBy, ChargeStatus, ClosedBy, Closing,
-    CompanyAccount, Difference, DifferenceAction, DifferenceChange, DifferenceState, Evidence,
-    ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal, RegisteredBankAccount,
-    Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason, Statement, StatementRun,
-    TransferStatus, Voiding, charge_request_id, judge, last_due_day, refund_request_id,
+    AccountChange, BalanceOfADay, BankBalance, BankLookup, BankTransfer, ChangedBy, ChargeStatus,
+    ClosedBy, Closing, CompanyAccount, Difference, DifferenceAction, DifferenceChange,
+    DifferenceState, Evidence, ExternalBankingInfo, Finding, Inquiry, RecordedTransfer, Refusal,
+    RegisteredBankAccount, Registration, RollbackOutcome, RunOutcome, Settlement, StaffReason,
+    Statement, StatementRun, TransferStatus, Voiding, charge_request_id, judge, last_due_day,
+    refund_request_id,
 };
 
 #[derive(Debug, PartialEq, Eq)]
@@ -702,6 +703,19 @@ pub trait StatementBooks: Send + Sync {
         action: DifferenceAction,
         by: &StaffReason,
     ) -> impl Future<Output = Result<Difference, ActFailed>> + Send;
+
+    fn first_day(&self) -> impl Future<Output = Result<Option<Date>, StoreFailed>> + Send;
+
+    fn outcome_of(
+        &self,
+        day: Date,
+    ) -> impl Future<Output = Result<Option<RunOutcome>, StoreFailed>> + Send;
+
+    fn balance_of(
+        &self,
+        day: Date,
+        account: &str,
+    ) -> impl Future<Output = Result<Option<BankBalance>, StoreFailed>> + Send;
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -752,6 +766,23 @@ impl<S: StatementBooks, T: Statements> StatementReconciliation<S, T> {
         let run = self.reconcile_day(day, Asked::ByAPerson).await?;
         self.store.recount(last_due).await?;
         Ok(run)
+    }
+
+    pub async fn balance_after(&self, after: Option<Date>) -> Result<BalanceOfADay, StoreFailed> {
+        let day = match after {
+            Some(after) => after.next_day(),
+            None => self.store.first_day().await?,
+        };
+        let Some(day) = day else {
+            return Ok(BalanceOfADay::NothingYet);
+        };
+        if day > self.last_due_day().await? {
+            return Ok(BalanceOfADay::NotDueYet(day));
+        }
+        Ok(match self.store.balance_of(day, &self.account).await? {
+            Some(balance) => BalanceOfADay::Reconciled(day, balance),
+            None => BalanceOfADay::NotReconciled(day, self.store.outcome_of(day).await?),
+        })
     }
 
     pub async fn reconcile_due_days(&self) -> Result<Vec<StatementRun>, StoreFailed> {

@@ -7,9 +7,9 @@ use crate::{
     NAME,
     application::{ActFailed, Asked, Fetched, StatementBooks, StoreFailed},
     domain::{
-        Difference, DifferenceAction, DifferenceChange, DifferenceKind, DifferenceState, Evidence,
-        Finding, Ours, RunOutcome, STATEMENT_SERVICE_REASON_CODE, StaffReason, StatementRun,
-        TransferStatus, day_text,
+        BankBalance, Difference, DifferenceAction, DifferenceChange, DifferenceKind,
+        DifferenceState, Evidence, Finding, Ours, RunOutcome, STATEMENT_SERVICE_REASON_CODE,
+        StaffReason, StatementRun, TransferStatus, day_text,
     },
 };
 
@@ -516,6 +516,33 @@ fn ours(row: &EvidenceRow) -> Result<Option<Ours>, StoreFailed> {
         .transpose()
 }
 
+#[derive(FromRow)]
+struct BalanceRow {
+    cut_off: OffsetDateTime,
+    closing_balance: i64,
+    statement_differences: i64,
+    booked_after_the_cut_off: i64,
+    before_the_first_statement: i64,
+    moved_remittances: i64,
+    moved_payouts: i64,
+    moved_other: i64,
+}
+
+impl From<BalanceRow> for BankBalance {
+    fn from(row: BalanceRow) -> Self {
+        Self {
+            cut_off: row.cut_off,
+            closing_balance: row.closing_balance,
+            statement_differences: row.statement_differences,
+            booked_after_the_cut_off: row.booked_after_the_cut_off,
+            before_the_first_statement: row.before_the_first_statement,
+            moved_remittances: row.moved_remittances,
+            moved_payouts: row.moved_payouts,
+            moved_other: row.moved_other,
+        }
+    }
+}
+
 impl StatementBooks for PgStatements {
     async fn has_statement(&self, day: Date) -> Result<bool, StoreFailed> {
         sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM bank_statement WHERE day = $1)")
@@ -777,5 +804,91 @@ impl StatementBooks for PgStatements {
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         Ok(Difference::try_from(row)?)
+    }
+
+    async fn first_day(&self) -> Result<Option<Date>, StoreFailed> {
+        sqlx::query_scalar("SELECT first_day FROM bank_statement_schedule")
+            .fetch_optional(self.database.pool())
+            .await
+            .map_err(failed)
+    }
+
+    async fn outcome_of(&self, day: Date) -> Result<Option<RunOutcome>, StoreFailed> {
+        let outcome: Option<String> =
+            sqlx::query_scalar("SELECT outcome FROM bank_statement_run WHERE day = $1")
+                .bind(day)
+                .fetch_optional(self.database.pool())
+                .await
+                .map_err(failed)?;
+        outcome
+            .map(|outcome| RunOutcome::named(&outcome).ok_or_else(|| unknown("outcome", &outcome)))
+            .transpose()
+    }
+
+    async fn balance_of(
+        &self,
+        day: Date,
+        account: &str,
+    ) -> Result<Option<BankBalance>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *transaction)
+            .await
+            .map_err(failed)?;
+        let row = sqlx::query_as::<_, BalanceRow>(
+            "WITH bounds AS ( \
+               SELECT (($1::date + 1)::timestamp AT TIME ZONE $3) AS cut_off, \
+                 ($1::date::timestamp AT TIME ZONE $3) AS day_start, \
+                 first.day AS first_day, (first.day::timestamp AT TIME ZONE $3) AS first_start \
+               FROM (SELECT min(day) AS day FROM bank_statement) first \
+             ), moved AS ( \
+               SELECT transfer.request_id, transfer.requested_at, \
+                 CASE WHEN transfer.to_bank_account_number = $2 THEN transfer.amount \
+                      WHEN transfer.from_bank_account_number = $2 THEN -transfer.amount \
+                      ELSE 0 END AS amount \
+               FROM bank_transfer transfer, bounds \
+               WHERE transfer.status IN ('SUCCEEDED', 'REFUSED_BUT_MOVED') \
+                 AND transfer.requested_at < bounds.cut_off \
+             ), lines AS ( \
+               SELECT request_id, sum(amount) AS amount FROM bank_statement_line \
+               WHERE day <= $1 GROUP BY request_id \
+             ), recent AS ( \
+               SELECT moved.* FROM moved, bounds \
+               WHERE moved.requested_at >= bounds.first_start \
+                  OR moved.request_id IN (SELECT request_id FROM lines) \
+             ), gaps AS ( \
+               SELECT coalesce(recent.amount, 0) - coalesce(lines.amount, 0) AS gap, \
+                 coalesce(lines.request_id IS NULL AND recent.requested_at >= bounds.day_start, false) AS after_the_cut_off \
+               FROM recent FULL JOIN lines ON lines.request_id = recent.request_id, bounds \
+             ) \
+             SELECT bounds.cut_off, statement.closing_balance, \
+               (SELECT coalesce(sum(gap) FILTER (WHERE NOT after_the_cut_off), 0) FROM gaps)::bigint AS statement_differences, \
+               (SELECT coalesce(sum(gap) FILTER (WHERE after_the_cut_off), 0) FROM gaps)::bigint AS booked_after_the_cut_off, \
+               ((SELECT coalesce(sum(amount), 0) FROM moved \
+                  WHERE request_id NOT IN (SELECT request_id FROM recent)) - first.opening_balance)::bigint \
+                 AS before_the_first_statement, \
+               (SELECT coalesce(sum(amount), 0) FROM moved WHERE request_id LIKE 'remittance-%')::bigint \
+                 AS moved_remittances, \
+               (SELECT coalesce(sum(amount), 0) FROM moved WHERE request_id LIKE 'settlement-%')::bigint \
+                 AS moved_payouts, \
+               (SELECT coalesce(sum(amount), 0) FROM moved \
+                  WHERE request_id NOT LIKE 'remittance-%' AND request_id NOT LIKE 'settlement-%')::bigint \
+                 AS moved_other \
+             FROM bounds \
+             JOIN bank_statement statement ON statement.day = $1 \
+             JOIN bank_statement first ON first.day = bounds.first_day \
+             WHERE EXISTS (SELECT 1 FROM bank_statement_run run \
+                 WHERE run.day = $1 AND run.reconciled_at IS NOT NULL) \
+               AND (SELECT count(*) FROM bank_statement \
+                 WHERE day BETWEEN bounds.first_day AND $1) = $1::date - bounds.first_day + 1",
+        )
+        .bind(day)
+        .bind(account)
+        .bind(&self.zone)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        Ok(row.map(BankBalance::from))
     }
 }
