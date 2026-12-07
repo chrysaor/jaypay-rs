@@ -35,3 +35,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-07 | [The java_schema tests called nginx before it listened](2026-12-07-the-java-schema-tests-called-nginx-before-it-listened.md) | [#310](https://github.com/chrysaor/jaypay-rs/issues/310) |
 | 2026-12-06 | [The sweep of remittances counted an attempt for a remittance it did not drive](2026-12-06-sweep-counted-an-attempt-for-a-remittance-it-did-not-drive.md) | [#255](https://github.com/chrysaor/jaypay-rs/issues/255) |
 | 2026-12-07 | [The image build could not find the example of durably-saga](2026-12-07-the-image-build-could-not-find-an-example.md) | [#302](https://github.com/chrysaor/jaypay-rs/issues/302) |
+| 2026-12-07 | [The Kafka tests asked for one send that Kafka answered too late](2026-12-07-the-kafka-tests-asked-for-one-send-that-kafka-answered-too-late.md) | [#277](https://github.com/chrysaor/jaypay-rs/issues/277) |
