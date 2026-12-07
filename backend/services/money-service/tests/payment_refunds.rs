@@ -332,6 +332,7 @@ async fn a_payment_refunded_in_part_is_not_refunded_whole_and_one_refunded_whole
 
     assert_eq!(not_whole, StatusCode::CONFLICT);
     assert_eq!(refused_whole["error"], "NOT_REFUNDABLE");
+    assert_eq!(refused_whole["reason"], "REFUNDED_IN_PART");
     assert_eq!(not_in_part, StatusCode::CONFLICT);
     assert_refused(
         &refused_in_part,

@@ -7,9 +7,9 @@ use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimStatus, ComparedDay,
     DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
-    Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    MessageCancelled, NotRefundable, Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
+    ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -31,7 +31,7 @@ pub struct AccountNotConfirmed;
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChangeFailed {
     RequestIdReused,
-    NotRefundable,
+    NotRefundable(NotRefundable),
     MembershipNotConfirmed,
     AccountNotConfirmed,
     StoreFailed,
@@ -188,6 +188,7 @@ pub enum Repeatable {
     Increase,
     Decrease,
     IncreaseVoid,
+    DecreaseVoid,
     Refund,
     Payout,
     PayoutConfirmation,
@@ -201,6 +202,7 @@ impl Repeatable {
             Self::Increase => "INCREASE",
             Self::Decrease => "DECREASE",
             Self::IncreaseVoid => "INCREASE_VOID",
+            Self::DecreaseVoid => "DECREASE_VOID",
             Self::Refund => "REFUND",
             Self::Payout => "PAYOUT",
             Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
@@ -648,22 +650,27 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .await?)
     }
 
-    pub async fn void_increase(
+    pub async fn void(
         &self,
+        change_type: ChangeType,
         request_id: &str,
         membership_id: &str,
         amount: i64,
     ) -> Result<Voiding, VoidFailed> {
+        let request = match change_type {
+            ChangeType::Increase => Repeatable::IncreaseVoid,
+            ChangeType::Decrease => Repeatable::DecreaseVoid,
+        };
         let mut work = self.store.begin().await?;
-        let void = WalletChange::voided(request_id, membership_id, ChangeType::Increase, amount);
+        let void = WalletChange::voided(request_id, membership_id, change_type, amount);
         let stored = match work.books().claim(&void).await? {
             None => void,
             Some(earlier) if !earlier.same_change_as(&void) => {
-                self.steps.other_content(Repeatable::IncreaseVoid);
+                self.steps.other_content(request);
                 return Err(VoidFailed::RequestIdReused);
             }
             Some(earlier) => {
-                self.steps.same_request(Repeatable::IncreaseVoid);
+                self.steps.same_request(request);
                 earlier
             }
         };
@@ -672,7 +679,8 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         info!(
             request_id,
             outcome = voiding.name(),
-            "An increase was asked to be void"
+            change_type = change_type.code(),
+            "A change of a wallet was asked to be void"
         );
         Ok(voiding)
     }
@@ -686,26 +694,35 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         let mut work = self.store.begin().await?;
         let books = work.books();
         let refundable = match books.find_for_update(refunded_request_id).await? {
-            Some(decrease)
-                if decrease.change_type == ChangeType::Decrease
-                    && decrease.status == ChangeStatus::Succeeded
-                    && books.refunds_of(refunded_request_id).await?.is_empty() =>
-            {
-                books
-                    .refund_of(refunded_request_id)
-                    .await?
-                    .is_none_or(|refund| refund == request_id)
-                    .then_some(decrease)
+            Some(decrease) if decrease.change_type == ChangeType::Decrease => {
+                if decrease.status != ChangeStatus::Succeeded {
+                    Err(NotRefundable::DecreaseNotApplied)
+                } else if !books.refunds_of(refunded_request_id).await?.is_empty() {
+                    Err(NotRefundable::RefundedInPart)
+                } else {
+                    match books.refund_of(refunded_request_id).await? {
+                        Some(refund) if refund != request_id => {
+                            Err(NotRefundable::AlreadyRefunded {
+                                refunded_by: refund,
+                            })
+                        }
+                        _ => Ok(decrease),
+                    }
+                }
             }
-            _ => None,
+            _ => Err(NotRefundable::NoDecrease),
         };
-        let Some(refunded) = refundable else {
-            info!(
-                request_id,
-                refunded_request_id,
-                "A refund is refused because it names no decrease that can still be refunded"
-            );
-            return Err(ChangeFailed::NotRefundable);
+        let refunded = match refundable {
+            Ok(refunded) => refunded,
+            Err(why) => {
+                info!(
+                    request_id,
+                    refunded_request_id,
+                    reason = why.name(),
+                    "A refund is refused because it names no decrease that can still be refunded"
+                );
+                return Err(ChangeFailed::NotRefundable(why));
+            }
         };
         let pending = WalletChange::pending(
             request_id,
@@ -755,7 +772,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                     refunded_request_id,
                     "A refund ahead of the bank is refused because the decrease waits for no answer of the bank"
                 );
-                return Err(ChangeFailed::NotRefundable);
+                return Err(ChangeFailed::NotRefundable(
+                    NotRefundable::NotWaitingForTheBank,
+                ));
             }
             Some(decrease) => decrease.reversed_as(request_id),
             None => Entry::bank_to_wallet(request_id, &pending.membership_id, pending.amount),

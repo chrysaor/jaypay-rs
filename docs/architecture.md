@@ -127,6 +127,7 @@ Each row is a call that a flow moving money makes to another service, and each c
 | `payment-service` | `/ledger/refunds` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/refunds", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/ledger/refunds", outcome="SERVER_ERROR"}` | `jaypay_repeated_requests_total{service="money-service", request="REFUND"}` |
 | `payment-service` | `/memberships/{membershipId}` | `http_client_requests_seconds_count{service="payment-service", uri="/memberships/{membershipId}", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/memberships/{membershipId}", outcome="SERVER_ERROR"}` | a read, which changes nothing |
 | `payment-service` | `/money/decrease` | `http_client_requests_seconds_count{service="payment-service", uri="/money/decrease", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/money/decrease", outcome="SERVER_ERROR"}` | `jaypay_repeated_requests_total{service="money-service", request="DECREASE"}`, together with the other caller of this route |
+| `payment-service` | `/money/decrease/void` | `http_client_requests_seconds_count{service="payment-service", uri="/money/decrease/void", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="payment-service", uri="/money/decrease/void", outcome="SERVER_ERROR"}` | `jaypay_repeated_requests_total{service="money-service", request="DECREASE_VOID"}` |
 | `remittance-service` | `/banking/firmbanking/close-as-not-paid` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/close-as-not-paid", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/close-as-not-paid", outcome="SERVER_ERROR"}` | not counted, banking-service answers from its earlier transfer without a counter |
 | `remittance-service` | `/banking/firmbanking/inquire` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/inquire", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/inquire", outcome="SERVER_ERROR"}` | not counted, banking-service answers from its earlier transfer without a counter |
 | `remittance-service` | `/banking/firmbanking/request` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/request", status="IO_ERROR"}` | `http_client_requests_seconds_count{service="remittance-service", uri="/banking/firmbanking/request", outcome="SERVER_ERROR"}` | not counted, banking-service answers from its earlier transfer without a counter |
@@ -150,7 +151,7 @@ payment-service and remittance-service count the repeats of the payments and rem
 
 ### The series of jaypay_repeated_requests_total
 
-Each label of `jaypay_repeated_requests_total` is a fixed string in the code, never a request id or a member id, so the series are the kinds of request that `Repeatable` names in `backend/services/<service>/src/application.rs` with the answers they can get: at most 18 series in each environment, 14 from money-service, 2 from payment-service and 2 from remittance-service. A confirmation of a payout or a transfer names only the earlier entry, so it can only be the same request. `scripts/check-docs.py` reads the names of `Repeatable` in these services and fails when this table misses one or lists one the code no longer names, when a row of the failure path table names a request money-service does not count, and when the number above differs from its rows.
+Each label of `jaypay_repeated_requests_total` is a fixed string in the code, never a request id or a member id, so the series are the kinds of request that `Repeatable` names in `backend/services/<service>/src/application.rs` with the answers they can get: at most 20 series in each environment, 16 from money-service, 2 from payment-service and 2 from remittance-service. A confirmation of a payout or a transfer names only the earlier entry, so it can only be the same request. `scripts/check-docs.py` reads the names of `Repeatable` in these services and fails when this table misses one or lists one the code no longer names, when a row of the failure path table names a request money-service does not count, and when the number above differs from its rows.
 
 | Service | Request | Answer |
 | --- | --- | --- |
@@ -160,6 +161,8 @@ Each label of `jaypay_repeated_requests_total` is a fixed string in the code, ne
 | `money-service` | `INCREASE` | `OTHER_CONTENT` |
 | `money-service` | `INCREASE_VOID` | `SAME_REQUEST` |
 | `money-service` | `INCREASE_VOID` | `OTHER_CONTENT` |
+| `money-service` | `DECREASE_VOID` | `SAME_REQUEST` |
+| `money-service` | `DECREASE_VOID` | `OTHER_CONTENT` |
 | `money-service` | `PAYOUT` | `SAME_REQUEST` |
 | `money-service` | `PAYOUT` | `OTHER_CONTENT` |
 | `money-service` | `PAYOUT_CONFIRMATION` | `SAME_REQUEST` |

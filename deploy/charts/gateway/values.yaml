@@ -87,6 +87,7 @@ adminConsole:
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-paid" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-not-paid" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/acknowledge-refunded-but-paid" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-refused-refund" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/approvals }
     - { role: operator, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/approve" }
     - { role: admin, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/approve-as-admin" }
@@ -98,6 +99,7 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
     - { role: viewer, service: payment, method: GET, path: /payment/reviews }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
+    - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/close" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }

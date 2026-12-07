@@ -35,6 +35,8 @@ pub struct Ledger {
     pub lose_next_debit_answer: HashSet<String>,
     pub money_results: HashMap<String, String>,
     pub money_calls: Vec<String>,
+    pub void_calls: Vec<String>,
+    pub debits_still_running: HashSet<String>,
     pub debits: Vec<Value>,
     pub ledger_silent: HashSet<String>,
     pub ledger_refusing: HashSet<String>,
@@ -250,6 +252,7 @@ impl JayPay {
         let router = Router::new()
             .route("/memberships/{member}", get(membership))
             .route("/money/decrease", post(decrease))
+            .route("/money/decrease/void", post(void_decrease))
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
             .route("/ledger/staff-alone-actions", post(alone_action))
@@ -368,6 +371,39 @@ async fn decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             return respond(503, "{}");
         }
         respond(200, result)
+    })
+}
+
+async fn void_decrease(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let change = read(&body);
+    jaypay.with(|ledger| {
+        let request_id = text(&change["requestId"]);
+        let member = text(&change["targetMembershipId"]);
+        let amount = change["amount"].as_i64().unwrap();
+        ledger.void_calls.push(request_id.clone());
+        if ledger.money_silent.contains(&member) {
+            return respond(500, r#"{"status":500}"#);
+        }
+        if ledger.debits_still_running.contains(&request_id) {
+            return respond(
+                200,
+                json!({"requestId": request_id, "outcome": "NOT_SETTLED"}).to_string(),
+            );
+        }
+        let stored = ledger.money_results.get(&request_id).cloned().unwrap_or_else(|| {
+            let voided = json!({"moneyChangingRequestId": request_id, "moneyChangingType": 2, "moneyChangingResultStatus": 4, "amount": amount}).to_string();
+            ledger.money_results.insert(request_id.clone(), voided.clone());
+            voided
+        });
+        let outcome = match read(&Bytes::from(stored))["moneyChangingResultStatus"].as_i64() {
+            Some(1) => "APPLIED",
+            Some(2) => "FAILED",
+            _ => "VOIDED",
+        };
+        respond(
+            200,
+            json!({"requestId": request_id, "outcome": outcome}).to_string(),
+        )
     })
 }
 

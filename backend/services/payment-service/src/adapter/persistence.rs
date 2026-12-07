@@ -12,8 +12,8 @@ use crate::{
         RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed, Swept,
     },
     domain::{
-        ApprovalDecision, ApprovalReason, KeyHolder, KeyScope, ReasonCode, RefundControlChange,
-        RefundControls, RefundUsage,
+        ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
+        RefundControlChange, RefundControls, RefundUsage,
     },
     domain::{
         AskedRefund, NegativeBalance, OpenRefunds, Refund, RefundAsked, RefundLedgerAnswer,
@@ -1279,6 +1279,50 @@ impl Sessions for PgStore {
     }
 }
 
+impl PgStore {
+    async fn note_review(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+        action: &'static str,
+        outcome: Option<&'static str>,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(row) = sqlx::query(concat!(
+            select_where!(
+                "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
+            ),
+            " FOR UPDATE"
+        ))
+        .bind(id)
+        .bind(attempts)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome) \
+             VALUES ($1, $6, 'REQUESTED', $2, $3, $4, $5, $7)",
+        )
+        .bind(id)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .bind(action)
+        .bind(outcome)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        payment(&row).map(Some)
+    }
+}
+
 impl Payments for PgStore {
     async fn find_by_request_id(
         &self,
@@ -1391,36 +1435,61 @@ impl Payments for PgStore {
         attempts: i32,
         reason: &Reason,
     ) -> Result<Option<Payment>, StoreFailed> {
+        self.note_review(id, attempts, reason, "RETRY", None).await
+    }
+
+    async fn note_close(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        self.note_review(id, attempts, reason, "CLOSE", Some("STARTED"))
+            .await
+    }
+
+    async fn close_review(
+        &self,
+        payment: &Payment,
+        debit: DebitVoiding,
+        reason: &Reason,
+    ) -> Result<bool, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
-        let Some(row) = sqlx::query(concat!(
-            select_where!(
-                "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
-            ),
-            " FOR UPDATE"
-        ))
-        .bind(id)
-        .bind(attempts)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(failed)?
-        else {
-            return Ok(None);
+        let moved = match debit.concludes() {
+            Some(outcome) => {
+                sqlx::query(
+                    "UPDATE payment SET payment_status = $2, \
+                     approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
+                     WHERE payment_id = $1 AND payment_status = 'REQUESTED'",
+                )
+                .bind(payment.id)
+                .bind(outcome.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(failed)?
+                .rows_affected()
+                    == 1
+            }
+            None => false,
         };
         sqlx::query(
             "INSERT INTO review_action \
-             (payment_id, action, status_before, reason_code, reason, reference, staff) \
-             VALUES ($1, 'RETRY', 'REQUESTED', $2, $3, $4, $5)",
+             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome, \
+              voided_request_id) \
+             VALUES ($1, 'CLOSE', 'REQUESTED', $2, $3, $4, $5, $6, $7)",
         )
-        .bind(id)
+        .bind(payment.id)
         .bind(reason.code.as_str())
         .bind(&reason.note)
         .bind(&reason.reference)
         .bind(&reason.staff)
+        .bind(debit.recorded_as())
+        .bind(debit.voided(payment))
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        payment(&row).map(Some)
+        Ok(moved)
     }
 
     async fn sweep_next(

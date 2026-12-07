@@ -11,6 +11,7 @@ const others = {
 }
 const listRoute = 'GET /api/payment/payment/reviews'
 const retryRoute = 'POST /api/payment/payment/reviews/41/retry'
+const closeRoute = 'POST /api/payment/payment/reviews/41/close'
 
 const review = {
   paymentId: 41,
@@ -35,6 +36,7 @@ describe('payment reviews', () => {
     expect(row.getByText('₩3,000')).toBeInTheDocument()
     expect(row.getByText(review.lastError)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Try the payment again' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Void the debit and close' })).not.toBeInTheDocument()
   })
 
   test('says when no payment needs review', async () => {
@@ -63,5 +65,45 @@ describe('payment reviews', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('The payment is now PAID.')
     const sent = received.find((request) => `${request.method} ${request.url}` === retryRoute)
     expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'money-service is back', reference: 'CASE-2' })
+  })
+
+  test('closing waits for a reason, sends it and says what money-service answered for the debit', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...others,
+      [listRoute]: { body: [review] },
+      [closeRoute]: { body: { paymentId: 41, paymentStatus: 'FAILED', debit: 'VOIDED' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const close = await screen.findByRole('button', { name: 'Void the debit and close' })
+    expect(close).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for pay-1'), ' The payer paid another way ')
+    await user.click(close)
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The debit was voided before it applied, so the payment is now FAILED and the payer was not debited.',
+    )
+    const sent = received.find((request) => `${request.method} ${request.url}` === closeRoute)
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The payer paid another way' })
+  })
+
+  test('closing a payment whose debit was applied says that it finished as paid', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...others,
+      [listRoute]: { body: [review] },
+      [closeRoute]: { body: { paymentId: 41, paymentStatus: 'PAID', debit: 'APPLIED' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for pay-1'), 'Checked')
+    await user.click(screen.getByRole('button', { name: 'Void the debit and close' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The debit had been applied, so the payment is now PAID and the payer stays debited.',
+    )
   })
 })

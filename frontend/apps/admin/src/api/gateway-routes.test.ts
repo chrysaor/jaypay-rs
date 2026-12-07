@@ -105,11 +105,16 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'confirm-bank-mismatch' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-paid' }).catch(() => undefined)
     await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-as-not-paid' }).catch(() => undefined)
-    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'acknowledge-refunded-but-paid' })
+    await remittanceReview
+      .actOnRemittanceReview({ ...reason, action: 'acknowledge-refunded-but-paid' })
+      .catch(() => undefined)
+    await remittanceReview.actOnRemittanceReview({ ...reason, action: 'close-refused-refund' })
   },
   findPaymentReviews: () => paymentReview.findPaymentReviews(),
   retryPaymentReview: () =>
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  closePaymentReview: () =>
+    paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -207,11 +212,13 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /remittance/reviews/[^/]+/close-as-paid',
       'operator POST /remittance/reviews/[^/]+/close-as-not-paid',
       'operator POST /remittance/reviews/[^/]+/acknowledge-refunded-but-paid',
+      'operator POST /remittance/reviews/[^/]+/close-refused-refund',
       'operator POST /remittance/approvals/[0-9]+/approve',
       'admin POST /remittance/approvals/[0-9]+/approve-as-admin',
       'operator POST /remittance/approvals/[0-9]+/refuse',
       'operator POST /remittance/approvals/[0-9]+/cancel',
       'operator POST /payment/reviews/[0-9]+/retry',
+      'operator POST /payment/reviews/[0-9]+/close',
       'operator PUT /merchants/[0-9]+',
       'operator POST /payments/[0-9]+/refunds',
       'operator PUT /merchants/[0-9]+/refund-controls',

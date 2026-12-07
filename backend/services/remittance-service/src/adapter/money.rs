@@ -1,15 +1,17 @@
-use jaypay_common::http_client::{HttpClient, Url};
+use jaypay_common::http_client::{HttpClient, Method, Url};
 use serde::{Deserialize, Serialize};
 use tracing::{error, info, warn};
 
 use crate::{
     application::Wallet,
-    domain::{MembershipId, Outcome, Voiding},
+    domain::{MembershipId, Outcome, RefundAnswer, RefundRefusal, RefundRefused, Voiding},
 };
 
 const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
 const VOIDED: i64 = 4;
+const NOT_REFUNDABLE: &str = "NOT_REFUNDABLE";
+const REFUSED_STATUS: u16 = 409;
 
 pub struct MoneyService {
     client: HttpClient,
@@ -63,6 +65,21 @@ struct VoidResult {
     request_id: Option<String>,
     #[serde(default)]
     outcome: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundResult {
+    #[serde(default)]
+    money_changing_request_id: Option<String>,
+    #[serde(default)]
+    money_changing_result_status: i64,
+    #[serde(default)]
+    error: Option<String>,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    refunded_by: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -198,13 +215,61 @@ impl Wallet for MoneyService {
         request_id: &str,
         refunded_request_id: &str,
         ahead_of_bank: bool,
-    ) -> Outcome {
+    ) -> RefundAnswer {
         let request = RefundRequest {
             request_id,
             refunded_request_id,
             ahead_of_bank,
         };
-        self.change("/money/refund", request_id, &request).await
+        match self
+            .client
+            .exchange(Method::POST, &self.base, "/money/refund", &[], |builder| {
+                builder.json(&request)
+            })
+            .await
+        {
+            Ok(reply) => {
+                if let Ok(result) = &serde_json::from_slice::<RefundResult>(&reply.body) {
+                    if reply.status.as_u16() == REFUSED_STATUS
+                        && result.error.as_deref() == Some(NOT_REFUNDABLE)
+                    {
+                        let why = RefundRefusal::named(result.reason.as_deref());
+                        info!(
+                            request_id,
+                            reason = why.as_str(),
+                            "money-service refused the refund"
+                        );
+                        return RefundAnswer::Refused(RefundRefused {
+                            why,
+                            refunded_by: result.refunded_by.clone(),
+                        });
+                    }
+                    if result.money_changing_request_id.as_deref() == Some(request_id) {
+                        match result.money_changing_result_status {
+                            SUCCEEDED => return RefundAnswer::Refunded,
+                            FAILED | VOIDED => {
+                                info!(
+                                    request_id,
+                                    status = result.money_changing_result_status,
+                                    "money-service answered that the refund under this request id never applies"
+                                );
+                                return RefundAnswer::refused(RefundRefusal::NotRefundable);
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                warn!(
+                    request_id,
+                    status = reply.status.as_u16(),
+                    "money-service did not confirm the refund"
+                );
+            }
+            Err(unanswered) => {
+                warn!(request_id, error = %unanswered, "money-service did not answer the refund");
+            }
+        }
+        RefundAnswer::Unconfirmed
     }
 
     async fn answer_bank_claim(&self, debit_request_id: &str, bank_paid: bool) -> bool {

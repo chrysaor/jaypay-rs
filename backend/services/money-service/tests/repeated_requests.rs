@@ -24,11 +24,13 @@ async fn counts_a_change_sent_again_as_the_same_request_and_one_with_other_conte
     let increase = new_request_id();
     let decrease = new_request_id();
     let void = new_request_id();
+    let void_of_a_decrease = new_request_id();
 
     for (path, request_id, other_amount) in [
         ("/money/increase", &increase, "301"),
         ("/money/decrease", &decrease, "302"),
         ("/money/increase/void", &void, "303"),
+        ("/money/decrease/void", &void_of_a_decrease, "305"),
     ] {
         let body = change_body(request_id, &member, "300");
         assert_eq!(answers(&money, path, &body).await, StatusCode::OK, "{path}");
@@ -60,7 +62,13 @@ async fn counts_a_change_sent_again_as_the_same_request_and_one_with_other_conte
     );
 
     let metrics = money.metrics().await;
-    for request in ["INCREASE", "DECREASE", "INCREASE_VOID", "RECHARGE"] {
+    for request in [
+        "INCREASE",
+        "DECREASE",
+        "INCREASE_VOID",
+        "DECREASE_VOID",
+        "RECHARGE",
+    ] {
         assert_eq!(
             counted(&metrics, request, "SAME_REQUEST"),
             1,

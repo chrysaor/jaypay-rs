@@ -18,6 +18,7 @@
     "POST /money/decrease": ["payment-service", "remittance-service"],
     "POST /money/increase": ["remittance-service"],
     "POST /money/increase/void": ["remittance-service"],
+    "POST /money/decrease/void": ["payment-service"],
     "POST /money/refund": ["remittance-service"],
     "POST /ledger/payouts": ["payment-service"],
     "POST /ledger/payouts/confirm": ["payment-service"],

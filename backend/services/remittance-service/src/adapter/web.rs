@@ -27,8 +27,8 @@ use crate::{
     adapter::approvals,
     application::{Acted, RemittanceRefused, RemittanceUseCases, Review, ReviewRefused},
     domain::{
-        BankAccount, MembershipId, NewRemittance, Reason, ReasonCode, Receiver, Refusal,
-        Remittance, RequestId, ReviewActionKind, ReviewReason, Status,
+        BankAccount, MembershipId, NewRemittance, Reason, ReasonCode, Receiver, RefundRefusal,
+        Refusal, Remittance, RequestId, ReviewActionKind, ReviewReason, Status,
     },
 };
 
@@ -80,6 +80,10 @@ pub fn routes<S: RemittanceUseCases>(
             "/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid",
             post(acknowledge_refunded_but_paid::<S>),
         )
+        .route(
+            "/remittance/reviews/{remittanceId}/close-refused-refund",
+            post(close_refused_refund::<S>),
+        )
         .route("/remittance/{membershipId}", get(history::<S>))
         .with_state(Arc::new(Web {
             remittances,
@@ -130,6 +134,10 @@ struct ClosedDetail<'a> {
     decided_by: &'static str,
     outcome: &'static str,
     bank_answer: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refund_refusal: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    refunded_by: Option<&'a str>,
 }
 
 impl<'a> From<&'a Acted> for ClosedDetail<'a> {
@@ -138,11 +146,15 @@ impl<'a> From<&'a Acted> for ClosedDetail<'a> {
             remittance: RemittanceDetail::from(&acted.remittance),
             decided_by: if acted.outcome.decided_by_the_bank() {
                 "BANK"
+            } else if acted.outcome.decided_by_the_ledger() {
+                "LEDGER"
             } else {
                 "STAFF"
             },
             outcome: acted.outcome.as_str(),
             bank_answer: acted.remittance.bank.answer.as_deref(),
+            refund_refusal: acted.remittance.refund.refusal.map(RefundRefusal::as_str),
+            refunded_by: acted.remittance.refund.refunded_by.as_deref(),
         }
     }
 }
@@ -248,10 +260,23 @@ struct ReviewDetail<'a> {
     refusal_code: Option<&'a str>,
     refusal_message: Option<&'a str>,
     bank_answer_mismatch: bool,
+    refund_refusal: Option<&'static str>,
+    refund_refused_at: Option<String>,
 }
 
-fn waits_in_review_for(review: &Review) -> &'static str {
-    match review.reason {
+fn waits_in_review_for(review: &Review) -> String {
+    let waits = match review.reason {
+        ReviewReason::RefundRefused => {
+            return format!(
+                "money-service refuses the refund of the sender: {}. Close the refused refund with the evidence of what was done for the sender, which asks the ledger once more",
+                review
+                    .remittance
+                    .refund
+                    .refusal
+                    .unwrap_or(RefundRefusal::NotRefundable)
+                    .means()
+            );
+        }
         ReviewReason::SweepGaveUp => review.remittance.waits_for(),
         ReviewReason::BankStillProcessing => {
             "The sender is debited and the bank still processes the transfer, which the sweep keeps asking about. Close it as paid or as not paid with the evidence from the bank"
@@ -265,7 +290,8 @@ fn waits_in_review_for(review: &Review) -> &'static str {
         ReviewReason::RefundedButPaid => {
             "A person closed the transfer as not paid without an answer of the bank and the sender was refunded, and the bank then answered that it paid the receiver, so the money went out twice. Claim it back, then acknowledge it with the evidence"
         }
-    }
+    };
+    waits.to_owned()
 }
 
 impl<'a> From<&'a Review> for ReviewDetail<'a> {
@@ -288,7 +314,7 @@ impl<'a> From<&'a Review> for ReviewDetail<'a> {
             attempts: review.attempt,
             last_error: match refused {
                 Some(refused) => format!("{}. {refused}", waits_in_review_for(review)),
-                None => waits_in_review_for(review).to_owned(),
+                None => waits_in_review_for(review),
             },
             review_reason: review.reason.as_str(),
             bank_answer: bank.answer.as_deref(),
@@ -301,6 +327,11 @@ impl<'a> From<&'a Review> for ReviewDetail<'a> {
                 .as_ref()
                 .map(|refusal| refusal.message.as_str()),
             bank_answer_mismatch: bank.answer_mismatch,
+            refund_refusal: remittance.refund.refusal.map(RefundRefusal::as_str),
+            refund_refused_at: remittance
+                .refund
+                .refused_at
+                .map(jaypay_common::instant::text),
         }
     }
 }
@@ -422,6 +453,24 @@ async fn close_as_not_paid<S: RemittanceUseCases>(
     .await
 }
 
+async fn close_refused_refund<S: RemittanceUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(remittance_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    act(
+        &web,
+        ReviewActionKind::CloseRefusedRefund,
+        &remittance_id,
+        &uri,
+        &headers,
+        &body,
+    )
+    .await
+}
+
 async fn act<S: RemittanceUseCases>(
     web: &Web<S>,
     kind: ReviewActionKind,
@@ -453,7 +502,7 @@ async fn act<S: RemittanceUseCases>(
     if kind.needs_evidence() && reference.is_none() {
         return rejected(
             "REVIEW_REFERENCE_REQUIRED",
-            "Send the reference of the evidence from the bank, 1 to 200 characters.",
+            "Send the reference of the evidence, 1 to 200 characters.",
         )
         .into_response();
     }
@@ -533,7 +582,9 @@ fn reviewed(
     not_in_review: Answer,
 ) -> Response {
     match acted {
-        Ok(acted) if kind.closes() => Json(ClosedDetail::from(&acted)).into_response(),
+        Ok(acted) if kind.answers_who_decided() => {
+            Json(ClosedDetail::from(&acted)).into_response()
+        }
         Ok(acted) => Json(RemittanceDetail::from(&acted.remittance)).into_response(),
         Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
         Err(ReviewRefused::DebitNotConfirmed) => Answer {
@@ -558,7 +609,7 @@ fn reviewed(
         .answer(StatusCode::CONFLICT),
         Err(ReviewRefused::ActionDoesNotFit) => Answer {
             error: "ACTION_DOES_NOT_FIT",
-            message: "This action does not fit why the remittance waits for review, so nothing changed. A remittance the bank refused although its money moved is only confirmed, and only such a remittance is. Only a transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid. A refunded remittance the bank paid after a person closed it is only acknowledged.",
+            message: "This action does not fit why the remittance waits for review, so nothing changed. A remittance the bank refused although its money moved is only confirmed, and only such a remittance is. Only a transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid. A refunded remittance the bank paid after a person closed it is only acknowledged. Only a refund that money-service refuses is closed as a refused refund.",
         }
         .answer(StatusCode::CONFLICT),
         Err(ReviewRefused::TransferNeverSent) => Answer {
@@ -569,6 +620,11 @@ fn reviewed(
         Err(ReviewRefused::LedgerNotConfirmed) => Answer {
             error: "LEDGER_NOT_CONFIRMED",
             message: "The ledger did not confirm the transfer, so the remittance is not closed as paid. Close it again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
+        Err(ReviewRefused::RefundNotConfirmed) => Answer {
+            error: "REFUND_NOT_CONFIRMED",
+            message: "money-service did not answer whether it still refuses the refund, so the refused refund is not closed. Close it again.",
         }
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(ReviewRefused::VoidNotConfirmed) => Answer {

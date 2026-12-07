@@ -117,6 +117,19 @@ describe('history', () => {
     await expectEntries(['Added money', 'Failed'], ['Sent to Kim Minji', 'Returned to your wallet'], ['Paid Jay Coffee', 'Declined'])
   })
 
+  test('says that support settled a remittance whose refund the ledger refused', async () => {
+    fakeRoutes({
+      ...signedInRoutes,
+      ...names,
+      [topUpsRoute]: { body: [] },
+      [remittancesRoute]: { body: [remittance({ remittanceStatus: 'REFUND_CLOSED', requestedAt: '2026-11-24T10:02:00.000Z' })] },
+      [paymentsRoute]: { body: [] },
+    })
+    renderApp('/history', { signedIn: true })
+
+    await expectEntries(['Sent to Kim Minji', 'Not delivered, settled by support'])
+  })
+
   test('asks once for the name of each member it shows, and for the merchants in one list', async () => {
     const shownMembers = Array.from({ length: 24 }, (_, index) => String(100 + index))
     const sent = Array.from({ length: 48 }, (_, index) =>

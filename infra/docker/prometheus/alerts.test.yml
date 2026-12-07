@@ -665,6 +665,24 @@ tests:
             exp_annotations:
               summary: 1 remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence
 
+  - name: a refund of a remittance that money-service refuses raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_remittance_refunds_refused{instance="remittance-service:9080", job="jaypay", service="remittance-service"}'
+        values: '0x5 1x10'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: RemittanceRefundRefused
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RemittanceRefundRefused
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: remittance-service
+            exp_annotations:
+              summary: 1 remittances wait for a refund of the sender that money-service refuses. An operator tries them again or closes the refused refund from the review list with the evidence of what was done for the sender
+
   - name: a payment the sweep gave up raises the alert
     interval: 1m
     input_series:

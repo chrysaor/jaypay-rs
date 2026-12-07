@@ -20,6 +20,11 @@ const closings: Partial<Record<string, string>> = {
   BANK_VOIDED: 'The bank cancelled the transfer, so the sender was refunded. ',
   CLOSED_WITHOUT_THE_BANK:
     'The bank did not answer the cancel, so you closed the transfer as not paid and the sender was refunded. The sweep keeps asking the bank. ',
+  REFUND_CLOSED: 'The ledger still refuses the refund, so you closed it and the sender stays debited. ',
+  LEDGER_REFUNDED:
+    'The ledger took the refund now, so the sender has the money back and nothing was closed by hand. ',
+  ALREADY_REFUNDED:
+    'The ledger answered that another request already refunded the sender, so nothing was closed by hand. ',
 }
 
 function Actions({ review }: { review: RemittanceReview }) {
@@ -47,6 +52,7 @@ function Actions({ review }: { review: RemittanceReview }) {
   const blocked = act.isPending || reason.trim() === ''
   const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
   const paidTwice = review.reviewReason === 'REFUNDED_BUT_PAID'
+  const refundRefused = review.reviewReason === 'REFUND_REFUSED'
   const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
   const unproven = blocked || reference.trim() === ''
   return (
@@ -118,15 +124,27 @@ function Actions({ review }: { review: RemittanceReview }) {
             >
               Try again
             </button>
-            <button
-              type="button"
-              disabled={unproven || review.state === 'REQUESTED'}
-              onClick={() => {
-                send('refund')
-              }}
-            >
-              Refund the sender
-            </button>
+            {refundRefused ? (
+              <button
+                type="button"
+                disabled={unproven}
+                onClick={() => {
+                  send('close-refused-refund')
+                }}
+              >
+                Close the refused refund
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={unproven || review.state === 'REQUESTED'}
+                onClick={() => {
+                  send('refund')
+                }}
+              >
+                Refund the sender
+              </button>
+            )}
             {closes ? (
               <>
                 <button
@@ -170,6 +188,16 @@ function Actions({ review }: { review: RemittanceReview }) {
   )
 }
 
+function RefundRefusal({ review }: { review: RemittanceReview }) {
+  if (review.refundRefusal === null) return null
+  return (
+    <>
+      <br />
+      <span>Refund refusal: {review.refundRefusal}</span>
+    </>
+  )
+}
+
 function BankAnswer({ review }: { review: RemittanceReview }) {
   if (review.bankAnswer === null) return null
   return (
@@ -210,7 +238,9 @@ export function RemittanceReviews() {
         sender, and when the bank does not answer the cancel the person closes it and the sweep keeps asking the bank.
         A remittance the bank paid after that went out twice: claim the money back, then acknowledge it with the
         reference of the evidence. A mismatch with the bank is only confirmed, with the reference of the evidence from
-        the bank. Every action is recorded with its reason code, reason and reference, and the record
+        the bank. A refund the ledger refuses is listed at once with the reason of the ledger: trying again asks the
+        ledger once more, and closing the refused refund, with the reference of the evidence of what was done for the
+        sender, asks the ledger first and lets its answer decide when it takes the refund now. Every action is recorded with its reason code, reason and reference, and the record
         is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
@@ -242,6 +272,7 @@ export function RemittanceReviews() {
                 <td>{reviewReasons[review.reviewReason]}</td>
                 <td>
                   {review.lastError}
+                  <RefundRefusal review={review} />
                   <BankAnswer review={review} />
                 </td>
                 {editMembers ? (

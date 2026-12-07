@@ -185,6 +185,8 @@ pub const BANK_ANSWER_MISMATCHES: &str = "jaypay_remittance_bank_answer_mismatch
 pub const BANK_ANSWER_MISMATCHES_HELP: &str = "Completed remittances whose transfer the bank refused although its money moved, which no person has confirmed yet";
 pub const REFUNDED_BUT_PAID: &str = "jaypay_remittance_refunded_but_paid";
 pub const REFUNDED_BUT_PAID_HELP: &str = "Refunded remittances whose transfer a person closed as not paid without an answer of the bank and that the bank then paid, which no person has acknowledged yet";
+pub const REFUNDS_REFUSED: &str = "jaypay_remittance_refunds_refused";
+pub const REFUNDS_REFUSED_HELP: &str = "Remittances whose refund of the sender money-service refuses, which stay debited until a person closes the refused refund or the ledger takes the refund";
 pub const BANK_PROCESSING_REVIEW_SECONDS: &str = "REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
 const LONGEST_REVIEW_SECONDS: u64 = 7 * 24 * 3600;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
@@ -217,6 +219,7 @@ pub struct Gauges {
     pub bank_not_reached: Gauge,
     pub bank_answer_mismatches: Gauge,
     pub refunded_but_paid: Gauge,
+    pub refunds_refused: Gauge,
 }
 
 impl Gauges {
@@ -228,6 +231,7 @@ impl Gauges {
             bank_answer_mismatches: metrics
                 .gauge(BANK_ANSWER_MISMATCHES, BANK_ANSWER_MISMATCHES_HELP),
             refunded_but_paid: metrics.gauge(REFUNDED_BUT_PAID, REFUNDED_BUT_PAID_HELP),
+            refunds_refused: metrics.gauge(REFUNDS_REFUSED, REFUNDS_REFUSED_HELP),
         }
     }
 }
@@ -367,6 +371,7 @@ pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
             .bank_answer_mismatches
             .set(watched.bank_answer_mismatches);
         gauges.refunded_but_paid.set(watched.refunded_but_paid);
+        gauges.refunds_refused.set(watched.refunds_refused);
     }
 }
 
