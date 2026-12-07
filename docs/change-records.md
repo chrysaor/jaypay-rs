@@ -66,8 +66,8 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/payouts` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/payouts/confirm` | Exempt | Moves money. The ledger keeps each payout with its request id |
 | money-service | `POST /ledger/transfers/confirm` | Exempt | Moves money. The ledger keeps each transfer with its request id |
-| money-service | `POST /ledger/bank-balance/differences/{differenceId}/investigate` | Exempt | Already recorded in `bank_balance_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
-| money-service | `POST /ledger/bank-balance/differences/{differenceId}/resolve` | Exempt | Already recorded in `bank_balance_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
+| money-service | `POST /ledger/bank-balance/differences/{differenceId}/investigate` | Recorded | `bank_balance_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
+| money-service | `POST /ledger/bank-balance/differences/{differenceId}/resolve` | Recorded | `bank_balance_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
 | money-aggregation-service | `POST /money/aggregation/get-money-sum-by-address` | Exempt | Reads a sum and changes nothing |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
