@@ -1135,7 +1135,10 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     };
     match written.await {
         Ok(adjusted) => (StatusCode::CREATED, Json(adjusted)).into_response(),
-        Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
+        Err(failure) => {
+            jaypay_common::database::noted(&failure);
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
     }
 }
 

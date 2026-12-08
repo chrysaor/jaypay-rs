@@ -20,6 +20,7 @@ use crate::{
 pub const IN_FLIGHT_WINDOW_DAYS: i32 = 2;
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The store of the bank balance comparison failed");
     StoreFailed
 }
@@ -417,7 +418,7 @@ impl BalanceBooks for PgBalances {
         cut_off: OffsetDateTime,
         bank: BankSide,
     ) -> Result<Option<BalanceComparison>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtext('bank_balance_comparison'))")
             .execute(&mut *transaction)
             .await
@@ -626,7 +627,7 @@ impl BalanceBooks for PgBalances {
         action: BalanceDifferenceAction,
         by: &Reason,
     ) -> Result<BalanceDifference, BalanceActFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let state: Option<String> = sqlx::query_scalar(
             "SELECT state FROM bank_balance_difference WHERE difference_id = $1 FOR UPDATE",
         )

@@ -22,13 +22,13 @@ use prometheus_client::{
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use sqlx::{PgPool, Postgres, Row, Transaction, postgres::PgRow};
+use sqlx::{PgPool, Postgres, Row, Transaction, pool::PoolConnection, postgres::PgRow};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use tracing::{info, warn};
 
 use crate::{
     approval::{self, AloneToday, Approval, ApprovalRefused, Needed, Tiers, Why},
-    body,
+    body, database,
     error::{Refusal, default_error},
     http_client::HttpClient,
     metrics::Metrics,
@@ -344,8 +344,16 @@ impl ApprovalBook {
         Self { pool }
     }
 
+    async fn connection(&self) -> Result<PoolConnection<Postgres>, sqlx::Error> {
+        self.pool.acquire().await.inspect_err(database::noted)
+    }
+
+    async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        self.pool.begin().await.inspect_err(database::noted)
+    }
+
     pub async fn open(&self, new: &NewApproval) -> Result<Opened, sqlx::Error> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin().await?;
         let row = sqlx::query(concat!(
             "INSERT INTO approval_request (action, subject, amount, needed, why, requested_by, reason_code, reason, reference, detail, status) \
              VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'WAITING') \
@@ -397,12 +405,12 @@ impl ApprovalBook {
              WHERE subject = $1 AND status IN ('WAITING', 'APPROVED')",
         )
         .bind(subject)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.connection().await?)
         .await
     }
 
     pub async fn find(&self, approval_id: i64) -> Result<Option<ApprovalRequest>, sqlx::Error> {
-        let mut connection = self.pool.acquire().await?;
+        let mut connection = self.connection().await?;
         let row = sqlx::query(concat!(
             "SELECT ",
             columns!(),
@@ -431,7 +439,7 @@ impl ApprovalBook {
         statuses: &[ApprovalStatus],
         limit: i64,
     ) -> Result<Vec<ApprovalRequest>, sqlx::Error> {
-        let mut connection = self.pool.acquire().await?;
+        let mut connection = self.connection().await?;
         let rows = sqlx::query(concat!(
             "SELECT ",
             columns!(),
@@ -470,7 +478,7 @@ impl ApprovalBook {
     pub async fn count_in(&self, statuses: &[ApprovalStatus]) -> Result<i64, sqlx::Error> {
         sqlx::query_scalar("SELECT count(*) FROM approval_request WHERE status = ANY($1)")
             .bind(names_of(statuses))
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.connection().await?)
             .await
     }
 
@@ -498,7 +506,7 @@ impl ApprovalBook {
         by: &StaffReason,
         as_admin: bool,
     ) -> Result<Approved, DecisionRefused> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin().await?;
         let mut request = Self::locked(&mut transaction, approval_id).await?;
         if request.status != ApprovalStatus::Waiting {
             return Err(DecisionRefused::NotWaiting(request.status));
@@ -548,7 +556,7 @@ impl ApprovalBook {
         by: &StaffReason,
         status: ApprovalStatus,
     ) -> Result<ApprovalRequest, DecisionRefused> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin().await?;
         let mut request = Self::locked(&mut transaction, approval_id).await?;
         if request.status != ApprovalStatus::Waiting {
             return Err(DecisionRefused::NotWaiting(request.status));
@@ -582,14 +590,14 @@ impl ApprovalBook {
     }
 
     pub async fn carried_out(&self, approval_id: i64, outcome: &str) -> Result<bool, sqlx::Error> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin().await?;
         let ended = carried_out_in(&mut transaction, approval_id, outcome).await?;
         transaction.commit().await?;
         Ok(ended)
     }
 
     pub async fn overtaken(&self, approval_id: i64, why: &str) -> Result<bool, sqlx::Error> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin().await?;
         let ended = sqlx::query(
             "UPDATE approval_request SET status = 'OVERTAKEN', outcome = $2, ended_at = now() \
              WHERE approval_id = $1 AND status IN ('WAITING', 'APPROVED')",
@@ -614,7 +622,7 @@ impl ApprovalBook {
     }
 
     pub async fn expire(&self, waits_at_most: Duration) -> Result<Vec<i64>, sqlx::Error> {
-        let mut transaction = self.pool.begin().await?;
+        let mut transaction = self.begin().await?;
         let expired: Vec<i64> = sqlx::query_scalar(
             "UPDATE approval_request SET status = 'EXPIRED', ended_at = now() \
              WHERE status = 'WAITING' AND requested_at < now() - make_interval(secs => $1) \
@@ -644,7 +652,7 @@ impl ApprovalBook {
                     coalesce(extract(epoch FROM now() - min(approved_at) FILTER (WHERE status = 'APPROVED')), 0)::bigint AS oldest_approved \
              FROM approval_request WHERE status IN ('WAITING', 'APPROVED')",
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.connection().await?)
         .await?;
         Ok(OpenCounts {
             waiting: row.try_get("waiting")?,

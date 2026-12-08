@@ -8,6 +8,7 @@ import sys
 
 import admission_policy
 import collector_start
+import database_connections
 import image_scan
 import network_policy
 import service_images
@@ -567,6 +568,8 @@ def main():
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
     problems += [problem for path in stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
+    problems += [problem for path in stack for problem in database_connections.problems([json.loads(line) for line in read(path).splitlines()])]
+    problems += database_connections.compose_problems(services)
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)

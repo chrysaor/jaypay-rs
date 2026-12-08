@@ -38,6 +38,7 @@ impl PgStatements {
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The store of the bank statement reconciliation failed");
     StoreFailed
 }
@@ -721,7 +722,7 @@ impl StatementBooks for PgStatements {
         asked: Asked,
         judge: fn(&Evidence) -> Finding,
     ) -> Result<Option<StatementRun>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
             .bind(RECONCILIATION_LOCK)
             .execute(&mut *transaction)
@@ -946,7 +947,7 @@ impl StatementBooks for PgStatements {
         action: DifferenceAction,
         by: &StaffReason,
     ) -> Result<Difference, ActFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let state: Option<String> = sqlx::query_scalar(
             "SELECT state FROM bank_statement_difference WHERE difference_id = $1 FOR UPDATE",
         )
@@ -1018,7 +1019,7 @@ impl StatementBooks for PgStatements {
         day: Date,
         account: &str,
     ) -> Result<Option<BankBalance>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *transaction)
             .await
@@ -1098,7 +1099,7 @@ impl StatementBooks for PgStatements {
     }
 
     async fn revisions(&self, day: Date) -> Result<Vec<StatementRevision>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let kept: Vec<(i32, OffsetDateTime)> = sqlx::query_as(
             "SELECT revision, received_at FROM bank_statement WHERE day = $1 ORDER BY revision DESC",
         )

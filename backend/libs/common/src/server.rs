@@ -3,7 +3,10 @@ use std::{error::Error, net::SocketAddr, process::ExitCode, time::Instant};
 use axum::{
     Json, Router,
     extract::{MatchedPath, Request, State},
-    http::{StatusCode, header::CONTENT_TYPE},
+    http::{
+        HeaderValue, StatusCode,
+        header::{CONTENT_TYPE, RETRY_AFTER},
+    },
     middleware::{Next, from_fn_with_state},
     response::{IntoResponse, Response},
     routing::get,
@@ -16,8 +19,8 @@ use tracing::{Instrument, error, field::Empty, info, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
-    database::Database,
-    error::default_error,
+    database::{self, Database},
+    error::{Refusal, default_error},
     metrics::Metrics,
     observability,
     service_identity::{self, Guard},
@@ -44,7 +47,10 @@ impl App {
         let service = routes
             .fallback(not_found)
             .method_not_allowed_fallback(method_not_allowed)
-            .layer(from_fn_with_state(metrics.clone(), observe));
+            .layer(from_fn_with_state(
+                (metrics.clone(), database.clone()),
+                observe,
+            ));
         let management = Router::new()
             .route("/health", get(health).with_state(database.clone()))
             .route("/health/live", get(up))
@@ -153,7 +159,11 @@ async fn terminated() {
     }
 }
 
-async fn observe(State(metrics): State<Metrics>, request: Request, next: Next) -> Response {
+async fn observe(
+    State((metrics, database)): State<(Metrics, Option<Database>)>,
+    request: Request,
+    next: Next,
+) -> Response {
     let method = request.method().clone();
     let route = request
         .extensions()
@@ -177,7 +187,13 @@ async fn observe(State(metrics): State<Metrics>, request: Request, next: Next) -
     );
     let _ = span.set_parent(parent);
     let started = Instant::now();
-    let response = next.run(request).instrument(span.clone()).await;
+    let (response, busy) =
+        database::telling_busy(database, next.run(request).instrument(span.clone())).await;
+    let response = if busy && response.status().is_server_error() {
+        database_busy()
+    } else {
+        response
+    };
     let status = response.status();
     span.record("http.response.status_code", status.as_u16());
     if status.is_server_error() {
@@ -192,6 +208,19 @@ async fn observe(State(metrics): State<Metrics>, request: Request, next: Next) -
         .to_owned()
     });
     metrics.answered(&method, &uri, status, started.elapsed());
+    response
+}
+
+const DATABASE_BUSY: Refusal = Refusal {
+    error: "DATABASE_BUSY",
+    message: "Every database connection of the service was in use. Send the request again.",
+};
+
+fn database_busy() -> Response {
+    let mut response = DATABASE_BUSY.answer(StatusCode::SERVICE_UNAVAILABLE);
+    response
+        .headers_mut()
+        .insert(RETRY_AFTER, HeaderValue::from_static("1"));
     response
 }
 

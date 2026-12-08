@@ -1,15 +1,20 @@
 use std::{
+    cell::Cell,
     error::Error,
     io::{self, ErrorKind},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicI64, Ordering},
     },
     time::{Duration, Instant},
 };
 
+use prometheus_client::metrics::{
+    counter::Counter,
+    histogram::{Histogram, exponential_buckets},
+};
 use sqlx::{
-    Connection, PgConnection, PgPool, Postgres,
+    Connection, PgConnection, PgPool, Postgres, Transaction,
     migrate::{MigrateError, Migrator},
     pool::PoolConnection,
     postgres::{PgConnectOptions, PgPoolOptions},
@@ -20,9 +25,14 @@ use tokio::{
 };
 use tracing::{info, warn};
 
-use crate::{config, metrics::Metrics};
+use crate::{
+    config::{self, ConfigError},
+    metrics::Metrics,
+};
 
-pub const POOL_SIZE: u32 = 3;
+pub const POOL_SIZE: u32 = 10;
+pub const POOL_WAIT: Duration = Duration::from_secs(3);
+const POOL_WAIT_MS: u32 = 3000;
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const START_WAIT: Duration = Duration::from_secs(120);
 const START_RETRY: Duration = Duration::from_secs(1);
@@ -31,10 +41,81 @@ const SILENT: &str = "no answer to the connection within 2 seconds";
 pub const ID_BLOCK: i64 = 50;
 const FIRST_ID: i64 = 1;
 
+static TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
+
+struct Asked {
+    database: Option<Database>,
+    busy: Cell<bool>,
+}
+
+tokio::task_local! {
+    static ASKED: Asked;
+}
+
+pub fn noted(failure: &sqlx::Error) {
+    if matches!(failure, sqlx::Error::PoolTimedOut) {
+        TIMEOUTS.inc();
+        let _ = ASKED.try_with(|asked| {
+            if asked.database.as_ref().is_some_and(Database::full) {
+                asked.busy.set(true);
+            }
+        });
+    }
+}
+
+pub(crate) fn timeouts() -> Counter {
+    TIMEOUTS.clone()
+}
+
+pub(crate) async fn telling_busy<F: Future>(
+    database: Option<Database>,
+    work: F,
+) -> (F::Output, bool) {
+    let asked = Asked {
+        database,
+        busy: Cell::new(false),
+    };
+    ASKED
+        .scope(asked, async {
+            let done = work.await;
+            (done, ASKED.with(|asked| asked.busy.get()))
+        })
+        .await
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pool {
+    pub size: u32,
+    pub wait: Duration,
+}
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            size: POOL_SIZE,
+            wait: POOL_WAIT,
+        }
+    }
+}
+
+impl Pool {
+    pub fn from_env() -> Result<Self, ConfigError> {
+        Ok(Self {
+            size: config::count_or("DATABASE_POOL_SIZE", POOL_SIZE)?,
+            wait: Duration::from_millis(u64::from(config::count_or(
+                "DATABASE_POOL_WAIT_MS",
+                POOL_WAIT_MS,
+            )?)),
+        })
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Database {
     pool: PgPool,
     pending: Arc<AtomicI64>,
+    size: u32,
+    waits: Histogram,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,7 +130,8 @@ impl Database {
     pub async fn from_env(metrics: &Metrics) -> Result<Self, Box<dyn Error>> {
         let url = config::required("DATABASE_URL")?;
         let password = config::required("DATABASE_PASSWORD")?;
-        Ok(Self::connect(&url, Some(&password), metrics).await?)
+        let pool = Pool::from_env()?;
+        Ok(Self::connect_sized(&url, Some(&password), metrics, START_WAIT, pool).await?)
     }
 
     pub async fn connect(
@@ -66,18 +148,31 @@ impl Database {
         metrics: &Metrics,
         wait: Duration,
     ) -> Result<Self, sqlx::Error> {
+        Self::connect_sized(url, password, metrics, wait, Pool::default()).await
+    }
+
+    pub async fn connect_sized(
+        url: &str,
+        password: Option<&str>,
+        metrics: &Metrics,
+        wait: Duration,
+        sized: Pool,
+    ) -> Result<Self, sqlx::Error> {
         let mut options: PgConnectOptions = url.parse()?;
         if let Some(password) = password {
             options = options.password(password);
         }
         answering(&options, wait).await?;
         let pool = PgPoolOptions::new()
-            .max_connections(POOL_SIZE)
+            .max_connections(sized.size)
+            .acquire_timeout(sized.wait)
             .connect_with(options)
             .await?;
         let database = Self {
             pool,
             pending: Arc::default(),
+            size: sized.size,
+            waits: Histogram::new(exponential_buckets(0.001, 2.0, 14)),
         };
         metrics.watch(&database);
         Ok(database)
@@ -90,9 +185,24 @@ impl Database {
 
     pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, sqlx::Error> {
         self.pending.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
         let connection = self.pool.acquire().await;
+        self.waits.observe(started.elapsed().as_secs_f64());
         self.pending.fetch_sub(1, Ordering::Relaxed);
         connection
+    }
+
+    pub async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
+        self.pending.fetch_add(1, Ordering::Relaxed);
+        let started = Instant::now();
+        let transaction = self.pool.begin().await;
+        self.waits.observe(started.elapsed().as_secs_f64());
+        self.pending.fetch_sub(1, Ordering::Relaxed);
+        transaction
+    }
+
+    pub(crate) fn waits(&self) -> Histogram {
+        self.waits.clone()
     }
 
     pub async fn is_up(&self) -> bool {
@@ -109,12 +219,16 @@ impl Database {
             active: open - idle,
             idle,
             pending: self.pending.load(Ordering::Relaxed),
-            max: i64::from(POOL_SIZE),
+            max: i64::from(self.size),
         }
     }
 
     pub fn pool(&self) -> &PgPool {
         &self.pool
+    }
+
+    fn full(&self) -> bool {
+        self.pool.size() >= self.size && self.pool.num_idle() == 0
     }
 }
 

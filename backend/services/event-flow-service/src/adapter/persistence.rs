@@ -27,6 +27,7 @@ impl PgFlows {
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     let refused = failure
         .as_database_error()
         .and_then(|database| database.code())
