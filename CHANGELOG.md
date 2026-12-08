@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Fixed
+
+- money-query-service keeps a top-up whose address membership-service did not give, because it did not answer or the member has none, and adds it to the region total when the address is there. Before, it logged the top-up and left it out for good. `GET /money/query/recharges-waiting-for-address` lists the top-ups that wait, a staff member closes one with a reason, and the alert `RechargeWaitsForAddress` fires when one waits 15 minutes ([#415](https://github.com/chrysaor/jaypay-rs/issues/415))
+
 ### Security
 
 - Keycloak runs the new build of the image 26.8.2 in Compose and in every environment. It fixes three findings of `sqlite-libs`, whose exceptions leave `image-exceptions.json` ([#401](https://github.com/chrysaor/jaypay-rs/issues/401))

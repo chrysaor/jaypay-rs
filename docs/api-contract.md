@@ -60,6 +60,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-query-service | GET | `/money/query/recharges-waiting-for-address` |
+| money-query-service | POST | `/money/query/recharges-waiting-for-address/{messageId}/close` |
 | money-service | GET | `/ledger/bank-balance/comparisons` |
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
@@ -981,6 +983,50 @@ Response body: `int64`
 Request body: none
 
 Response body: `int64`
+
+The total leaves out the top-ups that wait for the address of their member. `GET /money/query/recharges-waiting-for-address` says how many wait.
+
+### GET `/money/query/recharges-waiting-for-address`
+
+Returns the top-ups that are not in a region total yet because the address of their member could not be read, the one that waits longest first, at most 100.
+
+Request body: none
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64`, every top-up that waits, also past the first 100 |
+| `recharges[].messageId` | `string` |
+| `recharges[].rechargingRequestId` | `string` |
+| `recharges[].membershipId` | `string` |
+| `recharges[].amount` | `int64` |
+| `recharges[].rechargedAt` | `string`, a time |
+| `recharges[].reason` | `string`, of the last try: `MEMBERSHIP_NOT_ANSWERING`, `MEMBER_NOT_FOUND` or `MEMBER_WITHOUT_ADDRESS` |
+| `recharges[].waitingSince` | `string`, a time |
+| `recharges[].tries` | `int32`, the tries after the top-up was kept |
+| `recharges[].triedAt` | `string`, a time, or `null` before the first try |
+
+### POST `/money/query/recharges-waiting-for-address/{messageId}/close`
+
+A staff member ends the wait of one top-up, which is then never added to a region total. The staff member is the header `X-JayPay-Staff`, which the gateway sets.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `closedBy` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECHARGE_NOT_KEPT`, 409 `RECHARGE_NOT_WAITING` for a top-up that was added or closed before.
 
 ## money-service
 

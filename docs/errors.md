@@ -138,6 +138,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REASON_REQUIRED` | 400 | payment-service | Send the reason for this change, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_OUT_OF_RANGE` | 400 | payment-service | Send everySeconds as a whole number of seconds from … to …. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_UNCHANGED` | 409 | payment-service | The reconciliation of each merchant already runs on this schedule, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `RECHARGE_NOT_KEPT` | 404 | money-query-service | No recharge with this message id was kept to wait for an address. | Do not send it again. Read the list for the message id. |
+| `RECHARGE_NOT_WAITING` | 409 | money-query-service | This recharge no longer waits: it was added to the region total or closed before. | Do not send it again. |
 | `RECORD_BUSY` | 503 | every service | Another request was changing the same record. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `REFUND_APPROVER_IS_REQUESTER` | 409 | payment-service | Another operator approves a refund than the one who asked for it. | Read the record again before another attempt. Nothing changed. |
 | `REFUND_EVIDENCE_REQUIRED` | 409 | payment-service | A refund to a payer without a wallet is acted on with a reference to its evidence. | Read the record again before another attempt. Nothing changed. |
