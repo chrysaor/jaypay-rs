@@ -1380,6 +1380,52 @@ tests:
         alertname: DatabaseConnectionNotGiven
         exp_alerts: []
 
+  - name: a statement that got no lock in time raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_lock_timeouts_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'db_lock_timeouts_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseLockNotGiven
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseLockNotGiven
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: money-service ended about 4 statements in the last 10 minutes because a lock was not given within the wait for a lock, so a transaction holds a row longer than the wait
+      - eval_time: 30m
+        alertname: DatabaseLockNotGiven
+        exp_alerts: []
+
+  - name: a deadlock raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_deadlocks_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'db_deadlocks_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseDeadlock
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseDeadlock
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: PostgreSQL ended about 4 transactions of money-service in the last 10 minutes to break a deadlock, so two transactions take the same rows in opposite order
+      - eval_time: 30m
+        alertname: DatabaseDeadlock
+        exp_alerts: []
+
   - name: a service Prometheus cannot scrape for two minutes raises the alert
     interval: 30s
     input_series:

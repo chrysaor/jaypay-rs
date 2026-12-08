@@ -327,6 +327,18 @@ groups:
         expr: sum by (namespace, service) (increase(db_pool_timeouts_total{job="jaypay"}[10m])) > 0
         annotations:
           summary: '{{ $labels.service }} gave about {{ $value | printf "%.0f" }} callers no database connection within the wait of its pool in the last 10 minutes, because the pool was full or PostgreSQL did not answer'
+      - alert: DatabaseLockNotGiven
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(db_lock_timeouts_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: '{{ $labels.service }} ended about {{ $value | printf "%.0f" }} statements in the last 10 minutes because a lock was not given within the wait for a lock, so a transaction holds a row longer than the wait'
+      - alert: DatabaseDeadlock
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(db_deadlocks_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} transactions of {{ $labels.service }} in the last 10 minutes to break a deadlock, so two transactions take the same rows in opposite order'
       - alert: SettlementReadModelNotAnswering
         labels:
           severity: warning
