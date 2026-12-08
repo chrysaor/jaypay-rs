@@ -1345,7 +1345,7 @@ impl Payments for PgStore {
                 "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
                  fee_rate_basis_points, fee, payout, payment_status, requested_at) \
                  VALUES ($1, $2, $3, $4, $5, $6, $7, 'REQUESTED', now()) \
-                 ON CONFLICT (request_id) DO NOTHING",
+                 ON CONFLICT DO NOTHING",
             )
             .bind(request.request_id.as_str())
             .bind(request.payer.number())
