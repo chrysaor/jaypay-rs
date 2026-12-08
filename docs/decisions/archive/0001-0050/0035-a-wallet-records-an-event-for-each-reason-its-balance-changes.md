@@ -30,7 +30,7 @@ For the wallets without events:
 
 The owner chose one event name for each reason, and accepted the recommendation for the rest.
 
-- The stream is `wallet` / the member number. The events are `wallet-opened`, `wallet-charged-from-bank`, `wallet-topped-up`, `wallet-remittance-received`, `wallet-refunded`, `wallet-withdrawn`, `wallet-transferred-to-bank`, `wallet-paid` and `wallet-balance-imported`. [docs/services.md](../services.md) holds the table.
+- The stream is `wallet` / the member number. The events are `wallet-opened`, `wallet-charged-from-bank`, `wallet-topped-up`, `wallet-remittance-received`, `wallet-refunded`, `wallet-withdrawn`, `wallet-transferred-to-bank`, `wallet-paid` and `wallet-balance-imported`. [docs/services.md](../../../services.md) holds the table.
 - An event holds the request id and the amount, and what its reason adds: the merchant of a payment, the request a refund gives back. It holds no balance after the change and nothing about the member.
 - A change that is refused writes no event.
 - `wallet-balance-imported` holds the balance before a change. The service writes it before the event of the change when `wallet.recorded_balance`, the balance the last event left, is null or is not the balance. That covers the wallets filled before 0.13.0 and a change by a pod of an earlier release, without a migration that writes events.

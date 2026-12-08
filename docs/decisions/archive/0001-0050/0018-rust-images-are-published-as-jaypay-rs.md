@@ -37,4 +37,4 @@ When the tests against the Java images are removed, or when the Java repository 
 ## Links
 
 - Issue [#79](https://github.com/chrysaor/jaypay-rs/issues/79)
-- Retrospective [The first release candidate could not push its images](../retrospectives/2026-12-02-first-release-candidate-could-not-push-its-images.md)
+- Retrospective [The first release candidate could not push its images](../../../retrospectives/2026-12-02-first-release-candidate-could-not-push-its-images.md)
