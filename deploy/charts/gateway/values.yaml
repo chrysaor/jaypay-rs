@@ -98,6 +98,8 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/payment/history/[0-9]+" }
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
+    - { role: viewer, service: money-query, method: GET, path: /money/query/recharges-waiting-for-address }
+    - { role: operator, service: money-query, method: POST, path: "/money/query/recharges-waiting-for-address/[0-9a-f-]+/close" }
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
     - { role: viewer, service: payment, method: GET, path: /payment/reviews }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }

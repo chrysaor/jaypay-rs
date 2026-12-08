@@ -253,6 +253,14 @@ groups:
         expr: max by (namespace) (jaypay_member_accounts_given_up) > 0
         annotations:
           summary: '{{ $value }} members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page'
+      - alert: RechargeWaitsForAddress
+        labels:
+          severity: warning
+          service: money-query-service
+        expr: max by (namespace) (jaypay_recharges_waiting_for_address) > 0
+        for: 15m
+        annotations:
+          summary: '{{ $value }} top-ups are not in the region total because the address of their member could not be read. Read GET /money/query/recharges-waiting-for-address'
       - alert: BankTransferRefusedButMoved
         labels:
           severity: warning

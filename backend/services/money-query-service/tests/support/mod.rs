@@ -200,6 +200,13 @@ impl Membership {
             .insert(member.to_owned());
     }
 
+    pub fn known(&self, member: &str) {
+        let mut answers = self.0.lock().unwrap();
+        answers.unknown.remove(member);
+        answers.without_address.remove(member);
+        answers.failing.remove(member);
+    }
+
     pub fn failing(&self, member: &str, times: usize) {
         self.0
             .lock()
@@ -304,6 +311,7 @@ impl MoneyQuery {
             HttpClient::new("test-caller", metrics.clone(), REQUEST_TIMEOUT).unwrap(),
             url,
             QUICK,
+            Duration::ZERO,
         ));
         let app = money_query_service::serving(totals.clone(), metrics, database.clone());
         Self {
@@ -332,16 +340,56 @@ impl MoneyQuery {
     }
 
     pub async fn instance(&self) -> WalletRechargedRecords<Totals> {
+        WalletRechargedRecords::new(self.totals_trying_again_after(Duration::ZERO).await)
+    }
+
+    pub async fn totals_trying_again_after(&self, try_again_after: Duration) -> Arc<Totals> {
         let metrics = Metrics::default();
         let database = Database::connect(&self.postgres.url, None, &metrics)
             .await
             .unwrap();
-        WalletRechargedRecords::new(Arc::new(money_query_service::totals(
+        Arc::new(money_query_service::totals(
             database,
             HttpClient::new("test-caller", metrics, REQUEST_TIMEOUT).unwrap(),
             self.membership_url.clone(),
             QUICK,
-        )))
+            try_again_after,
+        ))
+    }
+
+    pub async fn close(
+        &self,
+        message_id: &str,
+        staff: Option<&str>,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .post(format!(
+                "{}/money/query/recharges-waiting-for-address/{message_id}/close",
+                self.service
+            ))
+            .json(body);
+        if let Some(staff) = staff {
+            request = request.header("x-jaypay-staff", staff);
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    pub async fn waiting(&self) -> Value {
+        let (status, body) = self
+            .answer("/money/query/recharges-waiting-for-address")
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    pub async fn text(&self, sql: &'static str) -> Option<String> {
+        sqlx::query_scalar(sql)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
     }
 
     pub async fn send(&self, record: &str) {
