@@ -44,4 +44,4 @@ A remittance in `REFUNDING` asks money-service for `POST /money/refund`. When mo
 ## Links
 
 - [#264](https://github.com/chrysaor/jaypay-rs/issues/264)
-- Decisions [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md), [0055](0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md), [0071](0071-a-person-closes-a-remittance-the-bank-does-not-settle-with-evidence.md) and [0077](0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)
+- Decisions [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md), [0055](0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md), [0071](0071-a-person-closes-a-remittance-the-bank-does-not-settle-with-evidence.md) and [0077](0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)

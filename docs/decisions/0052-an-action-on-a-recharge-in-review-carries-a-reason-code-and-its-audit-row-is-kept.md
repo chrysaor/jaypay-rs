@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Decision [0049](0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) gave the actions on a recharge in review a free reason and a row in `review_action`. Decision [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) then set, for a remittance, what a record of an action by hand holds: a reason code, a reason, an optional reference, and a table that refuses updates and deletes. The owner asked for the practice of the industry on these records and approved that shape in [#208](https://github.com/chrysaor/jaypay-rs/issues/208).
+Decision [0049](archive/0001-0050/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) gave the actions on a recharge in review a free reason and a row in `review_action`. Decision [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) then set, for a remittance, what a record of an action by hand holds: a reason code, a reason, an optional reference, and a table that refuses updates and deletes. The owner asked for the practice of the industry on these records and approved that shape in [#208](https://github.com/chrysaor/jaypay-rs/issues/208).
 
 ## Options
 
@@ -35,5 +35,5 @@ Decision [0049](0049-an-operator-settles-a-recharge-that-needs-review-with-a-rea
 ## Links
 
 - [#208](https://github.com/chrysaor/jaypay-rs/issues/208)
-- [0049](0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md)
-- [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
+- [0049](archive/0001-0050/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md)
+- [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
