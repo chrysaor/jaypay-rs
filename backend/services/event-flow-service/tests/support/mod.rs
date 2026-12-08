@@ -10,7 +10,7 @@ use event_flow_service::{
     Flows, RETENTION, adapter::kafka::FlowStepRecords, adapter::persistence::migrations,
 };
 use jaypay_common::{
-    consumer::{Handler, Retry},
+    consumer::{Handler, Refused},
     database::Database,
     metrics::Metrics,
     server::App,
@@ -203,7 +203,7 @@ impl EventFlow {
         database.migrate(postgres.migrations()).await.unwrap();
         let flows = Arc::new(event_flow_service::flows(database.clone(), RETENTION));
         let app = App::with_database(
-            event_flow_service::router(flows.clone()),
+            event_flow_service::router(flows.clone(), database.clone()),
             metrics,
             database.clone(),
         );
@@ -222,8 +222,12 @@ impl EventFlow {
         &self.client
     }
 
-    pub async fn deliver(&self, record: &str) -> Result<(), Retry> {
+    pub async fn deliver(&self, record: &str) -> Result<(), Refused> {
         self.records.handle(Some(record.as_bytes())).await
+    }
+
+    pub async fn refuses_for_good(&self, record: &str) -> bool {
+        matches!(self.deliver(record).await, Err(Refused::Never(_)))
     }
 
     pub async fn send(&self, record: &str) {

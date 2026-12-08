@@ -225,7 +225,7 @@ async fn keeps_the_first_copy_of_a_step_that_kafka_delivers_twice() {
 }
 
 #[tokio::test]
-async fn skips_records_that_are_not_flow_steps_and_keeps_reading_the_topic() {
+async fn refuses_for_good_records_that_are_not_flow_steps_and_takes_the_next() {
     let flows = EventFlow::start().await;
     let id = flow_id();
 
@@ -237,7 +237,7 @@ async fn skips_records_that_are_not_flow_steps_and_keeps_reading_the_topic() {
         format!(r#"{{"flowType":"RECHARGE","flowId":"{id}","step":"NO_SUCH_STEP"}}"#),
         format!(r#"{{"flowType":"RECHARGE","flowId":"{id}","step":"BANK_CHARGED"}}"#),
     ] {
-        assert_eq!(flows.deliver(&skipped).await, Ok(()), "{skipped}");
+        assert!(flows.refuses_for_good(&skipped).await, "{skipped}");
     }
     flows
         .send(&recharge(
@@ -505,21 +505,23 @@ async fn collects_the_steps_of_a_refund_under_its_own_type_and_ends_it_once_the_
 }
 
 #[tokio::test]
-async fn skips_a_step_that_belongs_to_another_type_of_flow() {
+async fn refuses_for_good_a_step_that_belongs_to_another_type_of_flow() {
     let flows = EventFlow::start().await;
     let id = flow_id();
 
-    flows
-        .send(&step(
-            "PAYMENT",
-            &id,
-            "SENDER_DEBITED",
-            "payment-service",
-            "SUCCEEDED",
-            None,
-            at(0),
-        ))
-        .await;
+    assert!(
+        flows
+            .refuses_for_good(&step(
+                "PAYMENT",
+                &id,
+                "SENDER_DEBITED",
+                "payment-service",
+                "SUCCEEDED",
+                None,
+                at(0),
+            ))
+            .await
+    );
     flows
         .send(&step(
             "PAYMENT",
@@ -736,7 +738,8 @@ async fn answers_every_field_in_the_order_the_java_service_wrote_them_and_its_in
 }
 
 #[tokio::test]
-async fn skips_a_step_whose_values_do_not_fit_their_columns_and_keeps_the_longest_that_do() {
+async fn refuses_for_good_a_step_whose_values_do_not_fit_their_columns_and_keeps_the_longest_that_do()
+ {
     let flows = EventFlow::start().await;
     let longest_id = "f".repeat(255 - "SETTLEMENT/".len());
     let too_long_id = format!("{longest_id}f");
@@ -805,7 +808,7 @@ async fn skips_a_step_whose_values_do_not_fit_their_columns_and_keeps_the_longes
             "7".repeat(256)
         ),
     ] {
-        assert_eq!(flows.deliver(&skipped).await, Ok(()));
+        assert!(flows.refuses_for_good(&skipped).await, "{skipped}");
     }
     assert_eq!(flows.rows("SELECT count(*) FROM flow_step").await, 0);
 

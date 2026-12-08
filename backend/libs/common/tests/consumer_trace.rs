@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use jaypay_common::consumer::{Consumer, Handler, Retry, Subscription};
+use jaypay_common::consumer::{Consumer, Handler, Refused, Subscription};
 use jaypay_common::metrics::Metrics;
 use opentelemetry::{
     global,
@@ -20,7 +20,7 @@ use tracing_subscriber::layer::SubscriberExt;
 struct Traces(Arc<Mutex<Vec<String>>>);
 
 impl Handler for Traces {
-    async fn handle(&self, _: Option<&[u8]>) -> Result<(), Retry> {
+    async fn handle(&self, _: Option<&[u8]>) -> Result<(), Refused> {
         let context = tracing::Span::current().context();
         self.0
             .lock()

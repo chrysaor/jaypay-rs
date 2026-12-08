@@ -72,6 +72,7 @@ pub struct Metrics {
     client: Timings,
     handled: Family<Partition, Counter>,
     behind: Family<Partition, Gauge>,
+    parked: Family<Partition, Counter>,
     produced: Family<Topic, Counter>,
     dropped: Family<Reason, Counter>,
     refused_callers: Family<Reason, Counter>,
@@ -144,6 +145,7 @@ impl Default for Metrics {
         let client = Timings::new_with_constructor(timing as fn() -> Histogram);
         let handled = Family::<Partition, Counter>::default();
         let behind = Family::<Partition, Gauge>::default();
+        let parked = Family::<Partition, Counter>::default();
         let produced = Family::<Topic, Counter>::default();
         let dropped = Family::<Reason, Counter>::default();
         let refused_callers = Family::<Reason, Counter>::default();
@@ -175,6 +177,11 @@ impl Default for Metrics {
             "kafka_consumer_records_behind",
             "Records of a Kafka partition this service has not handled yet",
             behind.clone(),
+        );
+        registry.register(
+            "kafka_consumer_records_parked",
+            "Records of a Kafka partition this service parked because their handler does not take them",
+            parked.clone(),
         );
         registry.register(
             "kafka_producer_records_sent",
@@ -222,6 +229,7 @@ impl Default for Metrics {
             client,
             handled,
             behind,
+            parked,
             produced,
             dropped,
             refused_callers,
@@ -280,6 +288,12 @@ impl Metrics {
 
     pub(crate) fn handled(&self, group: &str, topic: &str, partition: i32) {
         self.handled
+            .get_or_create(&of(group, topic, partition))
+            .inc();
+    }
+
+    pub(crate) fn parked(&self, group: &str, topic: &str, partition: i32) {
+        self.parked
             .get_or_create(&of(group, topic, partition))
             .inc();
     }

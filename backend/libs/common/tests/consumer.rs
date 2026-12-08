@@ -8,7 +8,7 @@ use std::{
 
 use jaypay_common::metrics::Metrics;
 use jaypay_common::{
-    consumer::{Consumer, Handler, Retry, Subscription},
+    consumer::{Consumer, Handler, Refused, Subscription},
     database::Database,
 };
 use support::{create_topic, eventually, kafka, postgres, produce};
@@ -22,6 +22,7 @@ struct Collected {
     values: Arc<Mutex<Vec<String>>>,
     failures: Arc<Mutex<HashMap<String, u32>>>,
     panics: Arc<Mutex<HashMap<String, u32>>>,
+    never: Arc<Mutex<Vec<String>>>,
     attempts: Arc<Mutex<HashMap<String, u32>>>,
 }
 
@@ -31,6 +32,11 @@ impl Collected {
             .lock()
             .unwrap()
             .insert(value.to_owned(), times);
+        self
+    }
+
+    fn never_taking(self, value: &str) -> Self {
+        self.never.lock().unwrap().push(value.to_owned());
         self
     }
 
@@ -61,7 +67,7 @@ impl Collected {
 }
 
 impl Handler for Collected {
-    async fn handle(&self, value: Option<&[u8]>) -> Result<(), Retry> {
+    async fn handle(&self, value: Option<&[u8]>) -> Result<(), Refused> {
         let value = String::from_utf8(value.unwrap_or_default().to_vec()).unwrap();
         *self
             .attempts
@@ -78,11 +84,16 @@ impl Handler for Collected {
             .map(|left| *left -= 1)
             .is_some();
         assert!(!panics, "the handler broke on {value}");
+        if self.never.lock().unwrap().contains(&value) {
+            return Err(Refused::Never(format!(
+                "{value} is not a record of this handler"
+            )));
+        }
         if let Some(left) = self.failures.lock().unwrap().get_mut(&value)
             && *left > 0
         {
             *left -= 1;
-            return Err(Retry);
+            return Err(Refused::Later);
         }
         self.values.lock().unwrap().push(value);
         Ok(())
@@ -105,6 +116,20 @@ fn counted(
         metrics,
         collected.clone(),
     )
+}
+
+type ParkedRow = (i32, i64, Option<Vec<u8>>, String, i32);
+
+async fn parked(database: &Database) -> Vec<ParkedRow> {
+    sqlx::query_as(
+        "SELECT kafka_partition, kafka_offset, record_value, error, tries FROM kafka_parked_record \
+         WHERE consumer_group = $1 AND topic = $2 AND ended_at IS NULL ORDER BY kafka_partition, kafka_offset",
+    )
+    .bind(GROUP)
+    .bind(TOPIC)
+    .fetch_all(database.pool())
+    .await
+    .unwrap()
 }
 
 async fn stored(database: &Database) -> Vec<(i32, i64)> {
@@ -285,4 +310,162 @@ async fn counts_the_records_it_handled_and_the_records_it_is_behind_for_each_par
     .await;
     consumer.stop();
     assert_eq!(collected.attempts("stuck"), 5);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parks_at_once_a_record_its_handler_never_takes_and_goes_on_to_the_next() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "broken", "a2"]).await;
+    let collected = Collected::default().never_taking("broken");
+    let metrics = Metrics::default();
+
+    let consumer = counted(&broker, &database, &metrics, &collected);
+    eventually(
+        "the consumer read the records around the broken one",
+        || collected.values().len() == 2,
+    )
+    .await;
+    eventually("the offset is behind the last record", || {
+        metrics.encode().contains(&format!(
+            "kafka_consumer_records_handled_total{{group=\"{GROUP}\",topic=\"{TOPIC}\",partition=\"0\"}} 3\n"
+        ))
+    })
+    .await;
+    consumer.stop();
+
+    assert_eq!(collected.values(), ["a0", "a2"]);
+    assert_eq!(collected.attempts("broken"), 1);
+    assert_eq!(
+        parked(&database).await,
+        [(
+            0,
+            1,
+            Some(b"broken".to_vec()),
+            "broken is not a record of this handler".to_owned(),
+            1
+        )]
+    );
+    assert!(metrics.encode().contains(&format!(
+        "kafka_consumer_records_parked_total{{group=\"{GROUP}\",topic=\"{TOPIC}\",partition=\"0\"}} 1\n"
+    )));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn parks_a_record_after_its_handler_asked_for_it_again_the_given_number_of_times() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["stuck", "a1"]).await;
+    let collected = Collected::default().failing("stuck", u32::MAX);
+
+    let consumer = Consumer::start(
+        Subscription::new(GROUP, TOPIC, &broker).parking_after(3),
+        database.clone(),
+        &Metrics::default(),
+        collected.clone(),
+    );
+    eventually("the consumer read the record behind the stuck one", || {
+        collected.values() == ["a1"]
+    })
+    .await;
+    consumer.stop();
+
+    assert_eq!(collected.attempts("stuck"), 3);
+    let rows = parked(&database).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!((rows[0].0, rows[0].1, rows[0].4), (0, 0, 3));
+    assert_eq!(
+        rows[0].3,
+        "The handler asked 3 times to get the record again later"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_parked_row_and_the_offset_behind_it_are_stored_together() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["broken"]).await;
+    let collected = Collected::default().never_taking("broken");
+
+    let consumer = start(&broker, &database, &collected);
+    eventually("the record is handed to its handler", || {
+        collected.attempts("broken") == 1
+    })
+    .await;
+    let mut offset = stored(&database).await;
+    for _ in 0..50 {
+        if !offset.is_empty() {
+            break;
+        }
+        sleep(Duration::from_millis(100)).await;
+        offset = stored(&database).await;
+    }
+    consumer.stop();
+
+    assert_eq!(offset, [(0, 1)]);
+    assert_eq!(parked(&database).await.len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_that_was_parked_before_the_offset_moved_is_parked_once() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["broken", "a1"]).await;
+    sqlx::query(
+        "INSERT INTO kafka_parked_record (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries) \
+         VALUES ($1, $2, 0, 0, 'broken', 'parked by a process that stopped', 1)",
+    )
+    .bind(GROUP)
+    .bind(TOPIC)
+    .execute(database.pool())
+    .await
+    .unwrap();
+    let collected = Collected::default().never_taking("broken");
+
+    let consumer = start(&broker, &database, &collected);
+    eventually("the consumer read the record behind the parked one", || {
+        collected.values() == ["a1"]
+    })
+    .await;
+    consumer.stop();
+
+    let rows = parked(&database).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].3, "parked by a process that stopped");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_record_stays_with_its_handler_while_the_parking_table_cannot_be_written() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["broken", "a1"]).await;
+    sqlx::query("ALTER TABLE kafka_parked_record RENAME TO kafka_parked_record_away")
+        .execute(database.pool())
+        .await
+        .unwrap();
+    let collected = Collected::default().never_taking("broken");
+
+    let consumer = start(&broker, &database, &collected);
+    eventually("the record is handed to its handler a second time", || {
+        collected.attempts("broken") >= 2
+    })
+    .await;
+    assert_eq!(collected.values(), Vec::<String>::new());
+    assert_eq!(stored(&database).await, []);
+    sqlx::query("ALTER TABLE kafka_parked_record_away RENAME TO kafka_parked_record")
+        .execute(database.pool())
+        .await
+        .unwrap();
+    eventually("the consumer read the record behind the parked one", || {
+        collected.values() == ["a1"]
+    })
+    .await;
+    consumer.stop();
+
+    assert_eq!(parked(&database).await.len(), 1);
 }

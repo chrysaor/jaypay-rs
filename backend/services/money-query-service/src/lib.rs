@@ -7,6 +7,10 @@ use std::{error::Error, sync::Arc, time::Duration};
 use sqlx::PgPool;
 use tokio::time::sleep;
 
+use jaypay_common::parked::{
+    self, COUNT_EVERY, PARKED_RECORDS, PARKED_RECORDS_HELP, ParkedRecords,
+};
+
 use jaypay_common::{
     config,
     consumer::{Consumer, Subscription},
@@ -38,6 +42,7 @@ pub const KEEP_HANDLED_RECHARGES: Duration = Duration::from_secs(30 * 24 * 60 * 
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
 pub const ADD_WAITING_EVERY: Duration = Duration::from_secs(30);
+pub const PARKED_PATH: &str = "/money/query/parked-records";
 pub const RECHARGES_WAITING: &str = "jaypay_recharges_waiting_for_address";
 pub const RECHARGES_WAITING_HELP: &str = "Recharges that are not in the region total because the address of their member could not be read, and that are tried again";
 
@@ -73,6 +78,13 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     );
     workers.start("add-waiting-recharges", RESTART_AFTER, move || {
         add_waiting_recharges_every(waiting.clone(), gauge.clone(), ADD_WAITING_EVERY)
+    });
+    let (parked, gauge) = (
+        ParkedRecords::new(database.clone(), GROUP),
+        metrics.gauge(PARKED_RECORDS, PARKED_RECORDS_HELP),
+    );
+    workers.start("count-parked-records", RESTART_AFTER, move || {
+        parked::count_every(parked.clone(), gauge.clone(), COUNT_EVERY)
     });
     Ok(serving(totals, metrics, database))
 }
@@ -131,7 +143,12 @@ pub fn serving<S: RegionTotalUseCases>(
     metrics: Metrics,
     database: Database,
 ) -> App {
-    App::with_database(web::routes(totals), metrics, database)
+    let parked = parked::routes(
+        PARKED_PATH,
+        ParkedRecords::new(database.clone(), GROUP),
+        Arc::new(WalletRechargedRecords::new(totals.clone())),
+    );
+    App::with_database(web::routes(totals).merge(parked), metrics, database)
 }
 
 pub async fn forget_handled_recharges(

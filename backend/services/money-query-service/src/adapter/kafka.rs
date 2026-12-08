@@ -1,4 +1,4 @@
-use jaypay_common::consumer::{Handler, Retry};
+use jaypay_common::consumer::{Handler, Refused};
 use jaypay_common::instant::parse;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -34,12 +34,16 @@ impl WalletRechargedRecord {
     }
 }
 
-pub fn recharge(value: Option<&[u8]>) -> Option<Recharge> {
+pub const NOT_A_RECHARGE: &str =
+    "The record has no message id, recharge id, member, amount or time that can be read";
+pub const REFUSED_BY_THE_DATABASE: &str = "PostgreSQL refuses a value of the record";
+
+pub fn recharge(value: Option<&[u8]>) -> Result<Recharge, String> {
     let record = match serde_json::from_slice::<WalletRechargedRecord>(value.unwrap_or_default()) {
         Ok(record) => record,
         Err(failure) => {
-            warn!(error = %failure, "Skipped a wallet recharged record that is not JSON of a recharge");
-            return None;
+            warn!(error = %failure, "A wallet recharged record is not JSON of a recharge");
+            return Err(format!("The record is not JSON of a recharge: {failure}"));
         }
     };
     let (message_id, recharging_request_id) = (
@@ -51,10 +55,10 @@ pub fn recharge(value: Option<&[u8]>) -> Option<Recharge> {
         warn!(
             message_id,
             recharging_request_id,
-            "Skipped a wallet recharged record without a message id, a recharge id, a member, an amount or a time"
+            "A wallet recharged record has no message id, recharge id, member, amount or time"
         );
     }
-    recharge
+    recharge.ok_or_else(|| NOT_A_RECHARGE.to_owned())
 }
 
 pub struct WalletRechargedRecords<S> {
@@ -68,13 +72,12 @@ impl<S> WalletRechargedRecords<S> {
 }
 
 impl<S: RegionTotalUseCases> Handler for WalletRechargedRecords<S> {
-    async fn handle(&self, value: Option<&[u8]>) -> Result<(), Retry> {
-        let Some(recharge) = recharge(value) else {
-            return Ok(());
-        };
+    async fn handle(&self, value: Option<&[u8]>) -> Result<(), Refused> {
+        let recharge = recharge(value).map_err(Refused::Never)?;
         match self.totals.count(&recharge).await {
-            Ok(()) | Err(StoreFailed::Invalid) => Ok(()),
-            Err(StoreFailed::Unavailable) => Err(Retry),
+            Ok(()) => Ok(()),
+            Err(StoreFailed::Invalid) => Err(Refused::Never(REFUSED_BY_THE_DATABASE.to_owned())),
+            Err(StoreFailed::Unavailable) => Err(Refused::Later),
         }
     }
 }
