@@ -404,11 +404,11 @@ async fn takes_over_a_database_the_java_service_filled_and_both_read_what_the_ot
         ),
         (
             "/memberships/merchants",
-            r#"{"membershipId":"1","name":"Kim Jay","email":"jay@example.com","address":"Jeju","valid":true,"corp":"true","reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
+            r#"{"membershipId":"1","name":"Kim Jay","email":"jay@example.com","address":"Jeju","valid":true,"corp":true,"reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
         ),
         (
             "/memberships/2",
-            r#"{"membershipId":"1","name":"Kim","email":"kim@example.com","address":"Seoul","valid":1,"corp":true,"reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
+            r#"{"membershipId":"1","name":"Kim","email":"kim@example.com","address":"Seoul","valid":true,"corp":true,"reasonCode":"OTHER","reason":"Compared with the Java image"}"#,
         ),
     ] {
         same_answer(
@@ -459,7 +459,7 @@ fn refused_bodies() -> Vec<String> {
         json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": blank, "valid": true }),
         json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": "\u{a0}", "valid": false }),
         json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": long, "valid": true }),
-        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": " ", "valid": "false" }),
+        json!({ "membershipId": "1", "name": "Kim", "email": "kim@example.com", "password": generated(12), "address": " ", "valid": false }),
     ]
     .into_iter()
     .map(|body| body.to_string())
@@ -475,13 +475,10 @@ fn refused_bodies() -> Vec<String> {
 
 fn taken_bodies() -> Vec<String> {
     [
-        r#"{"name":12.50,"email":"kim@example.com","password":true,"address":"Seoul","corp":1,"isCorp":false,"unknown":[1]}"#.to_owned(),
-        r#"{"name":"Kim","email":"kim@example.com","password":7,"address":"Seoul","corp":"TRUE"}"#.to_owned(),
-        taken(r#""corp":"","name":"Lee""#),
-        taken(r#""corp":0,"valid":false"#),
+        format!(r#"{{"name":"Kim","email":"kim@example.com","password":"{}","address":"Seoul","corp":true,"isCorp":false,"unknown":[1]}}"#, generated(12)),
+        taken(r#""corp":false,"valid":false"#),
         taken(r#""corp":null"#),
-        taken(r#""corp":"True""#),
-        taken(r#""corp":-0"#),
+        taken(r#""corp":true"#),
     ]
     .to_vec()
 }

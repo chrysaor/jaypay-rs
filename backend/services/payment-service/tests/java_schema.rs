@@ -387,7 +387,6 @@ fn refused_posts(payer: &str, merchant: &str, failed: i64) -> Vec<(&'static str,
         priced("\"ten\""),
         priced("null"),
         priced("9223372036854775808"),
-        priced("1e400"),
         priced("true"),
         priced("{}"),
         request(&format!(
@@ -411,7 +410,6 @@ fn refused_posts(payer: &str, merchant: &str, failed: i64) -> Vec<(&'static str,
         finish(r#"{"paymentId":"9999999999999999999"}"#),
         finish(r#"{"paymentId":"999999999"}"#),
         finish(&format!(r#"{{"paymentId":"{failed}"}}"#)),
-        finish(&format!(r#"{{"paymentId":{failed}}}"#)),
     ]
 }
 

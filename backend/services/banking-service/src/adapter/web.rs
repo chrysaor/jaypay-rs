@@ -9,14 +9,13 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    body::{self, BodyRefused, Sent, Whole},
     customer::may_act_for,
     error::{JsonBody, default_error},
-    instant,
-    jackson::{BodyRefused, Fields, Unreadable},
-    java,
+    instant, java,
     paging::Page,
     service_identity,
-    staff::{self, Requester},
+    staff::{self, ReasonSent, Requester},
 };
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
@@ -219,28 +218,45 @@ async fn account<B: Bank + 'static>(
     }
 }
 
-fn registration(headers: &HeaderMap, body: &[u8]) -> Result<(Registration, Fields), BodyRefused> {
-    let fields = Fields::json(headers, body)?;
-    let read = || -> Result<Registration, Unreadable> {
-        Ok(Registration {
-            membership_id: fields.text("membershipId")?,
-            bank_name: fields.text("bankName")?,
-            bank_account_number: fields.text("bankAccountNumber")?,
-            valid: fields.flag("valid")?,
-        })
-    };
-    let registration = read().map_err(|Unreadable| BodyRefused::Unreadable)?;
-    Ok((registration, fields))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistrationSent {
+    #[serde(default)]
+    membership_id: Option<String>,
+    #[serde(default)]
+    bank_name: Option<String>,
+    #[serde(default)]
+    bank_account_number: Option<String>,
+    #[serde(default)]
+    valid: Option<bool>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
-fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+fn registration(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(Registration, ReasonSent), BodyRefused> {
+    let sent: RegistrationSent = body::read(headers, body)?;
+    Ok((
+        Registration {
+            membership_id: sent.membership_id,
+            bank_name: sent.bank_name,
+            bank_account_number: sent.bank_account_number,
+            valid: sent.valid.unwrap_or(false),
+        },
+        sent.reason,
+    ))
+}
+
+fn changed_by(sent: ReasonSent, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
     match staff::requester(headers) {
         Requester::CustomerSite => Ok(ChangedBy::Member),
         Requester::Network => staff::service_named(headers)
             .map(|service| ChangedBy::inside(service, service_identity::proof(headers).as_str()))
             .ok_or_else(|| Box::new(staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN))),
         Requester::AdminConsole => {
-            let reason = staff::staff_reason(fields, headers)?;
+            let reason = staff::staff_reason(sent, headers)?;
             Ok(ChangedBy::Staff(StaffReason {
                 code: reason.code.to_owned(),
                 note: reason.note,
@@ -354,14 +370,14 @@ async fn register<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, fields) = match registration(&headers, &body) {
+    let (registration, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
     if let Err(refused) = may_act_for(&headers, registration.membership_id.as_deref()) {
         return refused.into_response();
     }
-    let by = match changed_by(&fields, &headers) {
+    let by = match changed_by(reason, &headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -384,11 +400,11 @@ async fn register_unchecked<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, fields) = match registration(&headers, &body) {
+    let (registration, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
-    let by = match changed_by(&fields, &headers) {
+    let by = match changed_by(reason, &headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -405,14 +421,12 @@ async fn info<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let InfoSent {
+        bank_name,
+        bank_account_number,
+    } = match body::read(&headers, &body) {
+        Ok(sent) => sent,
         Err(refused) => return refused.answer(path),
-    };
-    let (Ok(bank_name), Ok(bank_account_number)) =
-        (fields.text("bankName"), fields.text("bankAccountNumber"))
-    else {
-        return default_error(StatusCode::BAD_REQUEST, path);
     };
     Json(InfoResponse::from(
         banking.banking_info(bank_name, bank_account_number),
@@ -461,30 +475,47 @@ fn request_id(sent: Option<String>) -> Result<String, Rejection> {
         })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InfoSent {
+    #[serde(default)]
+    bank_name: Option<String>,
+    #[serde(default)]
+    bank_account_number: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TransferRequest {
+    #[serde(default)]
     request_id: Option<String>,
+    #[serde(default)]
     to_bank_name: Option<String>,
+    #[serde(default)]
     to_bank_account_number: Option<String>,
-    money_amount: Option<jaypay_common::jackson::Decimal>,
+    #[serde(default)]
+    money_amount: Option<Whole>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Named {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 impl TransferRequest {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            request_id: fields.text("requestId")?,
-            to_bank_name: fields.text("toBankName")?,
-            to_bank_account_number: fields.text("toBankAccountNumber")?,
-            money_amount: fields.decimal("moneyAmount")?,
-        })
-    }
-
     fn check(self, company: &CompanyAccount) -> Result<BankTransfer, Rejection> {
         let request_id = request_id(self.request_id)?;
         let to_bank_name = present(self.to_bank_name, "receiving")?;
         let to_bank_account_number = present(self.to_bank_account_number, "receiving")?;
         let amount = self
             .money_amount
-            .and_then(|amount| amount.whole_number_up_to(crate::AMOUNT_MAX.unsigned_abs()))
+            .and_then(|amount| amount.up_to(crate::AMOUNT_MAX.unsigned_abs()))
             .and_then(|amount| i64::try_from(amount).ok())
             .ok_or_else(invalid_amount)?;
         Ok(company.send(
@@ -503,13 +534,10 @@ async fn firm_banking<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let request: TransferRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
-    };
-    let Ok(request) = TransferRequest::read(&fields) else {
-        return invalid_request();
     };
     let transfer = match request.check(banking.company()) {
         Ok(transfer) => transfer,
@@ -561,7 +589,8 @@ enum Voids {
 
 fn closed_by(
     voids: Voids,
-    fields: &Fields,
+    sent: Sent<String>,
+    reason: ReasonSent,
     headers: &HeaderMap,
 ) -> Result<ClosedBy, Box<Response>> {
     let Some(service) = staff::service_named(headers) else {
@@ -569,21 +598,22 @@ fn closed_by(
             staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ));
     };
-    let named = fields
-        .text("staff")
+    let was_sent = sent.was_sent();
+    let named = sent
+        .read()
         .ok()
         .flatten()
         .map(|staff| staff.trim().to_owned())
         .filter(|staff| !staff.is_empty() && staff.chars().count() <= staff::LONGEST_STAFF);
     let staff = match (named, voids) {
-        (None, Voids::WithTheBank) if fields.written("staff").is_none() => None,
+        (None, Voids::WithTheBank) if !was_sent => None,
         (None, _) => {
             return Err(Box::new(
                 staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
             ));
         }
         (Some(named), _) => {
-            let reason = staff::reason_of(fields, Some(&named))?;
+            let reason = staff::reason_of(reason, Some(&named))?;
             Some(StaffReason {
                 code: reason.code.to_owned(),
                 note: reason.note,
@@ -607,19 +637,16 @@ async fn voided<B: Bank + 'static>(
     body: &Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(headers, body) {
-        Ok(fields) => fields,
+    let named: Named = match body::read(headers, body) {
+        Ok(named) => named,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
     };
-    let Ok(sent) = fields.text("requestId") else {
-        return invalid_request();
-    };
-    let request_id = match request_id(sent) {
+    let request_id = match request_id(named.request_id) {
         Ok(request_id) => request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    let by = match closed_by(voids, &fields, headers) {
+    let by = match closed_by(voids, named.staff, named.reason, headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -663,15 +690,12 @@ async fn inquire<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let named: Named = match body::read(&headers, &body) {
+        Ok(named) => named,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
     };
-    let Ok(sent) = fields.text("requestId") else {
-        return invalid_request();
-    };
-    let request_id = match request_id(sent) {
+    let request_id = match request_id(named.request_id) {
         Ok(request_id) => request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
@@ -1393,8 +1417,8 @@ async fn act_on_difference<T: Statements + 'static>(
     let Some(id) = difference_id(sent) else {
         return difference_not_found();
     };
-    let fields = match Fields::json(headers, body) {
-        Ok(fields) => fields,
+    let sent: ReasonSent = match body::read(headers, body) {
+        Ok(sent) => sent,
         Err(BodyRefused::Unreadable) => {
             return Rejection::new(
                 "INVALID_REQUEST",
@@ -1404,7 +1428,7 @@ async fn act_on_difference<T: Statements + 'static>(
         }
         Err(refused) => return refused.answer(path),
     };
-    let reason = match staff::staff_reason(&fields, headers) {
+    let reason = match staff::staff_reason(sent, headers) {
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };

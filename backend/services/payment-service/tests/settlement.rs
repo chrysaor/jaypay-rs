@@ -1176,7 +1176,7 @@ async fn a_run_whose_account_lookup_is_unreadable_stops_there_and_the_next_run_p
 }
 
 #[tokio::test]
-async fn a_lift_reason_sent_as_a_number_is_kept_as_its_text_the_way_the_java_service_read_it() {
+async fn a_lift_reason_sent_as_a_number_is_refused() {
     let service = Payment::start().await;
     service.paid(&merchant_with(&service, FIRST), 9700).await;
     service.jaypay.reconciliation_answers(
@@ -1189,8 +1189,8 @@ async fn a_lift_reason_sent_as_a_number_is_kept_as_its_text_the_way_the_java_ser
         .lift(Some("ops-admin"), r#"{"reasonCode":"OTHER","reason":7}"#)
         .await;
 
-    assert_eq!(lifted, StatusCode::OK, "{answer}");
-    assert_eq!(answer["liftReason"], "7");
+    assert_eq!(lifted, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["error"], "REVIEW_REASON_REQUIRED");
 }
 
 fn report() {

@@ -27,6 +27,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Changed
 
 - A service keeps a pool of up to 10 database connections where it kept 3, and a caller waits at most 3 seconds for one where it waited 30. `DATABASE_POOL_SIZE` and `DATABASE_POOL_WAIT_MS` set both for one service. A request that gets no connection in time because the pool is full is answered with 503, `DATABASE_BUSY` and `Retry-After: 1` where it was answered with 500, so a caller can tell it from a failure and send the request again. `db_pool_wait_seconds` and `db_pool_timeouts_total` show the wait and the callers that got none, and the alerts `DatabasePoolFull` and `DatabaseConnectionNotGiven` fire on a pool that stays full and on a caller that got no connection. PostgreSQL runs with `max_connections=200` in Compose and in the three environments, and `make verify` fails when the pools of an environment do not fit into it ([#349](https://github.com/chrysaor/jaypay-rs/issues/349))
+- A request body is read in the JSON type of each field only. An amount, a fee, a limit or a number of seconds sent as a string, with a fraction or with an exponent, such as `"1000"`, `1000.0` or `1e3`, a text field such as `membershipId` or `paymentId` sent as a number, a flag sent as `"true"`, `"TRUE"`, `1` or `0`, and a body that names a field twice are refused with 400, where they were read the way the Java version read them ([#350](https://github.com/chrysaor/jaypay-rs/issues/350))
 
 ### Fixed
 

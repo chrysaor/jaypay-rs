@@ -8,15 +8,16 @@ use axum::{
     response::{IntoResponse, Response},
 };
 use jaypay_common::{
+    body::Sent,
     customer::{MEMBER_HEADER, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
-    staff,
+    staff::{self, ReasonSent},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use super::{
-    Asked, Fields, NOT_YOUR_MERCHANT, STAFF_NOT_NAMED, Web, instant, key_holder, merchant_id,
-    presented_key, reader, rejected, staff_named,
+    Asked, NOT_YOUR_MERCHANT, STAFF_NOT_NAMED, Web, instant, key_holder, merchant_id,
+    presented_key, read, reader, rejected, staff_named,
 };
 use crate::{
     adapter::webhook::webhook_url,
@@ -91,16 +92,16 @@ async fn webhook_actor<S: PaymentUseCases>(
     }
 }
 
-fn change_reason(fields: &Fields, actor: Actor) -> Result<ChangeReason, Box<Response>> {
-    let trimmed = |field: &str, longest: usize| {
-        fields
-            .text(field)
+fn change_reason(sent: ReasonSent, actor: Actor) -> Result<ChangeReason, Box<Response>> {
+    let trimmed = |field: Sent<String>, longest: usize| {
+        field
+            .read()
             .ok()
             .flatten()
             .map(|value| value.trim().to_owned())
             .filter(|value| !value.is_empty() && value.chars().count() <= longest)
     };
-    let Some(note) = trimmed("reason", staff::LONGEST_REASON) else {
+    let Some(note) = trimmed(sent.reason, staff::LONGEST_REASON) else {
         return Err(Box::new(
             rejected(
                 "REASON_REQUIRED",
@@ -109,7 +110,7 @@ fn change_reason(fields: &Fields, actor: Actor) -> Result<ChangeReason, Box<Resp
             .into_response(),
         ));
     };
-    let Some(code) = trimmed("reasonCode", 64).and_then(|code| ReasonCode::parse(&code)) else {
+    let Some(code) = trimmed(sent.reason_code, 64).and_then(|code| ReasonCode::parse(&code)) else {
         return Err(Box::new(rejected(
             "REASON_CODE_UNKNOWN",
             "Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER.",
@@ -119,9 +120,17 @@ fn change_reason(fields: &Fields, actor: Actor) -> Result<ChangeReason, Box<Resp
     Ok(ChangeReason {
         code,
         note,
-        reference: trimmed("reference", staff::LONGEST_REFERENCE),
+        reference: trimmed(sent.reference, staff::LONGEST_REFERENCE),
         actor,
     })
+}
+
+#[derive(Deserialize)]
+struct EndpointSent {
+    #[serde(default)]
+    url: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 fn refused(refusal: WebhookRefused, path: &str) -> Response {
@@ -390,15 +399,15 @@ pub(super) async fn add_endpoint<S: PaymentUseCases>(
         Ok(acting) => acting,
         Err(refusal) => return *refusal,
     };
-    let fields = match Fields::json(&headers, &body) {
+    let fields: EndpointSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refusal) => return refusal.answer(uri.path()),
     };
-    let reason = match change_reason(&fields, actor) {
+    let reason = match change_reason(fields.reason, actor) {
         Ok(reason) => reason,
         Err(refusal) => return *refusal,
     };
-    let Ok(Some(url)) = fields.text("url") else {
+    let Ok(Some(url)) = fields.url.read() else {
         return refused(WebhookRefused::Url(UrlRefused::Unreadable), uri.path());
     };
     match web
@@ -447,9 +456,9 @@ async fn endpoint_change<S: PaymentUseCases>(
 ) -> Result<(MembershipId, i64, ChangeReason), Box<Response>> {
     let (merchant, actor) = webhook_actor(web, headers, merchant, uri.path()).await?;
     let endpoint = whole_id(endpoint, "INVALID_WEBHOOK_ENDPOINT_ID")?;
-    let fields =
-        Fields::json(headers, body).map_err(|refusal| Box::new(refusal.answer(uri.path())))?;
-    let reason = change_reason(&fields, actor)?;
+    let sent: ReasonSent =
+        read(headers, body).map_err(|refusal| Box::new(refusal.answer(uri.path())))?;
+    let reason = change_reason(sent, actor)?;
     Ok((merchant, endpoint, reason))
 }
 
@@ -629,11 +638,11 @@ pub(super) async fn resend_merchant_delivery<S: PaymentUseCases>(
         Ok(acting) => acting,
         Err(refusal) => return *refusal,
     };
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ReasonSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refusal) => return refusal.answer(uri.path()),
     };
-    let reason = match change_reason(&fields, actor) {
+    let reason = match change_reason(fields, actor) {
         Ok(reason) => reason,
         Err(refusal) => return *refusal,
     };
@@ -650,11 +659,11 @@ pub(super) async fn resend_any_delivery<S: PaymentUseCases>(
     let Some(staff) = staff_named(&headers) else {
         return STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
     };
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ReasonSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refusal) => return refusal.answer(uri.path()),
     };
-    let reason = match change_reason(&fields, Actor::Staff(staff)) {
+    let reason = match change_reason(fields, Actor::Staff(staff)) {
         Ok(reason) => reason,
         Err(refusal) => return *refusal,
     };

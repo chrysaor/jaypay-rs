@@ -28,10 +28,9 @@ use tracing::{info, warn};
 
 use crate::{
     approval::{self, AloneToday, Approval, ApprovalRefused, Needed, Tiers, Why},
-    database,
+    body, database,
     error::{Refusal, default_error},
     http_client::HttpClient,
-    jackson::Fields,
     metrics::Metrics,
     staff::{StaffReason, staff_reason},
 };
@@ -859,8 +858,8 @@ struct Listed {
 }
 
 fn decided_by(headers: &HeaderMap, body: &Bytes) -> Result<StaffReason, Box<Response>> {
-    let fields = Fields::json(headers, body).map_err(|refused| Box::new(refused.answer("")))?;
-    staff_reason(&fields, headers)
+    let sent = body::read(headers, body).map_err(|refused| Box::new(refused.answer("")))?;
+    staff_reason(sent, headers)
 }
 
 pub const ROUTES: [(&str, &str); 5] = [
