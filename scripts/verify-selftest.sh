@@ -11,7 +11,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || continue
       mkdir -p "$dest/$(dirname "$path")"
@@ -59,7 +59,7 @@ expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS
   <(steps_of '.*make verify STEPS="?([^"]*)"?$' "$root/.github/workflows/ci.yml")
 
 compose_images() { cat "$root/infra/docker/compose.yaml" "$root/infra/docker/service-images.yaml" | sed -n 's/^ *image: jaypay\///p' | sort -u; }
-scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | sed -n 's/.*for name in \([^;]*\);.*/\1/p' | tr ' ' '\n' | sort -u; }
+scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | tr ' ' '\n' | sed -n 's/^jaypay\///p' | sort -u; }
 expect_run "make scan-images scans every jaypay image that compose.yaml runs" pass "" diff <(compose_images) <(scanned_images)
 expect_run "make scan-images without the gateway" fail "< gateway" diff <(compose_images) <(scanned_images IMAGES="$(scanned_images | grep -vx gateway | tr '\n' ' ')")
 
@@ -80,6 +80,18 @@ expect docs fail "$dir" "request-path.svg differs from what scripts/check-docs.p
 dir=$(copy_repo docs-partner)
 perl -pi -e 's/partner test site, port 8094/partner test site/' "$dir/docs/diagrams/request-path.svg"
 expect docs fail "$dir" "request-path.svg differs from what scripts/check-docs.py draws"
+
+dir=$(copy_repo docs-failure-path)
+perl -pi -e 's{"/banking/info"}{"/banking/information"}' "$dir/backend/services/remittance-service/src/adapter/banking.rs"
+expect docs fail "$dir" "remittance-service calls /banking/information, which the failure path table does not list"
+
+dir=$(copy_repo docs-flow-step-reason)
+perl -pi -e 's/The bank refused the payout to the merchant/The bank turned the payout down/' "$dir/backend/services/payment-service/src/adapter/flow.rs"
+expect docs fail "$dir" 'a service publishes the reason "The bank turned the payout down", which the series table does not list'
+
+dir=$(copy_repo docs-repeated-request)
+perl -pi -e 's/=> "REFUND"/=> "REFUND_OF_A_DECREASE"/' "$dir/backend/services/money-service/src/application.rs"
+expect docs fail "$dir" "money-service counts the repeats of REFUND_OF_A_DECREASE, which the repeat series table does not list"
 
 dir=$(copy_repo docs-alt)
 perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
@@ -261,8 +273,8 @@ in_copy init --quiet --initial-branch develop && in_copy add -A && in_copy commi
 echo '-- edited' >>"$dir/backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql"
 expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and changed"
 in_copy checkout --quiet -- .
-echo '-- edited' >>"$dir/backend/libs/durably-saga/migrations/0001_create_durably_saga.sql"
-expect migrations fail "$dir" "0001_create_durably_saga.sql was released in v9.0.0 and changed"
+git -C "$dir" rm --quiet backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql
+expect migrations fail "$dir" "0001_schema_of_java_0_9_0.sql was released in v9.0.0 and is gone"
 
 dir=$(copy_repo env-example)
 echo 'DOCKER_HOST_IP=127.0.0.1' >>"$dir/infra/docker/.env.example"
@@ -275,6 +287,10 @@ expect env fail "$dir" ZOOKEEPER_CONNECT
 dir=$(copy_repo scripts-seed)
 printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/test_seed.py"
 expect scripts fail "$dir" test_planted
+
+dir=$(copy_repo scripts-image-exception)
+perl -pi -e 's/"expires": "\d{4}-/"expires": "2099-/' "$dir/image-exceptions.json"
+expect scripts fail "$dir" "lasts at most 90 days"
 
 dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
@@ -323,7 +339,7 @@ perl -pi -e 's#^repoURL: .*#repoURL: https://example.invalid/jaypay.git#; s/^env
 expect charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
 
 dir=$(copy_repo charts-dependency)
-perl -pi -e 's/^image: postgres:18\.4/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
+perl -pi -e 's/^image: postgres:18\.7/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
 expect charts fail "$dir" "postgres: image postgres:17.0"
 expect charts fail "$dir" "run make dependency-images"
 expect_run "dependency-images writes the image of compose.yaml" pass "" python3 "$dir/scripts/check-deploy.py" "$dir" "$dir/build/charts" --write-dependency-images

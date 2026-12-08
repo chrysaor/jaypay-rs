@@ -7,6 +7,7 @@ skippedLogs: []
 secretName: jaypay
 env: {}
 secretEnv: {}
+optionalSecretEnv: {}
 authority: ""
 storage: 1Gi
 resources:

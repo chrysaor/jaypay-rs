@@ -608,6 +608,27 @@ async fn reconciling_again_answers_503_while_the_ledger_does_not_answer() {
 }
 
 #[tokio::test]
+async fn a_run_after_the_clock_of_the_database_went_back_still_writes_what_it_finds() {
+    let merchants = Merchants::paid().await;
+    merchants.reconciled().await;
+    sqlx::query(
+        "UPDATE merchant_reconciliation_run \
+         SET snapshot_at = now() + interval '1 hour', checked_at = now() + interval '1 hour'",
+    )
+    .execute(merchants.service.database.pool())
+    .await
+    .unwrap();
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [-1, 0, 0]);
+
+    let listed = merchants.reconciled().await;
+
+    assert_eq!(listed["mismatches"][0]["equation"], "PAYABLES", "{listed}");
+}
+
+#[tokio::test]
 async fn a_run_that_read_an_older_snapshot_and_commits_later_leaves_the_newer_run_as_it_is() {
     let merchants = Merchants::paid().await;
     let store = PgStore::new(

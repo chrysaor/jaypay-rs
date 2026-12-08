@@ -37,6 +37,7 @@ const remittanceOutcomes: Record<Remittance['remittanceStatus'], Outcome> = {
   COMPLETED: done,
   FAILED: declined,
   REFUNDED: { label: 'Returned to your wallet', tone: 'error', moved: false },
+  REFUND_CLOSED: { label: 'Not delivered, settled by support', tone: 'error', moved: true },
 }
 
 const paymentOutcomes: Record<MadePayment['paymentStatus'], Outcome> = {

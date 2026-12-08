@@ -14,6 +14,7 @@ use jaypay_common::{
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 
 use crate::{
@@ -52,11 +53,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &metrics,
         totals.clone(),
     );
-    tokio::spawn(forget_handled_recharges_every(
-        database.pool().clone(),
-        KEEP_HANDLED_RECHARGES,
-        FORGET_EVERY,
-    ));
+    let pool = database.pool().clone();
+    Workers::new(&metrics).start("forget-handled-recharges", RESTART_AFTER, move || {
+        forget_handled_recharges_every(pool.clone(), KEEP_HANDLED_RECHARGES, FORGET_EVERY)
+    });
     Ok(serving(totals, metrics, database))
 }
 
@@ -102,7 +102,7 @@ pub async fn forget_handled_recharges(
     let mut forgotten = 0;
     loop {
         let deleted =
-            durably_inbox::forget(pool, INBOX_CONSUMER, older_than, FORGET_AT_ONCE).await?;
+            durably::inbox::forget(pool, INBOX_CONSUMER, older_than, FORGET_AT_ONCE).await?;
         if deleted == 0 {
             return Ok(forgotten);
         }

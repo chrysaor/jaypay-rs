@@ -11,7 +11,9 @@ import {
   type RefundAction,
   type RefundStatus,
 } from '../api/refund'
+import { exportPaths, withFilter } from '../api/export'
 import { EvidenceForm, type EvidenceButton } from '../EvidenceForm'
+import { ExportMenu } from '../ExportMenu'
 import { useAccess, useMemberId } from '../permissions'
 
 const statusLabels: Record<RefundStatus, string> = {
@@ -77,6 +79,7 @@ function NegativeBalances() {
   return (
     <section aria-label="Negative balances">
       <h2>Merchants that owe more than they are owed</h2>
+      <ExportMenu what="the negative balances" path={exportPaths.negativeBalances} />
       <ErrorNotice error={negative.error} />
       {negative.data?.merchants.length === 0 ? <p className="empty">No merchant owes more than it is owed.</p> : null}
       {merchants.length > 0 ? (
@@ -145,6 +148,7 @@ export function Refunds() {
           </select>
         </label>
       </div>
+      <ExportMenu what="the refunds of this state" path={withFilter(exportPaths.refunds, { status })} />
       <ErrorNotice error={refunds.error} />
       {refunds.data?.refunds.length === 0 ? <p className="empty">No refund is in this state.</p> : null}
       {rows.length > 0 ? (

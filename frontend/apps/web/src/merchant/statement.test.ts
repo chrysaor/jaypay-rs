@@ -8,9 +8,9 @@ function statement(overrides: Partial<Statement> = {}): Statement {
     from: '2026-11-01T00:00:00Z',
     to: '2026-12-01T00:00:00Z',
     lines: [
-      { kind: 'SALE', paymentId: 1, refundId: null, at: '2026-11-02T01:00:00Z', amount: 10000, fee: 300, feeBack: null, net: 9700 },
-      { kind: 'SALE', paymentId: 2, refundId: null, at: '2026-11-03T01:00:00Z', amount: 5000, fee: 150, feeBack: null, net: 4850 },
-      { kind: 'REFUND', paymentId: 1, refundId: 9, at: '2026-11-04T01:00:00Z', amount: 2000, fee: null, feeBack: 60, net: -1940 },
+      { kind: 'SALE', paymentId: 1, refundId: null, at: '2026-11-02T01:00:00Z', amount: 10000, fee: 300, feeBack: null, net: 9700, orderId: 'order-1' },
+      { kind: 'SALE', paymentId: 2, refundId: null, at: '2026-11-03T01:00:00Z', amount: 5000, fee: 150, feeBack: null, net: 4850, orderId: null },
+      { kind: 'REFUND', paymentId: 1, refundId: 9, at: '2026-11-04T01:00:00Z', amount: 2000, fee: null, feeBack: 60, net: -1940, orderId: 'order-1' },
     ],
     sales: 15000,
     fees: 450,
@@ -35,7 +35,8 @@ describe('the statement as CSV', () => {
     const total = (name: string) => Number(table.find((row) => row[0] === name)?.[1])
     const column = (kind: string, index: number) => lines.filter((row) => row[0] === kind).reduce((sum, row) => sum + Number(row[index]), 0)
 
-    expect(table[0]).toEqual(['kind', 'paymentId', 'refundId', 'at', 'amount', 'fee', 'feeBack', 'net'])
+    expect(table[0]).toEqual(['kind', 'paymentId', 'refundId', 'at', 'amount', 'fee', 'feeBack', 'net', 'orderId'])
+    expect(lines.map((row) => row[8])).toEqual(['order-1', '', 'order-1'])
     expect(lines).toHaveLength(3)
     expect(column('SALE', 4)).toBe(total('sales'))
     expect(column('SALE', 5)).toBe(total('fees'))

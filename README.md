@@ -41,6 +41,7 @@ make down
 | `make up` | Writes `infra/docker/.env` with random secrets the first time and starts the stack |
 | `make seed` | Deletes the data of the stack and fills it with the customers, the merchant and the payments of `scripts/seed.json` |
 | `make smoke` | Drives the stack end to end through both sites and exits non-zero on the first failure |
+| `make traffic` | Drives every flow at the rates of `scripts/traffic.json`, then checks the ledger, the merchants, the wallets and what is left over, and exits non-zero when one check fails |
 | `make down` | Stops the stack and keeps its volumes |
 
 Then open these. Every host port binds to `127.0.0.1`.
@@ -62,7 +63,7 @@ Sign in to the customer site with an address that `make seed` prints and `SEED_C
 
 The browser calls only its own site, and each site is a port of the gateway. The gateway checks the Keycloak token and forwards `/api/<service>/...` to the service. The services call each other over HTTP, and Kafka carries the steps of each money flow to the admin console.
 
-![A browser opens one of the 4 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.](docs/diagrams/overview.svg)
+![A browser opens one of the 4 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. A ClickHouse of its own copies payments, payouts and the ledger from PostgreSQL, and payment-service reads the reports of the settlement site from it. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.](docs/diagrams/overview.svg)
 
 [docs/architecture.md](docs/architecture.md) has the request path of each site, the calls between services, messaging, storage and the components the stack runs.
 
@@ -123,6 +124,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | [docs/limitations.md](docs/limitations.md) | What JayPay does not do or protect |
 | [docs/project-context.md](docs/project-context.md) | The context for AI reviewers: the known setup, the review rules, the proposed roadmap and the decision principles |
 | [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
+| [docs/alerts.md](docs/alerts.md) | Every alert: its severity, what it means and what to do, and how Alertmanager delivers it to Slack and Discord |
 | [docs/flow-states.md](docs/flow-states.md) | Every state of every money flow: which row holds it, what moves it on, which alert and page show it, and what is missing |
 | [docs/cluster-state.md](docs/cluster-state.md) | Every volume of the cluster: what is in it, what is lost with it, whether it can be built again and what protects it |
 | [docs/decisions/](docs/decisions/README.md), [docs/retrospectives/](docs/retrospectives/README.md) | Why things are the way they are, and what went wrong |
@@ -136,4 +138,4 @@ JayPay is a study project and is not safe to run with real money or real users. 
 
 ## License
 
-JayPay is released under the [MIT License](LICENSE). The durably crates in `backend/libs` are licensed under either the MIT license or the Apache License 2.0, as the `LICENSE-MIT` and `LICENSE-APACHE` files in each crate say.
+JayPay is released under the [MIT License](LICENSE). The crate [durably](https://github.com/chrysaor/durably), which the services depend on, is licensed under either the MIT license or the Apache License 2.0.

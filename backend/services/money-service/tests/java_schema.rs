@@ -205,6 +205,10 @@ fn comparable(answer: &str) -> Value {
         fields.remove("adjustments");
         fields.remove("bankClaims");
         fields.remove("bankClaimsDifference");
+        if fields.get("error") == Some(&json!("NOT_REFUNDABLE")) {
+            fields.remove("reason");
+            fields.remove("refundedBy");
+        }
         for clearing in ["directTopUpClearing", "bankTransferClearing"] {
             if let Some(clearing) = fields.get_mut(clearing).and_then(Value::as_object_mut) {
                 clearing.remove("oldestItemAgeSeconds");
@@ -688,7 +692,7 @@ async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoin
         )
         .await,
         [
-            "1", "10", "11", "13", "14", "15", "2", "3", "5", "6", "7", "8", "9"
+            "1", "10", "11", "13", "14", "15", "16", "2", "20", "3", "5", "6", "7", "8", "9"
         ]
     );
     assert_eq!(

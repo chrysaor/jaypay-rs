@@ -130,6 +130,16 @@ async fn order_of(service: &Payment, payment_id: i64, order_id: &str, amount: i6
     .execute(service.database.pool())
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE payment SET order_id = checkout_session.order_id FROM checkout_session \
+         WHERE payment.payment_id = $1 AND checkout_session.session_id = payment.request_id \
+           AND checkout_session.merchant_id = payment.franchise_id \
+           AND checkout_session.amount = payment.request_price",
+    )
+    .bind(payment_id)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
 }
 
 async fn pay(service: &Payment, payer: &str, merchant: &str, price: &str) -> i64 {

@@ -64,7 +64,7 @@ async function send(service: Service, path: string, init: RequestInit, token: st
   }
 }
 
-export async function request(service: Service, path: string, init: RequestInit = { method: 'GET' }): Promise<string> {
+async function answered(service: Service, path: string, init: RequestInit): Promise<Response> {
   const sent = credentials
   let response = await send(service, path, init, sent?.token)
   if (response.status === 401 && sent) {
@@ -74,9 +74,20 @@ export async function request(service: Service, path: string, init: RequestInit 
       if (response.status === 401) sent.end()
     }
   }
-  const text = await response.text()
-  if (!response.ok) throw new ServerError(response.status, text)
-  return text
+  if (!response.ok) throw new ServerError(response.status, await response.text())
+  return response
+}
+
+export async function request(service: Service, path: string, init: RequestInit = { method: 'GET' }): Promise<string> {
+  return (await answered(service, path, init)).text()
+}
+
+export type Download = { fileName: string | null; blob: Blob }
+
+export async function download(service: Service, path: string): Promise<Download> {
+  const response = await answered(service, path, { method: 'GET' })
+  const fileName = /filename="([^"]+)"/.exec(response.headers.get('Content-Disposition') ?? '')?.[1] ?? null
+  return { fileName, blob: await response.blob() }
 }
 
 export function parse<S extends z.ZodType>(text: string, schema: S): z.output<S> {

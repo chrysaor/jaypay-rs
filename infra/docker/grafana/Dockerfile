@@ -1,0 +1,32 @@
+FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101 AS plugins
+ARG CLICKHOUSE_PLUGIN=grafana-clickhouse-datasource
+ARG CLICKHOUSE_PLUGIN_VERSION=4.23.5
+ARG CLICKHOUSE_PLUGIN_SHA256_AMD64=c1d661a92f49fb360ce08091bbdcba8f1c47fca578ceb55289028e6f57a2088b
+ARG CLICKHOUSE_PLUGIN_SHA256_ARM64=7fc8c084d3d2318660671124a9b0981bf43233e0f95b7cb8e0eaecd664d9e8e7
+USER root
+RUN set -eu; \
+    case "$(uname -m)" in \
+      x86_64) arch=amd64; sha256=$CLICKHOUSE_PLUGIN_SHA256_AMD64 ;; \
+      aarch64) arch=arm64; sha256=$CLICKHOUSE_PLUGIN_SHA256_ARM64 ;; \
+      *) echo "no checksum of $CLICKHOUSE_PLUGIN $CLICKHOUSE_PLUGIN_VERSION is pinned for $(uname -m)" >&2; exit 1 ;; \
+    esac; \
+    wget -q -O /tmp/plugin.zip "https://grafana.com/api/plugins/$CLICKHOUSE_PLUGIN/versions/$CLICKHOUSE_PLUGIN_VERSION/download?os=linux&arch=$arch"; \
+    echo "$sha256  /tmp/plugin.zip" | sha256sum -c -; \
+    mkdir /plugins; \
+    unzip -q /tmp/plugin.zip -d /plugins; \
+    grep -q "\"version\": \"$CLICKHOUSE_PLUGIN_VERSION\"" "/plugins/$CLICKHOUSE_PLUGIN/plugin.json"; \
+    test -x "/plugins/$CLICKHOUSE_PLUGIN/gpx_clickhouse_linux_$arch"
+
+FROM grafana/grafana:13.3.2@sha256:81556409ba48b2b922e0adb69a2511337d8ba7578f11962eefa6149a2d815101
+USER root
+RUN apk upgrade --no-cache && \
+    find /usr/share/grafana/data/plugins-bundled -mindepth 1 -maxdepth 1 ! -name prometheus ! -name canvas -exec rm -rf {} +
+USER 472
+COPY --from=plugins /plugins /usr/share/grafana/plugins
+ENV GF_PATHS_PLUGINS=/usr/share/grafana/plugins \
+    GF_PLUGINS_PREINSTALL_DISABLED=true \
+    GF_PLUGINS_PUBLIC_KEY_RETRIEVAL_DISABLED=true \
+    GF_PLUGINS_PLUGIN_ADMIN_ENABLED=false \
+    GF_ANALYTICS_REPORTING_ENABLED=false \
+    GF_ANALYTICS_CHECK_FOR_UPDATES=false \
+    GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES=false

@@ -433,7 +433,8 @@ async fn opens_one_session_for_an_order_of_a_merchant() {
     assert_eq!(session["paymentId"], Value::Null);
     assert!(session["createdAt"].is_string(), "{session}");
     assert!(session["expiresAt"].is_string(), "{session}");
-    assert_eq!(session.as_object().unwrap().len(), 10, "{session}");
+    assert_eq!(session["paymentStatus"], Value::Null);
+    assert_eq!(session.as_object().unwrap().len(), 11, "{session}");
     let id = session_id(&session);
     assert!(id.starts_with("cs_"), "{id}");
     assert_eq!(id.len(), 3 + 32, "{id}");
