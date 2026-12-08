@@ -19,20 +19,20 @@ use jaypay_common::{
         ALONE_ROUTE, APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, NewApproval,
         Opened, gate, waiting_answer,
     },
+    body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
-    jackson::{BodyRefused, Decimal, Fields, Unreadable, is_json},
     paging::Page,
-    staff::{SERVICE_NOT_NAMED, StaffReason, service_named, staff_reason},
+    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, service_named, staff_reason},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use uuid::Uuid;
 
 use crate::{
     AMOUNT_MAX,
     adapter::{
-        approvals::{self, Adjustment, StaffActions},
+        approvals::{self, Adjustment, AdjustmentLine, StaffActions},
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
         flow::Flow,
@@ -412,9 +412,9 @@ fn payment_id(value: Option<String>) -> Result<String, Rejection> {
         })
 }
 
-fn amount(value: Option<Decimal>) -> Result<i64, Rejection> {
+fn amount(value: Option<Whole>) -> Result<i64, Rejection> {
     value
-        .and_then(|value| value.whole_number_up_to(AMOUNT_MAX.unsigned_abs()))
+        .and_then(|value| value.up_to(AMOUNT_MAX.unsigned_abs()))
         .and_then(|value| i64::try_from(value).ok())
         .ok_or_else(|| {
             Rejection::new(
@@ -424,10 +424,10 @@ fn amount(value: Option<Decimal>) -> Result<i64, Rejection> {
         })
 }
 
-fn payout_fee(value: Option<Decimal>) -> Result<Option<i64>, Rejection> {
+fn payout_fee(value: Option<Whole>) -> Result<Option<i64>, Rejection> {
     value
         .map(|fee| {
-            fee.whole_number_from_zero_up_to(AMOUNT_MAX.unsigned_abs())
+            fee.from_zero_up_to(AMOUNT_MAX.unsigned_abs())
                 .and_then(|fee| i64::try_from(fee).ok())
                 .ok_or_else(|| {
                     Rejection::new(
@@ -441,33 +441,33 @@ fn payout_fee(value: Option<Decimal>) -> Result<Option<i64>, Rejection> {
         .transpose()
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ChangeBody {
+    #[serde(default)]
     request_id: Option<String>,
+    #[serde(default)]
     target_membership_id: Option<String>,
-    amount: Option<Decimal>,
+    #[serde(default)]
+    amount: Option<Whole>,
+    #[serde(default)]
     merchant_id: Option<String>,
-    fee: Option<Decimal>,
-    bank_transfer: bool,
+    #[serde(default)]
+    fee: Option<Whole>,
+    #[serde(default)]
+    bank_transfer: Option<bool>,
 }
 
 impl ChangeBody {
     fn read(headers: &HeaderMap, body: &[u8]) -> Result<Self, Refused> {
-        let fields = Fields::json(headers, body)?;
-        Ok(Self {
-            request_id: fields.text("requestId")?,
-            target_membership_id: fields.text("targetMembershipId")?,
-            amount: fields.decimal("amount")?,
-            merchant_id: fields.text("merchantId")?,
-            fee: fields.decimal("fee")?,
-            bank_transfer: fields.flag("bankTransfer")?,
-        })
+        Ok(body::read(headers, body)?)
     }
 
     fn command(&self) -> Result<ChangeCommand, Rejection> {
         Ok(ChangeCommand {
             request_id: request_id(self.request_id.clone())?,
             membership_id: member_number(self.target_membership_id.clone(), "targetMembershipId")?,
-            amount: amount(self.amount.clone())?,
+            amount: amount(self.amount)?,
         })
     }
 
@@ -478,8 +478,7 @@ impl ChangeBody {
         let merchant_id = member_number(Some(merchant_id), "merchantId")?;
         let fee = self
             .fee
-            .as_ref()
-            .and_then(|fee| fee.whole_number_from_zero_up_to(command.amount.unsigned_abs()))
+            .and_then(|fee| fee.from_zero_up_to(command.amount.unsigned_abs()))
             .and_then(|fee| i64::try_from(fee).ok())
             .ok_or_else(|| {
                 Rejection::new(
@@ -606,7 +605,7 @@ async fn decrease(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
                     .pay_merchant(request_id, membership_id, amount, &payee)
                     .await?
             }
-            None if body.bank_transfer => {
+            None if body.bank_transfer == Some(true) => {
                 money
                     .transfer_to_bank_account(request_id, membership_id, amount)
                     .await?
@@ -620,11 +619,10 @@ async fn decrease(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
 
 async fn refund(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let (requested, refunded) = (fields.text("requestId")?, fields.text("refundedRequestId")?);
-        let request_id = request_id(requested)?;
-        let refunded_request_id = self::request_id(refunded)?;
-        let ahead_of_bank = fields.flag("aheadOfBank")?;
+        let sent: RefundSent = body::read(&headers, &body)?;
+        let request_id = request_id(sent.request_id.read()?)?;
+        let refunded_request_id = self::request_id(sent.refunded_request_id.read()?)?;
+        let ahead_of_bank = sent.ahead_of_bank.read()?.unwrap_or(false);
         let change = money
             .refund(&request_id, &refunded_request_id, ahead_of_bank)
             .await?;
@@ -640,10 +638,11 @@ async fn create_member_money(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let membership_id = match serde_json::from_slice::<String>(&body) {
-            Ok(membership_id) if is_json(&headers) => membership_id,
-            _ => Fields::json(&headers, &body)?
-                .text("membershipId")?
+        let membership_id = match body::text(&headers, &body) {
+            Some(membership_id) => membership_id,
+            None => body::read::<MemberSent>(&headers, &body)?
+                .membership_id
+                .read()?
                 .ok_or(Refused::Failed)?,
         };
         money.create_member_money(&membership_id).await?;
@@ -695,8 +694,8 @@ async fn member_money(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let membership_ids = fields.texts("targetMembershipIds")?;
+        let sent: MembersSent = body::read(&headers, &body)?;
+        let membership_ids = sent.target_membership_ids.read()?;
         may_act_for_all(&headers, membership_ids.as_deref())?;
         let membership_ids = membership_ids
             .ok_or(Refused::Failed)?
@@ -888,12 +887,122 @@ struct ReviewActed {
 
 struct Acting {
     reason: Reason,
-    fields: Fields,
+    sent: ActingSent,
+}
+
+#[derive(Deserialize)]
+struct ActingSent {
+    #[serde(flatten)]
+    reason: ReasonSent,
+    #[serde(default)]
+    incident: Sent<String>,
+    #[serde(default)]
+    lines: Sent<Vec<AdjustmentLine>>,
+    #[serde(default)]
+    outcome: Sent<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RefundSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    refunded_request_id: Sent<String>,
+    #[serde(default)]
+    ahead_of_bank: Sent<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberSent {
+    #[serde(default)]
+    membership_id: Sent<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MembersSent {
+    #[serde(default)]
+    target_membership_ids: Sent<Vec<Option<String>>>,
+}
+
+#[derive(Deserialize)]
+struct AloneSent {
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(default)]
+    service: Sent<String>,
+    #[serde(default)]
+    action: Sent<String>,
+    #[serde(default)]
+    subject: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    limit: Sent<Whole>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaimSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    bank_paid: Sent<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PayoutSent {
+    #[serde(default)]
+    payment_id: Sent<String>,
+    #[serde(default)]
+    debit_request_id: Sent<String>,
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    fee: Sent<Whole>,
+    #[serde(default)]
+    offset: Sent<Whole>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentRefundSent {
+    #[serde(default)]
+    payment_id: Sent<String>,
+    #[serde(default)]
+    refund_id: Sent<String>,
+    #[serde(default)]
+    debit_request_id: Sent<String>,
+    #[serde(default)]
+    payer_id: Sent<String>,
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    fee: Sent<Whole>,
+    #[serde(default)]
+    after_payout: Sent<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfirmedSent {
+    #[serde(default)]
+    payment_id: Sent<String>,
+    #[serde(default)]
+    request_id: Sent<String>,
 }
 
 fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
-    let fields = Fields::json(headers, body)?;
-    let reason = staff_reason(&fields, headers).map_err(Refused::Answered)?;
+    let mut sent: ActingSent = body::read(headers, body)?;
+    let reason =
+        staff_reason(std::mem::take(&mut sent.reason), headers).map_err(Refused::Answered)?;
     let code = ReasonCode::named(reason.code).ok_or(Refused::Failed)?;
     Ok(Acting {
         reason: Reason {
@@ -902,7 +1011,7 @@ fn acting(headers: &HeaderMap, body: &Bytes) -> Result<Acting, Refused> {
             reference: reason.reference,
             staff: reason.staff,
         },
-        fields,
+        sent,
     })
 }
 
@@ -981,10 +1090,13 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     if acting.reason.reference.is_none() {
         return evidence_required();
     }
-    let incident = acting.fields.text("incident").ok().flatten();
+    let incident = acting.sent.incident.read().ok().flatten();
     let Some(adjustment) = acting
-        .fields
-        .written("lines")
+        .sent
+        .lines
+        .read()
+        .ok()
+        .flatten()
         .and_then(|lines| Adjustment::read(lines, incident))
     else {
         return Refused::Rejected(Rejection::new(
@@ -1032,30 +1144,30 @@ async fn record_alone(State(staff): Staff, uri: Uri, headers: HeaderMap, body: B
         return SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN);
     }
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let text = |name: &str| {
-            fields
-                .text(name)
+        let sent: AloneSent = body::read(&headers, &body)?;
+        let text = |field: Sent<String>| {
+            field
+                .read()
                 .ok()
                 .flatten()
                 .map(|value| value.trim().to_owned())
                 .filter(|value| !value.is_empty() && value.chars().count() <= 255)
         };
-        let whole = |name: &str| {
-            fields
-                .decimal(name)
+        let whole = |field: Sent<Whole>| {
+            field
+                .read()
                 .ok()
                 .flatten()
-                .and_then(|value| value.whole_number_from_zero_up_to(AMOUNT_MAX.unsigned_abs()))
+                .and_then(|value| value.from_zero_up_to(AMOUNT_MAX.unsigned_abs()))
                 .and_then(|value| i64::try_from(value).ok())
         };
         let (Some(by), Some(service), Some(action), Some(subject), Some(amount), Some(limit)) = (
-            text("staff"),
-            text("service"),
-            text("action"),
-            text("subject"),
-            whole("amount"),
-            whole("limit"),
+            text(sent.staff),
+            text(sent.service),
+            text(sent.action),
+            text(sent.subject),
+            whole(sent.amount),
+            whole(sent.limit),
         ) else {
             return Err(Refused::Rejected(Rejection::new(
                 "INVALID_ALONE_ACTION",
@@ -1094,11 +1206,10 @@ async fn answer_bank_claim(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let debit = request_id(fields.text("requestId")?)?;
-        let bank_paid = match fields.written("bankPaid").map(str::trim) {
-            Some("true") => true,
-            Some("false") => false,
+        let sent: ClaimSent = body::read(&headers, &body)?;
+        let debit = request_id(sent.request_id.read()?)?;
+        let bank_paid = match sent.bank_paid.read() {
+            Ok(Some(bank_paid)) => bank_paid,
             _ => {
                 return Err(Refused::Rejected(Rejection::new(
                     "INVALID_BANK_ANSWER",
@@ -1139,8 +1250,9 @@ async fn resolve_review(
     let answer = async {
         let acting = acting(&headers, &body)?;
         let resolution = acting
-            .fields
-            .text("outcome")?
+            .sent
+            .outcome
+            .read()?
             .as_deref()
             .and_then(Resolution::named)
             .ok_or_else(|| {
@@ -1263,14 +1375,15 @@ async fn record_payout(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
+        let asked: PayoutSent = body::read(&headers, &body)?;
         let (payment, debit, merchant, sent, fee) = (
-            fields.text("paymentId")?,
-            fields.text("debitRequestId")?,
-            fields.text("merchantId")?,
-            fields.decimal("amount")?,
-            fields.decimal("fee")?,
+            asked.payment_id.read()?,
+            asked.debit_request_id.read()?,
+            asked.merchant_id.read()?,
+            asked.amount.read()?,
+            asked.fee.read()?,
         );
+        let offset = asked.offset;
         let sent = amount(sent)?;
         let asked = PayoutRequest {
             payment_id: payment_id(payment)?,
@@ -1278,7 +1391,7 @@ async fn record_payout(
             merchant_id: member_number(merchant, "merchantId")?,
             amount: sent,
             fee: payout_fee(fee)?,
-            offset: payout_offset(fields.decimal("offset")?, sent)?,
+            offset: payout_offset(offset.read()?, sent)?,
         };
         money.record_payout(&asked).await?;
         let PayoutRequest {
@@ -1317,9 +1430,9 @@ fn refund_id(value: Option<String>) -> Result<String, Rejection> {
         })
 }
 
-fn refund_fee(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
+fn refund_fee(value: Option<Whole>, amount: i64) -> Result<i64, Rejection> {
     value
-        .and_then(|fee| fee.whole_number_from_zero_up_to(amount.unsigned_abs()))
+        .and_then(|fee| fee.from_zero_up_to(amount.unsigned_abs()))
         .and_then(|fee| i64::try_from(fee).ok())
         .ok_or_else(|| {
             Rejection::new(
@@ -1329,11 +1442,11 @@ fn refund_fee(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
         })
 }
 
-fn payout_offset(value: Option<Decimal>, amount: i64) -> Result<i64, Rejection> {
+fn payout_offset(value: Option<Whole>, amount: i64) -> Result<i64, Rejection> {
     value
         .map_or(Some(0), |offset| {
             offset
-                .whole_number_from_zero_up_to(amount.unsigned_abs())
+                .from_zero_up_to(amount.unsigned_abs())
                 .and_then(|offset| i64::try_from(offset).ok())
         })
         .ok_or_else(|| {
@@ -1351,17 +1464,17 @@ async fn record_refund(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let sent = amount(fields.decimal("amount")?)?;
+        let fields: PaymentRefundSent = body::read(&headers, &body)?;
+        let sent = amount(fields.amount.read()?)?;
         let asked = PaymentRefund {
-            payment_id: payment_id(fields.text("paymentId")?)?,
-            refund_id: refund_id(fields.text("refundId")?)?,
-            debit_request_id: request_id(fields.text("debitRequestId")?)?,
-            payer_id: member_number(fields.text("payerId")?, "payerId")?,
-            merchant_id: member_number(fields.text("merchantId")?, "merchantId")?,
+            payment_id: payment_id(fields.payment_id.read()?)?,
+            refund_id: refund_id(fields.refund_id.read()?)?,
+            debit_request_id: request_id(fields.debit_request_id.read()?)?,
+            payer_id: member_number(fields.payer_id.read()?, "payerId")?,
+            merchant_id: member_number(fields.merchant_id.read()?, "merchantId")?,
             amount: sent,
-            fee: refund_fee(fields.decimal("fee")?, sent)?,
-            after_payout: fields.flag("afterPayout")?,
+            fee: refund_fee(fields.fee.read()?, sent)?,
+            after_payout: fields.after_payout.read()?.unwrap_or(false),
         };
         money.record_refund(&asked).await?;
         Ok(RefundDetail {
@@ -1388,8 +1501,9 @@ async fn confirm_payout(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let sent = fields.text("paymentId")?;
+        let sent = body::read::<ConfirmedSent>(&headers, &body)?
+            .payment_id
+            .read()?;
         money.confirm_payout(&payment_id(sent.clone())?).await?;
         Ok(PayoutConfirmation { payment_id: sent })
     };
@@ -1409,8 +1523,9 @@ async fn confirm_transfer(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let fields = Fields::json(&headers, &body)?;
-        let sent = fields.text("requestId")?;
+        let sent = body::read::<ConfirmedSent>(&headers, &body)?
+            .request_id
+            .read()?;
         money.confirm_transfer(&request_id(sent.clone())?).await?;
         Ok(TransferConfirmation { request_id: sent })
     };
