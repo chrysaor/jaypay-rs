@@ -44,8 +44,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          (cd "$RUNNER_TEMP/base" && scripts/verify/verify.sh render >/dev/null)
-          python3 scripts/verify/image_scan.py list "$RUNNER_TEMP/base" "$RUNNER_TEMP/base/build/charts" ghcr.io/chrysaor | sort >"$RUNNER_TEMP/base-images.txt"
+          make --no-print-directory -C "$RUNNER_TEMP/base" third-party-images | sort >"$RUNNER_TEMP/base-images.txt"
           sort "$RUNNER_TEMP/images.txt" | comm -13 "$RUNNER_TEMP/base-images.txt" - | tee "$RUNNER_TEMP/changed.txt"
           mv "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/images.txt"
 
