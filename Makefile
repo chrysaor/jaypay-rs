@@ -1,5 +1,5 @@
 SERVICES := $(shell python3 scripts/service_images.py built)
-FRONTEND_APPS := web admin partner settlement
+FRONTEND_APPS := web admin partner settlement shop developers
 IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) grafana gateway)
 THIRD_PARTY_IMAGES ?=
 THIRD_PARTY_PLATFORM ?= linux/amd64
@@ -21,7 +21,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down traffic k8s-admission-check
+.PHONY: help build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down traffic shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -42,9 +42,10 @@ help:
 	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository"
 	@echo "make up | down                 start or stop the local stack in infra/docker"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/seed.json"
+	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/traffic.json, then check the money"
-	@echo "make e2e                       drive the three sites of the running stack in a browser, then delete its accounts"
+	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
 	@echo "make k8s-gitops-check          prove that Argo CD follows a commit and reverts a manual change"
@@ -157,6 +158,11 @@ seed: infra/docker/.env
 	cd infra/docker && docker compose down && docker volume rm -f $(addprefix jaypay_,$(SEED_VOLUMES)) && docker compose up -d --build --wait --remove-orphans
 	scripts/wait-for-gateway.sh
 	python3 scripts/seed.py
+
+shop-key: infra/docker/.env
+	python3 scripts/shop_key.py issue
+	cd infra/docker && docker compose up -d --wait shop-server
+	python3 scripts/shop_key.py retire
 
 smoke:
 	scripts/smoke.sh

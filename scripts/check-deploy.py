@@ -11,12 +11,13 @@ import image_scan
 import network_policy
 import service_images
 
-SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):\?")
+SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)(?::\?|\}$)")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
 IDENTITY_HEADERS = ("X-JayPay-Staff", "X-JayPay-Service")
 SITE_URLS = {"CUSTOMER_SITE_URL": "web", "KC_HOSTNAME": "admin", "PARTNER_SITE_URL": "partner", "SETTLEMENT_SITE_URL": "settlement"}
+SHOP_URLS = {"JAYPAY_SITE_URL": "web", "SHOP_URL": "shop"}
 ENVIRONMENT_VARIABLE = {"name": "env", "multi": False, "includeAll": True, "allValue": ".*"}
 ENVIRONMENT_FILTERS = {
     "prometheus": 'namespace=~"$env"',
@@ -26,6 +27,11 @@ UNITS = {"": 1, "b": 1, "k": 1024, "m": 1024**2, "g": 1024**3, "Ki": 1024, "Mi":
 
 
 COMPOSE_ENVS = ("local", "platform")
+DEMO_SHOP = {"frontend-shop", "shop-server"}
+DEMO_SHOP_LISTENER = "shop"
+DEMO_SHOP_NAMES = DEMO_SHOP | {DEMO_SHOP_LISTENER, "shop-site"}
+DEMO_SHOP_SECRET_KEY = "SHOP_JAYPAY_API_KEY"
+ENVS_WITHOUT_DEMO_SHOP = ("prod",)
 AUTHORITY_DIR = "/etc/jaypay/authority"
 DOCKER_LOGS = "/var/lib/docker/containers"
 COLLECTOR_PLACE = "/var/lib/otelcol"
@@ -368,6 +374,24 @@ def limits_that_miss_query_strings(local):
     return problems
 
 
+def demo_shop_where_none_runs(rendered_dir):
+    problems = []
+    for env in ENVS_WITHOUT_DEMO_SHOP:
+        for manifest in network_policy.load(os.path.join(rendered_dir, f"{env}.json")):
+            kind, name = manifest.get("kind"), manifest["metadata"]["name"]
+            text = json.dumps(manifest)
+            if kind == "Gateway":
+                if any(listener["name"] == DEMO_SHOP_LISTENER for listener in manifest["spec"]["listeners"]):
+                    problems.append(f"{env}: the Gateway {name} has the listener {DEMO_SHOP_LISTENER}, but {env} runs no demo shop")
+            elif name in DEMO_SHOP_NAMES:
+                problems.append(f"{env}: renders the {kind} {name}, but {env} runs no demo shop")
+            elif any(f'"{part}"' in text for part in DEMO_SHOP_NAMES):
+                problems.append(f"{env}: the {kind} {name} names a part of the demo shop, but {env} runs no demo shop")
+            if DEMO_SHOP_SECRET_KEY in text:
+                problems.append(f"{env}: the {kind} {name} reads {DEMO_SHOP_SECRET_KEY}, but {env} runs no demo shop")
+    return problems
+
+
 def listeners_that_keep_identity_headers(local):
     problems = []
     for policy in network_policy.load(local):
@@ -457,11 +481,14 @@ def site_urls(root, services, local):
     containers = rendered_containers(local, "StatefulSet")
     deployed_env = {entry["name"]: entry.get("value") for entry in containers.get("keycloak", {}).get("env") or []}
     compose_env = services.get("keycloak", {}).get("environment") or {}
+    shop_env = {entry["name"]: entry.get("value") for entry in rendered_containers(local, "Deployment").get("shop-server", {}).get("env") or []}
     partner = re.search(r"^const jayPayUrl = '([^']*)'$", read(os.path.join(root, "frontend", "apps", "partner", "src", "keycloak.ts")), re.MULTILINE)
     return [
         ("frontend/apps/partner/src/keycloak.ts: jayPayUrl", partner.group(1) if partner else None, "web"),
         *((f"compose.yaml: keycloak {key}", compose_env.get(key), listener) for key, listener in SITE_URLS.items()),
         *((f"deploy/envs/local: keycloak {key}", deployed_env.get(key), listener) for key, listener in SITE_URLS.items()),
+        *((f"compose.yaml: shop-server {key}", (services.get("shop-server", {}).get("environment") or {}).get(key), listener) for key, listener in SHOP_URLS.items()),
+        *((f"deploy/envs/local: shop-server {key}", shop_env.get(key), listener) for key, listener in SHOP_URLS.items()),
     ]
 
 
@@ -549,6 +576,7 @@ def main():
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
     problems += lua_policies_the_gateway_skips(root, local)
+    problems += demo_shop_where_none_runs(rendered_dir)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)

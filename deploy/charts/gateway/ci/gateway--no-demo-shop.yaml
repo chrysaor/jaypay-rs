@@ -1,0 +1,16 @@
+gatewayClassName: envoy-gateway
+nodePorts:
+  web: 30090
+  admin: 30091
+  partner: 30094
+  settlement: 30097
+  shop: 30098
+  developers: 30099
+staff:
+  issuer: https://admin.jaypay.example.net/realms/staff
+  jwksUri: http://keycloak.ci.svc.cluster.local:8080/realms/staff/protocol/openid-connect/certs
+customerSite:
+  issuer: https://app.jaypay.example.net/realms/customer
+  jwksUri: http://keycloak.ci.svc.cluster.local:8080/realms/customer/protocol/openid-connect/certs
+shopSite:
+  enabled: false

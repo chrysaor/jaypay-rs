@@ -4,10 +4,11 @@ import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
 import { readForm } from '@jaypay/ui/form'
 import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useState } from 'react'
 import { Link, useParams } from 'react-router'
 import { findBankAccount, findBankAccountChanges, findWallet } from '../api/member'
 import { findMembershipChanges, modifyMembership } from '../api/membership'
-import { changeMerchant, findApiKeyChanges, findMerchant, findMerchantChanges } from '../api/merchant'
+import { changeMerchant, findApiKeyChanges, findApiKeys, findMerchant, findMerchantChanges, revokeApiKey, type ApiKey } from '../api/merchant'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 import { ChangeHistory } from './ChangeHistory'
@@ -311,6 +312,101 @@ function MerchantTerms({ membershipId }: { membershipId: string }) {
   )
 }
 
+function ApiKeys({ membershipId }: { membershipId: string }) {
+  const { editMembers } = useAccess()
+  const queryClient = useQueryClient()
+  const [revoking, setRevoking] = useState<ApiKey | null>(null)
+  const keys = useQuery({ queryKey: ['api-keys', membershipId], queryFn: () => findApiKeys(membershipId) })
+  const revoke = useMutation({
+    mutationFn: revokeApiKey,
+    onSuccess: () => {
+      setRevoking(null)
+      void queryClient.invalidateQueries({ queryKey: ['api-keys', membershipId] })
+      void queryClient.invalidateQueries({ queryKey: ['api-key-changes', membershipId] })
+    },
+  })
+  const shown = (key: { prefix: string }) => `${key.prefix}...`
+  return (
+    <Card title="API keys">
+      <p className="muted">The merchant issues its keys in its console. Staff sees them by prefix and can revoke one.</p>
+      {keys.isPending ? <p className="muted">Loading...</p> : null}
+      <ErrorNotice error={keys.error} />
+      {keys.data?.length === 0 ? <p className="muted">No API key yet.</p> : null}
+      {keys.data?.length ? (
+        <div className="table-scroll">
+          <table>
+            <thead>
+              <tr>
+                <th>Key</th>
+                <th>Scopes</th>
+                <th>Created</th>
+                <th>Revoked</th>
+                <th aria-label="Actions" />
+              </tr>
+            </thead>
+            <tbody>
+              {keys.data.map((key) => (
+                <tr key={key.keyId}>
+                  <td>{shown(key)}</td>
+                  <td>{key.scopes.join(', ')}</td>
+                  <td>{formatDateTime(key.createdAt)}</td>
+                  <td>{key.revokedAt ? formatDateTime(key.revokedAt) : <span className="badge badge-ok">Active</span>}</td>
+                  <td>
+                    {editMembers && !key.revokedAt ? (
+                      <button
+                        type="button"
+                        disabled={revoke.isPending}
+                        onClick={() => {
+                          setRevoking(key)
+                        }}
+                      >
+                        Revoke {shown(key)}
+                      </button>
+                    ) : null}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {revoking ? (
+        <form
+          className="stack"
+          aria-label={`Revoke ${shown(revoking)}`}
+          onSubmit={(event) => {
+            const form = readForm(event)
+            revoke.mutate({
+              merchantId: membershipId,
+              keyId: revoking.keyId,
+              reasonCode: form.text('reasonCode') as ReasonCode,
+              reason: form.text('reason'),
+              reference: form.text('reference'),
+            })
+          }}
+        >
+          <p className="notice notice-info">Revoke {shown(revoking)}? Requests with this key are refused at once.</p>
+          <ReasonFields />
+          <div>
+            <button className="primary" disabled={revoke.isPending}>
+              Revoke the key
+            </button>{' '}
+            <button
+              type="button"
+              onClick={() => {
+                setRevoking(null)
+              }}
+            >
+              Keep the key
+            </button>
+          </div>
+        </form>
+      ) : null}
+      <ErrorNotice error={revoke.error} />
+    </Card>
+  )
+}
+
 export function MemberDetail() {
   const { membershipId = '' } = useParams()
   const member = useQuery({ queryKey: ['membership', membershipId], queryFn: () => findMembership(membershipId) })
@@ -329,6 +425,7 @@ export function MemberDetail() {
             <Wallet membershipId={membershipId} />
             <BankAccount membershipId={membershipId} />
             {member.data.corp ? <MerchantTerms membershipId={membershipId} /> : null}
+            {member.data.corp ? <ApiKeys key={membershipId} membershipId={membershipId} /> : null}
             <Changes membershipId={membershipId} corp={member.data.corp} />
           </div>
           <div className="member-history">

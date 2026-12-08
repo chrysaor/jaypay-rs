@@ -8,6 +8,7 @@ import { Refunds } from './merchant/Refunds'
 import { StatementScreen } from './merchant/StatementScreen'
 import { Webhooks } from './merchant/Webhooks'
 import { BankAccount } from './screens/BankAccount'
+import { Checkout } from './screens/Checkout'
 import { History } from './screens/History'
 import { Pay } from './screens/Pay'
 import { Send } from './screens/Send'
@@ -45,6 +46,7 @@ export function App() {
           <Route path="webhooks" element={<Webhooks />} />
           <Route path="api-keys" element={<ApiKeys />} />
         </Route>
+        <Route path="checkout/:sessionId" element={<Checkout />} />
       </Route>
       <Route path="*" element={<NotFound />} />
     </Routes>

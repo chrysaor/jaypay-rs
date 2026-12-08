@@ -3,7 +3,10 @@
 {{- $site := .Values.customerSite }}
 {{- $partner := .Values.partnerSite }}
 {{- $settlement := .Values.settlementSite }}
-{{- range $index, $name := concat (values $console.services) (values $site.services) (values $settlement.services) (list $console.site $console.identity.backend $site.site $partner.site $settlement.site) | uniq | sortAlpha }}
+{{- $shop := .Values.shopSite }}
+{{- $developers := .Values.developersSite }}
+{{- $shopBackends := ternary (list $shop.site $shop.server) (list) $shop.enabled }}
+{{- range $index, $name := concat (values $console.services) (values $site.services) (values $settlement.services) (list $console.site $console.identity.backend $site.site $partner.site $settlement.site $developers.site) $shopBackends | uniq | sortAlpha }}
 {{- if $index }}
 ---
 {{- end }}

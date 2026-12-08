@@ -93,3 +93,36 @@ export function changeMerchant({ merchantId, feeRateBasisPoints, merchantStatus,
     method: 'PUT',
   })
 }
+
+const apiKeySchema = z.object({
+  keyId: z.number(),
+  prefix: z.string(),
+  scopes: z.array(z.string()),
+  createdAt: z.string(),
+  revokedAt: z.string().nullish(),
+})
+
+export type ApiKey = z.output<typeof apiKeySchema>
+export type ApiKeyRevocation = {
+  merchantId: string
+  keyId: number
+  reasonCode: ReasonCode
+  reason: string
+  reference: string
+}
+
+function apiKeysPath(merchantId: string) {
+  return `${merchantPath(merchantId)}/api-keys`
+}
+
+export function findApiKeys(merchantId: string) {
+  return call('payment', apiKeysPath(merchantId), z.array(apiKeySchema))
+}
+
+export function revokeApiKey({ merchantId, keyId, reasonCode, reason, reference }: ApiKeyRevocation) {
+  const evidence = { reasonCode, reason }
+  return call('payment', `${apiKeysPath(merchantId)}/${String(keyId)}`, apiKeySchema, {
+    ...postJson(reference === '' ? evidence : { ...evidence, reference }),
+    method: 'DELETE',
+  })
+}
