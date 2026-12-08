@@ -4,7 +4,7 @@ The roles with which GitHub Actions plans and applies one environment, without a
 
 ## What it creates
 
-The module lets the workflows of the Terraform repository plan and apply one environment, decision [0038](../../../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
+The module lets the workflows of the Terraform repository plan and apply one environment, decision [0038](../../../../docs/decisions/archive/0001-0050/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
 
 - `<name>-plan` is assumed by a pull request and by the branch in `branch`, `main`. It has `ReadOnlyAccess`, reads the state and cannot write it, so its plans run with `-lock=false`.
 - `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which the Terraform repository limits to the main branch. It has the policies in `apply_policies` and the policy of its state from [state-bucket](../state-bucket/README.md).

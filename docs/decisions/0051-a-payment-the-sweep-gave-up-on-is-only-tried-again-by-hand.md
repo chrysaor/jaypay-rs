@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-The sweep of payment-service stops after its attempts and leaves the payment `REQUESTED`: money-service never said whether the payer was debited. [#208](https://github.com/chrysaor/jaypay-rs/issues/208) asked for a list and for actions with an audit row, and decision [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) set what a record of an action by hand holds.
+The sweep of payment-service stops after its attempts and leaves the payment `REQUESTED`: money-service never said whether the payer was debited. [#208](https://github.com/chrysaor/jaypay-rs/issues/208) asked for a list and for actions with an audit row, and decision [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) set what a record of an action by hand holds.
 
 ## Options
 
@@ -36,4 +36,4 @@ The sweep of payment-service stops after its attempts and leaves the payment `RE
 ## Links
 
 - [#208](https://github.com/chrysaor/jaypay-rs/issues/208)
-- [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
+- [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)

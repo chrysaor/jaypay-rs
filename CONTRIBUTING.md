@@ -86,7 +86,7 @@ Who merges:
 
 ## Schema changes
 
-A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0041-schema-changes-only-go-forward.md).
+A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md).
 
 The application goes back, the database only goes forward. A change that reached a database is never reverted: dropped data does not return, and data written since would be lost. When a release fails, the previous application version runs again on the schema as it is. A wrong schema change is corrected by a new change.
 

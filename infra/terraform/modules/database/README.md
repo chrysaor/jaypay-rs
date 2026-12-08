@@ -4,7 +4,7 @@ An Aurora PostgreSQL Serverless v2 cluster that pauses without a connection.
 
 ## What it creates
 
-An Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036](../../../../docs/decisions/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md):
+An Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036](../../../../docs/decisions/archive/0001-0050/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md):
 
 - the version in `engine_version`, the one the tests and the Compose stack run
 - capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again

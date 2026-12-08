@@ -1,6 +1,6 @@
 # sites
 
-A certificate, a load balancer and the DNS records that put the sites of one environment on a domain over HTTPS, decision [0041](../../../../docs/decisions/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md).
+A certificate, a load balancer and the DNS records that put the sites of one environment on a domain over HTTPS, decision [0041](../../../../docs/decisions/archive/0001-0050/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md).
 
 ## What it creates
 

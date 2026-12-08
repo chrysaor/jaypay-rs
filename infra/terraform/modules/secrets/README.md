@@ -4,7 +4,7 @@ The secrets of the environments in Secrets Manager, and the role with which Exte
 
 ## What it creates
 
-What External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../../../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
+What External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../../../docs/decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
 
 - one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/dev`, encrypted with a KMS key of the module that the role below may only decrypt with
 - the role `<name>-secrets`, which may read those secrets and the ones in `readable`, such as the password of the database administrator, and nothing else. It cannot write a secret
