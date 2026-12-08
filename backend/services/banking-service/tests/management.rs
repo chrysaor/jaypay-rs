@@ -44,7 +44,7 @@ async fn the_management_port_answers_the_request_timings_the_dashboards_read() {
 
     assert!(
         text.lines()
-            .any(|line| line.starts_with("db_pool_connections_max 3")),
+            .any(|line| line.starts_with("db_pool_connections_max 10")),
         "{text}"
     );
     assert!(text.contains(r#"http_server_requests_seconds_count{method="POST",uri="/banking/firmbanking/request",status="200",outcome="SUCCESS"} 1"#), "{text}");
