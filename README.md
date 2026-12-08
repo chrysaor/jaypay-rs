@@ -91,7 +91,7 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [frontend-developers](docs/services.md#frontend-developers) | Developer site, the documentation a merchant takes payments with | none |
 | [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097, 8098, 8099 |
 
-[docs/services.md](docs/services.md) has a section for each with its endpoints, data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
+[docs/services.md](docs/services.md) has a profile of each with its data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
 
 ## Observability
 
@@ -124,10 +124,14 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | Document | What it answers |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | The request path, the calls, messaging, storage, components and observability |
-| [docs/services.md](docs/services.md) | What each service and site does, with its endpoints, data, calls and configuration |
+| [docs/services.md](docs/services.md) | A profile of each service and site: what it is responsible for, its data, calls and configuration, what it guarantees and what happens when something fails |
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
+| [docs/errors.md](docs/errors.md) | Every error code: its status, what it means and what the caller does |
+| [docs/testing.md](docs/testing.md) | Which fault each test covers, and what no test covers yet |
+| [docs/observability.md](docs/observability.md) | Logs, traces and metrics: what a service writes, how the stack collects it and how to raise a log level |
+| [docs/runbooks/](docs/runbooks/README.md) | What an operator does: settlement, the payout stop, the reconciliation of each merchant, the refund controls and the approval by amount |
+| [docs/traffic.md](docs/traffic.md) | The traffic generator, and `make traffic` with its check of the money |
 | [docs/limitations.md](docs/limitations.md) | What JayPay does not do or protect |
-| [docs/project-context.md](docs/project-context.md) | The context for AI reviewers: the known setup, the review rules, the proposed roadmap and the decision principles |
 | [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
 | [docs/alerts.md](docs/alerts.md) | Every alert: its severity, what it means and what to do, and how Alertmanager delivers it to Slack and Discord |
 | [docs/flow-states.md](docs/flow-states.md) | Every state of every money flow: which row holds it, what moves it on, which alert and page show it, and what is missing |

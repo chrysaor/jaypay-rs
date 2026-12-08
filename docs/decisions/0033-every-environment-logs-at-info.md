@@ -34,7 +34,7 @@ How the level of one service changes:
 The owner decided on 2026-12-03.
 
 - Development, staging and production all run at `INFO`, so staging shows what production will show.
-- The level of one service is changed in the values of its environment, `RUST_LOG` under `env` in `deploy/envs/<env>/service/<service>.yaml`, and with a second Compose file on Compose. [docs/services.md](../services.md#log-levels) has the steps. No new image is needed.
+- The level of one service is changed in the values of its environment, `RUST_LOG` under `env` in `deploy/envs/<env>/service/<service>.yaml`, and with a second Compose file on Compose. [docs/services.md](../observability.md#log-levels) has the steps. No new image is needed.
 - The dependency components keep their own defaults.
 - The level decides which lines are written and nothing else. A service above `INFO` still sends its spans, [#142](https://github.com/chrysaor/jaypay-rs/issues/142).
 

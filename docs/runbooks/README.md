@@ -1,0 +1,11 @@
+# Runbooks
+
+What an operator does, one page per subject. [../alerts.md](../alerts.md) says which alert leads to which action.
+
+| Runbook | When to read it |
+| --- | --- |
+| [settlement.md](settlement.md) | How a settlement run pays the merchants out, and what to do with a payout that did not end |
+| [payout-stop.md](payout-stop.md) | Payouts are stopped, or have to be stopped or let go again |
+| [merchant-reconciliation.md](merchant-reconciliation.md) | The books of a merchant and the ledger disagree, and the merchant is held |
+| [refund-controls.md](refund-controls.md) | A refund waits for approval, or the limits of the refunds of a merchant change |
+| [approval-by-amount.md](approval-by-amount.md) | An action on money needs a second person |

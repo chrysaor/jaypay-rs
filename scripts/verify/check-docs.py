@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import glob
 import json
 import os
 import re
@@ -10,6 +11,9 @@ import service_images
 
 DIAGRAM_DIR = os.path.join("docs", "diagrams")
 SERVICES_DOC = os.path.join("docs", "services.md")
+OBSERVABILITY_DOC = os.path.join("docs", "observability.md")
+ERRORS_DOC = os.path.join("docs", "errors.md")
+CONTRACT_DOC = os.path.join("docs", "api-contract.md")
 CALLS_FILE = os.path.join("deploy", "envs", "local", "network-policy", "calls.yaml")
 
 CALL_PURPOSES = {
@@ -55,6 +59,15 @@ FAILURE_PATHS = "## Failure paths between services"
 FLOW_STEP_SERIES = "#### The series of jaypay_flow_steps_total"
 FLOW_OUTCOMES = {"SUCCEEDED", "IN_PROGRESS", "FAILED"}
 REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
+ERRORS_OF_SERVICES = "## Codes of the services"
+ERRORS_OF_GATEWAY = "## Codes of the gateway"
+ERROR_CODE = r"[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+"
+ERROR_CODE_FORMS = [
+    rf'error:\s*"({ERROR_CODE})"',
+    rf'"error":\s*"({ERROR_CODE})"',
+    rf'"({ERROR_CODE})",\s*(?:format!\(\s*)?"(?=[^"]* )[A-Z][^"\\]{{14,}}',
+]
+FINDING_RESOLUTIONS = {"CORRECTED_BY_THE_BANK", "MATCHED_LATER"}
 REPEAT_ANSWERS = {"SAME_REQUEST", "OTHER_CONTENT"}
 STORE_PURPOSES = {"vault": "email encryption key", "settlement-clickhouse": "copies for the reports"}
 STORE_TITLES = {"vault": "Vault", "settlement-clickhouse": "ClickHouse"}
@@ -753,27 +766,67 @@ def flow_step_sources(root):
     return steps, reasons
 
 
+def service_sources(root):
+    paths = glob.glob(os.path.join(root, "backend", "services", "*", "src", "**", "*.rs"), recursive=True)
+    paths += glob.glob(os.path.join(root, "backend", "libs", "common", "src", "**", "*.rs"), recursive=True)
+    return {path: read(path).split("#[cfg(test)]")[0] for path in sorted(paths)}
+
+
+def answered_error_codes(sources):
+    codes = {}
+    for path, text in sources.items():
+        parts = os.path.normpath(path).split(os.sep)
+        owner = parts[parts.index("services") + 1] if "services" in parts else "libs/common"
+        for form in ERROR_CODE_FORMS:
+            for code in re.findall(form, text):
+                if code not in FINDING_RESOLUTIONS:
+                    codes.setdefault(code, owner)
+    return codes
+
+
+def check_error_codes(root):
+    path = os.path.join(root, ERRORS_DOC)
+    if not os.path.exists(path):
+        return [f"{ERRORS_DOC} is missing"]
+    text = read(path)
+    of_services = section(text, ERRORS_OF_SERVICES)
+    if of_services is None:
+        return [f"{ERRORS_DOC}: no section {ERRORS_OF_SERVICES}"]
+    listed = [row[0].strip("`") for row in table_lines(of_services)]
+    of_gateway = [row[0].strip("`") for row in table_lines(section(text, ERRORS_OF_GATEWAY) or "")]
+    sources = service_sources(root)
+    answered = answered_error_codes(sources)
+    literals = set(re.findall(rf'"({ERROR_CODE})"', "".join(sources.values())))
+    problems = [f"{ERRORS_DOC}: {owner} answers the code {code}, which the page does not list" for code, owner in sorted(answered.items()) if code not in listed]
+    problems += [f"{ERRORS_DOC}: the page lists the code {code}, which no service answers" for code in sorted(set(listed) - literals)]
+    problems += [f"{ERRORS_DOC}: the page lists the code {code} twice" for code in sorted({code for code in listed if listed.count(code) > 1})]
+    known = set(listed) | set(of_gateway)
+    named = set(re.findall(rf"\b[45]\d\d(?: and)?,? `({ERROR_CODE})`", read(os.path.join(root, CONTRACT_DOC))))
+    problems += [f"{CONTRACT_DOC}: names the code {code} next to a status, which {ERRORS_DOC} does not list" for code in sorted(named - known)]
+    return problems
+
+
 def check_flow_step_series(root):
-    text = section(read(os.path.join(root, SERVICES_DOC)), FLOW_STEP_SERIES)
+    text = section(read(os.path.join(root, OBSERVABILITY_DOC)), FLOW_STEP_SERIES)
     if text is None:
-        return [f"{SERVICES_DOC}: no section {FLOW_STEP_SERIES}"]
+        return [f"{OBSERVABILITY_DOC}: no section {FLOW_STEP_SERIES}"]
     rows = [[cell.strip("`") for cell in row] for row in table_lines(text)]
-    problems = [f"{SERVICES_DOC}: the series row {' | '.join(row)} has outcome {row[2]}" for row in rows if len(row) == 4 and row[2] not in FLOW_OUTCOMES]
-    problems += [f"{SERVICES_DOC}: the series row {' | '.join(row)} does not have 4 cells" for row in rows if len(row) != 4]
+    problems = [f"{OBSERVABILITY_DOC}: the series row {' | '.join(row)} has outcome {row[2]}" for row in rows if len(row) == 4 and row[2] not in FLOW_OUTCOMES]
+    problems += [f"{OBSERVABILITY_DOC}: the series row {' | '.join(row)} does not have 4 cells" for row in rows if len(row) != 4]
     rows = [row for row in rows if len(row) == 4]
     combinations = {tuple(row) for row in rows}
     if len(combinations) != len(rows):
-        problems.append(f"{SERVICES_DOC}: the series table lists a combination twice")
+        problems.append(f"{OBSERVABILITY_DOC}: the series table lists a combination twice")
     stated = re.search(r"at most (\d+) series", text)
     if not stated or int(stated.group(1)) != len(rows):
-        problems.append(f"{SERVICES_DOC}: {FLOW_STEP_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
+        problems.append(f"{OBSERVABILITY_DOC}: {FLOW_STEP_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
     steps, reasons = flow_step_sources(root)
     listed_steps = {row[1] for row in combinations}
     listed_reasons = {row[3] for row in combinations} - {"none"}
-    problems += [f"{SERVICES_DOC}: a service publishes the step {step}, which the series table does not list" for step in sorted(steps - listed_steps)]
-    problems += [f"{SERVICES_DOC}: the series table lists the step {step}, which no service publishes" for step in sorted(listed_steps - steps)]
-    problems += [f"{SERVICES_DOC}: a service publishes the reason \"{reason}\", which the series table does not list" for reason in sorted(reasons - listed_reasons)]
-    problems += [f"{SERVICES_DOC}: the series table lists the reason \"{reason}\", which no service publishes" for reason in sorted(listed_reasons - reasons)]
+    problems += [f"{OBSERVABILITY_DOC}: a service publishes the step {step}, which the series table does not list" for step in sorted(steps - listed_steps)]
+    problems += [f"{OBSERVABILITY_DOC}: the series table lists the step {step}, which no service publishes" for step in sorted(listed_steps - steps)]
+    problems += [f"{OBSERVABILITY_DOC}: a service publishes the reason \"{reason}\", which the series table does not list" for reason in sorted(reasons - listed_reasons)]
+    problems += [f"{OBSERVABILITY_DOC}: the series table lists the reason \"{reason}\", which no service publishes" for reason in sorted(listed_reasons - reasons)]
     return problems
 
 
@@ -892,8 +945,9 @@ def main():
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
     problems += check_repeated_series(root)
+    problems += check_error_codes(root)
     problems += check_cluster_state(root)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, {CLUSTER_STATE_DOC}, the failure paths between services and the series of the flow steps and the repeated requests match the sources")
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, {CLUSTER_STATE_DOC}, the failure paths between services, the series of the flow steps and the repeated requests and the error codes match the sources")
 
 
 if __name__ == "__main__":
