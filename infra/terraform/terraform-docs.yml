@@ -1,0 +1,17 @@
+formatter: markdown table
+
+sections:
+  show:
+    - inputs
+    - outputs
+
+sort:
+  enabled: false
+
+output:
+  file: README.md
+  mode: inject
+
+settings:
+  anchor: false
+  lockfile: false

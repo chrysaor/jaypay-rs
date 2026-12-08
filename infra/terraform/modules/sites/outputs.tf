@@ -1,7 +1,9 @@
 output "addresses" {
-  value = { for key, host in local.hosts : key => "https://${host}" }
+  description = "The HTTPS address of each site, by its key in `sites`."
+  value       = { for key, host in local.hosts : key => "https://${host}" }
 }
 
 output "node_ports" {
-  value = { for key, site in var.sites : key => site.node_port }
+  description = "The node port of each site, by its key in `sites`."
+  value       = { for key, site in var.sites : key => site.node_port }
 }
