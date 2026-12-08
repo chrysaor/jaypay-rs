@@ -72,9 +72,9 @@ impl HttpWebhookSender {
             let _ = roots.add(certificate);
         }
         let config =
-            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            ClientConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
                 .with_safe_default_protocol_versions()
-                .expect("the ring provider supports the default TLS versions")
+                .expect("the aws-lc-rs provider supports the default TLS versions")
                 .with_root_certificates(roots)
                 .with_no_client_auth();
         Self {

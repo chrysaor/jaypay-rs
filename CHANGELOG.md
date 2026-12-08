@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- TLS to PostgreSQL, to the API of the cluster and to the webhook address of a merchant runs on `aws-lc-rs` instead of `ring`, with `rustls` 0.23.48, which adds the key exchange X25519MLKEM768. Each service image is about 1 MB larger ([#402](https://github.com/chrysaor/jaypay-rs/issues/402))
+
 ### Security
 
 - Keycloak runs the new build of the image 26.8.2 in Compose and in every environment. It fixes three findings of `sqlite-libs`, whose exceptions leave `image-exceptions.json` ([#401](https://github.com/chrysaor/jaypay-rs/issues/401))
