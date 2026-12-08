@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "envelope.json",
+  "title": "The envelope of an event",
+  "type": "object",
+  "required": [
+    "id",
+    "type",
+    "version",
+    "occurredAt",
+    "flowId",
+    "subject",
+    "payload"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of this event"
+    },
+    "type": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Which event it is"
+    },
+    "version": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "The version of the shape of the payload"
+    },
+    "occurredAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "description": "When it happened, in UTC"
+    },
+    "flowId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The flow the event belongs to"
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of what the event is about, and the key of the record"
+    },
+    "payload": {
+      "type": "object",
+      "description": "The fields of this type and version"
+    }
+  }
+}

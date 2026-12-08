@@ -98,6 +98,10 @@ expect env pass "$clean"
 expect scripts pass "$clean"
 expect charts pass "$clean"
 
+dir=$(copy_repo docs-events)
+perl -pi -e 's/"x-service": "payment-service"/"x-service": "billing-service"/' "$dir/docs/events/asyncapi.json"
+expect docs fail "$dir" "payment-service writes jaypay.flow.events and docs/events/asyncapi.json does not say so"
+
 dir=$(copy_repo docs-diagram)
 perl -pi -e 's/forwarded when the staff token carries the role/forwarded at once/' "$dir/docs/diagrams/request-path.svg"
 expect docs fail "$dir" "request-path.svg differs from what scripts/verify/check-docs.py draws"

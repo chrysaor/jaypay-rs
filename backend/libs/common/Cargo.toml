@@ -31,6 +31,7 @@ tracing-opentelemetry.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+jsonschema.workspace = true
 rcgen.workspace = true
 rskafka.workspace = true
 serde_json.workspace = true

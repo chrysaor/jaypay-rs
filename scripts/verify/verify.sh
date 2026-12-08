@@ -33,7 +33,8 @@ step_migrations() {
 }
 
 step_docs() {
-  python3 scripts/verify/check-docs.py .
+  python3 scripts/verify/check-docs.py . &&
+    python3 scripts/verify/events.py .
 }
 
 step_english() {
