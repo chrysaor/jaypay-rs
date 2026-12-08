@@ -16,12 +16,13 @@ use jaypay_common::{
         APPROVAL_ALREADY_OPEN, AloneAction, EVIDENCE_REQUIRED, Gate, HttpAloneBook, NewApproval,
         Opened, gate, waiting_answer,
     },
+    body::{self, Sent, Whole},
     customer::{MEMBER_HEADER, NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal as Answer, default_error},
-    jackson, java,
-    staff::{self, STAFF_HEADER},
+    java,
+    staff::{self, ReasonSent, STAFF_HEADER},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 
 use crate::{
@@ -600,7 +601,7 @@ fn of_merchant(headers: &HeaderMap, merchant: &str) -> Result<MembershipId, NotT
     merchant_id(merchant).map_err(NotTheMerchant::NoMerchant)
 }
 
-fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
+fn asked_scopes(sent: Sent<Vec<String>>) -> Result<Vec<KeyScope>, Box<Response>> {
     let invalid = || {
         rejected(
             "INVALID_SCOPES",
@@ -609,9 +610,10 @@ fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
         .into_response()
         .into()
     };
-    let named = match texts(fields.raw("scopes")) {
+    let was_sent = sent.was_sent();
+    let named = match sent.read() {
         Ok(Some(named)) => named,
-        Ok(None) if fields.raw("scopes").is_none() => return Ok(KeyScope::UNASKED.to_vec()),
+        Ok(None) if !was_sent => return Ok(KeyScope::UNASKED.to_vec()),
         _ => return Err(invalid()),
     };
     let mut scopes = Vec::new();
@@ -628,14 +630,14 @@ fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
     Ok(scopes)
 }
 
-fn key_fields(headers: &HeaderMap, body: &[u8], path: &str) -> Result<Fields, Box<Response>> {
+fn key_fields(headers: &HeaderMap, body: &[u8], path: &str) -> Result<KeySent, Box<Response>> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Fields(jackson::Fields::none()));
+        return Ok(KeySent::default());
     }
-    Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))
+    read(headers, body).map_err(|refused| Box::new(refused.answer(path)))
 }
 
-fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+fn changed_by(fields: &ReasonSent, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
     if staff::requester(headers) == staff::Requester::CustomerSite {
         return Ok(ChangedBy::Member);
     }
@@ -647,7 +649,7 @@ fn key_changed_by(
     body: &[u8],
     path: &str,
 ) -> Result<ChangedBy, Box<Response>> {
-    changed_by(&key_fields(headers, body, path)?, headers)
+    changed_by(&key_fields(headers, body, path)?.reason, headers)
 }
 
 fn key_request(
@@ -655,8 +657,8 @@ fn key_request(
     body: &[u8],
     path: &str,
 ) -> Result<(Vec<KeyScope>, ChangedBy), Box<Response>> {
-    let fields = key_fields(headers, body, path)?;
-    Ok((asked_scopes(&fields)?, changed_by(&fields, headers)?))
+    let KeySent { scopes, reason } = key_fields(headers, body, path)?;
+    Ok((asked_scopes(scopes)?, changed_by(&reason, headers)?))
 }
 
 async fn issue_key<S: PaymentUseCases>(
@@ -793,13 +795,11 @@ async fn open_session<S: PaymentUseCases>(
         Ok(merchant) => merchant,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let fields = match Fields::json(&headers, &body) {
+    let fields: SessionBody = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Ok(body) = SessionBody::read(&fields) else {
-        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
-    };
+    let body = fields;
     let order = match body.parse(merchant, web.amount_max) {
         Ok(order) => order,
         Err(rejection) => return rejection.into_response(),
@@ -855,11 +855,11 @@ async fn approve_session<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: MemberSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Ok(member) = fields.text("membershipId") else {
+    let Ok(member) = fields.membership_id.read() else {
         return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
     };
     if let Err(not_yours) = may_act_for(&headers, member.as_deref()) {
@@ -912,13 +912,11 @@ async fn request<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: PaymentBody = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Ok(body) = PaymentBody::read(&fields) else {
-        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
-    };
+    let body = fields;
     if let Err(not_yours) = may_act_for(&headers, body.request_membership_id.as_deref()) {
         return not_yours.into_response();
     }
@@ -990,7 +988,7 @@ async fn retry_review<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ReasonSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1029,7 +1027,7 @@ async fn close_review<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ReasonSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1062,8 +1060,8 @@ async fn close_review<S: PaymentUseCases>(
     }
 }
 
-fn review_reason(fields: &Fields, headers: &HeaderMap) -> Result<Reason, Box<Response>> {
-    let reason = staff::staff_reason(&fields.0, headers)?;
+fn review_reason(sent: &ReasonSent, headers: &HeaderMap) -> Result<Reason, Box<Response>> {
+    let reason = staff::staff_reason(sent.clone(), headers)?;
     let Some(code) = ReasonCode::parse(reason.code) else {
         return Err(Box::new(default_error(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -1270,7 +1268,7 @@ async fn act_on_payout<S: PaymentUseCases>(
     headers: &HeaderMap,
     body: &Bytes,
 ) -> Response {
-    let fields = match Fields::json(headers, body) {
+    let fields: ReasonSent = match read(headers, body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1455,7 +1453,7 @@ async fn settle_again<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ReasonSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1583,7 +1581,7 @@ async fn reconcile_again<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ReasonSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -1674,20 +1672,21 @@ async fn change_reconcile_schedule<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: EverySent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let reason = match review_reason(&fields, &headers) {
+    let reason = match review_reason(&fields.reason, &headers) {
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
     let Some(every) = fields
-        .decimal("everySeconds")
+        .every_seconds
+        .read()
         .ok()
         .flatten()
         .and_then(|seconds| {
-            seconds.whole_within(
+            seconds.within(
                 ReconcileEvery::SHORTEST_SECONDS,
                 ReconcileEvery::LONGEST_SECONDS,
             )
@@ -1747,11 +1746,11 @@ async fn finish_settlement<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: PaymentSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Ok(payment_id) = fields.text("paymentId") else {
+    let Ok(payment_id) = fields.payment_id.read() else {
         return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
     };
     let Some(payment_id) = payment_id.as_deref().and_then(member_number) else {
@@ -2303,19 +2302,19 @@ async fn change_merchant<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: MerchantSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
     let (Ok(fee_rate), Ok(status)) = (
-        fields.decimal("feeRateBasisPoints"),
-        fields.text("merchantStatus"),
+        fields.fee_rate_basis_points.read(),
+        fields.merchant_status.read(),
     ) else {
         return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
     };
     let changed = match merchant_id(&merchant).and_then(|id| {
         let fee_rate = fee_rate
-            .and_then(|fee_rate| fee_rate.whole_within(0, FEE_RATE_MAX))
+            .and_then(|fee_rate| fee_rate.within(0, FEE_RATE_MAX))
             .and_then(FeeRate::new)
             .ok_or_else(|| {
                 rejected(
@@ -2341,7 +2340,7 @@ async fn change_merchant<S: PaymentUseCases>(
         Ok(changed) => changed,
         Err(rejection) => return rejection.into_response(),
     };
-    let reason = match review_reason(&fields, &headers) {
+    let reason = match review_reason(&fields.reason, &headers) {
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
@@ -2473,8 +2472,8 @@ async fn merchant_payout_stops<S: PaymentUseCases>(
     }
 }
 
-fn stopped_merchant(fields: &Fields) -> Result<Option<MembershipId>, Box<Response>> {
-    match fields.text("merchantId") {
+fn stopped_merchant(sent: Sent<String>) -> Result<Option<MembershipId>, Box<Response>> {
+    match sent.read() {
         Ok(None) => Ok(None),
         Ok(Some(merchant)) => merchant_id(&merchant)
             .map(Some)
@@ -2489,15 +2488,15 @@ async fn stop_payouts<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: StopSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let reason = match review_reason(&fields, &headers) {
+    let reason = match review_reason(&fields.reason, &headers) {
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
-    let merchant = match stopped_merchant(&fields) {
+    let merchant = match stopped_merchant(fields.merchant_id) {
         Ok(merchant) => merchant,
         Err(refused) => return *refused,
     };
@@ -2520,15 +2519,15 @@ async fn lift<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: StopSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let reason = match review_reason(&fields, &headers) {
+    let reason = match review_reason(&fields.reason, &headers) {
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
-    let merchant = match stopped_merchant(&fields) {
+    let merchant = match stopped_merchant(fields.merchant_id) {
         Ok(merchant) => merchant,
         Err(refused) => return *refused,
     };
@@ -2807,25 +2806,22 @@ fn idempotency_key(headers: &HeaderMap) -> Option<String> {
     .then(|| key.to_owned())
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct RefundBody {
-    amount: Option<Decimal>,
+    #[serde(default)]
+    amount: Option<Whole>,
+    #[serde(default)]
     reason: Option<String>,
+    #[serde(default)]
     memo: Option<String>,
-    expected_refundable: Option<Decimal>,
+    #[serde(default, rename = "expectedRefundableAmount")]
+    expected_refundable: Option<Whole>,
+    #[serde(default)]
     reference: Option<String>,
 }
 
 impl RefundBody {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            amount: fields.decimal("amount")?,
-            reason: fields.text("reason")?,
-            memo: fields.text("memo")?,
-            expected_refundable: fields.decimal("expectedRefundableAmount")?,
-            reference: fields.text("reference")?,
-        })
-    }
-
     fn parse(
         self,
         payment_id: i64,
@@ -2836,7 +2832,7 @@ impl RefundBody {
         let amount = self
             .amount
             .map(|amount| {
-                amount.whole_within(1, amount_max).ok_or_else(|| {
+                amount.within(1, amount_max).ok_or_else(|| {
                     rejected(
                         "INVALID_AMOUNT",
                         format!("Send an amount that is a whole number from 1 to {amount_max}, or none to refund what is left."),
@@ -2847,7 +2843,7 @@ impl RefundBody {
         let expected_refundable = self
             .expected_refundable
             .map(|expected| {
-                expected.whole_within(0, amount_max).ok_or_else(|| {
+                expected.within(0, amount_max).ok_or_else(|| {
                     rejected(
                         "INVALID_EXPECTED_REFUNDABLE_AMOUNT",
                         format!("Send the expectedRefundableAmount as a whole number from 0 to {amount_max}."),
@@ -2932,13 +2928,11 @@ async fn ask_refund<S: PaymentUseCases>(
         )
         .into_response();
     };
-    let fields = match Fields::json(&headers, &body) {
+    let fields: RefundBody = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let Ok(body) = RefundBody::read(&fields) else {
-        return INVALID_REQUEST.answer(StatusCode::BAD_REQUEST);
-    };
+    let body = fields;
     let asked = match body.parse(payment_id, key, requester, web.amount_max) {
         Ok(asked) => asked,
         Err(rejection) => return rejection.into_response(),
@@ -3180,7 +3174,7 @@ async fn act_on_refund<S: PaymentUseCases>(
     headers: &HeaderMap,
     body: &[u8],
 ) -> Response {
-    let fields = match Fields::json(headers, body) {
+    let fields: ReasonSent = match read(headers, body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
@@ -3303,18 +3297,17 @@ async fn refund_controls_of<S: PaymentUseCases>(
     }
 }
 
-fn asked_controls(fields: &Fields) -> Option<RefundControls> {
-    let limit = |name: &str, max: i64| -> Option<Option<i64>> {
-        fields
-            .decimal(name)
+fn asked_controls(fields: ControlsSent) -> Option<RefundControls> {
+    let limit = |sent: Sent<Whole>, max: i64| -> Option<Option<i64>> {
+        sent.read()
             .ok()?
-            .map(|limit| limit.whole_within(0, max))
+            .map(|limit| limit.within(0, max))
             .map_or(Some(None), |limit| limit.map(Some))
     };
     Some(RefundControls {
-        refunds_enabled: boolean(fields.raw("refundsEnabled"))?,
-        daily_amount_limit: limit("dailyAmountLimit", DAILY_AMOUNT_LIMIT_MAX)?,
-        daily_count_limit: limit("dailyCountLimit", DAILY_COUNT_LIMIT_MAX)?
+        refunds_enabled: fields.refunds_enabled.read().ok()??,
+        daily_amount_limit: limit(fields.daily_amount_limit, DAILY_AMOUNT_LIMIT_MAX)?,
+        daily_count_limit: limit(fields.daily_count_limit, DAILY_COUNT_LIMIT_MAX)?
             .map(i32::try_from)
             .transpose()
             .ok()?,
@@ -3328,11 +3321,11 @@ async fn change_refund_controls<S: PaymentUseCases>(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let fields = match Fields::json(&headers, &body) {
+    let fields: ControlsSent = match read(&headers, &body) {
         Ok(fields) => fields,
         Err(refused) => return refused.answer(uri.path()),
     };
-    let reason = match review_reason(&fields, &headers) {
+    let reason = match review_reason(&fields.reason, &headers) {
         Ok(reason) => reason,
         Err(refused) => return *refused,
     };
@@ -3340,7 +3333,7 @@ async fn change_refund_controls<S: PaymentUseCases>(
         Ok(merchant) => merchant,
         Err(rejection) => return rejection.into_response(),
     };
-    let Some(controls) = asked_controls(&fields) else {
+    let Some(controls) = asked_controls(fields) else {
         return rejected(
             "INVALID_REFUND_CONTROLS",
             format!(
@@ -3387,10 +3380,6 @@ async fn refund_control_changes<S: PaymentUseCases>(
     }
 }
 
-struct Fields(jackson::Fields);
-
-struct Unreadable;
-
 enum BodyRefused {
     NotJson,
     Unreadable,
@@ -3405,46 +3394,91 @@ impl BodyRefused {
     }
 }
 
-impl Fields {
-    fn json(headers: &HeaderMap, body: &[u8]) -> Result<Self, BodyRefused> {
-        jackson::Fields::json(headers, body)
-            .map(Self)
-            .map_err(|refused| match refused {
-                jackson::BodyRefused::NotJson => BodyRefused::NotJson,
-                jackson::BodyRefused::Unreadable => BodyRefused::Unreadable,
-            })
-    }
-
-    fn raw(&self, name: &str) -> Option<&str> {
-        self.0.written(name)
-    }
-
-    fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {
-        text(self.raw(name))
-    }
-
-    fn decimal(&self, name: &str) -> Result<Option<Decimal>, Unreadable> {
-        decimal(self.raw(name))
-    }
+fn read<T: DeserializeOwned>(headers: &HeaderMap, body: &[u8]) -> Result<T, BodyRefused> {
+    body::read(headers, body).map_err(|refused| match refused {
+        body::BodyRefused::NotJson => BodyRefused::NotJson,
+        body::BodyRefused::Unreadable => BodyRefused::Unreadable,
+    })
 }
 
+#[derive(Default, Deserialize)]
+struct KeySent {
+    #[serde(default)]
+    scopes: Sent<Vec<String>>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MemberSent {
+    #[serde(default)]
+    membership_id: Sent<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaymentSent {
+    #[serde(default)]
+    payment_id: Sent<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct EverySent {
+    #[serde(default)]
+    every_seconds: Sent<Whole>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MerchantSent {
+    #[serde(default)]
+    fee_rate_basis_points: Sent<Whole>,
+    #[serde(default)]
+    merchant_status: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct StopSent {
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ControlsSent {
+    #[serde(default)]
+    refunds_enabled: Sent<bool>,
+    #[serde(default)]
+    daily_amount_limit: Sent<Whole>,
+    #[serde(default)]
+    daily_count_limit: Sent<Whole>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct PaymentBody {
+    #[serde(default)]
     request_id: Option<String>,
+    #[serde(default)]
     request_membership_id: Option<String>,
+    #[serde(default)]
     franchise_id: Option<String>,
-    request_price: Option<Decimal>,
+    #[serde(default)]
+    request_price: Option<Whole>,
 }
 
 impl PaymentBody {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            request_id: fields.text("requestId")?,
-            request_membership_id: fields.text("requestMembershipId")?,
-            franchise_id: fields.text("franchiseId")?,
-            request_price: fields.decimal("requestPrice")?,
-        })
-    }
-
     fn parse(self, amount_max: i64) -> Result<NewPayment, Rejected> {
         let request_id = self
             .request_id
@@ -3478,7 +3512,7 @@ impl PaymentBody {
             })?;
         let price = self
             .request_price
-            .and_then(|price| price.whole_within(1, amount_max))
+            .and_then(|price| price.within(1, amount_max))
             .and_then(Price::new)
             .ok_or_else(|| {
                 rejected(
@@ -3495,23 +3529,20 @@ impl PaymentBody {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct SessionBody {
+    #[serde(default)]
     order_id: Option<String>,
-    amount: Option<Decimal>,
+    #[serde(default)]
+    amount: Option<Whole>,
+    #[serde(default)]
     order_name: Option<String>,
+    #[serde(default)]
     return_url: Option<String>,
 }
 
 impl SessionBody {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            order_id: fields.text("orderId")?,
-            amount: fields.decimal("amount")?,
-            order_name: fields.text("orderName")?,
-            return_url: fields.text("returnUrl")?,
-        })
-    }
-
     fn parse(self, merchant: MembershipId, amount_max: i64) -> Result<NewSession, Rejected> {
         let order_id = self
             .order_id
@@ -3525,7 +3556,7 @@ impl SessionBody {
             })?;
         let price = self
             .amount
-            .and_then(|amount| amount.whole_within(1, amount_max))
+            .and_then(|amount| amount.within(1, amount_max))
             .and_then(Price::new)
             .ok_or_else(|| {
                 rejected(
@@ -3565,135 +3596,22 @@ impl SessionBody {
     }
 }
 
-fn text(raw: Option<&str>) -> Result<Option<String>, Unreadable> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    match raw.as_bytes().first() {
-        Some(b'"') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
-        Some(b'n') => Ok(None),
-        Some(b'{' | b'[') | None => Err(Unreadable),
-        Some(_) => Ok(Some(raw.to_owned())),
-    }
-}
-
-fn boolean(raw: Option<&str>) -> Option<bool> {
-    match raw? {
-        "true" => Some(true),
-        "false" => Some(false),
-        _ => None,
-    }
-}
-
-fn texts(raw: Option<&str>) -> Result<Option<Vec<String>>, Unreadable> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    match raw.as_bytes().first() {
-        Some(b'[') => serde_json::from_str(raw).map(Some).map_err(|_| Unreadable),
-        Some(b'n') => Ok(None),
-        _ => Err(Unreadable),
-    }
-}
-
-fn decimal(raw: Option<&str>) -> Result<Option<Decimal>, Unreadable> {
-    let Some(raw) = raw else {
-        return Ok(None);
-    };
-    match raw.as_bytes().first() {
-        Some(b'n') => Ok(None),
-        Some(b'"') => {
-            let text: String = serde_json::from_str(raw).map_err(|_| Unreadable)?;
-            let text = text.trim();
-            if text.is_empty() {
-                return Ok(None);
-            }
-            Decimal::parse(text).map(Some).ok_or(Unreadable)
-        }
-        Some(b'-' | b'0'..=b'9') => Decimal::parse(raw).map(Some).ok_or(Unreadable),
-        _ => Err(Unreadable),
-    }
-}
-
-#[derive(Debug, PartialEq, Eq)]
-struct Decimal {
-    negative: bool,
-    digits: String,
-    exponent: i64,
-}
-
-impl Decimal {
-    fn parse(text: &str) -> Option<Self> {
-        let (negative, unsigned) = match text.as_bytes().first()? {
-            b'-' => (true, &text[1..]),
-            b'+' => (false, &text[1..]),
-            _ => (false, text),
-        };
-        let (mantissa, exponent) = match unsigned.find(['e', 'E']) {
-            Some(at) => (&unsigned[..at], unsigned[at + 1..].parse::<i64>().ok()?),
-            None => (unsigned, 0),
-        };
-        let (whole, fraction) = mantissa.split_once('.').unwrap_or((mantissa, ""));
-        if whole.is_empty() && fraction.is_empty()
-            || !whole
-                .bytes()
-                .chain(fraction.bytes())
-                .all(|byte| byte.is_ascii_digit())
-        {
-            return None;
-        }
-        let digits = format!("{whole}{fraction}");
-        let exponent = exponent.checked_sub(i64::try_from(fraction.len()).ok()?)?;
-        let significant = digits.trim_start_matches('0');
-        let trailing = significant.len() - significant.trim_end_matches('0').len();
-        Some(Self {
-            negative,
-            digits: significant.trim_end_matches('0').to_owned(),
-            exponent: if significant.is_empty() {
-                0
-            } else {
-                exponent.checked_add(i64::try_from(trailing).ok()?)?
-            },
-        })
-    }
-
-    fn whole_within(&self, min: i64, max: i64) -> Option<i64> {
-        if self.digits.is_empty() {
-            return (min..=max).contains(&0).then_some(0);
-        }
-        if self.negative || self.exponent < 0 {
-            return None;
-        }
-        let length = i64::try_from(self.digits.len()).ok()? + self.exponent;
-        if length > 19 {
-            return None;
-        }
-        let zeros = usize::try_from(self.exponent).ok()?;
-        let value: i64 = format!("{}{}", self.digits, "0".repeat(zeros))
-            .parse()
-            .ok()?;
-        (min..=max).contains(&value).then_some(value)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn whole(text: &str, min: i64, max: i64) -> Option<i64> {
-        Decimal::parse(text)?.whole_within(min, max)
+        serde_json::from_str::<Whole>(text).ok()?.within(min, max)
     }
 
     #[test]
-    fn takes_a_price_that_is_a_positive_whole_number_within_the_limit() {
+    fn takes_a_price_that_is_a_json_integer_within_the_limit() {
+        assert_eq!(whole("1", 1, 10_000_000), Some(1));
         assert_eq!(whole("10000000", 1, 10_000_000), Some(10_000_000));
-        assert_eq!(whole("3000.00", 1, 10_000_000), Some(3000));
-        assert_eq!(whole("1e3", 1, 10_000_000), Some(1000));
-        assert_eq!(whole("12.5E1", 1, 10_000_000), Some(125));
     }
 
     #[test]
-    fn refuses_a_price_that_is_not_a_positive_whole_number_within_the_limit() {
+    fn refuses_a_price_that_is_not_a_json_integer_within_the_limit() {
         for refused in [
             "-1000",
             "0",
@@ -3701,38 +3619,30 @@ mod tests {
             "-0",
             "10000001",
             "1.5",
+            "3000.00",
+            "1e3",
             "9223372036854775808",
             "1e400",
+            "\"1000\"",
+            "true",
         ] {
             assert_eq!(whole(refused, 1, 10_000_000), None, "{refused}");
         }
-        assert_eq!(Decimal::parse("ten"), None);
     }
 
     #[test]
     fn takes_a_fee_rate_from_zero_to_one_thousand_basis_points() {
         for (text, expected) in [
             ("0", Some(0)),
-            ("-0", Some(0)),
-            ("0.000", Some(0)),
             ("100", Some(100)),
             ("1000", Some(1000)),
-            ("1E+3", Some(1000)),
-            ("1e3", Some(1000)),
             ("1001", None),
             ("10000", None),
             ("-1", None),
             ("99.5", None),
+            ("1e3", None),
         ] {
             assert_eq!(whole(text, 0, FEE_RATE_MAX), expected, "{text}");
         }
-    }
-
-    #[test]
-    fn reads_a_number_or_a_string_where_a_text_field_is_expected() {
-        assert_eq!(text(Some("\"7\"")).ok(), Some(Some("7".to_owned())));
-        assert_eq!(text(Some("7")).ok(), Some(Some("7".to_owned())));
-        assert_eq!(text(Some("null")).ok(), Some(None));
-        assert!(text(Some("{}")).is_err());
     }
 }
