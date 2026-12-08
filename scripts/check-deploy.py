@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 
+import collector_start
 import image_scan
 import network_policy
 import service_images
@@ -551,6 +552,7 @@ def main():
     problems += compose_hardening(services)
     problems += [problem for path in stack for problem in pods_blind_to_their_files(path)]
     problems += [problem for path in stack for problem in volumes_their_pods_cannot_write(path)]
+    problems += [problem for path in stack for problem in collector_start.problems([json.loads(line) for line in read(path).splitlines()])]
     problems += unpulled_images(root, rendered_dir)
     problems += rendered_secrets(root, rendered_dir)
     problems += authorities_named_and_not_mounted(rendered_dir)
