@@ -1,6 +1,6 @@
 # Known limitations
 
-JayPay is a study project and is not safe to run with real money or real users. The limits below are those of the services that the stack runs.
+JayPay is not safe to run with real money or real users: the bank is a fake inside banking-service, and no bank or card network is connected. The limits below are those of the services that the stack runs.
 
 **Customers**
 
@@ -8,11 +8,11 @@ JayPay is a study project and is not safe to run with real money or real users. 
 - A customer cannot reset a forgotten password, and the email address of an account is not verified.
 - A sign-up finds a member of the same email address that waits for its account by opening the email of every `PENDING` member, because the email is sealed with a fresh nonce and no column can be compared. A sign-up that comes after another one went on with that member goes on again with its own values.
 - The gateway admits a customer token without a member id, and only the services refuse it. The sign-in pages count their own 300 requests a minute per address, apart from the API ([chrysaor/JayPay#255](https://github.com/chrysaor/JayPay/issues/255)).
-- A service port that is reached directly, not through the gateway, trusts the request without a token ([chrysaor/JayPay#100](https://github.com/chrysaor/JayPay/issues/100)).
+- On Compose a service port that is reached directly, not through the gateway, trusts the request without a token. On Kubernetes a service takes a call only with a token that proves the name of the caller, see [Service identity](architecture.md#service-identity).
 
 **Services trust the machine and the network**
 
-- Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. A service still checks no caller; the Rust version designs that check ([chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325)).
+- Compose publishes no service port on the host, so a request without the customer site mark reaches a service only from a container in the Compose network. On Compose a service takes the name a caller declares and checks no proof of it.
 - Health and metrics answer only on the management port 9080, which no host port publishes, but any container in the Compose network reaches it.
 
 **Staff sign-in**

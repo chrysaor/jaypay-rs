@@ -6,11 +6,20 @@
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-JayPay is a study project that builds a payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
+JayPay builds what a payment service does, for a member, a merchant, an operator and the people who run settlement. It runs with no real money: the bank is a fake inside banking-service, and no bank or card network is connected.
 
-- Eight Rust services, each with its own PostgreSQL database, behind one gateway.
-- Three React sites, the customer site, the admin console and the settlement site, and a partner test site.
+| Who | What they can do |
+| --- | --- |
+| A member | Signs up, links a bank account, tops up a wallet, sends money to a member or a bank account, and pays a merchant on the customer site or through the checkout of a shop. See [Top-up](docs/flow-states.md#top-up-through-the-saga), [Remittance](docs/flow-states.md#remittance) and [Payment](docs/flow-states.md#payment) |
+| A merchant | Takes payments on its own site with an API key, a checkout session and the SDK `@jaypay/checkout`, finds a payment by its order id, refunds all or part of a payment, gets a signed webhook for each refund, and reads its sales, fees, payouts, statement and reconciliation in the merchant console. See the [developer site](frontend/apps/developers/README.md), [Refund](docs/flow-states.md#refund) and [Webhook to a merchant](docs/flow-states.md#webhook-to-a-merchant) |
+| An operator | Follows every money flow step by step in the admin console, closes a remittance or a payment that waits for review with a reason and its evidence, and needs a second person for an action on money above an amount. Alerts reach Slack and Discord. See [the admin console](frontend/apps/admin/README.md), [approval by amount](docs/runbooks/approval-by-amount.md) and [alerts](docs/alerts.md) |
+| Settlement staff | Run settlement on a site of its own, with views that open by role and group: payouts, unpaid payments, the reconciliation of each merchant, the payout stop, refunds and their controls, approvals, reports and CSV exports. See [the runbooks](docs/runbooks/README.md) |
+
+- Eight Rust services, each with its own PostgreSQL database, behind one gateway. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
+- Six React sites: the customer site with the merchant console, the admin console, the settlement site, a partner test site, a demo shop and the developer site.
+- The outbox, the inbox, the deadlines and the sagas of the services come from the crate [durably](https://github.com/chrysaor/durably) on PostgreSQL.
 - A Docker Compose stack and a local Kubernetes cluster that run the same workloads.
+- On a cluster the API server checks every pod against three rules, see [Admission policy](deploy/README.md#admission-policy), and [docs/cluster-state.md](docs/cluster-state.md) says what each volume holds and what is lost with it.
 - Logs, traces and metrics for every service, and one `make` gate that CI runs.
 
 This is the Rust version. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay, and [From Java to Rust](docs/java-to-rust.md) says why the backend moved and compares the two.
@@ -21,7 +30,11 @@ JayPay is not safe to run with real money or real users, see [Known limitations]
 
 ![The event flow page of the admin console with the steps of a failed remittance above the list of recent flows](docs/images/admin-event-flow.jpg)
 
-The customer site after a top-up, and the event flow of the admin console showing a remittance that money-service refused.
+![The merchant console of the customer site with the sales, refunds, fees and payouts of a period](docs/images/web-merchant-console.jpg)
+
+![The payouts page of the settlement site with a paid payout below the filter by status](docs/images/settlement-payouts.jpg)
+
+The customer site after a top-up, the event flow of the admin console showing a remittance that money-service refused, the merchant console of a merchant with four payments, and the payouts of the settlement site.
 
 ## Quick start
 
@@ -110,12 +123,13 @@ A change goes from `feature/<issue>-<name>` through a pull request into `develop
 
 ## Known limitations
 
-JayPay is a study project and is not safe to run with real money or real users. Among its limits:
+JayPay is not safe to run with real money or real users. Among its limits:
 
-- The bank is a fake inside banking-service that accepts almost every transfer.
-- A service port that is reached directly, not through the gateway, trusts the request without a token.
+- The bank is a fake inside banking-service that accepts almost every transfer, and no bank or card network is connected. JayPay takes no card.
+- On Compose a service trusts a request that reaches its port from inside the Compose network without a token. On Kubernetes a service takes a call only from a service that proves its name.
 - A customer cannot reset a forgotten password, and the email address of an account is not verified.
-- Vault, Kafka and Grafana run without the protection a real deployment needs.
+- No test covers the loss of a database volume or load at the limits of the pools, see [docs/testing.md](docs/testing.md).
+- Vault, Kafka and Grafana of the local stack run without the protection a real deployment needs.
 
 [docs/limitations.md](docs/limitations.md) has the full list. [SECURITY.md](SECURITY.md) explains how to report a vulnerability and lists the automated checks.
 
