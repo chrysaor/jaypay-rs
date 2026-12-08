@@ -414,7 +414,7 @@ impl PgStore {
         overdue_after: Duration,
         limit: Option<i64>,
     ) -> Result<Vec<NegativeBalance>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query(concat!(
             "WITH owing AS (SELECT merchant.merchant_id, ",
             owed_to_merchant!("merchant.merchant_id"),
@@ -501,6 +501,7 @@ impl PgStore {
 type SqlQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The payment store failed");
     StoreFailed
 }
@@ -1114,7 +1115,7 @@ impl ApiKeys for PgStore {
         scopes: &[KeyScope],
         by: &ChangedBy,
     ) -> Result<IssuedKey, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let row = sqlx::query(concat!(
             "INSERT INTO merchant_api_key (merchant_id, key_prefix, key_hash, created_at, scopes) \
              VALUES ($1, $2, $3, now(), $4) RETURNING ",
@@ -1184,7 +1185,7 @@ impl ApiKeys for PgStore {
         key_id: i64,
         by: &ChangedBy,
     ) -> Result<Option<IssuedKey>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
             "SELECT ",
             key_columns!(),
@@ -1289,7 +1290,7 @@ impl PgStore {
         action: &'static str,
         outcome: Option<&'static str>,
     ) -> Result<Option<Payment>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
             select_where!(
                 "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
@@ -1455,7 +1456,7 @@ impl Payments for PgStore {
         debit: DebitVoiding,
         reason: &Reason,
     ) -> Result<bool, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let moved = match debit.concludes() {
             Some(outcome) => {
                 sqlx::query(
@@ -1729,7 +1730,7 @@ impl Merchants for PgStore {
         saved: &Merchant,
         reason: &Reason,
     ) -> Result<Merchant, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let created = sqlx::query(
             "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) \
              VALUES ($1, $2, $3) ON CONFLICT (merchant_id) DO NOTHING RETURNING merchant_id",
@@ -2072,7 +2073,7 @@ impl Payouts for PgStore {
         payout_id: i64,
         reason: &Reason,
     ) -> Result<Option<(PayoutAttempt, Payment)>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(waiting) = sqlx::query(concat!(
             "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
              payout.bank_account_number, payout.payout_status \
@@ -2118,7 +2119,7 @@ impl Payouts for PgStore {
         payout_id: i64,
         reason: &Reason,
     ) -> Result<Option<(i64, PayoutAttempt, Payment)>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(refused) = sqlx::query(concat!(
             "SELECT payout_payment.payment_id, payout_payment.attempt, payout.bank_name, \
              payout.bank_account_number, payout.payout_status, payout.merchant_id, payout.amount \
@@ -2230,7 +2231,7 @@ impl Payouts for PgStore {
         reason: &Reason,
         approval: Option<i64>,
     ) -> Result<Option<Payment>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(payment_id) = sqlx::query_scalar::<_, i64>(
             "UPDATE payout SET payout_status = $2, answered_at = now(), unanswered_since = NULL, \
                     closed_without_the_bank = $3 \
@@ -2346,7 +2347,7 @@ impl Payouts for PgStore {
             .filter(|hold| hold.from_the_ledger())
             .map(SettlementHold::as_str)
             .collect();
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = sqlx::query_scalar::<_, String>(concat!(
             "SELECT settlement_hold FROM payment \
              WHERE payment_id = $1 AND payment_status = 'PAID' AND settlement_hold = ANY($2) \
@@ -2431,7 +2432,7 @@ const MERCHANT_RECONCILIATION_LOCK: i64 = 283;
 
 impl MerchantReconciliations for PgStore {
     async fn payment_books(&self, given_up_after: i32) -> Result<PaymentBooks, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *transaction)
             .await
@@ -2561,7 +2562,7 @@ impl MerchantReconciliations for PgStore {
         books: &PaymentBooks,
         found: &[Mismatch],
     ) -> Result<bool, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT pg_advisory_xact_lock($1)")
             .bind(MERCHANT_RECONCILIATION_LOCK)
             .execute(&mut *transaction)
@@ -2721,7 +2722,7 @@ impl MerchantReconciliations for PgStore {
         every: ReconcileEvery,
         reason: &Reason,
     ) -> Result<Option<ReconcileSchedule>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query(
             "INSERT INTO merchant_reconciliation_schedule (schedule, every_seconds, changed_at) \
              VALUES (true, $1, now()) ON CONFLICT (schedule) DO NOTHING",
@@ -2802,7 +2803,7 @@ impl Refunds for PgStore {
         merchant: Option<&MembershipId>,
         policy: RefundPolicy,
     ) -> Result<RefundAsked, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
             select_where!("payment_id = $1 AND ($2::bigint IS NULL OR franchise_id = $2)"),
             " FOR UPDATE"
@@ -2965,7 +2966,7 @@ impl Refunds for PgStore {
         id: i64,
         answer: &RefundLedgerAnswer,
     ) -> Result<Option<(Refund, bool)>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
             return Ok(None);
         };
@@ -3149,7 +3150,7 @@ impl Refunds for PgStore {
         action: StaffRefundAction,
         reason: &Reason,
     ) -> Result<RefundActed, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
             return Ok(RefundActed::NotWaiting);
         };
@@ -3215,7 +3216,7 @@ impl Refunds for PgStore {
         decision: ApprovalDecision,
         reason: &Reason,
     ) -> Result<RefundActed, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = lock_payment_of_refund(&mut transaction, id).await? else {
             return Ok(RefundActed::NotWaiting);
         };
@@ -3302,7 +3303,7 @@ impl Refunds for PgStore {
         controls: RefundControls,
         reason: &Reason,
     ) -> Result<RefundControlChange, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query(
             "INSERT INTO merchant_refund_control (merchant_id, refunds_enabled, changed_at) \
              VALUES ($1, true, now()) ON CONFLICT (merchant_id) DO NOTHING",
@@ -3393,7 +3394,7 @@ impl Refunds for PgStore {
     }
 
     async fn start_payout(&self, payment_id: i64) -> Result<Option<Payment>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(row) = sqlx::query(concat!(
             select_where!("payment_id = $1 AND payment_status = 'PAID'"),
             " FOR UPDATE"

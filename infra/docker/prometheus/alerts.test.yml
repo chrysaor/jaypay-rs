@@ -1332,6 +1332,54 @@ tests:
               summary: PAYMENT ended about 31 flows in the last 30 minutes and finished none of them
               dashboard: jaypay-flows
 
+  - name: a pool with every connection in use for two minutes raises the alert
+    interval: 30s
+    input_series:
+      - series: 'db_pool_connections_active{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '3x10 10x10 4x10'
+      - series: 'db_pool_connections_max{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '10x30'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: DatabasePoolFull
+        exp_alerts: []
+      - eval_time: 9m30s
+        alertname: DatabasePoolFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: payment-service:9080
+              job: jaypay
+              service: payment-service
+            exp_annotations:
+              summary: payment-service has had every one of its 10 database connections in use for 2 minutes, so its next requests wait for one
+      - eval_time: 14m
+        alertname: DatabasePoolFull
+        exp_alerts: []
+
+  - name: a caller that got no database connection in time raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_pool_timeouts_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'db_pool_timeouts_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseConnectionNotGiven
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseConnectionNotGiven
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: money-service gave about 4 callers no database connection within the wait of its pool in the last 10 minutes, because the pool was full or PostgreSQL did not answer
+      - eval_time: 30m
+        alertname: DatabaseConnectionNotGiven
+        exp_alerts: []
+
   - name: a service Prometheus cannot scrape for two minutes raises the alert
     interval: 30s
     input_series:

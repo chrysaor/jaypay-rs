@@ -44,6 +44,10 @@
         "pattern": "^(/[a-z0-9]+)+$"
       }
     },
+    "maxConnections": {
+      "type": "integer",
+      "minimum": 1
+    },
     "waitFor": {
       "type": "array",
       "items": {

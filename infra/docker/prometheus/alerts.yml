@@ -314,6 +314,19 @@ groups:
         expr: sum by (namespace, service, worker) (increase(jaypay_worker_panics_total[10m])) > 0
         annotations:
           summary: 'The worker {{ $labels.worker }} of {{ $labels.service }} panicked in the last 10 minutes and went on, so what it worked on failed and is tried again'
+      - alert: DatabasePoolFull
+        expr: db_pool_connections_active{job="jaypay"} >= db_pool_connections_max{job="jaypay"}
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.service }} has had every one of its {{ $value | printf "%.0f" }} database connections in use for 2 minutes, so its next requests wait for one'
+      - alert: DatabaseConnectionNotGiven
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(db_pool_timeouts_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: '{{ $labels.service }} gave about {{ $value | printf "%.0f" }} callers no database connection within the wait of its pool in the last 10 minutes, because the pool was full or PostgreSQL did not answer'
       - alert: SettlementReadModelNotAnswering
         labels:
           severity: warning

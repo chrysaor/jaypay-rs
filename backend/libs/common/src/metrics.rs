@@ -19,7 +19,10 @@ use prometheus_client::{
 
 pub use prometheus_client::metrics::gauge::Gauge;
 
-use crate::{database::Database, workers::Workers};
+use crate::{
+    database::{self, Database},
+    workers::Workers,
+};
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
 struct Exchange {
@@ -198,6 +201,11 @@ impl Default for Metrics {
             "Requests this service received again under a request id it already held, by request and answer",
             repeats.clone(),
         );
+        registry.register(
+            "db_pool_timeouts",
+            "Callers that got no database connection within the wait of the pool",
+            database::timeouts(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
@@ -248,7 +256,16 @@ impl Metrics {
     }
 
     pub(crate) fn watch(&self, database: &Database) {
-        let _ = self.database.set(database.clone());
+        if self.database.set(database.clone()).is_ok() {
+            self.registry
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .register(
+                    "db_pool_wait_seconds",
+                    "Time a caller waited for a database connection, for a connection or a transaction it asked the pool for",
+                    database.waits(),
+                );
+        }
     }
 
     pub(crate) fn handled(&self, group: &str, topic: &str, partition: i32) {

@@ -196,7 +196,7 @@ impl Members for PgMembers {
         by: &ChangedBy,
     ) -> Result<(MembershipId, OffsetDateTime), StoreFailed> {
         let id = MembershipId::new(self.ids.next(&self.database).await.map_err(failed)?);
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let since: OffsetDateTime = sqlx::query_scalar(
             "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token, \
              account_state, account_pending_since) \
@@ -223,7 +223,7 @@ impl Members for PgMembers {
         changes: &[FieldChange],
         by: &ChangedBy,
     ) -> Result<(), StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let removed = sqlx::query(
             "DELETE FROM membership WHERE membership_id = $1 \
              AND account_state = 'PENDING' AND account_pending_since = $2",
@@ -257,7 +257,7 @@ impl Members for PgMembers {
     where
         C: FnOnce(&Membership) -> Vec<FieldChange> + Send,
     {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(before) = sqlx::query_as::<_, Row>(select_where!("membership_id = $1 FOR UPDATE"))
             .bind(id.number())
             .fetch_optional(&mut *transaction)
@@ -411,7 +411,7 @@ impl Members for PgMembers {
     where
         C: FnOnce(&Membership) -> Vec<FieldChange> + Send,
     {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(before) = sqlx::query_as::<_, Row>(select_where!(
             "membership_id = $1 AND account_state = 'PENDING' AND account_pending_since = $2 FOR UPDATE"
         ))
@@ -499,7 +499,7 @@ impl Members for PgMembers {
         undone: &[FieldChange],
         by: &ChangedBy,
     ) -> Result<bool, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let settled = match check {
             AccountCheck::Created | AccountCheck::Existed => {
                 "UPDATE membership SET account_state = 'CREATED' \
@@ -533,6 +533,7 @@ impl Members for PgMembers {
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The membership store failed");
     StoreFailed
 }
