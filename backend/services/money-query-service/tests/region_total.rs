@@ -2,12 +2,19 @@ mod support;
 
 use jaypay_common::consumer::{Handler, Retry};
 use jaypay_common::instant::parse;
-use money_query_service::{KEEP_HANDLED_RECHARGES, forget_handled_recharges};
+use jaypay_common::metrics::Metrics;
+use money_query_service::{
+    KEEP_HANDLED_RECHARGES, RECHARGES_WAITING, RECHARGES_WAITING_HELP, add_waiting_recharges_every,
+    application::RegionTotalUseCases, forget_handled_recharges,
+};
 use reqwest::StatusCode;
 use std::{sync::Arc, time::Duration};
 use support::{MoneyQuery, address_of, member, recharged, recharged_at, with_id, without};
 use time::OffsetDateTime;
-use tokio::{sync::Barrier, time::timeout};
+use tokio::{
+    sync::Barrier,
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
 
 const HANDLED_WITHIN: Duration = Duration::from_secs(20);
@@ -121,23 +128,60 @@ async fn a_recharge_handled_while_membership_service_fails_is_counted_once_it_an
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recharge_membership_service_does_not_answer_for_in_time_is_left_out_and_the_next_recharges_are_counted()
+async fn a_recharge_membership_service_does_not_answer_for_in_time_is_kept_and_added_once_it_answers_again()
  {
     let query = MoneyQuery::start().await;
     let (payer, next) = (member(), member());
+    let message_id = Uuid::new_v4().to_string();
+    let kept = with_id(&message_id, &payer, 3000, OffsetDateTime::now_utc());
     query.membership.failing(&payer, usize::MAX);
 
-    query.send(&recharged(&payer, 3000)).await;
+    query.send(&kept).await;
     query.send(&recharged(&next, 700)).await;
 
     let asked = query.membership.asked(&payer);
     assert!((3..40).contains(&asked), "{asked}");
     assert_eq!(query.total_of(&payer).await, 0);
     assert_eq!(query.total_of(&next).await, 700);
+    let waiting = query.waiting().await;
+    assert_eq!(waiting["count"], 1, "{waiting}");
+    let first = &waiting["recharges"][0];
+    assert_eq!(first["messageId"], message_id.as_str(), "{waiting}");
+    assert_eq!(first["membershipId"], payer.as_str(), "{waiting}");
+    assert_eq!(first["amount"], 3000, "{waiting}");
+    assert_eq!(first["reason"], "MEMBERSHIP_NOT_ANSWERING", "{waiting}");
+    assert_eq!(first["tries"], 0, "{waiting}");
+    assert!(first["waitingSince"].is_string(), "{waiting}");
+    assert!(first["triedAt"].is_null(), "{waiting}");
+
+    let while_down = query.totals.add_waiting().await.unwrap();
+    query.membership.known(&payer);
+    let after = query.totals.add_waiting().await.unwrap();
+    query.send(&kept).await;
+    let again = query.totals.add_waiting().await.unwrap();
+
+    assert_eq!((while_down.added, while_down.still_waiting), (0, 1));
+    assert_eq!((after.added, after.still_waiting), (1, 0));
+    assert_eq!((again.added, again.still_waiting), (0, 0));
+    assert_eq!(query.total_of(&payer).await, 3000);
+    assert_eq!(query.daily(&payer).await.len(), 1);
+    assert_eq!(query.waiting().await["count"], 0);
+    assert_eq!(
+        query
+            .text("SELECT added_to FROM recharge_waiting_for_address")
+            .await,
+        Some(address_of(&payer))
+    );
+    assert_eq!(
+        query
+            .rows("SELECT tries::bigint FROM recharge_waiting_for_address")
+            .await,
+        1
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recharge_of_a_member_that_does_not_exist_or_has_no_address_is_left_out_without_asking_again()
+async fn a_recharge_of_a_member_that_does_not_exist_or_has_no_address_is_kept_with_its_reason_and_added_once_the_member_has_one()
  {
     let query = MoneyQuery::start().await;
     let (unknown, homeless) = (member(), member());
@@ -145,12 +189,158 @@ async fn a_recharge_of_a_member_that_does_not_exist_or_has_no_address_is_left_ou
     query.membership.without_address(&homeless);
 
     query.send(&recharged(&unknown, 3000)).await;
-    query.send(&recharged(&homeless, 3000)).await;
+    query.send(&recharged(&homeless, 500)).await;
 
     assert_eq!(query.membership.asked(&unknown), 1);
     assert_eq!(query.membership.asked(&homeless), 1);
-    assert_eq!(query.total_of(&unknown).await, 0);
     assert_eq!(query.rows("SELECT count(*) FROM region_total").await, 0);
+    let waiting = query.waiting().await;
+    let reasons: Vec<&str> = waiting["recharges"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|recharge| recharge["reason"].as_str().unwrap())
+        .collect();
+    assert_eq!(reasons, ["MEMBER_NOT_FOUND", "MEMBER_WITHOUT_ADDRESS"]);
+
+    query.membership.known(&homeless);
+    let round = query.totals.add_waiting().await.unwrap();
+
+    assert_eq!((round.added, round.still_waiting), (1, 1));
+    assert_eq!(query.total_of(&homeless).await, 500);
+    assert_eq!(query.total_of(&unknown).await, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_kept_recharge_is_not_tried_again_before_its_wait_is_over() {
+    let query = MoneyQuery::start().await;
+    let payer = member();
+    query.membership.unknown(&payer);
+    query.send(&recharged(&payer, 3000)).await;
+    let patient = query
+        .totals_trying_again_after(Duration::from_secs(600))
+        .await;
+
+    patient.add_waiting().await.unwrap();
+    let after_first = query.membership.asked(&payer);
+    patient.add_waiting().await.unwrap();
+    let before_the_wait_is_over = query.membership.asked(&payer);
+    sqlx::query("UPDATE recharge_waiting_for_address SET tried_at = now() - interval '21 minutes'")
+        .execute(query.database.pool())
+        .await
+        .unwrap();
+    patient.add_waiting().await.unwrap();
+
+    assert_eq!(after_first, 2);
+    assert_eq!(before_the_wait_is_over, 2);
+    assert_eq!(query.membership.asked(&payer), 3);
+    assert_eq!(
+        query
+            .rows("SELECT tries::bigint FROM recharge_waiting_for_address")
+            .await,
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_already_in_the_total_is_not_kept_when_it_arrives_again_while_membership_service_fails()
+ {
+    let query = MoneyQuery::start().await;
+    let payer = member();
+    let message_id = Uuid::new_v4().to_string();
+    let record = with_id(&message_id, &payer, 3000, OffsetDateTime::now_utc());
+    query.send(&record).await;
+    query.membership.failing(&payer, usize::MAX);
+
+    query.send(&record).await;
+
+    assert_eq!(query.waiting().await["count"], 0);
+    assert_eq!(query.total_of(&payer).await, 3000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_closes_a_kept_recharge_with_a_reason_and_it_is_never_added() {
+    let query = MoneyQuery::start().await;
+    let payer = member();
+    let message_id = Uuid::new_v4().to_string();
+    let record = with_id(&message_id, &payer, 3000, OffsetDateTime::now_utc());
+    query.membership.unknown(&payer);
+    query.send(&record).await;
+    let reason = serde_json::json!({
+        "reason": "The member left before the top-up was counted",
+        "reasonCode": "OTHER",
+        "reference": "TICKET-7",
+    });
+
+    let unnamed = query.close(&message_id, None, &reason).await;
+    let without_reason = query
+        .close(&message_id, Some("kim"), &serde_json::json!({}))
+        .await;
+    let unknown = query
+        .close(&Uuid::new_v4().to_string(), Some("kim"), &reason)
+        .await;
+    let closed = query.close(&message_id, Some("kim"), &reason).await;
+    let twice = query.close(&message_id, Some("kim"), &reason).await;
+    query.membership.known(&payer);
+    query.send(&record).await;
+    let round = query.totals.add_waiting().await.unwrap();
+
+    assert_eq!(unnamed.0, StatusCode::FORBIDDEN, "{}", unnamed.1);
+    assert_eq!(unnamed.1["error"], "STAFF_NOT_NAMED");
+    assert_eq!(without_reason.0, StatusCode::BAD_REQUEST);
+    assert_eq!(without_reason.1["error"], "REVIEW_REASON_REQUIRED");
+    assert_eq!(unknown.0, StatusCode::NOT_FOUND);
+    assert_eq!(unknown.1["error"], "RECHARGE_NOT_KEPT");
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["messageId"], message_id.as_str());
+    assert_eq!(closed.1["closedBy"], "kim");
+    assert_eq!(twice.0, StatusCode::CONFLICT);
+    assert_eq!(twice.1["error"], "RECHARGE_NOT_WAITING");
+    assert_eq!((round.added, round.still_waiting), (0, 0));
+    assert_eq!(query.total_of(&payer).await, 0);
+    assert_eq!(
+        query
+            .text(
+                "SELECT closed_by || ' ' || closed_code || ' ' || closed_note || ' ' || closed_reference \
+                 FROM recharge_waiting_for_address"
+            )
+            .await
+            .as_deref(),
+        Some("kim OTHER The member left before the top-up was counted TICKET-7")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_worker_shows_how_many_recharges_wait_and_adds_them_when_the_address_is_there() {
+    let query = MoneyQuery::start().await;
+    let payer = member();
+    query.membership.unknown(&payer);
+    query.send(&recharged(&payer, 3000)).await;
+    let gauge = Metrics::default().gauge(RECHARGES_WAITING, RECHARGES_WAITING_HELP);
+    let worker = tokio::spawn(add_waiting_recharges_every(
+        query.totals.clone(),
+        gauge.clone(),
+        Duration::from_millis(50),
+    ));
+
+    timeout(HANDLED_WITHIN, async {
+        while gauge.get() != 1 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    query.membership.known(&payer);
+    timeout(HANDLED_WITHIN, async {
+        while gauge.get() != 0 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    worker.abort();
+
+    assert_eq!(query.total_of(&payer).await, 3000);
 }
 
 #[tokio::test(flavor = "multi_thread")]

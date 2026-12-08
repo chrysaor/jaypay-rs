@@ -69,6 +69,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   revokeApiKey: () => merchant.revokeApiKey({ merchantId: '12', keyId: 3, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
+  findWaitingRecharges: () => money.findWaitingRecharges(),
+  closeWaitingRecharge: () =>
+    money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
   findReviews: () => review.findReviews(),
   findLateWork: () => lateWork.findLateWork(),
@@ -219,6 +222,7 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /remittance/approvals/[0-9]+/approve-as-admin',
       'operator POST /remittance/approvals/[0-9]+/refuse',
       'operator POST /remittance/approvals/[0-9]+/cancel',
+      'operator POST /money/query/recharges-waiting-for-address/[0-9a-f-]+/close',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator POST /payment/reviews/[0-9]+/close',
       'operator PUT /merchants/[0-9]+',
