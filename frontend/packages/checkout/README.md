@@ -169,7 +169,7 @@ The server entry helps: it sends the key only over `https:`, or to `localhost`, 
 | `UNREACHABLE` | No answer within 10 seconds, or no connection |
 | `MISSING_API_KEY`, `INVALID_API_URL`, `INVALID_SESSION_ID` | The call was refused before anything was sent |
 
-Any other code is the `error` of an answer of JayPay, as `docs/api-contract.md` and `docs/services.md` describe it.
+Any other code is the `error` of an answer of JayPay, as `docs/errors.md` and `docs/api-contract.md` describe it.
 
 ## Versions
 

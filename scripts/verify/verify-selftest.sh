@@ -93,6 +93,14 @@ dir=$(copy_repo docs-repeated-request)
 perl -pi -e 's/=> "REFUND"/=> "REFUND_OF_A_DECREASE"/' "$dir/backend/services/money-service/src/application.rs"
 expect docs fail "$dir" "money-service counts the repeats of REFUND_OF_A_DECREASE, which the repeat series table does not list"
 
+dir=$(copy_repo docs-error-code)
+perl -pi -e 's/"FLOW_NOT_FOUND"/"FLOW_IS_MISSING"/' "$dir/backend/services/event-flow-service/src/adapter/web.rs"
+expect docs fail "$dir" "event-flow-service answers the code FLOW_IS_MISSING, which the page does not list"
+
+dir=$(copy_repo docs-error-contract)
+perl -pi -e 's/409 `ORDER_ID_REUSED`/409 `ORDER_ID_TAKEN`/' "$dir/docs/api-contract.md"
+expect docs fail "$dir" "names the code ORDER_ID_TAKEN next to a status, which docs/errors.md does not list"
+
 dir=$(copy_repo docs-alt)
 perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
 expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path.svg differs from its description"

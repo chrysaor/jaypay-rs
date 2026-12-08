@@ -45,6 +45,15 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 
 `master` holds released code and `develop` is the integration branch. A change goes from `feature/<issue>-<name>` through a pull request into `develop`, a release from `release/X.Y.Z` through a pull request into `master` and the tag `vX.Y.Z`, which publishes the images this repository builds to `ghcr.io/chrysaor/jaypay-rs-<name>` and creates the GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch table, the steps for a change, the release steps and the hotfix flow.
 
+| Area | Path | Commands |
+| --- | --- | --- |
+| Backend, Rust, one Cargo workspace, one `Dockerfile` for every service | `backend/` | `make build`, `make test`, `make images`, `make lock` |
+| Which image each service runs | `infra/docker/service-images.yaml` | read by Compose, the `dependency` chart and `scripts/verify/service_images.py` |
+| Frontend, React, Vite, npm workspaces `apps/web`, `apps/admin`, `packages/*` | `frontend/` | `make build`, `make test`, `make images` |
+| Local stack, Docker Compose | `infra/docker/` | `make images`, `make up`, `make smoke`, `make traffic`, `make down` |
+| AWS, Terraform | `infra/terraform/` | `make verify STEPS=terraform`, see `infra/terraform/README.md` |
+| Kubernetes, Helm charts and values per environment | `deploy/` | `make verify STEPS=charts`, see `deploy/README.md` |
+
 ## Branches
 
 | Branch | Role |
@@ -75,6 +84,8 @@ Who merges:
 8. Close the issue. `Closes` only fires on `master`, so merging into `develop` leaves it open.
 
 ## Schema changes
+
+A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0041-schema-changes-only-go-forward.md).
 
 The application goes back, the database only goes forward. A change that reached a database is never reverted: dropped data does not return, and data written since would be lost. When a release fails, the previous application version runs again on the schema as it is. A wrong schema change is corrected by a new change.
 
@@ -114,7 +125,7 @@ An event in `durably_event` is never rewritten or deleted, so a service reads ev
 - A new fact is a new event name. A name that a release contains keeps its meaning for good.
 - A field may be added to an event when the code reads the events without it. A field is never renamed, removed or given another meaning: write a new event name.
 - An event holds what happened, in the words of the service, and no state after it. It holds no personal data, because it cannot be erased.
-- The table of the events of a service is in [docs/services.md](docs/services.md), and a PR that adds an event adds a row.
+- The events of a service are in the row Kafka of its table in [docs/services.md](docs/services.md), and a PR that adds an event changes that row.
 
 ## Logging
 
@@ -134,13 +145,15 @@ Each backend log line takes the level of what it tells the operator:
 - Never log a bank account number, or a whole request or command object.
 - A failure is logged once, where it is caught. A web error handler that turns an exception into 4xx or 503 logs nothing more.
 
-Every service logs at `INFO` by default. [docs/services.md](docs/services.md#log-levels) says how to raise the level of one service.
+Every service logs at `INFO` by default. [docs/observability.md](docs/observability.md#log-levels) says how to raise the level of one service.
 
 ## Messages between releases
 
 A release must work in any order of the services, because a service of the release before keeps running next to it during the rollout. Every service ignores a field it does not know in a Kafka record or in the body of an HTTP call, so a field may be added. A reader of the release before still has to do the right thing without it, and a new meaning that it must not miss, such as a new outcome, goes in a new event type, which the release before skips. Never remove a field that a reader of the release before needs, nor rename a message type.
 
 ## Changelog
+
+On a PR into `develop`, CI runs the `changelog` step with `CHANGELOG_BASE=origin/develop`, which fails unless the branch adds a line to Unreleased in `CHANGELOG.md` or a commit message ends with the trailer `Changelog: none`.
 
 `CHANGELOG.md` tells a reader what each release lets them do that the one before did not. Every PR into `develop` that changes behaviour adds a line under `## [Unreleased]`, in the group that fits: `### Added`, `### Changed`, `### Fixed` or `### Security`, in that order. Write what changed for someone who uses or runs JayPay, not the PR title, and end the line with its PR or issue link, for example `([#12](https://github.com/chrysaor/jaypay-rs/pull/12))`.
 
@@ -181,3 +194,67 @@ You need Docker and Python 3. Building and testing the backend needs rustup, whi
 The first `make up` writes `infra/docker/.env` with random secrets. `make smoke` drives the running stack end to end, and `make e2e` drives the three sites of the running stack in a browser and deletes the accounts it signed up from the Keycloak realms `customer` and `partner` when it ends. CI runs the same targets in `smoke.yml` on every push to `develop` and in `release.yml` on every push to a release branch, but not on pull requests, and uploads the service logs with the values of `.env` redacted when the smoke fails.
 
 `make scan` runs the Trivy filesystem scan and the gitleaks history scan from `SECURITY.md`.
+
+## The gate
+
+`make verify` runs the `CHANGELOG.md` format check, the check that no migration of the last release changed, the check of `docs/diagrams/`, `docs/services.md`, the README Service table and the volumes of `docs/cluster-state.md` against their sources, the English-only check, the check of `infra/docker/.env.example` and the site environment against `compose.yaml`, the unit tests of `scripts/` and the check of the exceptions in `image-exceptions.json`, terraform fmt and validate, actionlint, the Helm lint and render of every workload with the Kubernetes schema check and the comparison with `compose.yaml`, cargo-deny on `backend/Cargo.lock` with the rules of `backend/deny.toml`, `npm audit` on `frontend/package-lock.json`, the frontend lint, tests and build, and `cargo fmt --check`, `cargo clippy` with every warning an error and `cargo test` in `backend/`. `cargo test` is stopped and the step fails when it is still running after `VERIFY_TEST_DEADLINE` seconds, 2700 when unset and counted after the tests are built, so a test that hangs fails the gate. Before the tests, the step removes the containers of Testcontainers that a killed run left behind, unless `cargo test` or a binary that cargo built is still running on the host. It exits non-zero when any step fails and prints `FAILED: <steps>`. `make verify STEPS="docs backend"` runs a subset. The backend tests of a service with a database start PostgreSQL through Testcontainers, so Docker must be running, and `make verify` and `make test` take the Docker socket from the current `docker context` when `DOCKER_HOST` is unset. CI calls the same target. On a push to `develop`, `.github/workflows/smoke.yml` also runs `make images`, `make up`, `make smoke` and `make down`, and `release.yml` calls it on a push to `release/*` and publishes a release candidate only after it passes. It does not run on pull requests.
+
+## Service images
+
+Every service runs the image this repository builds from `backend/services`. `infra/docker/service-images.yaml` lists the services, each as `image: jaypay/<service>` with `pull_policy: never`, and accepts nothing else, see decision 0019. Compose extends that file, the Collector template of the `dependency` chart reads it, and `scripts/verify/service_images.py` gives it to the Makefile and the checks.
+
+The bar for a service is the smoke and end-to-end tests, `make smoke`, `make k8s-smoke` and `make e2e`, and the endpoints of `docs/api-contract.md`. The stack runs neither Axon Server nor DynamoDB Local and starts with empty data, see decision 0015.
+
+## Release and hotfix, step by step
+
+Release: `make release-branch VERSION=X.Y.Z` cuts `release/X.Y.Z` from `develop` with one commit that turns Unreleased in `CHANGELOG.md` into `## [X.Y.Z] - <today>`. It fails when Unreleased is empty. Each push to it builds, scans and publishes `X.Y.Z-rc.<sha>` images of the workloads this repository builds. On the release branch, drop `(unreleased)` from the decision records it brings and from the index in `docs/decisions/README.md`. Open the release PR into `master`. After the user confirms, merge it and tag the merge commit `vX.Y.Z`, which gives `vX.Y.Z` to the digests of the candidate built from the head of the release branch, without building again, and publishes the GitHub Release with that changelog section as its notes. The tag fails when that candidate is missing or the merge commit holds a change it was not built with, see [decision 0065 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0065-release-tag-publishes-the-tested-candidate.md). Then merge the release branch back into `develop`.
+
+Hotfix: cut `release/X.Y.Z` from `master`, set the `CHANGELOG.md` section in it by hand, because `make release-branch` starts from `develop`, and bring the fix in through a PR from `hotfix/<issue>-<short-name>` into that branch. From there it is a release: each push builds a candidate, the PR into `master` and the tag need the same confirmation, and the branch merges back into `develop`. A tag on a commit that no release branch built fails, because the tag publishes a candidate and builds nothing.
+
+## Reviews
+
+A review of this repository, by a person or an AI, uses these levels and this form.
+
+### Severity
+
+| Level | Criterion |
+| --- | --- |
+| Critical | Loss of funds, double payment, serious loss of data, a fatal vulnerability |
+| High | Broken data consistency, a major outage, a bypass of authorization |
+| Medium | Lower performance, a limit on scaling, an operational risk |
+| Low | A limited problem of code quality, maintainability, technical debt |
+| Suggestion | An optional improvement, a direction for more study or review |
+
+The severity is set by the likelihood, the reach of the impact, what an attacker needs first and the mitigations that exist, taken together.
+
+### Template of one finding
+
+```markdown
+### [High] Title of the problem
+- Location: repository / branch or commit / file:line
+- Evidence: the code, configuration, log or test result
+- Condition: a scenario that reproduces it
+- Impact: funds, data, security, availability, performance, cost
+- Fix: the recommended change, the alternatives and the tradeoffs
+- Verification: a test that reproduces it, a regression test, fault injection
+- Priority and prerequisites:
+- Confidence / not confirmed:
+```
+
+A review is ordered as: summary, findings by severity, a plan by priority, what was not verified. It separates confirmed facts from inference and does not claim a test that was not run. It names a repository it cannot reach and a code location it did not confirm.
+
+## What else to run after a change
+
+Changed an HTTP endpoint, or a field of its request or response? Change `docs/api-contract.md` in the same PR. Changed the image of a dependency in `infra/docker/compose.yaml`? Run `make dependency-images`, which writes it into `deploy/envs/*/dependency`, and `make scan-third-party-images THIRD_PARTY_IMAGES=<image>`, which fails on a HIGH or CRITICAL finding with a fixed version that `image-exceptions.json` does not accept, see `SECURITY.md`. Changed a workload's environment or `mem_limit` in `infra/docker/compose.yaml`? Change `deploy/envs/local` the same way. Added a workload, changed a memory limit or changed an entry of `infra/docker/service-images.yaml`? Run `make k8s-up` and `make k8s-smoke` before the merge, because a container over its limit swaps on Compose and is killed on Kubernetes. Changed a port, a memory limit, a call between workloads, or a Kafka topic? Run `make diagrams` and update `docs/services.md`. Gave a dependency a volume, or took one away? Change its row in `docs/cluster-state.md`.
+
+## Issues on the project board
+
+Add it to the JayPay project and keep its Status current: Backlog without a milestone or while it waits for a decision, Ready, In Progress when work starts, Review when the PR is open, Verify while it is checked on a running stack, Done after the merge.
+
+## Dependencies
+
+After changing `backend/Cargo.toml`, a crate's `Cargo.toml` or any `package.json` under `frontend/`, run `make lock` and commit the changed `backend/Cargo.lock` and `package-lock.json`. `make verify STEPS=dependencies` fails on a crate with an advisory, a yanked or unmaintained crate, a licence that `backend/deny.toml` does not allow, and a source other than crates.io. Fix the dependency. An `ignore` in `backend/deny.toml` needs a reason and an issue.
+
+## Decision records
+
+A record of a decision is added in the PR that makes it. Its Release section names the release it goes into, `X.Y.Z (unreleased)` while it is only on `develop`.

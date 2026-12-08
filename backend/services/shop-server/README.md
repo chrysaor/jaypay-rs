@@ -54,3 +54,18 @@ The dev server of the page forwards `/api` to `http://localhost:8080`, or to `SH
 ## Tests
 
 `cargo test -p shop-server` starts a JayPay of its own as an HTTP server and needs no Docker. It checks that the amount comes from the price list, that an order is completed only by its own paid session of the same order and amount, that the paid session of another order completes nothing, that the server does not start with a key that cannot be sent, that without a key it asks JayPay for nothing, and that the key is in no log line and in no answer.
+
+## The API key
+
+The key of a stack exists only after a merchant of that stack created it, so shop-server starts without one. Without `JAYPAY_API_KEY`, or with an empty one, it warns in its log, serves the products and the orders, and answers every new order 502 `CHECKOUT_NOT_OPENED` without asking JayPay.
+
+In Compose `make shop-key` gives it a key, with `scripts/stack/shop_key.py`:
+
+1. It signs up the member `third-shelf@example.com`, or signs in when the member exists, and makes it a corporate account as the staff operator.
+2. As that merchant it creates a key with the scope `CHECKOUT` through the customer site, as the merchant console does, and writes it to `SHOP_JAYPAY_API_KEY` in `infra/docker/.env`. It prints the first characters and the id of the key, never the key.
+3. It starts shop-server again with the new key.
+4. It revokes every other key of the merchant that is still valid, after it checked that the key in `.env` is one of the valid keys. A key that the shop no longer uses does not stay valid.
+
+Running it again replaces the key the same way: the new key works before the old one is revoked. `make e2e` runs the same steps first, unless `E2E_SHOP_URL` names a shop that already holds a key, and then drives the round trip in a browser: `frontend/e2e/shop-checkout.spec.ts` orders on the shop, signs the member in on the checkout screen, opens the return address before paying and sees the order unpaid, approves, sees the shop complete the order, and finds the payment in the event flow of the admin console. `scripts/stack/init-env.py` keeps the value over a `make up`. After `make seed` or any other removal of the database of payment-service the key in `.env` names a key that no longer exists, JayPay answers 401 `INVALID_API_KEY`, and `make shop-key` creates a new one.
+
+In a cluster nothing creates the key. A merchant of the environment creates one in the merchant console, the Secret `jaypay` takes it under `SHOP_JAYPAY_API_KEY`, and the pods of shop-server are restarted. `make k8s-up` copies `infra/docker/.env` into the Secret, so the local cluster starts with the key of the Compose stack, which its own payment-service does not know.

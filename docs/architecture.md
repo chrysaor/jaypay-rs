@@ -41,7 +41,7 @@ money-service runs the top-up saga on the crate durably in its own database and 
 
 ## Services and components
 
-Every service and site has a section in [services.md](services.md) with what it does, its endpoints, data, calls, messaging, memory limit and configuration keys. The flow topic is `jaypay.flow.events`, and the topic of credited top-ups is `jaypay.wallet.recharged`.
+Every service and site has a section in [services.md](services.md) with what it is responsible for, its data, calls, messaging, memory limit and configuration keys. The flow topic is `jaypay.flow.events`, and the topic of credited top-ups is `jaypay.wallet.recharged`.
 
 | Service | Role | Host port | Storage | Messaging |
 | --- | --- | --- | --- | --- |
@@ -91,7 +91,7 @@ The stack also runs components that this repository does not build. Keycloak hol
 
 ## Observability
 
-Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. It writes its logs to stdout as JSON lines, and the Collector reads them from the container log files with its `file_log` receiver and writes them to ClickHouse too. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. [services.md](services.md#logs-traces-and-metrics) describes the logs, traces and metrics of a service.
+Every service sends its traces to the OpenTelemetry Collector over OTLP HTTP, which writes them to ClickHouse. It writes its logs to stdout as JSON lines, and the Collector reads them from the container log files with its `file_log` receiver and writes them to ClickHouse too. Prometheus scrapes the metrics every 10 seconds. Grafana reads both stores. [services.md](observability.md#logs-traces-and-metrics-of-a-service) describes the logs, traces and metrics of a service.
 
 | Signal | Source | Store | Where to look |
 | --- | --- | --- | --- |
@@ -178,6 +178,60 @@ Each label of `jaypay_repeated_requests_total` is a fixed string in the code, ne
 | `payment-service` | `PAYMENT` | `OTHER_CONTENT` |
 | `remittance-service` | `REMITTANCE` | `SAME_REQUEST` |
 | `remittance-service` | `REMITTANCE` | `OTHER_CONTENT` |
+
+## What every service shares
+
+Each service that uses PostgreSQL gets its tables from the migrations in `migrations` of the service under `backend/services`, which the binary carries and sqlx applies when it starts, before it opens its ports, under a PostgreSQL advisory lock, so instances that start at once apply each migration once. Each records them in `_sqlx_migrations`. The first migration of each is the schema of the Java version 0.9.0 with `if not exists`, so it takes over a database the Java version made. Since 0.11.0 a later migration of each drops what only the Java version read, the Axon tables `association_value_entry`, `dead_letter_entry`, `domain_event_entry`, `saga_entry`, `snapshot_event_entry` and `token_entry`, their two sequences and `flyway_schema_history`, so the Java version 0.9.0 no longer starts on such a database, see decision [0023](decisions/0023-0-11-0-drops-what-only-the-java-version-read.md). `make verify` fails when a migration of the last release changed, was removed, or a new one is numbered at or below it, and passes before the first release with nothing to compare. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks such as the `wallet` balance and the `payment` fee stay. See the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
+
+Each of these services keeps a pool of up to ten connections and opens one when a caller needs it. `DATABASE_POOL_SIZE` sets the size for one service, and `DATABASE_POOL_WAIT_MS`, 3000 unless set, how long a caller waits for a connection. A request that gets none in that time while every connection of the pool is in use is answered with 503, `{"error": "DATABASE_BUSY"}` and `Retry-After: 1`, whatever the endpoint, because the store failure of that request becomes this answer in `backend/libs/common/src/server.rs`. A request that gets none because PostgreSQL does not answer stays a 500. A worker that gets none tries again on its next round. `db_pool_wait_seconds` is the wait of the callers that ask the pool for a connection or a transaction, and leaves out a statement that runs straight on the pool. `db_pool_timeouts_total` counts every caller that got none, for either reason, and the alerts `DatabasePoolFull` and `DatabaseConnectionNotGiven` read the pool, see [alerts.md](alerts.md). The readiness check runs its `SELECT 1` on the pool, so a pool that stays full for 2 seconds takes the pod out of traffic until a connection is free.
+
+| Who holds connections | At rest | While a rollout runs the old and the new pod |
+| --- | --- | --- |
+| Seven services, 10 each | 70 | 140 |
+| Keycloak, `KC_DB_POOL_MAX_SIZE` | 10 | 10 |
+| Total | 80 | 150 |
+
+PostgreSQL runs with `max_connections=200` in Compose and in `local`, `dev` and `prod`, and keeps 3 of them for a superuser. `make verify` adds up the pools of an environment, each service with its replicas and the pod a rollout adds, and fails when they do not fit, `scripts/verify/database_connections.py`. An idle connection costs PostgreSQL about 1.8 MiB, so 150 open connections take about 270 MiB of the 512 MiB limit. `make smoke` fails when PostgreSQL uses more than 80% of its memory limit. See decisions [0098](decisions/0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md) and, for the memory limit, [0034](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0034-postgres-memory-limit-of-512-mib.md).
+
+Every connection of a pool waits for a lock for at most `DATABASE_LOCK_WAIT_MS`, 1000 unless set, and PostgreSQL ends a session that stays idle inside a transaction for `DATABASE_IDLE_TRANSACTION_MS`, 10000 unless set, which gives its rows back. A statement that got no lock in time ends with SQLSTATE `55P03` and a transaction PostgreSQL ended to break a deadlock with `40P01`. The store counts each in `db_lock_timeouts_total` and `db_deadlocks_total`, the transaction changes nothing, and a request among them is answered with 503 `RECORD_BUSY` and `Retry-After: 1`. The migrations at the start wait for a lock without this limit, decision [0100](decisions/0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md).
+
+No transaction is open while a service calls another service or the bank, and a transaction that takes more than one lock takes them in this order, so two transactions cannot wait for each other:
+
+| Service | Order |
+| --- | --- |
+| membership-service | One row of `membership`. |
+| banking-service | A registration takes the advisory lock of the member, then the rows of that member. The reconciliation of a day takes the advisory lock of the day, then its run, then its differences. An action on a difference locks that difference only. |
+| money-service | The row of `wallet_change` of the request, then the advisory lock of the receivables of the merchant when a payout sets a receivable off, then the one wallet the request changes. No transaction changes two wallets. An answer to a bank claim locks that claim only, and an action on a difference of the bank balance that difference only. |
+| remittance-service | One row of `remittance` in each transaction. The sweep takes its row with `SKIP LOCKED` and does not wait. |
+| payment-service | The row of `payment`, then the advisory lock of the merchant, for its payouts or for its refund limit, then the row of `merchant`, then the row of `refund`. An action on a payout locks that payout only. The sweeps take their rows with `SKIP LOCKED`. |
+| every service with approvals | One row of `approval_request`. |
+
+Every service reads a request body into a struct of its own through `backend/libs/common/src/body.rs`, each field in its JSON type only: text as a string, an amount as an integer, a flag as `true` or `false`. A body that does not fit answers 400 and a content type that is not JSON 415, and a field the struct does not name is ignored, decision [0099](decisions/0099-a-request-body-is-read-into-a-struct-in-its-own-json-types.md).
+
+money-service, remittance-service and payment-service hand each flow step to a queue of 1024 steps and never wait for Kafka on the request thread, in a saga step or in a settlement run. One task sends the steps in order and connects to the broker on the first one, so the service starts and answers while Kafka does not answer. A send that gets no answer within 2 seconds is dropped with a `WARN` line, and the next step connects again. A step that finds the queue full is dropped with a `WARN` line too, so a flow can miss steps in the admin console while Kafka is down, and the top-up, the remittance or the payment itself is not held back.
+
+## Database connections
+
+Every service that has a database reads its address from `DATABASE_URL` and its password from `DATABASE_PASSWORD`. The query of the URL says whether the connection is encrypted:
+
+| `DATABASE_URL` | Connection |
+| --- | --- |
+| no `sslmode` | TLS when the server offers it, without a check of its certificate, and no TLS otherwise. The Compose stack and the local cluster run a PostgreSQL without TLS, so their connections stay as they were |
+| `?sslmode=verify-full&sslrootcert=<file>` | TLS only, and the certificate of the server must come from an authority in `<file>` and name the host of the URL. An environment whose database is outside the cluster uses this, decision [0037](decisions/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) |
+| `?sslmode=disable` | never TLS |
+
+A service whose database presents a certificate that does not pass the check ends its start at once and does not wait as it does for a database that is not up yet.
+
+## Service identity
+
+On Kubernetes a service proves its name to the service it calls with a token of its Kubernetes service account, decision [0076](decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md). `SERVICE_IDENTITY` chooses the way: `deploy/envs/*/service.yaml` sets `proven` and `infra/docker/compose.yaml` sets `declared`, and a service does not start without one of the two.
+
+- The service chart mounts at `/var/run/jaypay/service-tokens/<service>` a token for each service named by a `SERVICE_*_URL` of the workload, with that service as the audience and a life of 10 minutes, which the kubelet renews. The HTTP client of `jaypay_common` reads the file of the host it calls before every request and sends it in `X-JayPay-Service-Token`. The gateway mounts a token for each service it routes to, and a Lua `EnvoyExtensionPolicy` removes the header a client sends and puts the token of the service in the path `/api/<service>/`.
+- On `proven` the receiver checks the signature with the keys the API server publishes, which it reads with its own token from `/var/run/jaypay/identity`, keeps for 5 minutes and reads again, at most every 10 seconds, for a key it does not know. It checks the issuer, that the audience is itself and that the token has not expired. The caller is the service account of the token, a service of the same namespace or the proxies of the gateway, whose account starts with `gatewayAccount` of the service chart.
+- Refusals: 401 `SERVICE_TOKEN_MISSING` without a token, 401 `SERVICE_TOKEN_INVALID` for a wrong signature, issuer or audience or an expired token, 503 `SERVICE_KEYS_NOT_READ` when the keys cannot be read, 403 `SERVICE_NAME_MISMATCH` when `X-JayPay-Service` names another service than the token, 403 `CALLER_NOT_ALLOWED` for another account or a route the caller may not call, 403 `STAFF_HEADER_NOT_FROM_GATEWAY` for `X-JayPay-Staff`, `X-JayPay-Staff-Roles` or `X-JayPay-Staff-Groups` from a caller other than the gateway, and 403 `SITE_HEADER_NOT_FROM_GATEWAY` for `X-JayPay-Customer-Site` or `X-JayPay-Member-Id` from one. Each counts in `service_identity_refusals_total` with its reason as `reason`.
+- `backend/libs/common/callers.json` lists for each service the routes other services call and which services may call each. The gateway may call every route. The `charts` step of `make verify` fails when the callers it lists for a service differ from the services the NetworkPolicy lets reach its `http` port.
+- A request that passes carries the proven name in `X-JayPay-Service` and `X-JayPay-Service-Proof: PROVEN`, which both modes remove from what a caller sends. A change record keeps it in `service_proof`, see [docs/change-records.md](change-records.md).
+- `make k8s-smoke` sends its direct calls to banking-service and money-service with a token of the gateway's account that `kubectl create token` makes, and checks that banking-service refuses a token of payment-service that names remittance-service, a call without a token, a token of money-query-service on a route it may not call, and a token of payment-service that names a staff member.
 
 ## The Rust version
 

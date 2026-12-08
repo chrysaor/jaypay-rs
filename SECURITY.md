@@ -71,7 +71,7 @@ What this does not cover:
 
 ## Payments and settlement
 
-A payment takes its price from the paying member's wallet once, through money-service with a request id derived from the payment, and the server sets the fee. The merchant must be a valid corporate member, and the price is a whole number from 1 to 10000000. A paid payment moves to settled once, and its payout goes to the bank under one request id, so it is paid out at most once. [docs/services.md](docs/services.md#payment-service) has the rules and the rounding.
+A payment takes its price from the paying member's wallet once, through money-service with a request id derived from the payment, and the server sets the fee. The merchant must be a valid corporate member, and the price is a whole number from 1 to 10000000. A paid payment moves to settled once, and its payout goes to the bank under one request id, so it is paid out at most once. [docs/flow-states.md](docs/flow-states.md#payment) and [docs/api-contract.md](docs/api-contract.md#payment-service) have the rules and the rounding.
 
 What this does not cover:
 
@@ -81,7 +81,7 @@ What this does not cover:
 
 ## Remittances
 
-A remittance takes the amount from the sender's wallet once and either gives it to the receiving member once, sends one bank transfer, or gives it back to the sender. Each move goes through money-service with a request id derived from the remittance, and the client's `requestId` makes a repeated request answer with the first result. The amount is a whole number from 1 to `REMITTANCE_AMOUNT_MAX`, and the receiver must be a valid member other than the sender or an account the bank accepts. [docs/services.md](docs/services.md#remittance-service) has the statuses and what finishes on its own.
+A remittance takes the amount from the sender's wallet once and either gives it to the receiving member once, sends one bank transfer, or gives it back to the sender. Each move goes through money-service with a request id derived from the remittance, and the client's `requestId` makes a repeated request answer with the first result. The amount is a whole number from 1 to `REMITTANCE_AMOUNT_MAX`, and the receiver must be a valid member other than the sender or an account the bank accepts. [docs/flow-states.md](docs/flow-states.md#remittance) has the statuses and what finishes on its own.
 
 What this does not cover:
 
