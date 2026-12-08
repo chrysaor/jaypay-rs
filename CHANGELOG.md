@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Changed
 
 - The Terraform module `network` creates a NAT gateway in each zone, and a private subnet leaves through the gateway of its own zone. An environment costs one more gateway and one more address by the hour ([#411](https://github.com/chrysaor/jaypay-rs/issues/411))
+- Each Terraform module under `infra/terraform/modules` has a `README.md` that says what it creates, what it does not create and how it is used, with a table of its inputs and outputs that `make terraform-docs` writes from the code, and every variable and output has a `description`. `infra/terraform/README.md` is the map of the modules, and `infra/terraform/AGENTS.md` holds the rules for a change. `make verify STEPS=terraform` fails for a missing description and for a table that differs from the code ([#408](https://github.com/chrysaor/jaypay-rs/issues/408))
 
 ### Security
 
