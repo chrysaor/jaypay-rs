@@ -25,7 +25,10 @@ case "$*" in
   *"get pods --all-namespaces"*) echo '{"items": []}' ;;
   *"create secret"*|*"create namespace"*) echo "kind: Made" ;;
   *"label --local"*) cat ;;
-  *"--filename -"*) cat >/dev/null ;;
+  *"exec caller"*) [ ! -e "$FAKE_STATE/refused" ] || [ -e "$FAKE_STATE/unenforced" ] ;;
+  *"jsonpath={.status.podIP}"*) echo 10.0.0.7 ;;
+  *"delete namespace jaypay-policy-enforcement"*) rm -f "$FAKE_STATE/refused" ;;
+  *"--filename -"*) if grep -q refuse-every-caller; then touch "$FAKE_STATE/refused"; fi ;;
 esac
 """
 
@@ -51,7 +54,7 @@ class AClusterThatExists(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.work = pathlib.Path(directory.name)
         self.root = self.work / "jaypay"
-        copied = ["scripts/cluster/cluster.sh", "scripts/cluster/k8s-lib.sh", "scripts/verify/verify.sh", "scripts/cluster/pod_restarts.py",
+        copied = ["scripts/cluster/cluster.sh", "scripts/cluster/enforcement.py", "infra/docker/otel-collector/Dockerfile", "scripts/cluster/k8s-lib.sh", "scripts/verify/verify.sh", "scripts/cluster/pod_restarts.py",
                   "deploy/cluster/ebs-storage-class.yaml",
                   *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]
         for path in copied:
@@ -246,6 +249,23 @@ class AClusterThatExists(unittest.TestCase):
         self.assertLess(argocd, first_set)
         self.assertLess(gateway, first_set)
         self.assertNotIn("argocd/local.yaml", calls)
+
+    def test_a_cluster_that_enforces_no_network_policy_is_refused_before_anything_is_installed(self):
+        (self.work / "unenforced").write_text("")
+
+        result, calls = self.handed_over(K8S_ENFORCEMENT_SECONDS="5")
+
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("does not enforce NetworkPolicy", result.stderr)
+        self.assertNotIn("--filename build/charts/argocd/cluster.yaml", calls)
+        self.assertIn("delete namespace jaypay-policy-enforcement", calls)
+
+    def test_a_cluster_that_enforces_network_policy_is_handed_over_and_the_probe_is_removed(self):
+        result, calls = self.handed_over()
+
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("NetworkPolicy is enforced", result.stdout)
+        self.assertLess(calls.index("delete namespace jaypay-policy-enforcement"), calls.index("--filename build/charts/argocd/cluster.yaml"))
 
     def test_the_key_and_the_secret_values_reach_the_cluster_as_file_paths_only(self):
         result, calls = self.handed_over()
