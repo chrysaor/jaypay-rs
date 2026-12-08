@@ -54,6 +54,19 @@ spec:
         supplementalGroups: [0]
         seccompProfile:
           type: RuntimeDefault
+      initContainers:
+        {{- range .Values.waitFor }}
+        - name: wait-for-{{ .host }}
+          image: {{ .image }}
+          command: [sh, -c, 'until nc -z -w 2 "$0" "$1"; do sleep 1; done', {{ .host | quote }}, {{ .port | quote }}]
+          resources:
+            {{- toYaml .resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+        {{- end }}
       containers:
         - {{- include "dependency.container" . | nindent 10 }}
           ports:

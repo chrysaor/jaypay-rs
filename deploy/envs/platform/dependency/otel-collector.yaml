@@ -9,6 +9,16 @@ resources:
     memory: 128Mi
   limits:
     memory: 256Mi
+waitFor:
+  - host: clickhouse
+    port: 9000
+    image: clickhouse/clickhouse-server:26.11.12.3-alpine@sha256:d8d3543461848603aad233a644129c5cfe25a519904c6e317ead14d7dd90f5e0
+    resources:
+      requests:
+        cpu: 10m
+        memory: 16Mi
+      limits:
+        memory: 32Mi
 scratch:
   - /var/lib/otelcol
 skippedLogs:
