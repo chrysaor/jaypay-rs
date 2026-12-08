@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- `make cluster-up` refuses a cluster that does not enforce NetworkPolicy. Before it installs anything, one pod calls another and has to be refused once a policy allows no caller, so a cluster such as EKS with the add-on `vpc-cni` left at its default no longer runs the policies as objects that stop nothing ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 - `docs/decisions/` shows the recent decision records, and `0001` to `0050` are in `docs/decisions/archive/0001-0050/` with their own index. Once the folder holds more than 100 records, the 50 oldest move the same way ([#405](https://github.com/chrysaor/jaypay-rs/issues/405))
 
 ### Security
