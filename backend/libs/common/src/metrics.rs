@@ -206,6 +206,16 @@ impl Default for Metrics {
             "Callers that got no database connection within the wait of the pool",
             database::timeouts(),
         );
+        registry.register(
+            "db_lock_timeouts",
+            "Statements that ended because a lock was not given within the wait for a lock",
+            database::lock_timeouts(),
+        );
+        registry.register(
+            "db_deadlocks",
+            "Transactions that PostgreSQL ended to break a deadlock",
+            database::deadlocks(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
