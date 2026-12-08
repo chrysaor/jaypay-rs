@@ -719,6 +719,24 @@ tests:
             exp_annotations:
               summary: 2 members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page
 
+  - name: a top-up that waits for an address longer than 15 minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharges_waiting_for_address{instance="money-query-service:9080", job="jaypay", service="money-query-service"}'
+        values: '0x5 2x10 0x5 3x30'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: RechargeWaitsForAddress
+        exp_alerts: []
+      - eval_time: 40m
+        alertname: RechargeWaitsForAddress
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-query-service
+            exp_annotations:
+              summary: 3 top-ups are not in the region total because the address of their member could not be read. Read GET /money/query/recharges-waiting-for-address
+
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m
     input_series:
