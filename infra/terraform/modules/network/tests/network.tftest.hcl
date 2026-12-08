@@ -16,6 +16,24 @@ mock_provider "aws" {
       region = "ap-northeast-1"
     }
   }
+
+  mock_resource "aws_kms_key" {
+    defaults = {
+      arn = "arn:aws:kms:ap-northeast-1:000000000000:key/00000000-0000-0000-0000-000000000000"
+    }
+  }
+
+  mock_resource "aws_cloudwatch_log_group" {
+    defaults = {
+      arn = "arn:aws:logs:ap-northeast-1:000000000000:log-group:/aws/vpc/jaypay-dev/flow"
+    }
+  }
+
+  mock_resource "aws_iam_role" {
+    defaults = {
+      arn = "arn:aws:iam::000000000000:role/jaypay-dev-flow-log"
+    }
+  }
 }
 
 variables {
@@ -47,17 +65,63 @@ run "no_subnet_gives_an_instance_a_public_address" {
   }
 }
 
-run "the_private_subnets_leave_through_one_nat_gateway_and_the_public_ones_through_the_internet_gateway" {
-  command = plan
+run "each_zone_has_a_nat_gateway_in_its_public_subnet" {
+  command = apply
 
   assert {
-    condition     = one(aws_route_table.private.route).cidr_block == "0.0.0.0/0" && one(aws_route_table.public.route).cidr_block == "0.0.0.0/0"
-    error_message = "a route table has no default route"
+    condition     = { for zone, gateway in aws_nat_gateway.egress : zone => gateway.subnet_id } == { for zone, subnet in aws_subnet.public : zone => subnet.id }
+    error_message = "a zone has no NAT gateway in its own public subnet"
   }
 
   assert {
-    condition     = length(aws_route_table_association.private) == 2 && length(aws_route_table_association.public) == 2
-    error_message = "a subnet has no route table"
+    condition     = { for zone, gateway in aws_nat_gateway.egress : zone => gateway.allocation_id } == { for zone, address in aws_eip.egress : zone => address.id }
+    error_message = "a NAT gateway does not have the address of its zone"
+  }
+}
+
+run "a_private_subnet_leaves_through_the_nat_gateway_of_its_own_zone" {
+  command = apply
+
+  assert {
+    condition     = { for zone, table in aws_route_table.private : zone => one(table.route).nat_gateway_id } == { for zone, gateway in aws_nat_gateway.egress : zone => gateway.id }
+    error_message = "the route table of a private subnet does not name the NAT gateway of its zone"
+  }
+
+  assert {
+    condition     = alltrue([for table in aws_route_table.private : one(table.route).cidr_block == "0.0.0.0/0"])
+    error_message = "the route table of a private subnet has no default route"
+  }
+
+  assert {
+    condition     = { for zone, association in aws_route_table_association.private : zone => [association.subnet_id, association.route_table_id] } == { for zone, subnet in aws_subnet.private : zone => [subnet.id, aws_route_table.private[zone].id] }
+    error_message = "a private subnet does not use the route table of its zone"
+  }
+}
+
+run "the_public_subnets_leave_through_the_internet_gateway" {
+  command = apply
+
+  assert {
+    condition     = one(aws_route_table.public.route).cidr_block == "0.0.0.0/0" && one(aws_route_table.public.route).gateway_id == aws_internet_gateway.this.id
+    error_message = "the public route table has no default route to the internet gateway"
+  }
+
+  assert {
+    condition     = { for zone, association in aws_route_table_association.public : zone => [association.subnet_id, association.route_table_id] } == { for zone, subnet in aws_subnet.public : zone => [subnet.id, aws_route_table.public.id] }
+    error_message = "a public subnet does not use the public route table"
+  }
+}
+
+run "a_third_zone_gets_a_nat_gateway_of_its_own" {
+  command = plan
+
+  variables {
+    zones = ["ap-northeast-1a", "ap-northeast-1c", "ap-northeast-1d"]
+  }
+
+  assert {
+    condition     = length(aws_nat_gateway.egress) == 3 && length(aws_eip.egress) == 3 && length(aws_route_table.private) == 3
+    error_message = "the network does not create a NAT gateway, an address and a private route table for each zone"
   }
 }
 
