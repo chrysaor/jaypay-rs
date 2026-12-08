@@ -235,7 +235,7 @@ def compose_services(docker_dir):
 def rendered_manifests(rendered_dir):
     paths = sorted(glob.glob(os.path.join(rendered_dir, "*.json")) + glob.glob(os.path.join(rendered_dir, "config", "*.json")))
     if not paths:
-        sys.exit(f"{rendered_dir} holds no rendered manifests, run scripts/verify.sh render")
+        sys.exit(f"{rendered_dir} holds no rendered manifests, run scripts/verify/verify.sh render")
     for path in paths:
         if os.path.basename(path) == "ci.json":
             continue

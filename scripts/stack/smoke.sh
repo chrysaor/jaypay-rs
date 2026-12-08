@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 compose_file="$root/infra/docker/compose.yaml"
 env_file="$root/infra/docker/.env"
 web=${SMOKE_WEB_URL:-http://localhost:8090}
@@ -219,12 +219,12 @@ sys.exit(0 if flow["status"] == sys.argv[2] and (flow["failedStep"] or "") == sy
 PY
 }
 
-cluster() { kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" --namespace "${SMOKE_NAMESPACE:?scripts/k8s.sh sets it}" "$@"; }
+cluster() { kubectl --context "${SMOKE_CONTEXT:?scripts/cluster/k8s.sh sets it}" --namespace "${SMOKE_NAMESPACE:?scripts/cluster/k8s.sh sets it}" "$@"; }
 
 every_namespace() {
   local each
   for each in ${SMOKE_NAMESPACES:-$SMOKE_NAMESPACE}; do
-    kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" --namespace "$each" "$@" || return 1
+    kubectl --context "${SMOKE_CONTEXT:?scripts/cluster/k8s.sh sets it}" --namespace "$each" "$@" || return 1
   done
 }
 
@@ -505,16 +505,16 @@ PY
 
 gateway_stats() {
   local pods pod
-  pods=$(kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" --namespace envoy-gateway-system get pods --field-selector status.phase=Running \
+  pods=$(kubectl --context "${SMOKE_CONTEXT:?scripts/cluster/k8s.sh sets it}" --namespace envoy-gateway-system get pods --field-selector status.phase=Running \
     --selector "gateway.envoyproxy.io/owning-gateway-namespace=$SMOKE_NAMESPACE,gateway.envoyproxy.io/owning-gateway-name=gateway" --output name) || return 1
   for pod in $pods; do
-    kubectl --context "${SMOKE_CONTEXT:?scripts/k8s.sh sets it}" get --raw "/api/v1/namespaces/envoy-gateway-system/pods/${pod#pod/}:19001/proxy/stats/prometheus" || return 1
+    kubectl --context "${SMOKE_CONTEXT:?scripts/cluster/k8s.sh sets it}" get --raw "/api/v1/namespaces/envoy-gateway-system/pods/${pod#pod/}:19001/proxy/stats/prometheus" || return 1
   done
 }
 
 sign_ups_failed_open() {
   local count
-  if count=$(gateway_stats 2>"$work/gateway-stats-error" | python3 "$root/scripts/rate_limit.py" failed-open "httproute/$SMOKE_NAMESPACE/web-open-membership/" 2>>"$work/gateway-stats-error"); then
+  if count=$(gateway_stats 2>"$work/gateway-stats-error" | python3 "$root/scripts/stack/rate_limit.py" failed-open "httproute/$SMOKE_NAMESPACE/web-open-membership/" 2>>"$work/gateway-stats-error"); then
     echo "$count"
   else
     log "could not read how many sign-ups failed calls to the rate limit service let through: $(tr -s '\n' ' ' <"$work/gateway-stats-error")" >&2
@@ -525,7 +525,7 @@ case "$stack" in
   compose | kubernetes) ;;
   *) fail "SMOKE_STACK is $stack, use compose or kubernetes" ;;
 esac
-[ -f "$env_file" ] || fail "$env_file is missing, run scripts/init-env.py first"
+[ -f "$env_file" ] || fail "$env_file is missing, run scripts/stack/init-env.py first"
 clickhouse_password=$(sed -n 's/^CLICKHOUSE_PASSWORD=//p' "$env_file")
 umask 077
 printf 'X-ClickHouse-User: otel\nX-ClickHouse-Key: %s\n' "$clickhouse_password" >"$work/clickhouse-auth"
@@ -544,7 +544,7 @@ customer_password=$(generated)
 staff_setting() { sed -n "s/^STAFF_$1=//p" "$env_file"; }
 
 sign_in_staff() {
-  python3 "$root/scripts/sign_in.py" "$admin" staff jaypay-admin-console "$1" <<<"$2" >"$work/staff-tokens" 2>"$work/staff-refusal"
+  python3 "$root/scripts/stack/sign_in.py" "$admin" staff jaypay-admin-console "$1" <<<"$2" >"$work/staff-tokens" 2>"$work/staff-refusal"
 }
 
 staff_sign_in_refused() {
@@ -584,7 +584,7 @@ as_staff() {
 }
 
 sign_in_settlement() {
-  python3 "$root/scripts/sign_in.py" "$settlement" staff jaypay-settlement-site "$(staff_setting "$1_USERNAME")" <<<"$(staff_setting "$1_PASSWORD")" \
+  python3 "$root/scripts/stack/sign_in.py" "$settlement" staff jaypay-settlement-site "$(staff_setting "$1_USERNAME")" <<<"$(staff_setting "$1_PASSWORD")" \
     >"$work/settlement-tokens" 2>"$work/settlement-refusal" ||
     fail "sign in of the default $1 account to the settlement site was refused: $(cat "$work/settlement-refusal")"
   signed_in=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["access_token"])' "$work/settlement-tokens")
@@ -608,7 +608,7 @@ sign_up() {
   call POST "$web/api/membership/memberships" "$(hex 16)" "$sign_up_body"
   if [ "$http_status" = 429 ] && [ "$stack" = kubernetes ]; then
     log "sign-up is limited for the rest of this minute, by an earlier run, waiting for the next"
-    sleep "$(python3 "$root/scripts/rate_limit.py" wait 61)"
+    sleep "$(python3 "$root/scripts/stack/rate_limit.py" wait 61)"
     call POST "$web/api/membership/memberships" "$(hex 16)" "$sign_up_body"
   fi
   [ "$http_status" = 200 ] || fail "sign up of $name returned HTTP $http_status: $(response)"
@@ -626,7 +626,7 @@ sign_up() {
 }
 
 sign_in_customer() {
-  python3 "$root/scripts/sign_in.py" "$web" customer jaypay-customer-site "$1" <<<"$2" >"$work/customer-tokens" 2>"$work/customer-refusal"
+  python3 "$root/scripts/stack/sign_in.py" "$web" customer jaypay-customer-site "$1" <<<"$2" >"$work/customer-tokens" 2>"$work/customer-refusal"
 }
 
 member_tokens() {
@@ -891,7 +891,7 @@ create_staff() {
 
 log "the running realms hold the settings of their realm files and no placeholder"
 keycloak_admin_sign_in
-python3 "$root/scripts/realm_check.py" "$keycloak" "$work/keycloak-admin" "$root/infra/docker/keycloak/import" >"$work/realm-check" 2>&1 ||
+python3 "$root/scripts/stack/realm_check.py" "$keycloak" "$work/keycloak-admin" "$root/infra/docker/keycloak/import" >"$work/realm-check" 2>&1 ||
   fail "the running realms differ from infra/docker/keycloak/import: $(tr '\n' ' ' <"$work/realm-check")"
 
 log "the customer site forwards only the requests its screens make"
@@ -946,7 +946,7 @@ case "$http_status" in
   401 | 403) ;;
   *) fail "member lookup with an ID token returned HTTP $http_status: $(response)" ;;
 esac
-python3 "$root/scripts/sign_in.py" "$web" customer jaypay-partner-site "$(cat "$work/member-$membership_id.email")" "$partner/callback/oidc" \
+python3 "$root/scripts/stack/sign_in.py" "$web" customer jaypay-partner-site "$(cat "$work/member-$membership_id.email")" "$partner/callback/oidc" \
   <<<"$customer_password" >"$work/partner-tokens" 2>"$work/partner-refusal" ||
   fail "sign in of member $membership_id with the client jaypay-partner-site was refused: $(cat "$work/partner-refusal")"
 partner_access=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["access_token"])' "$work/partner-tokens")
@@ -1614,7 +1614,7 @@ limited_after=
 sign_ups=$((sign_in_limit + 5))
 failed_open_before=
 if [ "$stack" = kubernetes ]; then
-  sleep "$(python3 "$root/scripts/rate_limit.py" wait 25)"
+  sleep "$(python3 "$root/scripts/stack/rate_limit.py" wait 25)"
   failed_open_before=$(sign_ups_failed_open)
 fi
 for attempt in $(seq 1 "$sign_ups"); do
@@ -1629,7 +1629,7 @@ case "$stack" in
   kubernetes)
     log "the gateway answers 429 once one address signs up more than $sign_in_limit times a minute, and still serves the other requests"
     failed_open_after=$(sign_ups_failed_open)
-    limit_held=$(python3 "$root/scripts/rate_limit.py" verdict "$sign_in_limit" "$sign_ups" "$limited_after" "$failed_open_before" "$failed_open_after") ||
+    limit_held=$(python3 "$root/scripts/stack/rate_limit.py" verdict "$sign_in_limit" "$sign_ups" "$limited_after" "$failed_open_before" "$failed_open_after") ||
       fail "$limit_held"
     log "$limit_held"
     call POST "$web/api/membership/memberships?$(hex 4)" "$(hex 16)" '{"name":"Smoke Limit","email":"smoke-limit-'$run'@example.com","address":"'$region'","corp":false}'
@@ -1646,7 +1646,7 @@ log "ClickHouse holds no secret of the stack"
 for table in otel_logs otel_traces; do
   curl -sS --fail-with-body --max-time 300 -H @"$work/clickhouse-auth" --data-binary "SELECT * FROM $table FORMAT JSONEachRow" \
     --output "$work/$table.rows" "$clickhouse/?database=otel" || fail "ClickHouse did not return the rows of $table: $(head -c 300 "$work/$table.rows")"
-  held=$(python3 "$root/scripts/stored_secrets.py" "$env_file" "$table" <"$work/$table.rows") ||
+  held=$(python3 "$root/scripts/stack/stored_secrets.py" "$env_file" "$table" <"$work/$table.rows") ||
     fail "ClickHouse holds a secret of infra/docker/.env, ${held:-and the check printed nothing}"
   ! grep -q -F "$api_key" "$work/$table.rows" || fail "ClickHouse holds the API key of the checkout in $table"
 done

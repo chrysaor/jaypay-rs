@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/verify-selftest.XXXXXX")
 trap 'rm -rf "$work"' EXIT
@@ -23,7 +23,7 @@ copy_repo() {
 expect() {
   local step=$1 want=$2 dir=$3 planted=${4:-}
   local out status=0
-  out=$("$dir/scripts/verify.sh" "$step" 2>&1) || status=$?
+  out=$("$dir/scripts/verify/verify.sh" "$step" 2>&1) || status=$?
   if [ "$want" = pass ] && [ "$status" -eq 0 ]; then
     echo "ok   $step passes on a clean copy"
   elif [ "$want" = fail ] && [ "$status" -ne 0 ] && grep -q "^FAILED: $step$" <<<"$out" && grep -q "$planted" <<<"$out"; then
@@ -51,11 +51,11 @@ expect_run() {
 }
 
 changelog() {
-  python3 "$root/scripts/changelog.py" "$@"
+  python3 "$root/scripts/verify/changelog.py" "$@"
 }
 
 steps_of() { sed -nE "s/$1/\\1/p" "$2" | tr ' ' '\n' | sort -u; }
-expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS=\((.*)\)$' "$root/scripts/verify.sh") \
+expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS=\((.*)\)$' "$root/scripts/verify/verify.sh") \
   <(steps_of '.*make verify STEPS="?([^"]*)"?$' "$root/.github/workflows/ci.yml")
 
 compose_images() { cat "$root/infra/docker/compose.yaml" "$root/infra/docker/service-images.yaml" | sed -n 's/^ *image: jaypay\///p' | sort -u; }
@@ -75,11 +75,11 @@ expect charts pass "$clean"
 
 dir=$(copy_repo docs-diagram)
 perl -pi -e 's/forwarded when the staff token carries the role/forwarded at once/' "$dir/docs/diagrams/request-path.svg"
-expect docs fail "$dir" "request-path.svg differs from what scripts/check-docs.py draws"
+expect docs fail "$dir" "request-path.svg differs from what scripts/verify/check-docs.py draws"
 
 dir=$(copy_repo docs-partner)
 perl -pi -e 's/partner test site, port 8094/partner test site/' "$dir/docs/diagrams/request-path.svg"
-expect docs fail "$dir" "request-path.svg differs from what scripts/check-docs.py draws"
+expect docs fail "$dir" "request-path.svg differs from what scripts/verify/check-docs.py draws"
 
 dir=$(copy_repo docs-failure-path)
 perl -pi -e 's{"/banking/info"}{"/banking/information"}' "$dir/backend/services/remittance-service/src/adapter/banking.rs"
@@ -99,7 +99,7 @@ expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path
 
 dir=$(copy_repo docs-overview)
 perl -pi -e 's/a database for each of 7 services/a database for each of 8 services/' "$dir/docs/diagrams/overview.svg"
-expect docs fail "$dir" "overview.svg differs from what scripts/check-docs.py draws"
+expect docs fail "$dir" "overview.svg differs from what scripts/verify/check-docs.py draws"
 
 dir=$(copy_repo docs-overview-alt)
 perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
@@ -220,7 +220,7 @@ repo="$work/migrations"
 migrations="$repo/backend/services/planted-service/migrations"
 crate_migrations="$repo/backend/libs/planted-crate/migrations"
 in_migrations() { git -C "$repo" -c user.name=selftest -c user.email=selftest@example.invalid "$@"; }
-check_migrations() { python3 "$root/scripts/check-migrations.py" "$repo"; }
+check_migrations() { python3 "$root/scripts/verify/check-migrations.py" "$repo"; }
 undo_migrations() { in_migrations checkout --quiet -- . && in_migrations clean --quiet -fd; }
 git init --quiet --initial-branch develop "$repo"
 mkdir -p "$migrations" "$crate_migrations"
@@ -234,7 +234,7 @@ expect_run "migrations before the first release with a misnamed one" fail "0004_
 undo_migrations
 shallow="$work/migrations-shallow"
 git clone --quiet --depth 1 --no-tags "file://$repo" "$shallow"
-expect_run "migrations in a shallow clone without tags" fail "fetch the history and the tags" python3 "$root/scripts/check-migrations.py" "$shallow"
+expect_run "migrations in a shallow clone without tags" fail "fetch the history and the tags" python3 "$root/scripts/verify/check-migrations.py" "$shallow"
 in_migrations tag v9.0.0
 echo 'alter table planted add column city text;' >"$migrations/0004_city.sql"
 expect_run "migrations with a new one above the released" pass "" check_migrations
@@ -285,7 +285,7 @@ perl -0pi -e 's/(\n  frontend-web:\n(?:    .*\n)*?    image: jaypay\/frontend-we
 expect env fail "$dir" ZOOKEEPER_CONNECT
 
 dir=$(copy_repo scripts-seed)
-printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/test_seed.py"
+printf '\n\nclass PlantedTest(unittest.TestCase):\n    def test_planted(self):\n        self.fail("planted")\n' >>"$dir/scripts/stack/test_seed.py"
 expect scripts fail "$dir" test_planted
 
 dir=$(copy_repo scripts-image-exception)
@@ -326,7 +326,7 @@ perl -ni -e 'print unless /^    frontend: sha256:/' "$dir/deploy/charts/frontend
 expect charts fail "$dir" "image.digests pins no digest of frontend"
 
 dir=$(copy_repo scripts-cluster-context)
-perl -pi -e 's/kubectl --context "\$context"/kubectl/' "$dir/scripts/cluster.sh"
+perl -pi -e 's/kubectl --context "\$context"/kubectl/' "$dir/scripts/cluster/cluster.sh"
 expect scripts fail "$dir" "test_every_call_names_the_context"
 
 dir=$(copy_repo charts-authority)
@@ -342,7 +342,7 @@ dir=$(copy_repo charts-dependency)
 perl -pi -e 's/^image: postgres:18\.7/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
 expect charts fail "$dir" "postgres: image postgres:17.0"
 expect charts fail "$dir" "run make dependency-images"
-expect_run "dependency-images writes the image of compose.yaml" pass "" python3 "$dir/scripts/check-deploy.py" "$dir" "$dir/build/charts" --write-dependency-images
+expect_run "dependency-images writes the image of compose.yaml" pass "" python3 "$dir/scripts/verify/check-deploy.py" "$dir" "$dir/build/charts" --write-dependency-images
 expect_run "dependency-images leaves the checked-in values" pass "" diff -r deploy/envs "$dir/deploy/envs"
 
 dir=$(copy_repo charts-built-dependency)
@@ -373,7 +373,7 @@ dir=$(copy_repo charts-job-policy)
 perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect charts fail "$dir" "keycloak-config calls keycloak on port http, but no NetworkPolicy allows it"
 
-expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unittest discover -s "$root/scripts" -p test_realm_check.py
+expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unittest discover -s "$root/scripts/stack" -p test_realm_check.py
 
 dir=$(copy_repo charts-policy-extra)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1event-flow-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -512,7 +512,7 @@ perl -pi -e 's/pathParamPrefix:/pathParamPrefixes:/' "$dir/deploy/charts/gitops/
 expect charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
 
 dir=$(copy_repo charts-argocd-version)
-perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify.sh"
+perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect charts fail "$dir" "argocd: core-install.yaml of"
 
 dir=$(copy_repo charts-argocd-patch)
@@ -520,7 +520,7 @@ perl -pi -e 's/name: argocd-repo-server$/name: argocd-repo-servers/' "$dir/deplo
 expect charts fail "$dir" "argocd-repo-server does not mount jaypay-git"
 
 dir=$(copy_repo charts-envoy-gateway-version)
-perl -pi -e 's/^ENVOY_GATEWAY_INSTALL_SHA256=.*/ENVOY_GATEWAY_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify.sh"
+perl -pi -e 's/^ENVOY_GATEWAY_INSTALL_SHA256=.*/ENVOY_GATEWAY_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
 expect charts fail "$dir" "envoy-gateway: install.yaml of"
 
 dir=$(copy_repo charts-envoy-gateway-image)
@@ -565,7 +565,7 @@ perl -0pi -e 's|("node_modules/cross-spawn": \{\s+"version": ")[0-9.]+|${1}7.0.6
 expect dependencies fail "$dir" "cross-spawn"
 
 dir=$(copy_repo dependencies-archive)
-perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify.sh"
+perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
 expect dependencies fail "$dir" "does not match its pinned SHA-256"
 
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }

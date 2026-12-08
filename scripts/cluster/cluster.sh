@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 context=${K8S_CONTEXT:-}
 timeout=${K8S_TIMEOUT:-1800}
@@ -12,7 +12,7 @@ argocd_install=build/charts/argocd/cluster.yaml
 operator_install=build/charts/external-secrets/cluster.yaml
 candidates=(platform dev staging prod)
 envs=()
-helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify.sh)
+helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)
 
 log() { echo "cluster: $*"; }
 fail() { echo "cluster: FAILED: $*" >&2; exit 1; }
@@ -25,7 +25,7 @@ env_namespace() {
   if [ -f "deploy/envs/$1/gitops.yaml" ]; then env_setting "$1" namespace; else echo "$1"; fi
 }
 chart_revision() { sed -n 's/^chartRevision: *//p' "$environments/$1/$1/charts.yaml"; }
-. scripts/k8s-lib.sh
+. scripts/cluster/k8s-lib.sh
 
 require_context() {
   [ -n "$context" ] ||
@@ -179,7 +179,7 @@ hand_over() {
 
 up() {
   require_inputs
-  scripts/verify.sh charts
+  scripts/verify/verify.sh charts
   hand_over
 }
 

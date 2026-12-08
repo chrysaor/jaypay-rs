@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 env_file="$root/infra/docker/.env"
 keycloak=${E2E_KEYCLOAK_URL:-http://localhost:8092}
 run=$(date +%s)$$
@@ -34,9 +34,9 @@ curl -fsS -o /dev/null --max-time 10 "${E2E_WEB_URL:-http://localhost:8090}/" ||
   { echo "e2e: FAILED: the web site does not answer, run make up first" >&2; exit 1; }
 
 if [ -z "${E2E_SHOP_URL:-}" ]; then
-  python3 "$root/scripts/shop_key.py" issue &&
+  python3 "$root/scripts/stack/shop_key.py" issue &&
     (cd "$root/infra/docker" && docker compose up -d --wait shop-server) &&
-    python3 "$root/scripts/shop_key.py" retire ||
+    python3 "$root/scripts/stack/shop_key.py" retire ||
     { echo "e2e: FAILED: the demo shop got no API key, see make shop-key" >&2; exit 1; }
 fi
 

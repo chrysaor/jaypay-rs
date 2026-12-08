@@ -58,7 +58,7 @@ jobs:
 
       - name: Collect the service logs
         if: failure()
-        run: python3 scripts/stack-logs.py "$RUNNER_TEMP/stack-logs"
+        run: python3 scripts/stack/stack-logs.py "$RUNNER_TEMP/stack-logs"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:

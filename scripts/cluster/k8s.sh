@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 profile=jaypay
 context=kind-$profile
@@ -25,7 +25,7 @@ timeout=${K8S_TIMEOUT:-1200}
 host_git=$root/build/k8s/git
 mirror=$host_git/$(basename "$repo_path")
 environments=$root/build/k8s/environments
-helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify.sh)
+helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)
 mkdir -p build/k8s
 export KUBECONFIG=$root/build/k8s/kubeconfig
 export GIT_AUTHOR_NAME="make k8s-up" GIT_AUTHOR_EMAIL=k8s-up@jaypay.localhost
@@ -44,7 +44,7 @@ repository_envs=()
 
 state=build/k8s
 argocd_install=build/charts/argocd/local.yaml
-. scripts/k8s-lib.sh
+. scripts/cluster/k8s-lib.sh
 
 rendered_containers() {
   python3 - "$1" "${envs[@]/#/build/charts/}" <<'PY'
@@ -247,7 +247,7 @@ gateway_service() {
 
 up() {
   local started=$SECONDS deployed name env kind
-  scripts/verify.sh charts
+  scripts/verify/verify.sh charts
   read_environment_repository
   render_repository_gitops
   start_cluster
@@ -295,7 +295,7 @@ up() {
 
 policies_accepted() {
   cluster get envoyextensionpolicy,securitypolicy,backendtrafficpolicy,clienttrafficpolicy --all-namespaces --output json |
-    python3 "$root/scripts/gateway_policies.py" >"$state/refused-policies" && return 0
+    python3 "$root/scripts/cluster/gateway_policies.py" >"$state/refused-policies" && return 0
   head -c 600 "$state/refused-policies" >"$state/last"
   return 1
 }
@@ -378,7 +378,7 @@ smoke_environment() {
     SMOKE_BANKING_URL="http://127.0.0.1:$banking" SMOKE_KEYCLOAK_URL=http://localhost:8092 SMOKE_MONEY_URL="http://127.0.0.1:$money" \
     SMOKE_GRAFANA_URL="http://127.0.0.1:$grafana" SMOKE_VAULT_URL="http://127.0.0.1:$vault" \
     SMOKE_SERVICE_URLS="http://127.0.0.1:$banking http://127.0.0.1:$money" \
-    SMOKE_SERVICE_NAME=gateway SMOKE_BANKING_TOKEN_FILE="$tokens/gateway-banking-service" SMOKE_MONEY_TOKEN_FILE="$tokens/gateway-money-service" scripts/smoke.sh
+    SMOKE_SERVICE_NAME=gateway SMOKE_BANKING_TOKEN_FILE="$tokens/gateway-banking-service" SMOKE_MONEY_TOKEN_FILE="$tokens/gateway-money-service" scripts/stack/smoke.sh
   callers_are_proven
 }
 
@@ -502,7 +502,7 @@ policy_check() {
   local env
   for env in "${envs[@]}"; do
     [ -f "build/charts/$env.json" ] || fail "build/charts/$env.json is missing, run make k8s-up first"
-    python3 scripts/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$context"
+    python3 scripts/cluster/policy-check.py "$root" "build/charts/$env.json" "$(env_namespace "$env")" "$context"
   done
 }
 
@@ -513,7 +513,7 @@ admission_check() {
       log "admission-check: $env reads an environment repository without admission-policy/, so it has no pod rules, skipped"
       continue
     fi
-    python3 scripts/admission-check.py "$root" "$(env_namespace "$env")" "$context"
+    python3 scripts/cluster/admission-check.py "$root" "$(env_namespace "$env")" "$context"
   done
 }
 

@@ -26,4 +26,4 @@ def built(root="."):
 if __name__ == "__main__":
     if sys.argv[1:] != ["built"]:
         sys.exit("usage: service_images.py built")
-    print(" ".join(built(pathlib.Path(__file__).resolve().parents[1])))
+    print(" ".join(built(pathlib.Path(__file__).resolve().parents[2])))

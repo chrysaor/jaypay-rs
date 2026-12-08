@@ -239,10 +239,10 @@ def kafka_facts(root, name):
     source = os.path.join("backend", "services", name, "src")
     code = "".join(read(os.path.join(directory, file)) for directory, _, files in os.walk(os.path.join(root, source)) for file in sorted(files) if file.endswith(".rs"))
     if not code:
-        return {"produces": set(), "consumes": set()}, [f"scripts/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics from"]
+        return {"produces": set(), "consumes": set()}, [f"scripts/verify/check-docs.py: {name} is built in this repository, but {source} holds no Rust code to read its Kafka topics from"]
     facts = {"produces": {topic for call, topic in PRODUCERS.items() if call in code},
              "consumes": {topic for call, topic in CONSUMERS.items() if call in code}}
-    return facts, [f"scripts/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/check-docs.py whether it writes or reads it"
+    return facts, [f"scripts/verify/check-docs.py: {name} names the Kafka topic {topic} in {source}, teach scripts/verify/check-docs.py whether it writes or reads it"
                    for topic in sorted(TOPIC_PURPOSES) if topic in code and topic not in facts["produces"] | facts["consumes"]]
 
 
@@ -279,8 +279,8 @@ def model(root):
             problems.append(f"{name}: compose.yaml has no service {name}")
     missing = sorted(http - set(CALL_PURPOSES) - {(a, b) for a, b in http if a in sites + [GATEWAY]})
     stale = sorted(set(CALL_PURPOSES) - http)
-    problems += [f"scripts/check-docs.py: {a} calls {b} in {CALLS_FILE}, add its purpose to CALL_PURPOSES" for a, b in missing]
-    problems += [f"scripts/check-docs.py: CALL_PURPOSES lists {a} calling {b}, which {CALLS_FILE} does not" for a, b in stale]
+    problems += [f"scripts/verify/check-docs.py: {a} calls {b} in {CALLS_FILE}, add its purpose to CALL_PURPOSES" for a, b in missing]
+    problems += [f"scripts/verify/check-docs.py: CALL_PURPOSES lists {a} calling {b}, which {CALLS_FILE} does not" for a, b in stale]
     problems += [f"compose.yaml has no service {name}, which the overview draws" for name in COMPONENTS if name not in compose]
     keycloak = compose.get("keycloak", {}).get("ports") or []
     if not keycloak:
@@ -535,9 +535,9 @@ def kafka(m):
             topics.setdefault(topic, (set(), set()))[0].add(service)
         for topic in info[service]["consumes"]:
             topics.setdefault(topic, (set(), set()))[1].add(service)
-    problems = [f"scripts/check-docs.py: {t} is a Kafka topic, add its purpose to TOPIC_PURPOSES" for t in sorted(set(topics) - set(TOPIC_PURPOSES))]
-    problems += [f"scripts/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes and reads" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
-    problems += [f"scripts/check-docs.py: the Kafka diagram expects one service to read {t}, found {sorted(readers) or 'none'}"
+    problems = [f"scripts/verify/check-docs.py: {t} is a Kafka topic, add its purpose to TOPIC_PURPOSES" for t in sorted(set(topics) - set(TOPIC_PURPOSES))]
+    problems += [f"scripts/verify/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes and reads" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
+    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects one service to read {t}, found {sorted(readers) or 'none'}"
                  for t, (writers, readers) in sorted(topics.items()) if len(readers) != 1 or not writers]
     if problems:
         return None, problems
@@ -668,7 +668,7 @@ def check_services_doc(root, m):
 def picture_problems(text, document, link, description):
     alt = re.search(rf"^!\[(.*)\]\({re.escape(link)}\)$", text, re.MULTILINE)
     return [] if alt and alt.group(1) == description else [
-        f"{document}: the text of {link} differs from its description, which scripts/check-docs.py draws:\n{description}"]
+        f"{document}: the text of {link} differs from its description, which scripts/verify/check-docs.py draws:\n{description}"]
 
 
 def check_readme(root, m, descriptions):
@@ -811,7 +811,7 @@ def cluster_volumes(root):
         for file in sorted(files):
             path = os.path.relpath(os.path.join(directory, file), root)
             if os.sep + "templates" + os.sep in path and path != DATA_CLAIM_HELPER and re.search(r"volumeClaimTemplates|[pP]ersistentVolumeClaim", read(os.path.join(root, path))):
-                problems.append(f"{path} claims a volume outside {DATA_CLAIM}, teach scripts/check-docs.py to find it for {CLUSTER_STATE_DOC}")
+                problems.append(f"{path} claims a volume outside {DATA_CLAIM}, teach scripts/verify/check-docs.py to find it for {CLUSTER_STATE_DOC}")
     environments = os.path.join(root, ENVIRONMENTS_DIR)
     for environment in sorted(os.listdir(environments)):
         dependencies = os.path.join(environments, environment, "dependency")
@@ -882,11 +882,11 @@ def main():
     for name, content in rendered.items():
         path = os.path.join(directory, name)
         if not os.path.exists(path) or read(path) != content:
-            problems.append(f"{DIAGRAM_DIR}/{name} differs from what scripts/check-docs.py draws, run make diagrams")
+            problems.append(f"{DIAGRAM_DIR}/{name} differs from what scripts/verify/check-docs.py draws, run make diagrams")
     known = set(rendered)
     for name in sorted(os.listdir(directory)) if os.path.isdir(directory) else []:
         if name not in known:
-            problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/check-docs.py")
+            problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/verify/check-docs.py")
     problems += check_services_doc(root, m)
     problems += check_readme(root, m, descriptions)
     problems += check_failure_paths(root)

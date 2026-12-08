@@ -7,7 +7,7 @@ import tempfile
 import unittest
 import uuid
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 CHART_REVISION = "5d04166" + "0" * 33
 PLANTED_KEY = uuid.uuid4().hex
 PLANTED_VALUE = uuid.uuid4().hex
@@ -51,7 +51,7 @@ class AClusterThatExists(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.work = pathlib.Path(directory.name)
         self.root = self.work / "jaypay"
-        copied = ["scripts/cluster.sh", "scripts/k8s-lib.sh", "scripts/verify.sh", "scripts/pod_restarts.py",
+        copied = ["scripts/cluster/cluster.sh", "scripts/cluster/k8s-lib.sh", "scripts/verify/verify.sh", "scripts/cluster/pod_restarts.py",
                   "deploy/cluster/ebs-storage-class.yaml",
                   *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]
         for path in copied:
@@ -101,7 +101,7 @@ class AClusterThatExists(unittest.TestCase):
     def run_command(self, command="hand-over", **variables):
         env = {key: value for key, value in os.environ.items() if not key.startswith("K8S_")}
         env.update(PATH=f"{self.work}:{os.environ['PATH']}", FAKE_STATE=str(self.work), K8S_POLL="0", **variables)
-        result = subprocess.run([str(self.root / "scripts" / "cluster.sh"), command],
+        result = subprocess.run([str(self.root / "scripts" / "cluster" / "cluster.sh"), command],
                                 capture_output=True, text=True, env=env, timeout=120,
                                 stdin=subprocess.DEVNULL)
         calls = self.work / "calls"

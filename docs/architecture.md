@@ -37,7 +37,7 @@ money-service runs the top-up saga on the crate durably in its own database and 
 
 ![Seven services each use their own PostgreSQL database, and membership-service reads the email encryption key from Vault.](diagrams/storage.svg)
 
-`make diagrams` draws these four pictures from `deploy/envs/local/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka producers and consumers that `scripts/check-docs.py` finds in the code of the services, and `make verify` fails when a committed picture differs from what the script draws. [docs/services.md](services.md#money-service) walks through the saga top-up step by step.
+`make diagrams` draws these four pictures from `deploy/envs/local/network-policy/calls.yaml`, `infra/docker/compose.yaml`, `infra/docker/service-images.yaml` and the Kafka producers and consumers that `scripts/verify/check-docs.py` finds in the code of the services, and `make verify` fails when a committed picture differs from what the script draws. [docs/services.md](services.md#money-service) walks through the saga top-up step by step.
 
 ## Services and components
 
@@ -109,7 +109,7 @@ Each row is a call that a flow moving money makes to another service, and each c
 - 5xx: the other service answered 5xx and did nothing.
 - Repeat after a change: a party changed after the first request, and the same request was sent again.
 
-`HttpClient` in `backend/libs/common/src/http_client.rs` counts every call in `http_client_requests_seconds` by route, status and outcome, and Prometheus adds the caller as `service`, so a cell is the rate of the series it names. The dashboard JayPay flows shows these two columns by caller and route, and the repeats below by service, request and answer. `scripts/check-docs.py` fails when a route that the adapters `banking.rs`, `money.rs` and `membership.rs` of these services call is missing here, or a row names a call they no longer make.
+`HttpClient` in `backend/libs/common/src/http_client.rs` counts every call in `http_client_requests_seconds` by route, status and outcome, and Prometheus adds the caller as `service`, so a cell is the rate of the series it names. The dashboard JayPay flows shows these two columns by caller and route, and the repeats below by service, request and answer. `scripts/verify/check-docs.py` fails when a route that the adapters `banking.rs`, `money.rs` and `membership.rs` of these services call is missing here, or a row names a call they no longer make.
 
 | Caller | Call | Lost answer | 5xx | Repeat after a change |
 | --- | --- | --- | --- | --- |
@@ -154,7 +154,7 @@ payment-service and remittance-service count the repeats of the payments and rem
 
 ### The series of jaypay_repeated_requests_total
 
-Each label of `jaypay_repeated_requests_total` is a fixed string in the code, never a request id or a member id, so the series are the kinds of request that `Repeatable` names in `backend/services/<service>/src/application.rs` with the answers they can get: at most 20 series in each environment, 16 from money-service, 2 from payment-service and 2 from remittance-service. A confirmation of a payout or a transfer names only the earlier entry, so it can only be the same request. `scripts/check-docs.py` reads the names of `Repeatable` in these services and fails when this table misses one or lists one the code no longer names, when a row of the failure path table names a request money-service does not count, and when the number above differs from its rows.
+Each label of `jaypay_repeated_requests_total` is a fixed string in the code, never a request id or a member id, so the series are the kinds of request that `Repeatable` names in `backend/services/<service>/src/application.rs` with the answers they can get: at most 20 series in each environment, 16 from money-service, 2 from payment-service and 2 from remittance-service. A confirmation of a payout or a transfer names only the earlier entry, so it can only be the same request. `scripts/verify/check-docs.py` reads the names of `Repeatable` in these services and fails when this table misses one or lists one the code no longer names, when a row of the failure path table names a request money-service does not count, and when the number above differs from its rows.
 
 | Service | Request | Answer |
 | --- | --- | --- |

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root"
 
 [ $# -ge 3 ] || { echo "usage: push-charts.sh <registry> <version> <chart directory>..." >&2; exit 2; }
@@ -10,7 +10,7 @@ shift 2
 grep -Eqx '[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?' <<<"$version" ||
   { echo "$version is no semantic version, and a chart is published under one" >&2; exit 2; }
 
-helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify.sh)
+helm_image=$(sed -n 's/^HELM_IMAGE=//p' scripts/verify/verify.sh)
 packages=${CHART_PACKAGES:-$root/build/chart-packages}
 sign_in=${DOCKER_CONFIG:-$HOME/.docker}/config.json
 host=${registry%%/*}
@@ -26,7 +26,7 @@ helm() {
 }
 
 mkdir -p "$packages"
-scripts/pull-image.sh "$helm_image"
+scripts/verify/pull-image.sh "$helm_image"
 for chart in "$@"; do
   name=$(basename "$chart")
   helm package "$chart" --version "$version" --app-version "$version" --destination /packages

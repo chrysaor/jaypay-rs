@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 SCRIPT = os.path.join(ROOT, "infra", "docker", "vault", "encryption-key.sh")
 
 FAKE_VAULT = """#!/bin/sh

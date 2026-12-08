@@ -39,9 +39,9 @@ make down
 | --- | --- |
 | `make images` | Builds the services, the sites and the gateway |
 | `make up` | Writes `infra/docker/.env` with random secrets the first time and starts the stack |
-| `make seed` | Deletes the data of the stack and fills it with the customers, the merchant and the payments of `scripts/seed.json` |
+| `make seed` | Deletes the data of the stack and fills it with the customers, the merchant and the payments of `scripts/stack/seed.json` |
 | `make smoke` | Drives the stack end to end through both sites and exits non-zero on the first failure |
-| `make traffic` | Drives every flow at the rates of `scripts/traffic.json`, then checks the ledger, the merchants, the wallets and what is left over, and exits non-zero when one check fails |
+| `make traffic` | Drives every flow at the rates of `scripts/stack/traffic.json`, then checks the ledger, the merchants, the wallets and what is left over, and exits non-zero when one check fails |
 | `make down` | Stops the stack and keeps its volumes |
 
 Then open these. Every host port binds to `127.0.0.1`.

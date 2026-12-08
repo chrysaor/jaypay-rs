@@ -74,7 +74,7 @@ gateway_certificates() {
 
 report_restarts() {
   local restarted pod_namespace pod container text
-  restarted=$(cluster get pods --all-namespaces --output json | python3 scripts/pod_restarts.py)
+  restarted=$(cluster get pods --all-namespaces --output json | python3 scripts/cluster/pod_restarts.py)
   if [ -z "$restarted" ]; then
     log "no container restarted"
     return

@@ -5,7 +5,7 @@ import subprocess
 import sys
 from urllib.parse import quote, quote_plus
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 COMPOSE = ["docker", "compose", "-f", os.path.join(ROOT, "infra", "docker", "compose.yaml")]
 ENV_FILE = os.path.join(ROOT, "infra", "docker", ".env")
 PRINTED_SECRET = re.compile(r"(Unseal Key|Root Token): \S+")
@@ -39,7 +39,7 @@ def run(*args):
 
 def main():
     if len(sys.argv) != 2:
-        sys.exit("usage: scripts/stack-logs.py <directory>")
+        sys.exit("usage: scripts/stack/stack-logs.py <directory>")
     target = sys.argv[1]
     os.makedirs(target, exist_ok=True)
     known = secrets()

@@ -13,7 +13,7 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
-REALM_DIR = os.path.join(SCRIPTS, "..", "infra", "docker", "keycloak", "import")
+REALM_DIR = os.path.join(SCRIPTS, "..", "..", "infra", "docker", "keycloak", "import")
 PLACEHOLDER = re.compile(r"\$\{([A-Z][A-Z0-9_]*)\}")
 
 
