@@ -269,6 +269,101 @@ async fn takes_the_key_of_a_merchant_and_refuses_a_missing_an_unknown_and_a_revo
 }
 
 #[tokio::test]
+async fn a_merchant_replaces_a_key_without_a_gap() {
+    let service = Payment::start().await;
+    let merchant = service.jaypay.merchant();
+    let path = format!("{}/merchants/{merchant}/api-keys", service.service);
+    let as_merchant =
+        |request: RequestBuilder| request.header(SITE, "true").header(MEMBER, &merchant);
+    let scopes = r#"{"scopes":["CHECKOUT"]}"#.to_owned();
+
+    let (status, first) = service
+        .send(as_merchant(json(
+            service.client().post(&path),
+            scopes.clone(),
+        )))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let before = open(&service, &shown(&first), "3000").await;
+
+    let (status, second) = service
+        .send(as_merchant(json(service.client().post(&path), scopes)))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    assert_ne!(shown(&second), shown(&first));
+
+    let between = open(&service, &shown(&second), "4000").await;
+    for credential in [shown(&first), shown(&second)] {
+        for session in [&before, &between] {
+            status_for_merchant(&service, &credential, session_id(session)).await;
+        }
+        open(&service, &credential, "5000").await;
+    }
+    let keys = listed(&service, &merchant).await;
+    assert_eq!(keys.as_array().unwrap().len(), 2, "{keys}");
+    assert!(
+        keys.as_array()
+            .unwrap()
+            .iter()
+            .all(|key| key["revokedAt"].is_null())
+    );
+
+    let (status, revoked) = service
+        .send(as_merchant(
+            service
+                .client()
+                .delete(format!("{path}/{}", first["keyId"])),
+        ))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{revoked}");
+
+    let (status, answer) = open_with(
+        &service,
+        Some(&shown(&first)),
+        order(&order_id(), "3000", RETURN_URL),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
+    assert_eq!(error(&answer), "INVALID_API_KEY");
+    for session in [&before, &between] {
+        let read = status_for_merchant(&service, &shown(&second), session_id(session)).await;
+        assert_eq!(read["status"], "OPEN");
+    }
+    open(&service, &shown(&second), "6000").await;
+
+    let (status, changes) = service
+        .send(as_merchant(service.client().get(format!(
+            "{}/merchants/{merchant}/api-key-changes",
+            service.service
+        ))))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{changes}");
+    let recorded: Vec<(Value, Value, Value)> = changes["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|change| {
+            (
+                change["keyId"].clone(),
+                change["action"].clone(),
+                change["changedBy"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            (first["keyId"].clone(), "REVOKED".into(), "MEMBER".into()),
+            (second["keyId"].clone(), "ISSUED".into(), "MEMBER".into()),
+            (first["keyId"].clone(), "ISSUED".into(), "MEMBER".into()),
+        ],
+        "{changes}"
+    );
+    let written = changes.to_string();
+    assert!(!written.contains(&shown(&first)) && !written.contains(&shown(&second)));
+}
+
+#[tokio::test]
 async fn a_key_belongs_to_a_corporate_member_and_only_that_merchant_revokes_it() {
     let service = Payment::start().await;
     let merchant = service.jaypay.merchant();

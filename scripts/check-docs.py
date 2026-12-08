@@ -38,10 +38,12 @@ CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
     "consume_wallet_recharges": "jaypay.wallet.recharged",
 }
-SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site", "frontend-settlement": "settlement site"}
+SITE_ROLES = {"frontend-web": "customer site", "frontend-admin": "admin console", "frontend-partner": "partner test site", "frontend-settlement": "settlement site",
+              "frontend-shop": "demo shop", "frontend-developers": "developer site"}
 GATEWAY = "gateway"
 GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite", "settlement": "settlementSite"}
+SITES_WITHOUT_SIGN_IN = {"shop": "shopSite", "developers": "developersSite"}
 REQUEST_PATH = "request-path.svg"
 OVERVIEW = "overview.svg"
 ARCHITECTURE_DOC = os.path.join("docs", "architecture.md")
@@ -218,13 +220,16 @@ def gateway_sites(root):
     text = read(os.path.join(root, GATEWAY_VALUES))
     listeners = dict(re.findall(r"^  ([a-z]+): (\d+)$", re.search(r"^listeners:\n((?:  .*\n)+)", text, re.MULTILINE).group(1), re.MULTILINE))
     sites = {}
-    for listener, key in GATEWAY_SITES.items():
+    for listener, key in {**GATEWAY_SITES, **SITES_WITHOUT_SIGN_IN}.items():
         section = re.search(rf"^{key}:\n((?:  .*\n)+)", text, re.MULTILINE).group(1)
         services = re.search(r"^  services:\n((?:    .*\n)+)", section, re.MULTILINE)
+        realm = re.search(r"^    paths: \[/realms/([a-z]+)/", section, re.MULTILINE)
+        server = re.search(r"^  server: (\S+)$", section, re.MULTILINE)
         sites[listener] = {
             "port": listeners[listener],
             "site": re.search(r"^  site: (\S+)$", section, re.MULTILINE).group(1),
-            "realm": re.search(r"^    paths: \[/realms/([a-z]+)/", section, re.MULTILINE).group(1),
+            "realm": realm.group(1) if realm else None,
+            "server": server.group(1) if server else None,
             "services": sorted(re.findall(r"^    [a-z-]+: (\S+)$", services.group(1), re.MULTILINE)) if services else [],
         }
     return sites
@@ -244,11 +249,13 @@ def kafka_facts(root, name):
 def model(root):
     compose = compose_services(root)
     services = sorted(service_images.load(root))
-    sites = [f"frontend-{app}" for app in sorted(os.listdir(os.path.join(root, "frontend", "apps")))]
+    apps = [f"frontend-{app}" for app in sorted(os.listdir(os.path.join(root, "frontend", "apps")))]
+    sites = apps
     workloads = services + sites + [GATEWAY]
     calls = read_calls(os.path.join(root, CALLS_FILE))
     http = {(a, b) for a, b, port in calls if port == "http" and a in workloads and b in workloads}
-    facts, problems = {}, []
+    facts = {}
+    problems = []
     for name in services:
         facts[name], found = kafka_facts(root, name)
         problems += found
@@ -288,12 +295,12 @@ def short(name):
 
 def request_path(m):
     info = m["info"]
-    web, admin, partner, settlement = (m["gateway"][key] for key in ("web", "admin", "partner", "settlement"))
+    web, admin, partner, settlement, shop, developers = (m["gateway"][key] for key in ("web", "admin", "partner", "settlement", "shop", "developers"))
     web_targets, admin_targets = set(web["services"]), set(admin["services"])
     row = request_order(m)
     box_w, gap, x0, side_w, right_w = 140, 12, 16, 150, 210
     row_width = x0 * 2 + len(row) * box_w + (len(row) - 1) * gap
-    width, height = row_width + right_w + 90, 424
+    width, height = row_width + right_w + 90, 532
     cx = {name: x0 + i * (box_w + gap) + box_w / 2 for i, name in enumerate(row)}
     lane, top, sy, sh, web_bus, admin_bus = 30, 48, 234, 48, 148, 180
     middle, bottom, sign_in_y = top + 26, top + 52, top + 72
@@ -305,7 +312,10 @@ def request_path(m):
               f"and then forwards to {', '.join(sorted(admin_targets))}. On port {partner['port']} it serves the partner test site from "
               f"{partner['site']} and passes the sign-in of the realm {partner['realm']} to Keycloak. On port {settlement['port']} it serves the "
               f"settlement site from {settlement['site']}, passes the sign-in of the realm {settlement['realm']} to Keycloak, checks the staff token, "
-              f"its role and its groups for the view of every call, and then forwards to {', '.join(settlement['services'])}.")
+              f"its role and its groups for the view of every call, and then forwards to {', '.join(settlement['services'])}. "
+              f"On port {shop['port']} it serves the demo shop from {shop['site']} and forwards /api/ to {shop['server']}, which stands for the server "
+              f"of a company outside JayPay: it opens and reads checkout sessions on port {web['port']} with its API key. "
+              f"On port {developers['port']} it serves the developer site from {developers['site']}. Neither of the two has a sign-in.")
 
     def site_center(targets):
         return cx[row[round(sum(row.index(t) for t in targets) / len(targets) - 0.01)]]
@@ -375,21 +385,37 @@ def request_path(m):
     svg.path([(settlement_c + 60, settlement_y + sh), (settlement_c + 60, low), (outside, low), (outside, top + 40)], "green")
     svg.arrow([(outside, top + 40), (keycloak_x + right_w, top + 40)], "green", "greenf")
     svg.label(outside - 8, low - 6, f"sign-in and keys, /realms/{settlement['realm']}/", "greenf", "end")
-    svg.height = low + 16
+    outside_y = low + 40
+    shop_x = x0 + side_w + 40
+    server_x = shop_x + 200 + 60
+    developers_x = server_x + right_w + 80
+    svg.box(x0, outside_y, side_w, sh, shop["site"], "static files")
+    svg.box(shop_x, outside_y, 200, sh, GATEWAY, f"{SITE_ROLES[shop['site']]}, port {shop['port']}")
+    svg.arrow([(shop_x, outside_y + sh / 2), (x0 + side_w, outside_y + sh / 2)], "gray", "grayf")
+    svg.label(shop_x - 20, outside_y + sh / 2 - 8, "site", "grayf", "middle")
+    svg.box(server_x, outside_y, right_w, sh, shop["server"], "holds the API key of the shop")
+    svg.arrow([(shop_x + 200, outside_y + sh / 2), (server_x, outside_y + sh / 2)], "gray", "grayf")
+    svg.label(shop_x + 230, outside_y + sh / 2 - 8, "/api/", "grayf", "middle")
+    svg.label(server_x, outside_y + sh + 18, f"opens and reads checkout sessions on port {web['port']}, as a company outside JayPay does", "grayf")
+    svg.box(developers_x, outside_y, 200, sh, GATEWAY, f"{SITE_ROLES[developers['site']]}, port {developers['port']}")
+    svg.box(developers_x + 240, outside_y, side_w + 20, sh, developers["site"], "static files")
+    svg.arrow([(developers_x + 200, outside_y + sh / 2), (developers_x + 240, outside_y + sh / 2)], "gray", "grayf")
+    svg.label(developers_x + 220, outside_y + sh / 2 - 8, "site", "grayf", "middle")
+    svg.height = outside_y + sh + 18 + 16
     return svg
 
 
 def overview(m):
     info = m["info"]
-    sites = [m["gateway"][key] for key in GATEWAY_SITES]
-    classes = ["bluebox", "orangebox", "purplebox", "greenbox"]
+    sites = [m["gateway"][key] for key in {**GATEWAY_SITES, **SITES_WITHOUT_SIGN_IN}]
+    classes = ["bluebox", "orangebox", "purplebox", "greenbox", "box", "box"]
     services = request_order(m)
     with_db = [s for s in services if info[s]["database"]]
     writers = [s for s in services if info[s]["produces"]]
     readers = [s for s in services if info[s]["consumes"]]
     vault_users = [s for s in services if "vault" in info[s]["stores"]]
     report_readers = [s for s in services if "settlement-clickhouse" in info[s]["stores"]]
-    realms = ", ".join(dict.fromkeys(site["realm"] for site in sites))
+    realms = ", ".join(dict.fromkeys(site["realm"] for site in sites if site["realm"]))
     width, margin, gap = 880, 16, 12
     svg = Svg(width, 520, "JayPay overview",
               f"A browser opens one of the {len(sites)} sites of the gateway: "
@@ -403,14 +429,17 @@ def overview(m):
               "and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.")
     inner = width - margin * 2
     site_w, key_w = 136, 160
-    gate_w = 12 * 2 + site_w * len(sites) + gap * (len(sites) - 1)
+    per_row = 3
+    site_rows = -(-len(sites) // per_row)
+    gate_w = 12 * 2 + site_w * per_row + gap * (per_row - 1)
     key_x = width - margin - key_w
     svg.box(margin + (gate_w - 220) / 2, 16, 220, 36, "browser")
-    gate_y, gate_h = 80, 86
+    gate_y, gate_h = 80, 28 + site_rows * 46 + (site_rows - 1) * gap + 12
     svg.frame(margin, gate_y, gate_w, gate_h, GATEWAY)
     svg.arrow([(margin + gate_w / 2, 52), (margin + gate_w / 2, gate_y)], "gray", "grayf")
     for i, site in enumerate(sites):
-        svg.box(margin + 12 + i * (site_w + gap), gate_y + 28, site_w, 46, SITE_ROLES[site["site"]], f"port {site['port']}", classes[i])
+        svg.box(margin + 12 + (i % per_row) * (site_w + gap), gate_y + 28 + (i // per_row) * (46 + gap), site_w, 46,
+                SITE_ROLES[site["site"]], f"port {site['port']}", classes[i])
     svg.box(key_x, gate_y + 28, key_w, 46, "Keycloak", realms)
     svg.arrow([(margin + gate_w, gate_y + 51), (key_x, gate_y + 51)], "gray", "grayf")
     svg.label((margin + gate_w + key_x) / 2, gate_y + 43, "sign-in, keys", "grayf", "middle")

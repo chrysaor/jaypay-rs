@@ -1,0 +1,50 @@
+import { expect, type Page } from '@playwright/test'
+
+export const web = process.env.E2E_WEB_URL ?? 'http://localhost:8090'
+export const admin = process.env.E2E_ADMIN_URL ?? 'http://localhost:8091'
+export const run = process.env.E2E_RUN ?? Date.now().toString(36)
+function generated() {
+  return ['a', 'A', crypto.randomUUID()].join('!')
+}
+
+export const password = generated()
+
+export function emailOf(name: string) {
+  return `${name.toLowerCase().replaceAll(' ', '-')}-${run}@example.com`
+}
+
+export async function signUp(page: Page, name: string) {
+  await page.goto(`${web}/sign-up`)
+  await page.getByLabel('Name').fill(name)
+  await page.getByLabel('Email').fill(emailOf(name))
+  await page.getByLabel('Password').fill(password)
+  await page.getByLabel('Address').fill(`E2E-${run}`)
+  await page.getByRole('button', { name: 'Create account' }).click()
+  const membershipId = await page.getByRole('status').locator('strong').innerText()
+  expect(membershipId).toMatch(/^\d+$/)
+  return membershipId
+}
+
+export async function fillPassword(page: Page, value: string) {
+  try {
+    await page.locator('#password').fill(value)
+  } catch {
+    throw new Error('The Keycloak sign-in page did not take the password.')
+  }
+}
+
+export async function signInAtKeycloak(page: Page, name: string) {
+  await expect(page).toHaveURL(new RegExp(`^${web}/realms/customer/`))
+  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
+  await page.locator('#username').fill(emailOf(name))
+  await fillPassword(page, password)
+  await page.locator('#kc-login').click()
+}
+
+export async function signInAsStaff(page: Page, username: string, staffPassword: string) {
+  await page.goto(admin)
+  await page.locator('#username').fill(username)
+  await fillPassword(page, staffPassword)
+  await page.locator('#kc-login').click()
+  await expect(page.getByRole('heading', { name: 'Members' })).toBeVisible()
+}

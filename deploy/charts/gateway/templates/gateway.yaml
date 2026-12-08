@@ -46,8 +46,10 @@ spec:
             spec:
               ports:
                 {{- range $name, $nodePort := .Values.nodePorts }}
+                {{- if or (ne $name "shop") $.Values.shopSite.enabled }}
                 - port: {{ get $.Values.listeners $name }}
                   nodePort: {{ $nodePort }}
+                {{- end }}
                 {{- end }}
         {{- else }}
         type: ClusterIP
@@ -71,12 +73,14 @@ spec:
   {{- end }}
   listeners:
     {{- range $name, $port := .Values.listeners }}
+    {{- if or (ne $name "shop") $.Values.shopSite.enabled }}
     - name: {{ $name }}
       protocol: HTTP
       port: {{ $port }}
       allowedRoutes:
         namespaces:
           from: Same
+    {{- end }}
     {{- end }}
 {{- if not .Values.standalone }}
 ---

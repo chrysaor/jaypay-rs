@@ -21,7 +21,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | `make build`, `make test` | Builds and tests the Cargo workspace in `backend/` and the frontend |
 | `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
-| `make e2e` | Drives the three sites of the running stack in a browser |
+| `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
 | `make coverage` | Prints the line coverage of the frontend tests |
 | `make scan`, `make scan-images`, `make scan-third-party-images` | Runs the Trivy and gitleaks scans, the Trivy image scan of the images this repository builds, or of the third-party images the stacks run, see [SECURITY.md](SECURITY.md#image-findings) |
 | `make lock` | Refreshes `backend/Cargo.lock` and `frontend/package-lock.json` after a version change |

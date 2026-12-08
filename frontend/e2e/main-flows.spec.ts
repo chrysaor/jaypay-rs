@@ -1,56 +1,9 @@
 import { expect, test, type Page } from '@playwright/test'
+import { emailOf, fillPassword, password, run, signInAsStaff, signInAtKeycloak, signUp, web } from './support'
 
-const web = process.env.E2E_WEB_URL ?? 'http://localhost:8090'
-const admin = process.env.E2E_ADMIN_URL ?? 'http://localhost:8091'
 const partner = process.env.E2E_PARTNER_URL ?? 'http://localhost:8094'
-const run = process.env.E2E_RUN ?? Date.now().toString(36)
 const members = { merchant: '', payer: '' }
 const payment = { id: '' }
-function generated() {
-  return ['a', 'A', crypto.randomUUID()].join('!')
-}
-
-const password = generated()
-
-function emailOf(name: string) {
-  return `${name.toLowerCase().replaceAll(' ', '-')}-${run}@example.com`
-}
-
-async function signUp(page: Page, name: string) {
-  await page.goto(`${web}/sign-up`)
-  await page.getByLabel('Name').fill(name)
-  await page.getByLabel('Email').fill(emailOf(name))
-  await page.getByLabel('Password').fill(password)
-  await page.getByLabel('Address').fill(`E2E-${run}`)
-  await page.getByRole('button', { name: 'Create account' }).click()
-  const membershipId = await page.getByRole('status').locator('strong').innerText()
-  expect(membershipId).toMatch(/^\d+$/)
-  return membershipId
-}
-
-async function fillPassword(page: Page, value: string) {
-  try {
-    await page.locator('#password').fill(value)
-  } catch {
-    throw new Error('The Keycloak sign-in page did not take the password.')
-  }
-}
-
-async function signInAtKeycloak(page: Page, name: string) {
-  await expect(page).toHaveURL(new RegExp(`^${web}/realms/customer/`))
-  await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible()
-  await page.locator('#username').fill(emailOf(name))
-  await fillPassword(page, password)
-  await page.locator('#kc-login').click()
-}
-
-async function signInAsStaff(page: Page, username: string, staffPassword: string) {
-  await page.goto(admin)
-  await page.locator('#username').fill(username)
-  await fillPassword(page, staffPassword)
-  await page.locator('#kc-login').click()
-  await expect(page.getByRole('heading', { name: 'Members' })).toBeVisible()
-}
 
 function claimRow(page: Page, claim: string) {
   return page.getByRole('row').filter({ has: page.getByText(claim, { exact: true }) })
