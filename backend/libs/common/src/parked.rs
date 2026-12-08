@@ -1,11 +1,10 @@
 use std::{sync::Arc, time::Duration};
 
 use axum::{
-    Json, Router,
+    Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::{get, post},
 };
 use prometheus_client::metrics::gauge::Gauge;
 use serde::Serialize;
@@ -277,18 +276,15 @@ pub async fn count_every(records: ParkedRecords, gauge: Gauge, every: Duration) 
     }
 }
 
-struct Reader<H> {
+pub struct Reader<H> {
     records: ParkedRecords,
     handler: Arc<H>,
 }
 
-pub fn routes<H: Handler>(path: &str, records: ParkedRecords, handler: Arc<H>) -> Router {
-    let record = format!("{path}/{{topic}}/{{partition}}/{{offset}}");
-    Router::new()
-        .route(path, get(open::<H>))
-        .route(&format!("{record}/process-again"), post(process_again::<H>))
-        .route(&format!("{record}/close"), post(close::<H>))
-        .with_state(Arc::new(Reader { records, handler }))
+impl<H> Reader<H> {
+    pub fn new(records: ParkedRecords, handler: Arc<H>) -> Arc<Self> {
+        Arc::new(Self { records, handler })
+    }
 }
 
 #[derive(Serialize)]
@@ -310,7 +306,7 @@ struct ParkedListView {
     records: Vec<ParkedView>,
 }
 
-async fn open<H: Handler>(State(reader): State<Arc<Reader<H>>>, uri: Uri) -> Response {
+pub async fn open<H: Handler>(State(reader): State<Arc<Reader<H>>>, uri: Uri) -> Response {
     match reader.records.open().await {
         Ok(list) => Json(ParkedListView {
             count: list.count,
@@ -378,7 +374,7 @@ fn place(topic: String, partition: &str, offset: &str) -> Option<(String, i32, i
     Some((topic, partition.parse().ok()?, offset.parse().ok()?))
 }
 
-async fn process_again<H: Handler>(
+pub async fn process_again<H: Handler>(
     State(reader): State<Arc<Reader<H>>>,
     Path((topic, partition, offset)): Path<(String, String, String)>,
     uri: Uri,
@@ -399,7 +395,7 @@ async fn process_again<H: Handler>(
     ended(outcome, place, PROCESSED, by, &uri)
 }
 
-async fn close<H: Handler>(
+pub async fn close<H: Handler>(
     State(reader): State<Arc<Reader<H>>>,
     Path((topic, partition, offset)): Path<(String, String, String)>,
     uri: Uri,

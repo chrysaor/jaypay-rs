@@ -1212,6 +1212,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/event-flow/flows/[^/]+/[^/]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/event-flow/flows/parked-records
       filters:
         - type: ExtensionRef
           extensionRef:

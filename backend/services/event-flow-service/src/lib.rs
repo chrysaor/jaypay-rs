@@ -28,7 +28,6 @@ use crate::{
 
 pub const NAME: &str = "event-flow-service";
 pub const GROUP: &str = "event-flow-service";
-pub const PARKED_PATH: &str = "/flows/parked-records";
 pub const RETENTION: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 
@@ -84,8 +83,7 @@ pub fn consume<S: FlowUseCases>(
 }
 
 pub fn router<S: FlowUseCases>(flows: Arc<S>, database: Database) -> Router {
-    let parked = parked::routes(
-        PARKED_PATH,
+    let parked = web::parked(
         ParkedRecords::new(database, GROUP),
         Arc::new(FlowStepRecords::new(flows.clone())),
     );
