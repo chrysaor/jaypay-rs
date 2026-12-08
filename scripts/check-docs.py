@@ -56,6 +56,13 @@ REPEATED_SERIES = "### The series of jaypay_repeated_requests_total"
 REPEAT_ANSWERS = {"SAME_REQUEST", "OTHER_CONTENT"}
 STORE_PURPOSES = {"vault": "email encryption key", "settlement-clickhouse": "copies for the reports"}
 STORE_TITLES = {"vault": "Vault", "settlement-clickhouse": "ClickHouse"}
+CLUSTER_STATE_DOC = os.path.join("docs", "cluster-state.md")
+ENVIRONMENTS_DIR = os.path.join("deploy", "envs")
+CHARTS_DIR = os.path.join("deploy", "charts")
+DATA_CLAIM = "dependency.dataClaim"
+DATA_CLAIM_HELPER = os.path.join(CHARTS_DIR, "dependency", "templates", "_helpers.tpl")
+CLUSTER_STATE_COLUMNS = ["Environment", "Workload", "Volume", "What is in it", "What is lost with it, and who notices",
+                         "Built again from", "Protected today by", "Issue"]
 
 STYLE = """
 .bg{fill:#ffffff}
@@ -769,6 +776,59 @@ def check_repeated_series(root):
     return problems
 
 
+def cluster_volumes(root):
+    volumes, problems = set(), []
+    for directory, _, files in sorted(os.walk(os.path.join(root, CHARTS_DIR))):
+        for file in sorted(files):
+            path = os.path.relpath(os.path.join(directory, file), root)
+            if os.sep + "templates" + os.sep in path and path != DATA_CLAIM_HELPER and re.search(r"volumeClaimTemplates|[pP]ersistentVolumeClaim", read(os.path.join(root, path))):
+                problems.append(f"{path} claims a volume outside {DATA_CLAIM}, teach scripts/check-docs.py to find it for {CLUSTER_STATE_DOC}")
+    environments = os.path.join(root, ENVIRONMENTS_DIR)
+    for environment in sorted(os.listdir(environments)):
+        dependencies = os.path.join(environments, environment, "dependency")
+        for file in sorted(os.listdir(dependencies)) if os.path.isdir(dependencies) else []:
+            workload = file.removesuffix(".yaml")
+            template = os.path.join(root, CHARTS_DIR, "dependency", "templates", file)
+            if os.path.exists(template) and DATA_CLAIM in read(template):
+                volumes.add((environment, workload, "data"))
+            if re.search(r"^scratch:\n  - ", read(os.path.join(dependencies, file)), re.MULTILINE):
+                volumes.add((environment, workload, "scratch"))
+    return volumes, problems
+
+
+def check_cluster_state(root):
+    path = os.path.join(root, CLUSTER_STATE_DOC)
+    if not os.path.exists(path):
+        return [f"{CLUSTER_STATE_DOC} is missing"]
+    volumes, problems = cluster_volumes(root)
+    documented, header = set(), None
+    for line in read(path).splitlines():
+        if not line.startswith("|"):
+            header = None
+            continue
+        cells = [cell.strip() for cell in line.strip().strip("|").split("|")]
+        if header is None:
+            header = cells
+            continue
+        if header != CLUSTER_STATE_COLUMNS or set(cells[0]) <= set("-: "):
+            continue
+        names = [re.findall(r"`([a-z0-9-]+)`", cell) for cell in cells[:3]]
+        rows = {(environment, workload, volume) for environment in names[0] for workload in names[1] for volume in names[2]}
+        if len(cells) != len(CLUSTER_STATE_COLUMNS) or not rows:
+            problems.append(f"{CLUSTER_STATE_DOC}: the row {line[:60]} does not name an environment, a workload and a volume in {len(CLUSTER_STATE_COLUMNS)} cells")
+            continue
+        problems += [f"{CLUSTER_STATE_DOC}: the row of the volume {volume} of {workload} in {environment} leaves {column} empty"
+                     for environment, workload, volume in sorted(rows) for column, cell in zip(CLUSTER_STATE_COLUMNS, cells) if not cell]
+        problems += [f"{CLUSTER_STATE_DOC}: the volume {volume} of {workload} in {environment} has two rows"
+                     for environment, workload, volume in sorted(rows & documented)]
+        documented |= rows
+    problems += [f"{CLUSTER_STATE_DOC}: no row for the volume {volume} of {workload} in {environment}, which {ENVIRONMENTS_DIR} gives it"
+                 for environment, workload, volume in sorted(volumes - documented)]
+    problems += [f"{CLUSTER_STATE_DOC}: the row of the volume {volume} of {workload} in {environment} names no volume of {ENVIRONMENTS_DIR}"
+                 for environment, workload, volume in sorted(documented - volumes)]
+    return problems
+
+
 def report(problems, message):
     if problems:
         print("\n".join(problems), file=sys.stderr)
@@ -803,7 +863,8 @@ def main():
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
     problems += check_repeated_series(root)
-    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, the failure paths between services and the series of the flow steps and the repeated requests match the sources")
+    problems += check_cluster_state(root)
+    report(problems, f"check-docs: {len(rendered)} diagrams, {SERVICES_DOC}, the README Service table, {CLUSTER_STATE_DOC}, the failure paths between services and the series of the flow steps and the repeated requests match the sources")
 
 
 if __name__ == "__main__":
