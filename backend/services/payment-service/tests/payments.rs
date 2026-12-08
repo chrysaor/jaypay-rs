@@ -806,6 +806,36 @@ async fn refuses_a_request_id_reused_for_a_different_payment() {
     assert_eq!(reused, StatusCode::CONFLICT);
     assert_eq!(error(&answer), "REQUEST_ID_REUSED");
     assert_eq!(service.jaypay.balance(&payer), 7000);
+    let metrics = service.metrics().await;
+    assert!(
+        metrics.contains(
+            "\njaypay_repeated_requests_total{request=\"PAYMENT\",answer=\"OTHER_CONTENT\"} 1\n"
+        ),
+        "{metrics}"
+    );
+    assert!(!metrics.contains("answer=\"SAME_REQUEST\""), "{metrics}");
+}
+
+#[tokio::test]
+async fn counts_a_payment_sent_again_as_the_same_request() {
+    let service = Payment::start().await;
+    let payer = service.jaypay.member_with_balance(10000);
+    let merchant = service.jaypay.merchant();
+    let body = payment(&request_id(), &payer, &merchant, "3000");
+    service.pay(&body).await;
+
+    let again = service.pay(&body).await;
+
+    assert_eq!(status(&again), "PAID");
+    assert_eq!(service.jaypay.balance(&payer), 7000);
+    let metrics = service.metrics().await;
+    assert!(
+        metrics.contains(
+            "\njaypay_repeated_requests_total{request=\"PAYMENT\",answer=\"SAME_REQUEST\"} 1\n"
+        ),
+        "{metrics}"
+    );
+    assert!(!metrics.contains("answer=\"OTHER_CONTENT\""), "{metrics}");
 }
 
 #[tokio::test]

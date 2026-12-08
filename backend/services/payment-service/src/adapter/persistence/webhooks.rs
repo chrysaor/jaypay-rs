@@ -1,13 +1,13 @@
 use std::time::Duration;
 
-use durably_outbox::{BoxError, Message, Transport};
+use durably::outbox::{BoxError, Message, Transport};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use super::{PgStore, Transaction, failed, member, unreadable};
+use super::{PgStore, Transaction, failed, member, order_id, unreadable};
 use crate::{
     application::{
         AttemptResult, ClaimedDelivery, EndpointActed, ResendActed, StoreFailed, WebhookBacklog,
@@ -63,8 +63,8 @@ pub(super) async fn publish_refund_event(
         return Ok(());
     };
     let row = sqlx::query(
-        "SELECT request_id, request_price, fee, refunded_amount, refunded_fee, payment_status, \
-         now() AS created_at FROM payment WHERE payment_id = $1",
+        "SELECT request_id, order_id, request_price, fee, refunded_amount, refunded_fee, \
+         payment_status, now() AS created_at FROM payment WHERE payment_id = $1",
     )
     .bind(refund.payment_id)
     .fetch_one(&mut **transaction)
@@ -102,6 +102,7 @@ pub(super) async fn publish_refund_event(
             "payment": {
                 "paymentId": refund.payment_id,
                 "requestId": text("request_id")?,
+                "orderId": row.try_get::<Option<String>, _>("order_id").map_err(failed)?,
                 "amount": whole("request_price")?,
                 "fee": whole("fee")?,
                 "refundedAmount": whole("refunded_amount")?,
@@ -110,7 +111,7 @@ pub(super) async fn publish_refund_event(
             },
         },
     });
-    durably_outbox::publish(
+    durably::outbox::publish(
         &mut **transaction,
         &merchant_webhook_key(&refund.merchant),
         kind.as_str(),
@@ -776,13 +777,15 @@ impl WebhookStore for PgStore {
     ) -> Result<Vec<StatementLine>, StoreFailed> {
         self.rows(
             sqlx::query(
-                "SELECT kind, payment_id, refund_id, at, amount, fee FROM ( \
+                "SELECT kind, payment_id, refund_id, at, amount, fee, order_id FROM ( \
                      SELECT 'SALE' AS kind, payment_id, NULL::bigint AS refund_id, requested_at AS at, \
-                            request_price AS amount, fee FROM payment \
+                            request_price AS amount, fee, order_id FROM payment \
                      WHERE franchise_id = $1 AND payment_status IN ('PAID', 'SETTLED') \
                        AND requested_at >= $2 AND requested_at < $3 \
                      UNION ALL \
-                     SELECT 'REFUND', payment_id, refund_id, concluded_at, amount, fee_back FROM refund \
+                     SELECT 'REFUND', refund.payment_id, refund_id, concluded_at, amount, fee_back, \
+                            payment.order_id \
+                     FROM refund JOIN payment ON payment.payment_id = refund.payment_id \
                      WHERE merchant_id = $1 AND refund_status = 'SUCCEEDED' \
                        AND concluded_at >= $2 AND concluded_at < $3 \
                  ) lines ORDER BY at, payment_id, refund_id NULLS FIRST LIMIT $4",
@@ -803,6 +806,7 @@ impl WebhookStore for PgStore {
                 at: row.try_get("at").map_err(failed)?,
                 amount: row.try_get("amount").map_err(failed)?,
                 fee: row.try_get("fee").map_err(failed)?,
+                order_id: order_id(row)?,
             })
         })
         .collect()

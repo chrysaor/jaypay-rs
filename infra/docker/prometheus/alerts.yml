@@ -2,6 +2,9 @@ groups:
   - name: gateway
     rules:
       - alert: GatewayRateLimitFailedOpen
+        labels:
+          severity: warning
+          service: gateway
         expr: >-
           increase(envoy_cluster_ratelimit_failure_mode_allowed[10m]) > 0
           or (envoy_cluster_ratelimit_failure_mode_allowed unless envoy_cluster_ratelimit_failure_mode_allowed offset 10m)
@@ -10,160 +13,403 @@ groups:
   - name: settlement
     rules:
       - alert: SettlementPayoutsStopped
+        labels:
+          severity: critical
+          service: payment-service
         expr: jaypay_settlement_payouts_stopped == 1
         annotations:
           summary: Settlement on {{ $labels.instance }} pays no merchant until a settlement manager lifts the payout stop, which the reconciliation of the ledger or a settlement manager stored
       - alert: PaidPaymentNotPaidOut
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace, reason) (jaypay_settlement_oldest_unpaid_payment_age_seconds{reason!="MERCHANT_SWITCHED_OFF"}) > 3600
         annotations:
           summary: A paid payment has waited {{ $value | humanizeDuration }} for its payout to the merchant, reason {{ $labels.reason }}, and the Unpaid payments page of the settlement site lists it
       - alert: PayoutProcessingOverdue
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PROCESSING_OVERDUE"}) > 0
         annotations:
           summary: The bank has processed {{ $value }} payouts for longer than PAYOUT_PROCESSING_ALERT_SECONDS, every settlement run asks it again, and the Payouts page of the admin console lists them as Processing
       - alert: PayoutNeedsReview
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="NEEDS_REVIEW"}) > 0
         annotations:
           summary: Nobody could ask the bank about {{ $value }} payouts for longer than PAYOUT_UNANSWERED_REVIEW_SECONDS, so an operator closes each as paid or as not paid with its evidence on the Payouts page of the admin console
       - alert: PayoutPaidDespiteRefusal
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="PAID_DESPITE_REFUSAL"}) > 0
         annotations:
           summary: The bank refused {{ $value }} payouts and still moved their money, so they are settled and never sent again, and an operator acknowledges each on the Payouts page of the admin console
       - alert: PayoutClosedButPaid
+        labels:
+          severity: critical
+          service: payment-service
         expr: max by (namespace) (jaypay_settlement_payouts_to_handle{situation="CLOSED_BUT_PAID"}) > 0
         annotations:
           summary: The bank paid {{ $value }} payouts a person had closed as not paid without the bank, so no new attempt is sent for their payments, a merchant paid twice is held by the reconciliation, and an operator acknowledges each with the evidence on the Payouts page of the admin console
       - alert: PaymentDebitDoesNotMatchTheLedger
+        labels:
+          severity: critical
+          service: payment-service
         expr: max by (namespace, reason) (jaypay_settlement_unpaid_payments{reason=~"PAYMENT_DEBIT_.+"}) > 0
         annotations:
           summary: The ledger refused the payout of {{ $value }} paid payments, reason {{ $labels.reason }}, so nothing was sent to the bank and the Payouts page of the admin console lists them
       - alert: MerchantPaymentsDoNotReconcile
+        labels:
+          severity: critical
+          service: payment-service
         expr: max by (namespace) (jaypay_merchant_reconciliation_mismatched_merchants) > 0
         annotations:
           summary: Settlement holds the payouts of {{ $value }} merchants from the reconciliation that found their payments do not reconcile with the ledger and the payouts, and GET /settlement/merchant-reconciliation lists the mismatches
       - alert: MerchantMismatchUnresolved
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_merchant_reconciliation_oldest_mismatch_age_seconds) > 3600
         annotations:
           summary: A mismatch between the payments and the ledger has stayed open for {{ $value | humanizeDuration }}, and GET /settlement/merchant-reconciliation lists it
       - alert: MerchantsNotReconciled
+        labels:
+          severity: warning
+          service: payment-service
         expr: time() - max by (namespace) (max_over_time(jaypay_merchant_reconciliation_timestamp_seconds[25h])) > max by (namespace) (jaypay_merchant_reconciliation_every_seconds) + 900 or absent(jaypay_merchant_reconciliation_timestamp_seconds)
         for: 5m
         annotations:
           summary: No payment-service has reconciled the payments of each merchant for 15 minutes past its schedule, so a mismatch would hold no payout and raise no alert
       - alert: RefundNotRecorded
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_refunds_requested_oldest_age_seconds) > 900
         annotations:
           summary: A refund has waited {{ $value | humanizeDuration }} for the ledger to record it, the sweep asks again every minute, and GET /settlement/refunds?status=REQUESTED lists it
       - alert: RefundAwaitingApprovalTooLong
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_refunds_awaiting_approval_oldest_age_seconds) > 3600
         annotations:
           summary: A refund over the limit of a day of its merchant has waited {{ $value | humanizeDuration }} for an operator, who approves or refuses it from GET /settlement/refunds?status=AWAITING_APPROVAL
       - alert: RefundHasNoWalletToReceiveIt
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_refunds_no_wallet_to_receive) > 0
         annotations:
           summary: '{{ $value }} refunds wait because the payer has no wallet to receive them, and an operator asks again or closes them from GET /settlement/refunds?status=NO_WALLET_TO_RECEIVE'
       - alert: MerchantBalanceNegativeTooLong
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_merchant_balances_negative_overdue) > 0
         annotations:
           summary: '{{ $value }} merchants have owed more for refunds after their payouts than their sales cover for longer than PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS allows, no payout reaches them, and GET /settlement/negative-balances lists them'
       - alert: WebhookDeliveriesFailed
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_webhook_deliveries_failed) > 0
         annotations:
           summary: '{{ $value }} webhook deliveries to merchants failed after their last attempt in the last 24 hours, and the merchant or an operator resends them from GET /settlement/webhook-deliveries?status=FAILED'
   - name: ledger
     rules:
       - alert: LedgerDoesNotReconcile
+        labels:
+          severity: critical
+          service: money-service
         expr: jaypay_ledger_difference != 0 or jaypay_ledger_mismatched_wallets != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled does not match the wallets, because money moved past the ledger or a wallet differs from its account in it
       - alert: BankClaimsDoNotReconcile
+        labels:
+          severity: critical
+          service: money-service
         expr: jaypay_ledger_bank_claims_difference != 0
         annotations:
           summary: The open claims on the bank that {{ $labels.instance }} reconciled differ by {{ $value }} won from the balance of PAID_AHEAD_OF_BANK, so money paid ahead of the bank is not followed by a claim
       - alert: LedgerEntryUnbalanced
+        labels:
+          severity: critical
+          service: money-service
         expr: jaypay_ledger_unbalanced_entries != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} entries whose lines do not add up to 0
       - alert: LedgerNotReconciled
+        labels:
+          severity: critical
+          service: money-service
         expr: time() - max by (namespace) (max_over_time(jaypay_ledger_reconciled_timestamp_seconds[1h])) > 120 or absent(jaypay_ledger_reconciled_timestamp_seconds)
         for: 3m
         annotations:
           summary: No money-service has reconciled the ledger for 5 minutes, so the ledger alerts read an old answer or none
       - alert: BankTransferNotConfirmed
+        labels:
+          severity: warning
+          service: money-service
         expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING"}) > 3600
         annotations:
           summary: A payout or a bank transfer has waited {{ $value | humanizeDuration }} for the bank to confirm it, so nobody knows whether the money left
       - alert: RechargeHeldInSuspense
+        labels:
+          severity: warning
+          service: money-service
         expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="RECHARGE_SUSPENSE"}) > 3600
         annotations:
           summary: The amount of a failed top-up has waited {{ $value | humanizeDuration }} in RECHARGE_SUSPENSE, because the bank has not said whether the charge was refunded
   - name: recovery
     rules:
       - alert: RechargeRollbackUnconfirmed
+        labels:
+          severity: warning
+          service: money-service
         expr: max by (namespace) (jaypay_recharge_rollbacks_unconfirmed) > 0
         annotations:
           summary: '{{ $value }} top-ups have a rollback the bank has not confirmed, so nobody knows whether their charge was refunded'
       - alert: RechargeNeedsReview
+        labels:
+          severity: warning
+          service: money-service
         expr: max by (namespace) (jaypay_recharges_needing_review) > 0
         annotations:
           summary: '{{ $value }} top-ups are still unknown after the bank was asked for the last time, so a person has to settle them'
       - alert: OutboxMessageWaits
+        labels:
+          severity: warning
         expr: max by (namespace, service) (jaypay_outbox_oldest_message_age_seconds) > 300
         annotations:
           summary: A message of {{ $labels.service }} has waited {{ $value | humanizeDuration }} in durably_outbox, so a step of a saga or an event is not delivered
       - alert: DeadlineOverdue
+        labels:
+          severity: warning
         expr: max by (namespace, service) (jaypay_deadline_oldest_overdue_seconds) > 300
         annotations:
           summary: A deadline of {{ $labels.service }} was first due {{ $value | humanizeDuration }} ago and has not completed, because no worker ran it or it keeps failing
       - alert: DeadlineFailed
+        labels:
+          severity: warning
         expr: max by (namespace, service) (jaypay_deadlines_failed) > 0
         annotations:
           summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and wait for a person to run them again'
       - alert: RemittanceSweepGaveUp
+        labels:
+          severity: warning
+          service: remittance-service
         expr: max by (namespace) (jaypay_remittance_sweeps_given_up) > 0
         annotations:
           summary: '{{ $value }} remittances are unfinished and the sweep no longer tries them. An operator tries them again or refunds them from the review list'
       - alert: RemittanceBankStillProcessing
+        labels:
+          severity: warning
+          service: remittance-service
         expr: max by (namespace) (jaypay_remittance_bank_still_processing) > 0
         annotations:
           summary: '{{ $value }} remittances wait for a transfer the bank has said it still processes for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank'
       - alert: RemittanceBankNotReached
+        labels:
+          severity: warning
+          service: remittance-service
         expr: max by (namespace) (jaypay_remittance_bank_not_reached) > 0
         annotations:
           summary: '{{ $value }} remittances wait for a transfer whose inquiry has not reached the bank for longer than REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS. An operator closes them as paid or as not paid from the review list with the evidence from the bank'
       - alert: RemittanceBankAnswerMismatch
+        labels:
+          severity: warning
+          service: remittance-service
         expr: max by (namespace) (jaypay_remittance_bank_answer_mismatches) > 0
         annotations:
           summary: '{{ $value }} remittances completed although the bank refused their transfer, because its money moved, and wait for a person to confirm them'
       - alert: RemittanceRefundedButPaid
+        labels:
+          severity: critical
+          service: remittance-service
         expr: max by (namespace) (jaypay_remittance_refunded_but_paid) > 0
         annotations:
           summary: '{{ $value }} remittances were refunded after a person closed their transfer as not paid without an answer of the bank, and the bank then paid the receiver. Claim the money back and acknowledge them from the review list with the evidence'
+      - alert: RemittanceRefundRefused
+        labels:
+          severity: warning
+          service: remittance-service
+        expr: max by (namespace) (jaypay_remittance_refunds_refused) > 0
+        annotations:
+          summary: '{{ $value }} remittances wait for a refund of the sender that money-service refuses. An operator tries them again or closes the refused refund from the review list with the evidence of what was done for the sender'
       - alert: PaymentSweepGaveUp
+        labels:
+          severity: warning
+          service: payment-service
         expr: max by (namespace) (jaypay_payment_sweeps_given_up) > 0
         annotations:
           summary: '{{ $value }} payments are unfinished and the sweep no longer tries them'
       - alert: MemberAccountNotSettled
+        labels:
+          severity: warning
+          service: membership-service
         expr: max by (namespace) (jaypay_member_accounts_given_up) > 0
         annotations:
           summary: '{{ $value }} members signed up without an account the sign-in service confirmed, and the check no longer asks it. An operator checks them again from the Pending accounts page'
       - alert: BankTransferRefusedButMoved
+        labels:
+          severity: warning
+          service: banking-service
         expr: max by (namespace) (jaypay_bank_transfers_refused_but_moved) > 0
         annotations:
           summary: '{{ $value }} bank transfers were refused by the bank although their money moved, so the flow that sent them has to treat them as paid'
       - alert: ApprovalWaitsLong
+        labels:
+          severity: warning
         expr: max by (namespace, service) (jaypay_approval_oldest_age_seconds{status="WAITING"}) > 14400
         annotations:
           summary: An action of staff on money in {{ $labels.service }} has waited {{ $value | humanizeDuration }} for approval. Approve, refuse or cancel it on the Approvals page before it expires
       - alert: ApprovalNotCarriedOut
+        labels:
+          severity: warning
         expr: max by (namespace, service) (jaypay_approval_oldest_age_seconds{status="APPROVED"}) > 600
         annotations:
           summary: An approved action of staff on money in {{ $labels.service }} was approved {{ $value | humanizeDuration }} ago and has not run, because the sweep that carries it out keeps failing
+      - alert: BankStatementDifferencesUnresolved
+        labels:
+          severity: critical
+          service: banking-service
+        expr: max by (namespace) (jaypay_bank_statement_differences_unresolved) > 0
+        annotations:
+          summary: '{{ $value }} differences between the statement of the bank and the bank transfers are unresolved, and the Bank statement page of the admin console lists them'
+      - alert: BankStatementNotReconciled
+        labels:
+          severity: warning
+          service: banking-service
+        expr: max by (namespace) (jaypay_bank_statement_days_not_reconciled) > 0
+        for: 6h
+        annotations:
+          summary: '{{ $value }} closed days have no reconciled statement of the bank for 6 hours, because the bank has not issued it, did not answer or sent one that does not add up'
+      - alert: BankBalanceDifferencesUnresolved
+        labels:
+          severity: critical
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_differences_unresolved) > 0
+        annotations:
+          summary: '{{ $value }} differences between the BANK account of the ledger and the balance of the bank are unresolved, and the Bank statement page of the admin console lists them'
+      - alert: BankBalanceNotCompared
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_bank_balance_days_not_compared) > 0
+        for: 6h
+        annotations:
+          summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer'
       - alert: FlowStepsDropped
+        labels:
+          severity: warning
         expr: sum by (namespace, service, reason) (increase(flow_steps_dropped_total[10m])) > 0
         annotations:
           summary: '{{ $labels.service }} dropped flow steps in the last 10 minutes, reason {{ $labels.reason }}, so the Event flow page misses them'
       - alert: WorkerPanicked
+        labels:
+          severity: warning
         expr: sum by (namespace, service, worker) (increase(jaypay_worker_panics_total[10m])) > 0
         annotations:
           summary: 'The worker {{ $labels.worker }} of {{ $labels.service }} panicked in the last 10 minutes and went on, so what it worked on failed and is tried again'
+      - alert: SettlementReadModelNotAnswering
+        labels:
+          severity: warning
+          service: payment-service
+        expr: min by (namespace) (jaypay_settlement_read_model_answers) < 1
+        for: 5m
+        annotations:
+          summary: ClickHouse, which holds the copies the reports of the settlement site read, has not answered payment-service for 5 minutes, so the reports answer 503. Nothing in PostgreSQL is affected
+      - alert: SettlementCopyBehind
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace, copy) (jaypay_settlement_copy_age_seconds) > 300
+        for: 5m
+        annotations:
+          summary: 'The copy of {{ $labels.copy }} that the reports of the settlement site read was last made {{ $value | humanizeDuration }} ago, although ClickHouse copies it every minute. GET /settlement/reports/copies shows the failure'
+      - alert: SettlementCopySlow
+        labels:
+          severity: warning
+          service: payment-service
+        expr: max by (namespace, copy) (jaypay_settlement_copy_duration_seconds) > 20
+        for: 5m
+        annotations:
+          summary: 'The copy of {{ $labels.copy }} for the reports of the settlement site took {{ $value }} seconds of the minute between two copies. The table has outgrown a whole copy every minute: copy only what changed, as decision 0088 says'
+  - name: flows
+    rules:
+      - record: jaypay:flow_endings_total
+        expr: jaypay_flow_steps_total{outcome="SUCCEEDED", step=~"WALLET_INCREASED|PAYER_DEBITED|RECEIVER_CREDITED|BANK_TRANSFERRED|PAYMENT_SETTLED"}
+        labels:
+          ending: finished
+      - record: jaypay:flow_endings_total
+        expr: >-
+          jaypay_flow_steps_total{outcome="FAILED", step=~"RECHARGE_REQUESTED|PAYMENT_REQUESTED|PAYER_DEBITED|REMITTANCE_REQUESTED|SENDER_DEBITED"}
+          or jaypay_flow_steps_total{step="RECHARGE_FAILED", reason!="The recharge did not finish before its deadline"}
+        labels:
+          ending: refused
+      - record: jaypay:flow_endings_total
+        expr: >-
+          jaypay_flow_steps_total{outcome="FAILED", step=~"RECEIVER_CREDITED|BANK_TRANSFERRED|MERCHANT_PAID_OUT"}
+          or jaypay_flow_steps_total{step="RECHARGE_FAILED", reason="The recharge did not finish before its deadline"}
+        labels:
+          ending: failed
+      - record: jaypay:flow_endings:rate5m
+        expr: sum by (namespace, service, flow_type, ending, reason) (rate(jaypay:flow_endings_total[5m]))
+      - record: jaypay:flow_endings:rate30m
+        expr: sum by (namespace, service, flow_type, ending) (rate(jaypay:flow_endings_total[30m]))
+      - record: jaypay:flow_endings:rate1d
+        expr: sum by (namespace, service, flow_type, ending) (rate(jaypay:flow_endings_total[1d]))
+      - record: jaypay:flow_ending_ratio:rate30m
+        expr: jaypay:flow_endings:rate30m / ignoring (ending) group_left sum by (namespace, service, flow_type) (jaypay:flow_endings:rate30m)
+      - record: jaypay:flow_ending_ratio:rate1d
+        expr: jaypay:flow_endings:rate1d / ignoring (ending) group_left sum by (namespace, service, flow_type) (jaypay:flow_endings:rate1d)
+      - alert: FlowRefusalRateAboveUsual
+        expr: >-
+          jaypay:flow_ending_ratio:rate30m{ending="refused"} > 0.1
+          and jaypay:flow_ending_ratio:rate30m{ending="refused"} > 2 * jaypay:flow_ending_ratio:rate1d{ending="refused"}
+          and on (namespace, service, flow_type) sum by (namespace, service, flow_type) (jaypay:flow_endings:rate30m) * 1800 >= 20
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.flow_type }} refused {{ $value | humanizePercentage }} of the flows that ended in the last 30 minutes, more than twice its share of the last day, so a check, a partner or the clients changed'
+          dashboard: jaypay-flows
+      - alert: FlowFailureRateHigh
+        expr: >-
+          jaypay:flow_ending_ratio:rate30m{ending="failed"} > 0.05
+          and on (namespace, service, flow_type) sum by (namespace, service, flow_type) (jaypay:flow_endings:rate30m) * 1800 >= 20
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.flow_type }} failed {{ $value | humanizePercentage }} of the flows that ended in the last 30 minutes after they were accepted, and each of them is reversed or waits for a person'
+          dashboard: jaypay-flows
+      - alert: FlowsNotFinishing
+        expr: >-
+          sum by (namespace, service, flow_type) (jaypay:flow_endings:rate30m{ending!="finished"}) * 1800 >= 10
+          unless on (namespace, service, flow_type) jaypay:flow_endings:rate30m{ending="finished"} > 0
+        for: 10m
+        labels:
+          severity: critical
+        annotations:
+          summary: '{{ $labels.flow_type }} ended about {{ $value | printf "%.0f" }} flows in the last 30 minutes and finished none of them'
+          dashboard: jaypay-flows
+  - name: stack
+    rules:
+      - alert: ServiceDown
+        expr: up{job="jaypay"} == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: Prometheus has not reached {{ $labels.service }} for 2 minutes, so it is down or cannot answer, and its other alerts are held back until it answers again
+      - alert: AlertDeliveryFailing
+        expr: sum by (namespace, integration) (increase(alertmanager_notifications_failed_total[15m])) > 0
+        labels:
+          severity: warning
+          service: alertmanager
+        annotations:
+          summary: Alertmanager could not deliver {{ $value | printf "%.0f" }} notifications to {{ $labels.integration }} in the last 15 minutes, so the alerts sent there did not arrive, and the Alertmanager page at port 9093 still shows them

@@ -12,8 +12,8 @@ use crate::{
         RefundActed, Refunds, Sessions, StaffRefundAction, StoreFailed, Swept,
     },
     domain::{
-        ApprovalDecision, ApprovalReason, KeyHolder, KeyScope, ReasonCode, RefundControlChange,
-        RefundControls, RefundUsage,
+        ApprovalDecision, ApprovalReason, DebitVoiding, KeyHolder, KeyScope, ReasonCode,
+        RefundControlChange, RefundControls, RefundUsage,
     },
     domain::{
         AskedRefund, NegativeBalance, OpenRefunds, Refund, RefundAsked, RefundLedgerAnswer,
@@ -34,6 +34,7 @@ use crate::{
     },
 };
 
+mod exports;
 mod webhooks;
 
 pub use webhooks::{WebhookFanOut, merchant_webhook_key};
@@ -103,7 +104,7 @@ macro_rules! columns {
     () => {
         "payment_id, request_id, request_membership_id, franchise_id, request_price, fee_rate_basis_points, \
          fee, payout, payment_status, requested_at, approved_at, sweep_attempts, refunded_amount, \
-         refunded_fee, refund_count, payout_owed, payout_offset"
+         refunded_fee, refund_count, payout_owed, payout_offset, order_id"
     };
 }
 
@@ -206,7 +207,8 @@ macro_rules! refund_columns {
         "refund_id, payment_id, merchant_id, payer_id, idempotency_key, asked_amount, \
          expected_refundable_amount, amount, fee_back, merchant_share, reason, memo, requester_kind, \
          requester, refund_status, refusal_reason, ledger_entry_key, requested_at, concluded_at, \
-         sweep_attempts, after_payout, reference, approval_reason"
+         sweep_attempts, after_payout, reference, approval_reason, \
+         (SELECT payment.order_id FROM payment WHERE payment.payment_id = refund.payment_id) AS order_id"
     };
 }
 
@@ -264,8 +266,8 @@ macro_rules! answered_status {
             "WITH changed AS (UPDATE payout SET ",
             $change,
             " WHERE request_id = $1 AND payout_status = ANY($2) RETURNING payout_status) \
-             SELECT payout_status FROM changed UNION ALL \
-             SELECT payout_status FROM payout WHERE request_id = $1 AND NOT EXISTS (SELECT 1 FROM changed)"
+             SELECT payout_status, true AS changed FROM changed UNION ALL \
+             SELECT payout_status, false AS changed FROM payout WHERE request_id = $1 AND NOT EXISTS (SELECT 1 FROM changed)"
         )
     };
 }
@@ -326,6 +328,144 @@ impl PgStore {
             unpaid,
             reconciliation,
         }
+    }
+
+    async fn unpaid_rows(
+        &self,
+        after: Option<i64>,
+        limit: Option<i64>,
+    ) -> Result<Vec<UnpaidPayment>, StoreFailed> {
+        self
+            .rows(
+                sqlx::query(concat!(
+                "SELECT paid.*, payout.payout_status AS last_payout_status FROM (SELECT ",
+                columns!(),
+                ", settlement_hold, \
+                 (SELECT merchant.merchant_status FROM merchant \
+                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
+                merchant_mismatched!("payment.franchise_id"),
+                " AS merchant_held, ",
+                merchant_stopped!("payment.franchise_id"),
+                " AS merchant_stopped, ",
+                refund_open!(),
+                " AS refund_open, ",
+                balance_negative!(),
+                " AS balance_negative, \
+                 (SELECT payout_payment.payout_id FROM payout_payment \
+                  WHERE payout_payment.payment_id = payment.payment_id \
+                  ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
+                 FROM payment WHERE payment_status = 'PAID' \
+                   AND ($1::bigint IS NULL OR payment.payment_id > $1) \
+                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0)) paid \
+                 LEFT JOIN payout ON payout.payout_id = paid.last_payout_id \
+                 ORDER BY paid.payment_id LIMIT $2"
+                ))
+                .bind(after)
+                .bind(limit),
+            )
+            .await?
+            .iter()
+            .map(unpaid_payment)
+            .collect()
+    }
+
+    async fn open_mismatches(
+        &self,
+        merchant: Option<&MembershipId>,
+        limit: Option<i64>,
+    ) -> Result<Vec<StoredMismatch>, StoreFailed> {
+        self.rows(
+            sqlx::query(
+                "SELECT mismatch_id, merchant_id, equation, expected, in_flight, found, given_up, \
+                 first_seen_at, last_checked_at, resolved_at FROM merchant_reconciliation_mismatch \
+                 WHERE resolved_at IS NULL AND ($1::bigint IS NULL OR merchant_id = $1) \
+                 ORDER BY mismatch_id LIMIT $2",
+            )
+            .bind(merchant.map(MembershipId::number))
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(|row| stored_mismatch(row).map_err(StoreFailed::from))
+        .collect()
+    }
+
+    async fn merchant_stops_listed(
+        &self,
+        limit: Option<i64>,
+    ) -> Result<Vec<PayoutStop>, StoreFailed> {
+        self.rows(
+            sqlx::query(concat!(
+                "SELECT ",
+                stop_columns!(),
+                " FROM payout_stop WHERE merchant_id IS NOT NULL AND lifted_at IS NULL \
+                 ORDER BY merchant_id LIMIT $1"
+            ))
+            .bind(limit),
+        )
+        .await?
+        .iter()
+        .map(payout_stop)
+        .collect()
+    }
+
+    async fn negative_listed(
+        &self,
+        overdue_after: Duration,
+        limit: Option<i64>,
+    ) -> Result<Vec<NegativeBalance>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        sqlx::query(concat!(
+            "WITH owing AS (SELECT merchant.merchant_id, ",
+            owed_to_merchant!("merchant.merchant_id"),
+            " < ",
+            owed_by_merchant!(
+                "merchant.merchant_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            " AS negative FROM merchant \
+             WHERE merchant.negative_balance_since IS NOT NULL \
+                OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = merchant.merchant_id \
+                           AND refund.after_payout)) \
+             UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
+             FROM owing WHERE owing.merchant_id = merchant.merchant_id \
+               AND owing.negative <> (merchant.negative_balance_since IS NOT NULL)"
+        ))
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "SELECT merchant.merchant_id, merchant.negative_balance_since, ",
+            owed_to_merchant!("merchant.merchant_id"),
+            "::bigint AS owed, ",
+            owed_by_merchant!(
+                "merchant.merchant_id",
+                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
+            ),
+            "::bigint AS receivable, \
+             merchant.negative_balance_since < now() - make_interval(secs => $1) AS overdue \
+             FROM merchant WHERE merchant.negative_balance_since IS NOT NULL \
+             ORDER BY merchant.negative_balance_since, merchant.merchant_id LIMIT $2"
+        ))
+        .bind(overdue_after.as_secs_f64())
+        .bind(limit)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        let negative = rows
+            .iter()
+            .map(|row| {
+                Ok(NegativeBalance {
+                    merchant: row.try_get("merchant_id").map_err(failed)?,
+                    owed: row.try_get("owed").map_err(failed)?,
+                    receivable: row.try_get("receivable").map_err(failed)?,
+                    since: row.try_get("negative_balance_since").map_err(failed)?,
+                    overdue: row.try_get("overdue").map_err(failed)?,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
+        Ok(negative)
     }
 
     async fn rows(&self, query: SqlQuery<'_>) -> Result<Vec<PgRow>, StoreFailed> {
@@ -423,6 +563,7 @@ fn payment(row: &PgRow) -> Result<Payment, StoreFailed> {
                 })
             })
             .transpose()?,
+        order_id: order_id(row)?,
     })
 }
 
@@ -467,6 +608,7 @@ fn refund(row: &PgRow) -> Result<Refund, StoreFailed> {
         requested_at: row.try_get("requested_at").map_err(failed)?,
         concluded_at: row.try_get("concluded_at").map_err(failed)?,
         sweep_attempts: row.try_get("sweep_attempts").map_err(failed)?,
+        order_id: order_id(row)?,
     })
 }
 
@@ -584,23 +726,21 @@ fn waiting(row: &PgRow) -> Result<(UnpaidReason, LastPayout), StoreFailed> {
     Ok((reason, last_payout))
 }
 
-fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
-    let payment = payment(row)?;
-    let order_id = row
-        .try_get::<Option<String>, _>("order_id")
+fn order_id(row: &PgRow) -> Result<Option<OrderId>, StoreFailed> {
+    row.try_get::<Option<String>, _>("order_id")
         .map_err(failed)?
         .map(|order_id| OrderId::parse(&order_id).ok_or_else(|| unreadable("order_id")))
-        .transpose()?;
+        .transpose()
+}
+
+fn received_payment(row: &PgRow) -> Result<ReceivedPayment, StoreFailed> {
+    let payment = payment(row)?;
     let unpaid = if payment.status == PaymentStatus::Paid {
         Some(waiting(row)?.0)
     } else {
         None
     };
-    Ok(ReceivedPayment {
-        payment,
-        order_id,
-        unpaid,
-    })
+    Ok(ReceivedPayment { payment, unpaid })
 }
 
 fn merchant_payout(row: &PgRow) -> Result<MerchantPayout, StoreFailed> {
@@ -1140,6 +1280,50 @@ impl Sessions for PgStore {
     }
 }
 
+impl PgStore {
+    async fn note_review(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+        action: &'static str,
+        outcome: Option<&'static str>,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let Some(row) = sqlx::query(concat!(
+            select_where!(
+                "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
+            ),
+            " FOR UPDATE"
+        ))
+        .bind(id)
+        .bind(attempts)
+        .fetch_optional(&mut *transaction)
+        .await
+        .map_err(failed)?
+        else {
+            return Ok(None);
+        };
+        sqlx::query(
+            "INSERT INTO review_action \
+             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome) \
+             VALUES ($1, $6, 'REQUESTED', $2, $3, $4, $5, $7)",
+        )
+        .bind(id)
+        .bind(reason.code.as_str())
+        .bind(&reason.note)
+        .bind(&reason.reference)
+        .bind(&reason.staff)
+        .bind(action)
+        .bind(outcome)
+        .execute(&mut *transaction)
+        .await
+        .map_err(failed)?;
+        transaction.commit().await.map_err(failed)?;
+        payment(&row).map(Some)
+    }
+}
+
 impl Payments for PgStore {
     async fn find_by_request_id(
         &self,
@@ -1252,36 +1436,61 @@ impl Payments for PgStore {
         attempts: i32,
         reason: &Reason,
     ) -> Result<Option<Payment>, StoreFailed> {
+        self.note_review(id, attempts, reason, "RETRY", None).await
+    }
+
+    async fn note_close(
+        &self,
+        id: i64,
+        attempts: i32,
+        reason: &Reason,
+    ) -> Result<Option<Payment>, StoreFailed> {
+        self.note_review(id, attempts, reason, "CLOSE", Some("STARTED"))
+            .await
+    }
+
+    async fn close_review(
+        &self,
+        payment: &Payment,
+        debit: DebitVoiding,
+        reason: &Reason,
+    ) -> Result<bool, StoreFailed> {
         let mut transaction = self.database.pool().begin().await.map_err(failed)?;
-        let Some(row) = sqlx::query(concat!(
-            select_where!(
-                "payment_id = $1 AND payment_status = 'REQUESTED' AND sweep_attempts >= $2"
-            ),
-            " FOR UPDATE"
-        ))
-        .bind(id)
-        .bind(attempts)
-        .fetch_optional(&mut *transaction)
-        .await
-        .map_err(failed)?
-        else {
-            return Ok(None);
+        let moved = match debit.concludes() {
+            Some(outcome) => {
+                sqlx::query(
+                    "UPDATE payment SET payment_status = $2, \
+                     approved_at = CASE WHEN $2 = 'PAID' THEN now() END \
+                     WHERE payment_id = $1 AND payment_status = 'REQUESTED'",
+                )
+                .bind(payment.id)
+                .bind(outcome.as_str())
+                .execute(&mut *transaction)
+                .await
+                .map_err(failed)?
+                .rows_affected()
+                    == 1
+            }
+            None => false,
         };
         sqlx::query(
             "INSERT INTO review_action \
-             (payment_id, action, status_before, reason_code, reason, reference, staff) \
-             VALUES ($1, 'RETRY', 'REQUESTED', $2, $3, $4, $5)",
+             (payment_id, action, status_before, reason_code, reason, reference, staff, outcome, \
+              voided_request_id) \
+             VALUES ($1, 'CLOSE', 'REQUESTED', $2, $3, $4, $5, $6, $7)",
         )
-        .bind(id)
+        .bind(payment.id)
         .bind(reason.code.as_str())
         .bind(&reason.note)
         .bind(&reason.reference)
         .bind(&reason.staff)
+        .bind(debit.recorded_as())
+        .bind(debit.voided(payment))
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
-        payment(&row).map(Some)
+        Ok(moved)
     }
 
     async fn sweep_next(
@@ -1339,9 +1548,21 @@ impl Payments for PgStore {
         self.changed(
             sqlx::query(
                 "UPDATE payment SET payment_status = 'SETTLED', settled_at = now() \
-                 WHERE payment_id = $1 AND payment_status = 'PAID'",
+                 WHERE payment_id = $1 AND payment_status = 'PAID' \
+                   AND (payout_owed = payout_offset \
+                        OR EXISTS (SELECT 1 FROM payout_payment \
+                                   JOIN payout ON payout.payout_id = payout_payment.payout_id \
+                                   WHERE payout_payment.payment_id = $1 \
+                                     AND payout.payout_status = ANY($2)))",
             )
-            .bind(id),
+            .bind(id)
+            .bind(
+                PayoutStatus::ALL
+                    .into_iter()
+                    .filter(|status| status.moved_money())
+                    .map(PayoutStatus::as_str)
+                    .collect::<Vec<_>>(),
+            ),
         )
         .await
     }
@@ -1367,10 +1588,6 @@ impl Payments for PgStore {
                 " AS refund_open, ",
                 balance_negative!(),
                 " AS balance_negative, \
-                 (SELECT checkout_session.order_id FROM checkout_session \
-                  WHERE checkout_session.session_id = payment.request_id \
-                    AND checkout_session.merchant_id = payment.franchise_id \
-                    AND checkout_session.amount = payment.request_price) AS order_id, \
                  (SELECT payout_payment.payout_id FROM payout_payment \
                   WHERE payout_payment.payment_id = payment.payment_id \
                   ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
@@ -1378,11 +1595,7 @@ impl Payments for PgStore {
                    AND ($2::timestamptz IS NULL OR requested_at >= $2) \
                    AND ($3::timestamptz IS NULL OR requested_at < $3) \
                    AND ($4::text IS NULL OR payment_status = $4) \
-                   AND ($5::text IS NULL OR EXISTS (SELECT 1 FROM checkout_session \
-                        WHERE checkout_session.merchant_id = payment.franchise_id \
-                          AND checkout_session.order_id = $5 \
-                          AND checkout_session.session_id = payment.request_id \
-                          AND checkout_session.amount = payment.request_price)) \
+                   AND ($5::text IS NULL OR order_id = $5) \
                    AND ($6::bigint IS NULL OR payment_id < $6) \
                  ORDER BY payment_id DESC LIMIT $7) listed \
                  LEFT JOIN payout ON payout.payout_id = listed.last_payout_id \
@@ -1640,8 +1853,9 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         merchant: &MembershipId,
         amount: i64,
-    ) -> Result<(PayoutAttempt, PayoutStatus), StoreFailed> {
-        self.changed(
+    ) -> Result<(PayoutAttempt, PayoutStatus, bool), StoreFailed> {
+        let claimed = self
+            .changed(
             sqlx::query(
                 "WITH previous AS ( \
                      SELECT payout_payment.attempt, payout.payout_status \
@@ -1671,9 +1885,11 @@ impl Payouts for PgStore {
             .bind(statuses(&PayoutStatus::BEFORE_A_NEW_ATTEMPT)),
         )
         .await?;
-        self.last_attempt(attempt.payment_id)
+        let (last, status) = self
+            .last_attempt(attempt.payment_id)
             .await?
-            .ok_or_else(|| unreadable("payout_payment"))
+            .ok_or_else(|| unreadable("payout_payment"))?;
+        Ok((last, status, claimed))
     }
 
     async fn last_attempt(
@@ -1692,7 +1908,7 @@ impl Payouts for PgStore {
         attempt: &PayoutAttempt,
         answer: &BankAnswer,
         review_after: Duration,
-    ) -> Result<PayoutStatus, StoreFailed> {
+    ) -> Result<(PayoutStatus, bool), StoreFailed> {
         let open = statuses(&PayoutStatus::OPEN);
         let query = match (answer.status(), answer) {
             (Some(status), _) => sqlx::query(answered_status!(
@@ -1712,11 +1928,15 @@ impl Payouts for PgStore {
             .bind(attempt.request_id())
             .bind(open)
             .bind(review_after.as_secs_f64()),
-            (None, _) => sqlx::query("SELECT payout_status FROM payout WHERE request_id = $1")
-                .bind(attempt.request_id()),
+            (None, _) => sqlx::query(
+                "SELECT payout_status, false AS changed FROM payout WHERE request_id = $1",
+            )
+            .bind(attempt.request_id()),
         };
         let row = self.row(query).await?.ok_or_else(|| unreadable("payout"))?;
-        payout_status(&row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))
+        let status =
+            payout_status(&row, "payout_status")?.ok_or_else(|| unreadable("payout_status"))?;
+        Ok((status, row.try_get("changed").map_err(failed)?))
     }
 
     async fn hold(&self, payment_id: i64, hold: SettlementHold) -> Result<(), StoreFailed> {
@@ -1748,33 +1968,7 @@ impl Payouts for PgStore {
     }
 
     async fn unpaid(&self) -> Result<Vec<UnpaidPayment>, StoreFailed> {
-        let unpaid = self
-            .rows(sqlx::query(concat!(
-                "SELECT paid.*, payout.payout_status AS last_payout_status FROM (SELECT ",
-                columns!(),
-                ", settlement_hold, \
-                 (SELECT merchant.merchant_status FROM merchant \
-                  WHERE merchant.merchant_id = payment.franchise_id) AS merchant_status, ",
-                merchant_mismatched!("payment.franchise_id"),
-                " AS merchant_held, ",
-                merchant_stopped!("payment.franchise_id"),
-                " AS merchant_stopped, ",
-                refund_open!(),
-                " AS refund_open, ",
-                balance_negative!(),
-                " AS balance_negative, \
-                 (SELECT payout_payment.payout_id FROM payout_payment \
-                  WHERE payout_payment.payment_id = payment.payment_id \
-                  ORDER BY payout_payment.attempt DESC LIMIT 1) AS last_payout_id \
-                 FROM payment WHERE payment_status = 'PAID' \
-                   AND (payout_owed IS NOT NULL OR payout - refunded_amount + refunded_fee > 0)) paid \
-                 LEFT JOIN payout ON payout.payout_id = paid.last_payout_id \
-                 ORDER BY paid.payment_id"
-            )))
-            .await?
-            .iter()
-            .map(unpaid_payment)
-            .collect::<Result<Vec<_>, _>>()?;
+        let unpaid = self.unpaid_rows(None, None).await?;
         self.unpaid
             .report(unpaid_by_reason(&unpaid, OffsetDateTime::now_utc()));
         Ok(unpaid)
@@ -2242,8 +2436,10 @@ impl MerchantReconciliations for PgStore {
             .execute(&mut *transaction)
             .await
             .map_err(failed)?;
-        let (up_to, read_at): (i64, OffsetDateTime) = sqlx::query_as(
-            "SELECT coalesce(max(payment_id), 0), statement_timestamp() FROM payment",
+        let (up_to, read_at, writes_seen): (i64, OffsetDateTime, i64) = sqlx::query_as(
+            "SELECT coalesce(max(payment_id), 0), statement_timestamp(), \
+                    coalesce((SELECT writes FROM merchant_reconciliation_run), 0) \
+             FROM payment",
         )
         .fetch_one(&mut *transaction)
         .await
@@ -2324,6 +2520,7 @@ impl MerchantReconciliations for PgStore {
         let mut books = PaymentBooks {
             up_to,
             read_at: Some(read_at),
+            writes_seen,
             ..PaymentBooks::default()
         };
         for row in rows {
@@ -2371,9 +2568,9 @@ impl MerchantReconciliations for PgStore {
             .await
             .map_err(failed)?;
         let superseded: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM merchant_reconciliation_run WHERE snapshot_at > $1)",
+            "SELECT coalesce((SELECT writes FROM merchant_reconciliation_run), 0) <> $1",
         )
-        .bind(books.read_at)
+        .bind(books.writes_seen)
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -2423,10 +2620,10 @@ impl MerchantReconciliations for PgStore {
         .await
         .map_err(failed)?;
         sqlx::query(
-            "INSERT INTO merchant_reconciliation_run (run, checked_at, up_to, snapshot_at) \
-             VALUES (true, now(), $1, $2) \
+            "INSERT INTO merchant_reconciliation_run (run, checked_at, up_to, snapshot_at, writes) \
+             VALUES (true, now(), $1, $2, 1) \
              ON CONFLICT (run) DO UPDATE SET checked_at = EXCLUDED.checked_at, up_to = EXCLUDED.up_to, \
-             snapshot_at = EXCLUDED.snapshot_at",
+             snapshot_at = EXCLUDED.snapshot_at, writes = merchant_reconciliation_run.writes + 1",
         )
         .bind(books.up_to)
         .bind(books.read_at)
@@ -2448,20 +2645,7 @@ impl MerchantReconciliations for PgStore {
             .await?
             .map(|row| row.try_get("checked_at").map_err(failed))
             .transpose()?;
-        let mismatches = self
-            .rows(
-                sqlx::query(
-                    "SELECT mismatch_id, merchant_id, equation, expected, in_flight, found, given_up, \
-                     first_seen_at, last_checked_at, resolved_at FROM merchant_reconciliation_mismatch \
-                     WHERE resolved_at IS NULL AND ($1::bigint IS NULL OR merchant_id = $1) \
-                     ORDER BY mismatch_id",
-                )
-                .bind(merchant.map(MembershipId::number)),
-            )
-            .await?
-            .iter()
-            .map(|row| stored_mismatch(row).map_err(StoreFailed::from))
-            .collect::<Result<Vec<_>, _>>()?;
+        let mismatches = self.open_mismatches(merchant, None).await?;
         let reconciliation = MerchantReconciliation {
             checked_at,
             mismatches,
@@ -3288,57 +3472,7 @@ impl Refunds for PgStore {
         &self,
         overdue_after: Duration,
     ) -> Result<Vec<NegativeBalance>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
-        sqlx::query(concat!(
-            "WITH owing AS (SELECT merchant.merchant_id, ",
-            owed_to_merchant!("merchant.merchant_id"),
-            " < ",
-            owed_by_merchant!(
-                "merchant.merchant_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
-            ),
-            " AS negative FROM merchant \
-             WHERE merchant.negative_balance_since IS NOT NULL \
-                OR EXISTS (SELECT 1 FROM refund WHERE refund.merchant_id = merchant.merchant_id \
-                           AND refund.after_payout)) \
-             UPDATE merchant SET negative_balance_since = CASE WHEN owing.negative THEN now() END \
-             FROM owing WHERE owing.merchant_id = merchant.merchant_id \
-               AND owing.negative <> (merchant.negative_balance_since IS NOT NULL)"
-        ))
-        .execute(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        let rows = sqlx::query(concat!(
-            "SELECT merchant.merchant_id, merchant.negative_balance_since, ",
-            owed_to_merchant!("merchant.merchant_id"),
-            "::bigint AS owed, ",
-            owed_by_merchant!(
-                "merchant.merchant_id",
-                "('REQUESTED', 'AWAITING_APPROVAL', 'SUCCEEDED', 'NO_WALLET_TO_RECEIVE')"
-            ),
-            "::bigint AS receivable, \
-             merchant.negative_balance_since < now() - make_interval(secs => $1) AS overdue \
-             FROM merchant WHERE merchant.negative_balance_since IS NOT NULL \
-             ORDER BY merchant.negative_balance_since, merchant.merchant_id"
-        ))
-        .bind(overdue_after.as_secs_f64())
-        .fetch_all(&mut *transaction)
-        .await
-        .map_err(failed)?;
-        transaction.commit().await.map_err(failed)?;
-        let negative = rows
-            .iter()
-            .map(|row| {
-                Ok(NegativeBalance {
-                    merchant: row.try_get("merchant_id").map_err(failed)?,
-                    owed: row.try_get("owed").map_err(failed)?,
-                    receivable: row.try_get("receivable").map_err(failed)?,
-                    since: row.try_get("negative_balance_since").map_err(failed)?,
-                    overdue: row.try_get("overdue").map_err(failed)?,
-                })
-            })
-            .collect::<Result<Vec<_>, StoreFailed>>()?;
-        Ok(negative)
+        self.negative_listed(overdue_after, None).await
     }
 }
 
@@ -3359,15 +3493,7 @@ impl PayoutStops for PgStore {
     }
 
     async fn merchant_stops(&self) -> Result<Vec<PayoutStop>, StoreFailed> {
-        self.rows(sqlx::query(concat!(
-            "SELECT ",
-            stop_columns!(),
-            " FROM payout_stop WHERE merchant_id IS NOT NULL AND lifted_at IS NULL ORDER BY merchant_id"
-        )))
-        .await?
-        .iter()
-        .map(payout_stop)
-        .collect()
+        self.merchant_stops_listed(None).await
     }
 
     async fn stop(&self, reason: &str) -> Result<(), StoreFailed> {

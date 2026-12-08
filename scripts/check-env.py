@@ -6,6 +6,7 @@ import subprocess
 import sys
 
 INTERPOLATION = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)")
+DEFAULTED = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*):?-")
 
 
 def read(path):
@@ -39,9 +40,11 @@ def main():
             continue
         example[line.split("=", 1)[0]] = line.split("=", 1)[1]
 
-    used = set(INTERPOLATION.findall(read(os.path.join(docker_dir, "compose.yaml"))))
+    compose = read(os.path.join(docker_dir, "compose.yaml"))
+    used = set(INTERPOLATION.findall(compose))
+    defaulted = set(DEFAULTED.findall(compose))
     seed = read(os.path.join(root, "scripts", "seed.py"))
-    problems += [f"compose.yaml uses ${{{name}}} but .env.example has no {name}" for name in sorted(used - set(example))]
+    problems += [f"compose.yaml uses ${{{name}}} but .env.example has no {name}" for name in sorted(used - set(example) - defaulted)]
     problems += [f".env.example has {name} but neither compose.yaml nor scripts/seed.py uses it"
                  for name in sorted(set(example) - used) if not re.search(rf"\b{name}\b", seed)]
 

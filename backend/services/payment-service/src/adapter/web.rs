@@ -53,6 +53,7 @@ use crate::{
     domain::{Bucket, LONGEST_STATISTICS, Statistics, StatisticsUnit, TimeZoneName},
 };
 
+mod exports;
 mod webhooks;
 
 const FEE_RATE_MAX: i64 = 1_000;
@@ -139,6 +140,10 @@ pub fn routes<S: PaymentUseCases>(payments: Arc<S>, amount_max: i64, gate: Staff
         .route(
             "/payment/reviews/{paymentId}/retry",
             post(retry_review::<S>),
+        )
+        .route(
+            "/payment/reviews/{paymentId}/close",
+            post(close_review::<S>),
         )
         .route("/payment/finish-settlement", post(finish_settlement::<S>))
         .route("/payment/history/{membershipId}", get(history::<S>))
@@ -287,6 +292,35 @@ fn settlement_routes<S: PaymentUseCases>() -> Router<Arc<Web<S>>> {
             "/settlement/webhook-deliveries/{deliveryId}/resend",
             post(webhooks::resend_any_delivery::<S>),
         )
+        .route("/settlement/payouts/export", get(exports::payouts::<S>))
+        .route(
+            "/settlement/unpaid-payments/export",
+            get(exports::unpaid::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/export",
+            get(exports::mismatches::<S>),
+        )
+        .route(
+            "/settlement/merchant-reconciliation/schedule/changes/export",
+            get(exports::schedule_changes::<S>),
+        )
+        .route(
+            "/settlement/payout-stop/merchants/export",
+            get(exports::merchant_payout_stops::<S>),
+        )
+        .route("/settlement/approvals/export", get(exports::approvals::<S>))
+        .route("/settlement/refunds/export", get(exports::refunds::<S>))
+        .route(
+            "/settlement/negative-balances/export",
+            get(exports::negative_balances::<S>),
+        )
+        .route(
+            "/settlement/webhook-deliveries/export",
+            get(exports::webhook_deliveries::<S>),
+        )
+        .route("/settlement/exports", get(exports::record::<S>))
+        .route("/settlement/exports/export", get(exports::exports::<S>))
         .route_layer(middleware::from_fn(settlement_site::admit))
 }
 
@@ -525,6 +559,7 @@ struct SessionDetail<'a> {
     payment_id: Option<i64>,
     created_at: String,
     expires_at: String,
+    payment_status: Option<&'static str>,
 }
 
 impl<'a> From<&'a Checkout> for SessionDetail<'a> {
@@ -541,6 +576,7 @@ impl<'a> From<&'a Checkout> for SessionDetail<'a> {
             payment_id: checkout.payment().map(|payment| payment.id),
             created_at: instant(&session.created_at),
             expires_at: instant(&session.expires_at),
+            payment_status: checkout.payment_status().map(PaymentStatus::as_str),
         }
     }
 }
@@ -594,7 +630,7 @@ fn asked_scopes(fields: &Fields) -> Result<Vec<KeyScope>, Box<Response>> {
 
 fn key_fields(headers: &HeaderMap, body: &[u8], path: &str) -> Result<Fields, Box<Response>> {
     if body.iter().all(u8::is_ascii_whitespace) {
-        return Ok(Fields::default());
+        return Ok(Fields(jackson::Fields::none()));
     }
     Fields::json(headers, body).map_err(|refused| Box::new(refused.answer(path)))
 }
@@ -972,6 +1008,54 @@ async fn retry_review<S: PaymentUseCases>(
     match web.payments.retry_review(id, reason).await {
         Ok(payment) => Json(PaymentDetail::from(&payment)).into_response(),
         Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::StoreFailed | ReviewRefused::VoidNotConfirmed) => {
+            default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClosedReviewDetail<'a> {
+    #[serde(flatten)]
+    payment: PaymentDetail<'a>,
+    debit: &'static str,
+}
+
+async fn close_review<S: PaymentUseCases>(
+    State(web): State<Arc<Web<S>>>,
+    Path(payment_id): Path<String>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let fields = match Fields::json(&headers, &body) {
+        Ok(fields) => fields,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let reason = match review_reason(&fields, &headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    let not_in_review = Answer {
+        error: "NOT_IN_REVIEW",
+        message: "No payment with this id waits for review, so nothing changed.",
+    };
+    let Ok(id) = payment_id.parse::<i64>() else {
+        return not_in_review.answer(StatusCode::CONFLICT);
+    };
+    match web.payments.close_review(id, reason).await {
+        Ok(closed) => Json(ClosedReviewDetail {
+            payment: PaymentDetail::from(&closed.payment),
+            debit: closed.debit.as_str(),
+        })
+        .into_response(),
+        Err(ReviewRefused::NotInReview) => not_in_review.answer(StatusCode::CONFLICT),
+        Err(ReviewRefused::VoidNotConfirmed) => Answer {
+            error: "VOID_NOT_CONFIRMED",
+            message: "money-service did not say what became of the debit, so the payment stays in review. Close it again once money-service answers.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(ReviewRefused::StoreFailed) => {
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
         }
@@ -1088,6 +1172,13 @@ impl<'a> From<&'a Payout> for PayoutDetail<'a> {
     }
 }
 
+fn payout_status_unknown() -> Rejected {
+    rejected(
+        "PAYOUT_STATUS_UNKNOWN",
+        "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
+    )
+}
+
 async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -> Response {
     let status = uri
         .query()
@@ -1096,11 +1187,7 @@ async fn payouts<S: PaymentUseCases>(State(web): State<Arc<Web<S>>>, uri: Uri) -
         .find_map(|pair| pair.strip_prefix("status="))
         .and_then(PayoutStatus::parse);
     let Some(status) = status else {
-        return rejected(
-            "PAYOUT_STATUS_UNKNOWN",
-            "Send the status UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID or CLOSED_BUT_PAID as a query parameter.",
-        )
-        .into_response();
+        return payout_status_unknown().into_response();
     };
     match web.payments.payouts(status).await {
         Ok(payouts) => {
@@ -1893,7 +1980,7 @@ impl<'a> From<&'a ReceivedPayment> for ReceivedDetail<'a> {
         Self {
             payment_id: payment.id,
             request_id: payment.request.request_id.as_str(),
-            order_id: received.order_id.as_ref().map(OrderId::as_str),
+            order_id: payment.order_id.as_ref().map(OrderId::as_str),
             amount: payment.request.price.amount(),
             fee_rate_basis_points: payment.fee_rate.basis_points(),
             fee: payment.charge.fee,
@@ -2551,6 +2638,7 @@ struct RefundDetail<'a> {
     ledger_entry_key: Option<&'a str>,
     requested_at: String,
     concluded_at: Option<String>,
+    order_id: Option<&'a str>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2604,6 +2692,7 @@ impl<'a> From<&'a Refund> for RefundDetail<'a> {
             ledger_entry_key: refund.ledger_entry_key.as_deref(),
             requested_at: instant(&refund.requested_at),
             concluded_at: refund.concluded_at.as_ref().map(instant),
+            order_id: refund.order_id.as_ref().map(OrderId::as_str),
         }
     }
 }
@@ -2976,6 +3065,13 @@ async fn refunds_of_merchant<S: PaymentUseCases>(
     }
 }
 
+fn refund_status_unknown() -> Rejected {
+    rejected(
+        "REFUND_STATUS_UNKNOWN",
+        "Send the status REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED or NO_WALLET_TO_RECEIVE as a query parameter.",
+    )
+}
+
 async fn refunds_in<S: PaymentUseCases>(
     State(web): State<Arc<Web<S>>>,
     uri: Uri,
@@ -2987,11 +3083,7 @@ async fn refunds_in<S: PaymentUseCases>(
         .flatten()
         .and_then(RefundStatus::parse)
     else {
-        return rejected(
-            "REFUND_STATUS_UNKNOWN",
-            "Send the status REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED or NO_WALLET_TO_RECEIVE as a query parameter.",
-        )
-        .into_response();
+        return refund_status_unknown().into_response();
     };
     match web.payments.refunds_in(status).await {
         Ok(refunds) => Json(RefundList {
@@ -3295,7 +3387,6 @@ async fn refund_control_changes<S: PaymentUseCases>(
     }
 }
 
-#[derive(Default)]
 struct Fields(jackson::Fields);
 
 struct Unreadable;
@@ -3325,7 +3416,7 @@ impl Fields {
     }
 
     fn raw(&self, name: &str) -> Option<&str> {
-        self.0.raw(name)
+        self.0.written(name)
     }
 
     fn text(&self, name: &str) -> Result<Option<String>, Unreadable> {

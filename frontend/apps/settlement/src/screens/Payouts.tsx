@@ -5,6 +5,8 @@ import { useSearchParams } from 'react-router'
 import { isApproval, waitingFor } from '../api/approval'
 import { actOnPayout, findPayouts, payoutStatuses, type Payout, type PayoutAction, type PayoutStatus } from '../api/payout'
 import { EvidenceForm } from '../EvidenceForm'
+import { exportPaths, withFilter } from '../api/export'
+import { ExportMenu } from '../ExportMenu'
 import { formatWaiting } from '../format'
 import { useAccess, useMemberId } from '../permissions'
 
@@ -157,6 +159,7 @@ export function Payouts() {
           </select>
         </label>
       </div>
+      <ExportMenu what="the payouts of this status" path={withFilter(exportPaths.payouts, { status })} />
       <ErrorNotice error={payouts.error} />
       {payouts.data?.length === 0 ? <p className="empty">No payout has this status.</p> : null}
       {rows.length > 0 ? (

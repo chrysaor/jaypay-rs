@@ -1,6 +1,6 @@
 mod support;
 
-use durably_deadline::Outcome;
+use durably::deadline::Outcome;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{

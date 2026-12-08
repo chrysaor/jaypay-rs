@@ -1,0 +1,49 @@
+{
+  "rate": 1.0,
+  "duration": 600,
+  "seed": 299,
+  "fault_share": 0.1,
+  "settle_timeout": 600,
+  "ops_per_member": 40,
+  "customers": 6,
+  "merchants": 2,
+  "amounts": {
+    "top_up": 50000,
+    "send": 3000,
+    "send_to_bank": 1000,
+    "price": 4500
+  },
+  "normal": {
+    "top_up": 2,
+    "send_to_member": 6,
+    "send_to_bank": 3,
+    "pay": 8,
+    "merchant_reads": 2,
+    "operator_reads": 1,
+    "operator_closes_stuck_remittance": 1,
+    "operator_asks_payout_again": 1,
+    "operator_confirms_bank_mismatch": 1,
+    "operator_acknowledges_refunded_but_paid": 1,
+    "operator_closes_unanswered_payout": 1,
+    "operator_acknowledges_payouts": 1
+  },
+  "faults": {
+    "top_up_bank_refuses": 1,
+    "top_up_bank_no_answer": 1,
+    "send_more_than_held": 2,
+    "send_to_bank_refused": 2,
+    "send_to_bank_no_answer": 1,
+    "send_to_bank_uncancellable": 1,
+    "pay_more_than_held": 2,
+    "pay_refused_payout_account": 1,
+    "pay_unanswered_payout_account": 1,
+    "pay_merchant_without_account": 1,
+    "pay_switched_off_merchant": 1,
+    "send_to_bank_refused_with_code": 1,
+    "send_to_bank_refused_but_moved": 1,
+    "send_to_bank_paid_late": 1,
+    "pay_refused_with_code_payout_account": 1,
+    "pay_refused_but_moved_payout_account": 1,
+    "pay_late_paid_payout_account": 1
+  }
+}

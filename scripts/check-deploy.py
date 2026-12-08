@@ -7,10 +7,11 @@ import subprocess
 import sys
 
 import admission_policy
+import image_scan
 import network_policy
 import service_images
 
-SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*)")
+SECRET_REFERENCE = re.compile(r"^\$\{([A-Z][A-Z0-9_]*):\?")
 QUANTITY = re.compile(r"^(\d+)([a-zA-Z]*)$")
 PASSWORD_LIST = re.compile(r"passwordBlacklist\(([^)]*)\)")
 PASSWORD_LIST_LINES = 10000
@@ -160,6 +161,9 @@ def compare_security(name, service, pod):
 
 
 def compose_image(service):
+    working_tree = image_scan.working_tree_image(service)
+    if working_tree:
+        return working_tree
     build = service.get("build")
     if not build:
         return service.get("image")
@@ -377,6 +381,17 @@ def listeners_that_keep_identity_headers(local):
     return problems
 
 
+def lua_policies_the_gateway_skips(root, local):
+    names = [policy["metadata"]["name"] for policy in network_policy.load(local) if policy.get("kind") == "EnvoyExtensionPolicy" and policy["spec"].get("lua")]
+    if not names:
+        return []
+    problems = []
+    for path in sorted(glob.glob(os.path.join(root, "deploy", "envoy-gateway", "*", "envoy-gateway-config.yaml"))):
+        if not re.search(r"^\s+enableLua: true$", read(path), re.MULTILINE):
+            problems.append(f"{os.path.relpath(path, root)}: extensionApis.enableLua is not true, so Envoy Gateway skips {', '.join(names)} and answers 500 on every route of its gateway")
+    return problems
+
+
 def password_lists_too_short(root):
     keycloak = os.path.join(root, "infra", "docker", "keycloak")
     problems = []
@@ -430,23 +445,11 @@ def dashboards_blind_to_environment(root):
     return problems
 
 
-def image_values(value):
-    if isinstance(value, dict):
-        for key, item in value.items():
-            if key == "image" and isinstance(item, str):
-                yield item
-            else:
-                yield from image_values(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from image_values(item)
-
-
 def gateway_images_by_tag(rendered_dir):
     images = set()
     for path in (os.path.join(rendered_dir, "envoy-gateway.json"), os.path.join(rendered_dir, "config", "envoy-gateway.json")):
         for line in read(path).splitlines():
-            images.update(image_values(json.loads(line)))
+            images.update(image_scan.image_values(json.loads(line)))
     return [f"envoy-gateway: deploy/envoy-gateway/local runs {image} by tag, pin it by digest" for image in sorted(images) if "@sha256:" not in image]
 
 
@@ -545,6 +548,7 @@ def main():
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
     problems += listeners_that_keep_identity_headers(local)
+    problems += lua_policies_the_gateway_skips(root, local)
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)

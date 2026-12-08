@@ -7,7 +7,7 @@ JayPay 0.9.0 is the last release of the Java version, eight Spring Boot services
 The owner decided it on 2026-11-30 and gave two reasons, recorded in [decision 0070 of the Java version](https://github.com/chrysaor/JayPay/blob/master/docs/decisions/0070-java-version-frozen-and-continued-in-rust.md):
 
 - The owner is learning Rust.
-- The owner wants to publish parts of the backend as libraries. The first of them are the durably crates in [backend/libs](../backend/libs).
+- The owner wants to publish parts of the backend as libraries. The first of them is the crate [durably](https://github.com/chrysaor/durably), which left this repository for its own in 0.15.0.
 
 Smaller images and less memory were not among the reasons. They are results, and the rest of this page measures them.
 

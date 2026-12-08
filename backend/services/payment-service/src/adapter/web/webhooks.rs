@@ -22,7 +22,7 @@ use crate::{
     adapter::webhook::webhook_url,
     application::{PaymentUseCases, StatementRefused, WebhookRefused},
     domain::{
-        KeyScope, Listed, MembershipId, ReasonCode,
+        KeyScope, Listed, MembershipId, OrderId, ReasonCode,
         webhook::{
             Actor, ChangeReason, DeliveryStatus, EndpointChangeRecord, LONGEST_STATEMENT,
             MOST_STATEMENT_LINES, MOST_WEBHOOK_ENDPOINTS, Statement, StatementLine, UrlRefused,
@@ -246,7 +246,7 @@ struct EndpointChangeList<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct DeliveryDetail<'a> {
+pub(super) struct DeliveryDetail<'a> {
     delivery_id: i64,
     event_id: &'a str,
     event_type: &'a str,
@@ -297,7 +297,7 @@ struct DeliveryList<'a> {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct StatementLineDetail {
+struct StatementLineDetail<'a> {
     kind: &'static str,
     payment_id: i64,
     refund_id: Option<i64>,
@@ -306,10 +306,11 @@ struct StatementLineDetail {
     fee: Option<i64>,
     fee_back: Option<i64>,
     net: i64,
+    order_id: Option<&'a str>,
 }
 
-impl From<&StatementLine> for StatementLineDetail {
-    fn from(line: &StatementLine) -> Self {
+impl<'a> From<&'a StatementLine> for StatementLineDetail<'a> {
+    fn from(line: &'a StatementLine) -> Self {
         let refund = line.refund_id.is_some();
         Self {
             kind: line.kind.as_str(),
@@ -324,6 +325,7 @@ impl From<&StatementLine> for StatementLineDetail {
             } else {
                 line.amount - line.fee
             },
+            order_id: line.order_id.as_ref().map(OrderId::as_str),
         }
     }
 }
@@ -334,7 +336,7 @@ struct StatementDetail<'a> {
     merchant_id: &'a str,
     from: String,
     to: String,
-    lines: Vec<StatementLineDetail>,
+    lines: Vec<StatementLineDetail<'a>>,
     sales: i64,
     fees: i64,
     refunds: i64,

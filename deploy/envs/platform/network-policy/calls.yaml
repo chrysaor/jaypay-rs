@@ -1,5 +1,7 @@
 gateway: {}
 calls:
+  alertmanager:
+    http: [grafana, prometheus]
   clickhouse:
     native: [grafana, otel-collector]
   otel-collector:

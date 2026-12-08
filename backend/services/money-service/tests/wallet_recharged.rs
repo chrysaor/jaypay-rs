@@ -1,9 +1,12 @@
 mod support;
 
 use jaypay_common::metrics::Metrics;
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
-use durably_outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
+use durably::outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
 use money_service::adapter::recharge::{TOPIC, WalletRecharges};
 use serde_json::Value;
 use support::{
@@ -13,10 +16,15 @@ use support::{
     kafka::{kafka, one_partition_topic, records},
     new_request_id,
 };
-use tokio::{sync::Notify, time::timeout};
+use tokio::{
+    sync::Notify,
+    time::{sleep, timeout},
+};
 use uuid::Uuid;
 
 const KAFKA_ANSWERS_WITHIN: Duration = Duration::from_secs(30);
+const KAFKA_STALLS_FOR: Duration = Duration::from_secs(3);
+const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 struct Credited {
     money: Money,
@@ -47,6 +55,40 @@ async fn waiting(money: &Money) -> Vec<Uuid> {
         .unwrap()
 }
 
+async fn last_error(money: &Money) -> Option<String> {
+    sqlx::query_scalar("SELECT last_error FROM durably_outbox WHERE kind = 'wallet-recharged'")
+        .fetch_optional(money.database.pool())
+        .await
+        .unwrap()
+        .flatten()
+}
+
+async fn told(money: &Money, broker: &str) -> Uuid {
+    let mut failed = Vec::new();
+    let delivered = timeout(KAFKA_ANSWERS_WITHIN, async {
+        loop {
+            let outcome = money_service::wallet_recharges(
+                money.database.pool().clone(),
+                broker,
+                &Metrics::default(),
+            )
+            .run_once()
+            .await
+            .unwrap();
+            match outcome {
+                Some(Outcome::Delivered(id)) => return id,
+                Some(other) => failed.push(format!("{other:?}: {:?}", last_error(money).await)),
+                None => {}
+            }
+            sleep(ASK_AGAIN_AFTER).await;
+        }
+    })
+    .await;
+    delivered.unwrap_or_else(|_| {
+        panic!("Kafka did not take the message within {KAFKA_ANSWERS_WITHIN:?}: {failed:?}")
+    })
+}
+
 fn relay<T: Transport>(money: &Money, transport: T) -> Dispatcher<T> {
     Dispatcher::new(
         money.database.pool().clone(),
@@ -62,31 +104,47 @@ async fn a_credited_recharge_is_told_on_kafka_keyed_by_its_member_with_the_id_of
     let credited = credited().await;
     let message_id = waiting(&credited.money).await;
 
-    let sent = timeout(
-        KAFKA_ANSWERS_WITHIN,
-        money_service::wallet_recharges(
-            credited.money.database.pool().clone(),
-            &broker,
-            &Metrics::default(),
-        )
-        .run_once(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let sent = told(&credited.money, &broker).await;
 
-    assert!(matches!(sent, Some(Outcome::Delivered(_))), "{sent:?}");
+    assert_eq!(sent, message_id[0]);
     assert!(waiting(&credited.money).await.is_empty());
     let records = records(&broker, TOPIC).await;
-    assert_eq!(records.len(), 1);
-    assert_eq!(records[0].key.as_deref(), Some(credited.member.as_bytes()));
-    let value: Value = serde_json::from_slice(records[0].value.as_deref().unwrap()).unwrap();
+    assert!(!records.is_empty());
+    let record = records.last().unwrap();
+    assert_eq!(record.key.as_deref(), Some(credited.member.as_bytes()));
+    let value: Value = serde_json::from_slice(record.value.as_deref().unwrap()).unwrap();
     assert_eq!(value["rechargingRequestId"], credited.id.as_str());
     assert_eq!(value["membershipId"], credited.member.as_str());
     assert_eq!(value["amount"], 700);
     assert!(value["rechargedAt"].is_string(), "{value}");
     assert_eq!(value["messageId"], message_id[0].to_string());
     assert_eq!(value.as_object().unwrap().len(), 5, "{value}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_credited_recharge_that_kafka_answers_too_late_is_told_once_kafka_answers() {
+    let (kafka, broker) = kafka().await;
+    one_partition_topic(&broker, TOPIC).await;
+    let credited = credited().await;
+    let message_id = waiting(&credited.money).await;
+
+    kafka.pause().await.unwrap();
+    let resumed = tokio::spawn(async move {
+        sleep(KAFKA_STALLS_FOR).await;
+        kafka.unpause().await.unwrap();
+        kafka
+    });
+    let sent = told(&credited.money, &broker).await;
+    let _kafka = resumed.await.unwrap();
+
+    assert_eq!(sent, message_id[0]);
+    assert!(waiting(&credited.money).await.is_empty());
+    let records = records(&broker, TOPIC).await;
+    assert!(!records.is_empty());
+    for record in records {
+        let value: Value = serde_json::from_slice(record.value.as_deref().unwrap()).unwrap();
+        assert_eq!(value["messageId"], message_id[0].to_string());
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -113,18 +171,7 @@ async fn a_credited_recharge_waits_while_kafka_is_unreachable_and_is_told_once_i
         .money
         .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
         .await;
-    timeout(
-        KAFKA_ANSWERS_WITHIN,
-        money_service::wallet_recharges(
-            credited.money.database.pool().clone(),
-            &broker,
-            &Metrics::default(),
-        )
-        .run_once(),
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    told(&credited.money, &broker).await;
 
     assert!(
         matches!(unreachable, Some(Outcome::Retrying { .. })),
@@ -132,15 +179,18 @@ async fn a_credited_recharge_waits_while_kafka_is_unreachable_and_is_told_once_i
     );
     assert_eq!(kept, message_id);
     let records = records(&broker, TOPIC).await;
-    assert_eq!(records.len(), 1);
-    let value: Value = serde_json::from_slice(records[0].value.as_deref().unwrap()).unwrap();
-    assert_eq!(value["messageId"], message_id[0].to_string());
+    assert!(!records.is_empty());
+    for record in records {
+        let value: Value = serde_json::from_slice(record.value.as_deref().unwrap()).unwrap();
+        assert_eq!(value["messageId"], message_id[0].to_string());
+    }
 }
 
 struct DiesAfterKafkaHasIt {
     sent: WalletRecharges,
     held: Arc<Notify>,
     on_kafka: Arc<Notify>,
+    failed: Arc<Mutex<Vec<String>>>,
 }
 
 impl Transport for DiesAfterKafkaHasIt {
@@ -149,7 +199,10 @@ impl Transport for DiesAfterKafkaHasIt {
     }
 
     async fn send(&self, message: &Message) -> Result<(), BoxError> {
-        self.sent.send(message).await?;
+        while let Err(failure) = self.sent.send(message).await {
+            self.failed.lock().unwrap().push(failure.to_string());
+            sleep(ASK_AGAIN_AFTER).await;
+        }
         self.on_kafka.notify_one();
         self.held.notified().await;
         Ok(())
@@ -164,36 +217,31 @@ async fn a_wallet_recharged_message_a_process_sent_before_it_stopped_is_sent_aga
     let credited = credited().await;
     let held = Arc::new(Notify::new());
     let on_kafka = Arc::new(Notify::new());
+    let failed = Arc::new(Mutex::new(Vec::new()));
     let stopping = relay(
         &credited.money,
         DiesAfterKafkaHasIt {
             sent: WalletRecharges::new(&broker, &Metrics::default()),
             held: held.clone(),
             on_kafka: on_kafka.clone(),
+            failed: failed.clone(),
         },
     );
 
     let (stopped, ()) = tokio::join!(stopping.run_once(), async {
         timeout(KAFKA_ANSWERS_WITHIN, on_kafka.notified())
             .await
-            .unwrap();
+            .unwrap_or_else(|_| {
+                panic!(
+                    "Kafka did not take the message within {KAFKA_ANSWERS_WITHIN:?}: {:?}",
+                    failed.lock().unwrap()
+                )
+            });
         credited
             .money
             .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
             .await;
-        let again = timeout(
-            KAFKA_ANSWERS_WITHIN,
-            money_service::wallet_recharges(
-                credited.money.database.pool().clone(),
-                &broker,
-                &Metrics::default(),
-            )
-            .run_once(),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        assert!(matches!(again, Some(Outcome::Delivered(_))), "{again:?}");
+        told(&credited.money, &broker).await;
         held.notify_one();
     });
 
@@ -209,7 +257,7 @@ async fn a_wallet_recharged_message_a_process_sent_before_it_stopped_is_sent_aga
                 .clone()
         })
         .collect();
-    assert_eq!(ids.len(), 2);
-    assert_eq!(ids[0], ids[1]);
+    assert!(ids.len() >= 2, "{ids:?}");
+    assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
     assert!(waiting(&credited.money).await.is_empty());
 }

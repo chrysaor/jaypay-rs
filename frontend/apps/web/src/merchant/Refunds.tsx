@@ -5,6 +5,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { askRefund, findRefundControls, findRefunds, findRefundsOfPayment, type NewRefund } from '../api/merchant'
+import { orderText } from './order'
 import { useMerchant } from './useMerchant'
 
 const refundReasons = [
@@ -113,6 +114,7 @@ export function Refunds() {
               <tr>
                 <th scope="col">Refund</th>
                 <th scope="col">Payment</th>
+                <th scope="col">Order</th>
                 <th scope="col">Amount</th>
                 <th scope="col">Reason</th>
                 <th scope="col">Status</th>
@@ -128,6 +130,7 @@ export function Refunds() {
                       {refund.paymentId}
                     </button>
                   </td>
+                  <td>{orderText(refund.orderId)}</td>
                   <td>{formatWon(refund.amount)}</td>
                   <td>{refund.reason}</td>
                   <td>

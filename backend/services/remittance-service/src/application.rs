@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use crate::domain::{
     Arrival, BankAccount, BankAnswer, MembershipId, NewRemittance, Outcome, Reason, Receiver,
-    Refusal, Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, ReviewReason,
-    Settles, Status, Step, Voiding,
+    RefundAnswer, Refusal, Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome,
+    ReviewReason, Settles, Status, Step, Voiding,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -67,6 +67,7 @@ pub struct Watched {
     pub bank_not_reached: i64,
     pub bank_answer_mismatches: i64,
     pub refunded_but_paid: i64,
+    pub refunds_refused: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -99,6 +100,12 @@ pub trait Remittances {
         from: Status,
         answer: &BankAnswer,
         to: Option<Status>,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn note_refund(
+        &self,
+        id: Uuid,
+        answer: &RefundAnswer,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn find(&self, id: Uuid) -> impl Future<Output = Result<Remittance, StoreFailed>> + Send;
@@ -153,6 +160,7 @@ pub enum ReviewRefused {
     ActionDoesNotFit,
     LedgerNotConfirmed,
     TransferNeverSent,
+    RefundNotConfirmed,
     StoreFailed,
 }
 
@@ -230,7 +238,7 @@ pub trait Wallet {
         request_id: &str,
         refunded_request_id: &str,
         ahead_of_bank: bool,
-    ) -> impl Future<Output = Outcome> + Send;
+    ) -> impl Future<Output = RefundAnswer> + Send;
 
     fn answer_bank_claim(
         &self,
@@ -239,6 +247,25 @@ pub trait Wallet {
     ) -> impl Future<Output = bool> + Send;
 
     fn confirm_transfer(&self, debit_request_id: &str) -> impl Future<Output = bool> + Send;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeatable {
+    Remittance,
+}
+
+impl Repeatable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Remittance => "REMITTANCE",
+        }
+    }
+}
+
+pub trait RepeatedRequests {
+    fn same_request(&self, request: Repeatable);
+
+    fn other_content(&self, request: Repeatable);
 }
 
 pub trait FlowSteps {
@@ -279,6 +306,7 @@ pub trait RemittanceUseCases: Send + Sync + 'static {
 struct Taken {
     next: Option<Status>,
     bank: Option<BankAnswer>,
+    refund: Option<RefundAnswer>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -305,7 +333,7 @@ where
     M: Members + Sync,
     W: Wallet + Sync,
     B: Bank + Sync,
-    F: FlowSteps + Sync,
+    F: FlowSteps + RepeatedRequests + Sync,
 {
     pub fn new(
         remittances: R,
@@ -345,16 +373,20 @@ where
         &self,
         requested: NewRemittance,
     ) -> Result<Remittance, RemittanceRefused> {
-        let remittance = match self
+        let (remittance, earlier) = match self
             .remittances
             .find_by_request_id(&requested.request_id)
             .await?
         {
-            Some(remittance) => remittance,
+            Some(remittance) => (remittance, true),
             None => self.claim(&requested).await?,
         };
         if !remittance.same_request_as(&requested) {
+            self.flow.other_content(Repeatable::Remittance);
             return Err(RemittanceRefused::RequestIdReused);
+        }
+        if earlier {
+            self.flow.same_request(Repeatable::Remittance);
         }
         let reached = self.drive(remittance).await?;
         if !reached.status.finished() {
@@ -452,7 +484,10 @@ where
         }
     }
 
-    async fn claim(&self, requested: &NewRemittance) -> Result<Remittance, RemittanceRefused> {
+    async fn claim(
+        &self,
+        requested: &NewRemittance,
+    ) -> Result<(Remittance, bool), RemittanceRefused> {
         if let Some(refusal) = self.refusal(requested).await? {
             self.flow.refused(requested, refusal);
             return Err(RemittanceRefused::Refused(refusal));
@@ -463,7 +498,7 @@ where
         if claimed.stored_by_this_claim {
             self.flow.requested(&claimed.remittance);
         }
-        Ok(claimed.remittance)
+        Ok((claimed.remittance, !claimed.stored_by_this_claim))
     }
 
     async fn refusal(
@@ -496,15 +531,42 @@ where
         let mut started_here = false;
         while let Some(step) = current.next_step() {
             let taken = self.take(step, &current, !started_here).await;
-            let advanced = match (&taken.bank, taken.next) {
-                (None, None) => break,
-                (Some(answer), None) => {
+            let advanced = match (&taken.refund, &taken.bank, taken.next) {
+                (Some(RefundAnswer::Unconfirmed), _, _) | (None, None, None) => break,
+                (Some(answer), _, None) => {
+                    self.remittances.note_refund(current.id, answer).await?;
+                    if let Some(refused) = answer.refusal() {
+                        error!(
+                            remittance_id = %current.id,
+                            reason = refused.why.as_str(),
+                            "money-service refuses the refund of remittance {}, so the sender stays debited and the remittance waits for a person in the review list",
+                            current.id
+                        );
+                    }
+                    current = self.remittances.find(current.id).await?;
+                    break;
+                }
+                (Some(answer), _, Some(next)) => {
+                    failpoint!(self, before_commit(&step));
+                    let noted = self.remittances.note_refund(current.id, answer).await?;
+                    failpoint!(self, after_commit(&step));
+                    if let Some(refused) = answer.refusal().filter(|_| noted) {
+                        info!(
+                            remittance_id = %current.id,
+                            refunded_by = refused.refunded_by.as_deref(),
+                            "money-service answered that another request already refunded the debit of remittance {}, so it ends as refunded",
+                            current.id
+                        );
+                    }
+                    noted.then_some(next)
+                }
+                (None, Some(answer), None) => {
                     self.remittances
                         .note_bank(current.id, current.status, answer, None)
                         .await?;
                     break;
                 }
-                (bank, Some(next)) => {
+                (None, bank, Some(next)) => {
                     failpoint!(self, before_commit(&step));
                     let advanced = match bank {
                         Some(answer) => {
@@ -580,27 +642,38 @@ where
                     .await
                 else {
                     return Taken {
-                        next: step.after(Outcome::Unconfirmed),
+                        next: None,
                         bank: None,
+                        refund: None,
                     };
                 };
-                failpoint!(self, REFUND_BEFORE_CALL);
-                let refund = self
-                    .wallet
-                    .refund(
-                        &remittance.refund_request_id(),
-                        &remittance.debit_request_id(),
-                        ahead_of_bank,
-                    )
-                    .await;
-                failpoint!(self, REFUND_AFTER_CALL);
-                refund
+                let refund = self.refund(remittance, ahead_of_bank).await;
+                return Taken {
+                    next: refund.ends_as(),
+                    bank: None,
+                    refund: Some(refund),
+                };
             }
         };
         Taken {
             next: step.after(outcome),
             bank: None,
+            refund: None,
         }
+    }
+
+    async fn refund(&self, remittance: &Remittance, ahead_of_bank: bool) -> RefundAnswer {
+        failpoint!(self, REFUND_BEFORE_CALL);
+        let refund = self
+            .wallet
+            .refund(
+                &remittance.refund_request_id(),
+                &remittance.debit_request_id(),
+                ahead_of_bank,
+            )
+            .await;
+        failpoint!(self, REFUND_AFTER_CALL);
+        refund
     }
 
     async fn inquire(&self, remittance: &Remittance) -> BankAnswer {
@@ -652,6 +725,7 @@ where
         Taken {
             next,
             bank: Some(answer),
+            refund: None,
         }
     }
 
@@ -785,7 +859,7 @@ where
     M: Members + Send + Sync + 'static,
     W: Wallet + Send + Sync + 'static,
     B: Bank + Send + Sync + 'static,
-    F: FlowSteps + Send + Sync + 'static,
+    F: FlowSteps + RepeatedRequests + Send + Sync + 'static,
 {
     async fn request(&self, requested: NewRemittance) -> Result<Remittance, RemittanceRefused> {
         self.request_once(requested).await
@@ -834,8 +908,10 @@ where
             ReviewActionKind::Retry
             | ReviewActionKind::ConfirmBankMismatch
             | ReviewActionKind::CloseAsPaid
-            | ReviewActionKind::AcknowledgeRefundedButPaid => None,
+            | ReviewActionKind::AcknowledgeRefundedButPaid
+            | ReviewActionKind::CloseRefusedRefund => None,
         };
+        let asks_the_ledger = kind == ReviewActionKind::CloseRefusedRefund;
         let mut action = ReviewAction {
             remittance_id: id,
             kind,
@@ -847,13 +923,21 @@ where
                 Arrival::Transfer => waiting.transfer_request_id(),
             }),
             approval,
+            refund: None,
         };
-        if kind.closes() || arrival.is_some() {
+        if kind.closes() || arrival.is_some() || asks_the_ledger {
             action.outcome = ReviewOutcome::Started;
             if !self.remittances.act(&action).await? {
                 return Err(ReviewRefused::NotInReview);
             }
             action.outcome = match (kind.closes(), arrival, action.voided_request_id.clone()) {
+                _ if asks_the_ledger => {
+                    let ahead_of_bank = self.remittances.was_closed_without_the_bank(id).await?;
+                    let answer = self.refund(&waiting, ahead_of_bank).await;
+                    let outcome = ReviewOutcome::of_closing_a_refused_refund(&answer);
+                    action.refund = Some(answer);
+                    outcome
+                }
                 (true, _, _) => self.closing_outcome(&waiting, kind, &action.reason).await?,
                 (false, Some(arrival), Some(request_id)) => {
                     self.refund_outcome(&waiting, arrival, &request_id, &action.reason)
@@ -883,7 +967,11 @@ where
             | ReviewOutcome::BankSaidPaid
             | ReviewOutcome::BankSaidNotPaid
             | ReviewOutcome::BankVoided
-            | ReviewOutcome::ClosedWithoutTheBank => {}
+            | ReviewOutcome::ClosedWithoutTheBank
+            | ReviewOutcome::RefundClosed
+            | ReviewOutcome::LedgerRefunded
+            | ReviewOutcome::AlreadyRefunded => {}
+            ReviewOutcome::RefundNotConfirmed => return Err(ReviewRefused::RefundNotConfirmed),
             ReviewOutcome::Arrived => {
                 let current = self.remittances.find(id).await?;
                 let reached = self.drive(current).await?;
