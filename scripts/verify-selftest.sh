@@ -11,7 +11,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || continue
       mkdir -p "$dest/$(dirname "$path")"
@@ -535,6 +535,10 @@ dir=$(copy_repo dependencies)
 expect dependencies pass "$dir"
 perl -pi -e 's/^license = "MIT"$/license = "GPL-3.0-only"/' "$dir/backend/Cargo.toml"
 expect dependencies fail "$dir" "GPL-3.0-only"
+
+dir=$(copy_repo dependencies-npm)
+perl -0pi -e 's|("node_modules/cross-spawn": \{\s+"version": ")[0-9.]+|${1}7.0.6|' "$dir/frontend/package-lock.json"
+expect dependencies fail "$dir" "cross-spawn"
 
 dir=$(copy_repo dependencies-archive)
 perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify.sh"
