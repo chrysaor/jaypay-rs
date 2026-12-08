@@ -1,12 +1,15 @@
 variable "name" {
-  type = string
+  description = "The start of the names of the load balancer, of its security group and of the target group of each site."
+  type        = string
 }
 
 variable "zone" {
-  type = string
+  description = "The name of a public hosted zone of Route 53 that exists. The module adds the records of the certificate and of the sites to it."
+  type        = string
 }
 
 variable "sites" {
+  description = "The sites. Each names the host it gets under the zone and the node port on which the nodes serve it."
   type = map(object({
     host      = string
     node_port = number
@@ -24,11 +27,13 @@ variable "sites" {
 }
 
 variable "network" {
-  type = string
+  description = "The id of the VPC that holds the security group of the load balancer and the target groups."
+  type        = string
 }
 
 variable "subnets" {
-  type = list(string)
+  description = "The ids of the public subnets of the load balancer, in at least two availability zones."
+  type        = list(string)
 
   validation {
     condition     = length(var.subnets) >= 2
@@ -37,6 +42,7 @@ variable "subnets" {
 }
 
 variable "nodes" {
+  description = "The security group of the nodes, which gets a rule for each node port, and the Auto Scaling group of the nodes, which is the target of each site."
   type = object({
     security_group    = string
     autoscaling_group = string
@@ -44,7 +50,8 @@ variable "nodes" {
 }
 
 variable "allowed" {
-  type = list(string)
+  description = "The address blocks that reach the load balancer on the ports 443 and 80."
+  type        = list(string)
 
   validation {
     condition     = length(var.allowed) > 0 && alltrue([for block in var.allowed : can(cidrhost(block, 0))])
