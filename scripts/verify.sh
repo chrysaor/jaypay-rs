@@ -160,7 +160,8 @@ step_dependencies() {
     { echo "cargo-deny: the archive of $CARGO_DENY_VERSION for $arch does not match its pinned SHA-256" >&2; return 1; }
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo-home \
     -v "$archive:/cargo-deny.tar.gz:ro" -v "$cache/cargo-deny-home:/cargo-home" -v "$root/backend:/backend:ro" -w /backend "$RUST_IMAGE" \
-    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check'
+    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check' || return
+  (cd frontend && npm audit --package-lock-only --no-fund)
 }
 
 step_frontend() {

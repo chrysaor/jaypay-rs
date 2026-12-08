@@ -17,6 +17,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
+| `npm audit` on `frontend/package-lock.json`: the advisories npm knows for a package of the lock file, development packages included | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, dependencies, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
 Long-lived branches are `master`, `develop` and `release/**`.

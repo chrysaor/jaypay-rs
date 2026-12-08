@@ -40,6 +40,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Security
 
 - `serde_json` moves from 1.0.154 to 1.0.157, which closes RUSTSEC-2026-0649, a `RawValue` read from a map without validation, and RUSTSEC-2026-0650, a stack overflow on parsing input that is not trusted ([#346](https://github.com/chrysaor/jaypay-rs/issues/346))
+- `cross-spawn` moves from 7.0.6 to 7.1.2 and `minimatch` from 11.0.9 to 11.0.11 in `frontend/package-lock.json`, which closes three advisories of command and argument injection on Windows and one of the matcher cache. Both come with the lint tools and are in no image. The `dependencies` step of `make verify` now runs `npm audit` on the lock file and fails on an advisory, as it does for a crate ([#381](https://github.com/chrysaor/jaypay-rs/issues/381))
 
 ## [0.14.0] - 2026-12-07
 
