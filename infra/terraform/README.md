@@ -15,7 +15,7 @@ infra/terraform/
     environment/    a root module of one environment, with its state in that bucket
 ```
 
-This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private Terraform repository, chrysaor/jaypay-rs-infra, which holds a copy of the modules here in its `modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/0042-a-terraform-repository-holds-the-environments-and-a-copy-of-the-modules.md).
+This repository holds modules and examples only. They name no account, and the bucket name in them is a placeholder. The root module of each environment, its backend and its values live in the private Terraform repository, chrysaor/jaypay-rs-infra, which holds a copy of the modules here in its `modules/` and records the commit the copy came from, see decisions [0027](../../docs/decisions/archive/0001-0050/0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) and [0042](../../docs/decisions/archive/0001-0050/0042-a-terraform-repository-holds-the-environments-and-a-copy-of-the-modules.md).
 
 `examples/environment` configures the AWS provider and the backend and creates the network, the cluster, the database and the secrets. The examples name the region Tokyo, `ap-northeast-1`.
 
@@ -64,7 +64,7 @@ The output `security_group` is the security group of the cluster, for a database
 
 ## The database
 
-`modules/database` creates an Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036](../../docs/decisions/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md):
+`modules/database` creates an Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036](../../docs/decisions/archive/0001-0050/0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md):
 
 - the version in `engine_version`, the one the tests and the Compose stack run
 - capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again
@@ -78,7 +78,7 @@ Every service keeps a pool of connections open and polls its outbox, its deadlin
 
 ## The secrets
 
-`modules/secrets` creates what External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
+`modules/secrets` creates what External Secrets Operator needs to fill the Secrets of the cluster from AWS Secrets Manager, decision [0040](../../docs/decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md):
 
 - one secret for each name in `stored`, named `<name>/<environment>`, such as `jaypay-dev/dev`, encrypted with a KMS key of the module that the role below may only decrypt with. The module creates the secret without a value. Its value is one JSON object with a key for each secret value of the environment, and it reaches Secrets Manager from the machine of the operator, see [Secrets from AWS Secrets Manager](../../deploy/README.md#secrets-from-aws-secrets-manager), so no value is in the configuration or in the state
 - the role `<name>-secrets`, which may read those secrets and the ones in `readable`, such as the password of the database administrator, and nothing else. It cannot write a secret
@@ -87,7 +87,7 @@ Every service keeps a pool of connections open and polls its outbox, its deadlin
 
 ## The sites
 
-`modules/sites` puts the three sites of one environment on a domain over HTTPS, decision [0041](../../docs/decisions/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md):
+`modules/sites` puts the three sites of one environment on a domain over HTTPS, decision [0041](../../docs/decisions/archive/0001-0050/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md):
 
 - `zone` is a public hosted zone of Route 53 that exists, such as a subdomain that its parent delegates. The module looks it up and never creates or deletes it, because a new zone has other name servers and the delegation would have to be made again
 - one certificate of AWS Certificate Manager that names `<host>.<zone>` of every site in `sites`, validated through records in the zone. AWS renews it, and its key never leaves AWS
@@ -100,7 +100,7 @@ Nothing in the cluster creates a load balancer or a record, so `terraform destro
 
 ## Terraform from GitHub Actions
 
-`modules/ci-roles` lets the workflows of the Terraform repository plan and apply one environment, decision [0038](../../docs/decisions/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
+`modules/ci-roles` lets the workflows of the Terraform repository plan and apply one environment, decision [0038](../../docs/decisions/archive/0001-0050/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md). GitHub Actions gets credentials for one job through OpenID Connect, and no key is stored in GitHub.
 
 - `<name>-plan` is assumed by a pull request and by the branch in `branch`, `main`. It has `ReadOnlyAccess`, reads the state and cannot write it, so its plans run with `-lock=false`.
 - `<name>-apply` is assumed only by a job that runs in the GitHub environment in `environment`, which the Terraform repository limits to the main branch. It has the policies in `apply_policies` and the policy of its state from `modules/state-bucket`.
@@ -136,7 +136,7 @@ After `destroy` the state bucket is left, and four KMS keys for the 7 days in wh
 
 In the Terraform repository, with credentials of the account, and only after the owner confirmed the AWS profile:
 
-1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, and point each `source` at the module of a release, decision [0047](../../docs/decisions/0047-the-terraform-repository-reads-the-modules-by-version.md):
+1. Copy `examples/bootstrap` as `bootstrap/`, set the bucket name and the environments, and point each `source` at the module of a release, decision [0047](../../docs/decisions/archive/0001-0050/0047-the-terraform-repository-reads-the-modules-by-version.md):
 
    ```hcl
    source = "git::https://github.com/chrysaor/jaypay-rs.git//infra/terraform/modules/state-bucket?ref=vX.Y.Z"

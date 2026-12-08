@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-Decision [0012](0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md) left one `durably_saga` row and one `durably_inbox` row for each answer of each top-up in money-service, and decision [0014](0014-money-query-service-keeps-the-region-totals-in-postgresql.md) one `durably_inbox` row for each top-up in money-query-service. Nothing deleted them, see [#68](https://github.com/chrysaor/jaypay-rs/issues/68).
+Decision [0012](0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md) left one `durably_saga` row and one `durably_inbox` row for each answer of each top-up in money-service, and decision [0014](0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) one `durably_inbox` row for each top-up in money-query-service. Nothing deleted them, see [#68](https://github.com/chrysaor/jaypay-rs/issues/68).
 
 The inbox row is what makes a repeated message harmless, so it may go only when the message can no longer be repeated. Kafka keeps a record of `jaypay.wallet.recharged` for 7 days, its default, which no setting of the stack changes. The outbox of money-service sends a message until Kafka takes it, and a saga of a top-up ends at its deadline at the latest.
 
@@ -42,4 +42,4 @@ When the topic keeps records longer than the rows are kept, when a saga can run 
 
 - Issue [#68](https://github.com/chrysaor/jaypay-rs/issues/68)
 - Decision [0012](0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md)
-- Decision [0014](0014-money-query-service-keeps-the-region-totals-in-postgresql.md)
+- Decision [0014](0014-money-query-service-counts-region-totals-in-postgres-from-zero.md)

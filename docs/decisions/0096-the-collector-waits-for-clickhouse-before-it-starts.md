@@ -33,7 +33,7 @@ The owner picked the init container on 2026-12-08.
 - The dependency chart takes `waitFor`, a list of `host`, `port`, `image` and `resources`, and the DaemonSet of the Collector gets an init container for each entry that runs `nc -z` against it every second until it answers. `deploy/envs/platform/dependency/otel-collector.yaml` names `clickhouse` and `9000`, the address of the exporter.
 - The init container runs the image of ClickHouse that the environment already runs, by the same digest, because it has a shell and `nc`, is scanned with the other images and adds no image to the stack. It runs as the user of the pod, with a read-only root file system, no capability, and a memory limit of 32Mi.
 - `scripts/collector_start.py`, run by `check-deploy`, reads the exporters of the rendered configuration and fails when one that creates its schema at the start has no init container that names its host and port.
-- The other workloads keep the rule of decision 0038: a service waits up to 120 seconds for its database and for Vault by itself, decision [0039](0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md), and a restart at a cold start is not a fault.
+- The other workloads keep the rule of decision 0038: a service waits up to 120 seconds for its database and for Vault by itself, decision [0039](archive/0001-0050/0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md), and a restart at a cold start is not a fault.
 
 ## What we gave up
 

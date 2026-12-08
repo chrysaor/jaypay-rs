@@ -6,7 +6,7 @@
 
 ## Status
 
-superseded by [0061](0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) for the attempts of a deadline: it fails after 10 and a person runs it again. The saga on the durably crates and the rest stand
+superseded by [0061](../../0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) for the attempts of a deadline: it fails after 10 and a person runs it again. The saga on the durably crates and the rest stand
 
 ## Context
 

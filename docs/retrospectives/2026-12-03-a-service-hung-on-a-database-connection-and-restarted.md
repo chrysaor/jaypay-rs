@@ -15,7 +15,7 @@ The container ran for 2 minutes 15 seconds and its startup probe failed in that 
 
 ## Cause
 
-Decision [0025](../decisions/0025-a-service-waits-30-seconds-for-its-database-at-the-start.md) makes a service try its database once a second for 30 seconds. The second attempt of payment-service got no answer at all: while the cluster starts, a connection to the Service of PostgreSQL can be dropped instead of refused. The attempt had no time limit of its own, so it waited for the kernel to give up, 135 seconds. By then the 30 seconds were over, and the failure ended the start.
+Decision [0025](../decisions/archive/0001-0050/0025-a-service-waits-30-seconds-for-its-database-at-the-start.md) makes a service try its database once a second for 30 seconds. The second attempt of payment-service got no answer at all: while the cluster starts, a connection to the Service of PostgreSQL can be dropped instead of refused. The attempt had no time limit of its own, so it waited for the kernel to give up, 135 seconds. By then the 30 seconds were over, and the failure ended the start.
 
 So the wait of 30 seconds held only for a database that refuses. One that stays silent stretched a single attempt past the whole wait.
 

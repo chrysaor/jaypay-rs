@@ -140,7 +140,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - Only saga top-ups reach the read model. `POST /money/increase` writes no record, so the total can differ from the sum that money-aggregation-service returns.
 - A top-up whose member has no address, or whose address membership-service did not give, is not in a total until it has one. `GET /money/query/recharges-waiting-for-address` lists them, and the answer of a total does not say that it leaves some out.
 - A top-up that waited is counted at the address the member has when it is added, not the one at the time of the top-up.
-- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/0015-the-stack-runs-every-service-from-the-rust-images.md).
+- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md).
 
 ### event-flow-service
 
