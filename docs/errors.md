@@ -138,6 +138,9 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REASON_REQUIRED` | 400 | payment-service | Send the reason for this change, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_OUT_OF_RANGE` | 400 | payment-service | Send everySeconds as a whole number of seconds from … to …. | Change the request. The same request gets the same answer. |
 | `RECONCILE_EVERY_UNCHANGED` | 409 | payment-service | The reconciliation of each merchant already runs on this schedule, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `RECORD_NOT_OPEN` | 409 | money-query-service, event-flow-service | This parked record was processed again or closed before. | Do not send it again. |
+| `RECORD_NOT_PARKED` | 404 | money-query-service, event-flow-service | No record of this partition and offset was parked. | Do not send it again. Read the list for the topic, the partition and the offset. |
+| `RECORD_STILL_REFUSED` | 409 | money-query-service, event-flow-service | The handler still does not take this record. Its row holds the new error. | Fix the cause the row names and send it again, or close the record. |
 | `RECHARGE_NOT_KEPT` | 404 | money-query-service | No recharge with this message id was kept to wait for an address. | Do not send it again. Read the list for the message id. |
 | `RECHARGE_NOT_WAITING` | 409 | money-query-service | This recharge no longer waits: it was added to the region total or closed before. | Do not send it again. |
 | `RECORD_BUSY` | 503 | every service | Another request was changing the same record. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |

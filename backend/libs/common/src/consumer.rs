@@ -28,12 +28,16 @@ pub const FETCH_WAIT_MS: i32 = 500;
 pub const TOPIC_REFRESH: Duration = Duration::from_secs(5);
 pub const FIRST_RETRY: Duration = Duration::from_millis(500);
 pub const LAST_RETRY: Duration = Duration::from_secs(30);
+pub const TRIES_BEFORE_PARKING: u32 = 8;
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Retry;
+pub enum Refused {
+    Later,
+    Never(String),
+}
 
 pub trait Handler: Send + Sync + 'static {
-    fn handle(&self, value: Option<&[u8]>) -> impl Future<Output = Result<(), Retry>> + Send;
+    fn handle(&self, value: Option<&[u8]>) -> impl Future<Output = Result<(), Refused>> + Send;
 }
 
 #[derive(Clone, Debug)]
@@ -41,6 +45,7 @@ pub struct Subscription {
     pub group: &'static str,
     pub topic: &'static str,
     pub brokers: Vec<String>,
+    pub tries_before_parking: u32,
 }
 
 impl Subscription {
@@ -54,7 +59,13 @@ impl Subscription {
                 .filter(|broker| !broker.is_empty())
                 .map(str::to_owned)
                 .collect(),
+            tries_before_parking: TRIES_BEFORE_PARKING,
         }
+    }
+
+    pub fn parking_after(mut self, tries: u32) -> Self {
+        self.tries_before_parking = tries.max(1);
+        self
     }
 }
 
@@ -73,6 +84,7 @@ impl Consumer {
             database,
             group: subscription.group,
             topic: subscription.topic,
+            tries_before_parking: subscription.tries_before_parking,
         };
         let reading = tokio::spawn(read_every_partition(
             subscription,
@@ -95,6 +107,7 @@ struct Offsets {
     database: Database,
     group: &'static str,
     topic: &'static str,
+    tries_before_parking: u32,
 }
 
 impl Offsets {
@@ -124,6 +137,44 @@ impl Offsets {
         .execute(&mut *self.database.acquire().await?)
         .await?;
         Ok(())
+    }
+
+    async fn park(
+        &self,
+        partition: i32,
+        record: &RecordAndOffset,
+        error: &str,
+        tries: u32,
+    ) -> Result<(), sqlx::Error> {
+        let mut transaction = self.database.begin().await?;
+        sqlx::query(
+            "INSERT INTO kafka_parked_record \
+             (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) \
+             ON CONFLICT (consumer_group, topic, kafka_partition, kafka_offset) DO NOTHING",
+        )
+        .bind(self.group)
+        .bind(self.topic)
+        .bind(partition)
+        .bind(record.offset)
+        .bind(record.record.value.as_deref())
+        .bind(error)
+        .bind(i32::try_from(tries).unwrap_or(i32::MAX))
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "INSERT INTO kafka_consumer_offset (consumer_group, topic, kafka_partition, next_offset) \
+             VALUES ($1, $2, $3, $4) \
+             ON CONFLICT (consumer_group, topic, kafka_partition) \
+             DO UPDATE SET next_offset = greatest(kafka_consumer_offset.next_offset, excluded.next_offset)",
+        )
+        .bind(self.group)
+        .bind(self.topic)
+        .bind(partition)
+        .bind(record.offset + 1)
+        .execute(&mut *transaction)
+        .await?;
+        transaction.commit().await
     }
 }
 
@@ -287,9 +338,12 @@ async fn read_partition<H: Handler>(
             let _ = span.set_parent(global::get_text_map_propagator(|propagator| {
                 propagator.extract(&Headers(&record.record.headers))
             }));
-            handle_until_done(handler.as_ref(), record)
+            let parked = handle_or_park(handler.as_ref(), &offsets, partition, record)
                 .instrument(span)
                 .await;
+            if parked {
+                metrics.parked(group, topic, partition);
+            }
             metrics.handled(group, topic, partition);
             metrics.behind(group, topic, partition, end - record.offset - 1);
             handled = Some(record.offset + 1);
@@ -303,11 +357,47 @@ async fn read_partition<H: Handler>(
     }
 }
 
-async fn handle_until_done<H: Handler>(handler: &H, record: &RecordAndOffset) {
+async fn handle_or_park<H: Handler>(
+    handler: &H,
+    offsets: &Offsets,
+    partition: i32,
+    record: &RecordAndOffset,
+) -> bool {
     let mut wait = FIRST_RETRY;
-    while handler.handle(record.record.value.as_deref()).await == Err(Retry) {
-        sleep(wait).await;
-        wait = (wait * 2).min(LAST_RETRY);
+    let mut tries = 0_u32;
+    loop {
+        tries = tries.saturating_add(1);
+        let error = match handler.handle(record.record.value.as_deref()).await {
+            Ok(()) => return false,
+            Err(Refused::Never(error)) => error,
+            Err(Refused::Later) if tries.is_multiple_of(offsets.tries_before_parking) => {
+                format!("The handler asked {tries} times to get the record again later")
+            }
+            Err(Refused::Later) => {
+                sleep(wait).await;
+                wait = (wait * 2).min(LAST_RETRY);
+                continue;
+            }
+        };
+        match offsets.park(partition, record, &error, tries).await {
+            Ok(()) => {
+                warn!(
+                    topic = offsets.topic,
+                    partition,
+                    offset = record.offset,
+                    error,
+                    tries,
+                    "Parked a record that its handler does not take, and went on to the next"
+                );
+                return true;
+            }
+            Err(failure) => {
+                crate::database::noted(&failure);
+                warn!(error = %failure, "Could not park a record, and will hand it to its handler again");
+                sleep(wait).await;
+                wait = (wait * 2).min(LAST_RETRY);
+            }
+        }
     }
 }
 

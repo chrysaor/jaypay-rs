@@ -1,4 +1,4 @@
-use jaypay_common::consumer::{Handler, Retry};
+use jaypay_common::consumer::{Handler, Refused};
 use jaypay_common::instant::parse;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -40,12 +40,15 @@ impl FlowStepRecord {
     }
 }
 
-pub fn reported(value: Option<&[u8]>) -> Option<ReportedStep> {
+pub const NOT_A_FLOW_STEP: &str = "The record has no known flow, step of that flow, service, outcome or time, or a value longer than its column";
+pub const REFUSED_BY_THE_DATABASE: &str = "PostgreSQL refuses a value of the record";
+
+pub fn reported(value: Option<&[u8]>) -> Result<ReportedStep, String> {
     let record = match serde_json::from_slice::<FlowStepRecord>(value.unwrap_or_default()) {
         Ok(record) => record,
         Err(failure) => {
-            warn!(error = %failure, "Skipped a flow record that is not a flow step");
-            return None;
+            warn!(error = %failure, "A flow record is not JSON of a flow step");
+            return Err(format!("The record is not JSON of a flow step: {failure}"));
         }
     };
     let (flow_id, flow_type, step, service) = (
@@ -61,10 +64,10 @@ pub fn reported(value: Option<&[u8]>) -> Option<ReportedStep> {
             flow_type,
             step,
             service,
-            "Skipped a flow step without a known flow, a step of that flow, a service, an outcome or a time, or with a value longer than its column"
+            "A flow step has no known flow, step of that flow, service, outcome or time, or a value longer than its column"
         );
     }
-    reported
+    reported.ok_or_else(|| NOT_A_FLOW_STEP.to_owned())
 }
 
 pub struct FlowStepRecords<S> {
@@ -78,13 +81,12 @@ impl<S> FlowStepRecords<S> {
 }
 
 impl<S: FlowUseCases> Handler for FlowStepRecords<S> {
-    async fn handle(&self, value: Option<&[u8]>) -> Result<(), Retry> {
-        let Some(reported) = reported(value) else {
-            return Ok(());
-        };
+    async fn handle(&self, value: Option<&[u8]>) -> Result<(), Refused> {
+        let reported = reported(value).map_err(Refused::Never)?;
         match self.flows.record(&reported).await {
-            Ok(()) | Err(StoreFailed::Invalid) => Ok(()),
-            Err(StoreFailed::Unavailable) => Err(Retry),
+            Ok(()) => Ok(()),
+            Err(StoreFailed::Invalid) => Err(Refused::Never(REFUSED_BY_THE_DATABASE.to_owned())),
+            Err(StoreFailed::Unavailable) => Err(Refused::Later),
         }
     }
 }

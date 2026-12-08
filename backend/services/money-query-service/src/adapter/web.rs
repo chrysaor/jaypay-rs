@@ -8,6 +8,10 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    consumer::Handler,
+    parked::{self, ParkedRecords},
+};
+use jaypay_common::{
     error::{JsonBody, Refusal, default_error},
     instant::text_in_millis,
     staff::{self, ReasonSent},
@@ -139,4 +143,18 @@ async fn close<S: RegionTotalUseCases>(
         Ok(Closing::NotWaiting) => RECHARGE_NOT_WAITING.answer(StatusCode::CONFLICT),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
+}
+
+pub fn parked<H: Handler>(records: ParkedRecords, handler: Arc<H>) -> Router {
+    Router::new()
+        .route("/money/query/parked-records", get(parked::open::<H>))
+        .route(
+            "/money/query/parked-records/{topic}/{partition}/{offset}/process-again",
+            post(parked::process_again::<H>),
+        )
+        .route(
+            "/money/query/parked-records/{topic}/{partition}/{offset}/close",
+            post(parked::close::<H>),
+        )
+        .with_state(parked::Reader::new(records, handler))
 }

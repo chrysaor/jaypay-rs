@@ -261,6 +261,12 @@ groups:
         for: 15m
         annotations:
           summary: '{{ $value }} top-ups are not in the region total because the address of their member could not be read. Read GET /money/query/recharges-waiting-for-address'
+      - alert: KafkaRecordParked
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_kafka_parked_records) > 0
+        annotations:
+          summary: '{{ $value }} Kafka records of {{ $labels.service }} are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console'
       - alert: BankTransferRefusedButMoved
         labels:
           severity: warning

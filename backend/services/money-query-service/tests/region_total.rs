@@ -1,6 +1,6 @@
 mod support;
 
-use jaypay_common::consumer::{Handler, Retry};
+use jaypay_common::consumer::{Handler, Refused};
 use jaypay_common::instant::parse;
 use jaypay_common::metrics::Metrics;
 use money_query_service::{
@@ -344,7 +344,8 @@ async fn the_worker_shows_how_many_recharges_wait_and_adds_them_when_the_address
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn skips_a_record_that_is_not_a_whole_recharge_without_asking_membership_service() {
+async fn refuses_for_good_a_record_that_is_not_a_whole_recharge_without_asking_membership_service()
+{
     let query = MoneyQuery::start().await;
     let payer = member();
     let whole = recharged(&payer, 3000);
@@ -358,9 +359,15 @@ async fn skips_a_record_that_is_not_a_whole_recharge_without_asking_membership_s
         without(&whole, "rechargedAt"),
         whole.replace("\"messageId\":\"", "\"messageId\":\"x"),
     ] {
-        assert_eq!(query.deliver(&broken).await, Ok(()), "{broken}");
+        assert!(
+            matches!(query.deliver(&broken).await, Err(Refused::Never(_))),
+            "{broken}"
+        );
     }
-    assert_eq!(query.deliver_no_value().await, Ok(()));
+    assert!(matches!(
+        query.deliver_no_value().await,
+        Err(Refused::Never(_))
+    ));
 
     assert_eq!(query.membership.asked(&payer), 0);
     assert_eq!(query.total_of(&payer).await, 0);
@@ -382,7 +389,7 @@ async fn a_recharge_the_store_cannot_take_is_handed_again_and_a_total_it_cannot_
     );
     let (status, body) = query.answer(&path).await;
 
-    assert_eq!(first, Err(Retry));
+    assert_eq!(first, Err(Refused::Later));
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     let body: serde_json::Value = serde_json::from_str(&body).unwrap();
     assert_eq!(body["status"], 500, "{body}");

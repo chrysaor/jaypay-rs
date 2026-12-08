@@ -19,7 +19,7 @@ use axum::{
     routing::get,
 };
 use jaypay_common::{
-    consumer::{Handler, Retry},
+    consumer::{Handler, Refused},
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
@@ -171,6 +171,31 @@ impl Kafka {
             .controller_client()
             .unwrap()
             .create_topic(topic, partitions, 1, 5_000)
+            .await
+            .unwrap();
+    }
+
+    pub async fn produce(&self, topic: &str, partition: i32, value: &str) {
+        rskafka::client::ClientBuilder::new(vec![self.broker.clone()])
+            .build()
+            .await
+            .unwrap()
+            .partition_client(
+                topic,
+                partition,
+                rskafka::client::partition::UnknownTopicHandling::Retry,
+            )
+            .await
+            .unwrap()
+            .produce(
+                vec![rskafka::record::Record {
+                    key: None,
+                    value: Some(value.as_bytes().to_vec()),
+                    headers: Default::default(),
+                    timestamp: jaypay_common::producer::timestamp(OffsetDateTime::now_utc()),
+                }],
+                rskafka::client::partition::Compression::NoCompression,
+            )
             .await
             .unwrap();
     }
@@ -331,11 +356,11 @@ impl MoneyQuery {
         &self.client
     }
 
-    pub async fn deliver(&self, record: &str) -> Result<(), Retry> {
+    pub async fn deliver(&self, record: &str) -> Result<(), Refused> {
         self.records.handle(Some(record.as_bytes())).await
     }
 
-    pub async fn deliver_no_value(&self) -> Result<(), Retry> {
+    pub async fn deliver_no_value(&self) -> Result<(), Refused> {
         self.records.handle(None).await
     }
 
@@ -375,6 +400,45 @@ impl MoneyQuery {
         }
         let response = request.send().await.unwrap();
         (response.status(), response.json().await.unwrap())
+    }
+
+    pub async fn parked(&self) -> Value {
+        let (status, body) = self.answer("/money/query/parked-records").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    pub async fn end_parked(
+        &self,
+        place: &str,
+        action: &str,
+        staff: Option<&str>,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .post(format!(
+                "{}/money/query/parked-records/{place}/{action}",
+                self.service
+            ))
+            .json(body);
+        if let Some(staff) = staff {
+            request = request.header("x-jaypay-staff", staff);
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    pub async fn park(&self, offset: i64, value: &str) {
+        sqlx::query(
+            "INSERT INTO kafka_parked_record (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries) \
+             VALUES ('money-query-service', 'jaypay.wallet.recharged', 0, $1, $2, 'PostgreSQL refuses a value of the record', 1)",
+        )
+        .bind(offset)
+        .bind(value.as_bytes())
+        .execute(self.database.pool())
+        .await
+        .unwrap();
     }
 
     pub async fn waiting(&self) -> Value {

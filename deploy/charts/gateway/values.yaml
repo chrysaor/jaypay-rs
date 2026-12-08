@@ -100,6 +100,9 @@ adminConsole:
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
     - { role: viewer, service: money-query, method: GET, path: /money/query/recharges-waiting-for-address }
     - { role: operator, service: money-query, method: POST, path: "/money/query/recharges-waiting-for-address/[0-9a-f-]+/close" }
+    - { role: viewer, service: money-query, method: GET, path: /money/query/parked-records }
+    - { role: operator, service: money-query, method: POST, path: "/money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again" }
+    - { role: operator, service: money-query, method: POST, path: "/money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close" }
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
     - { role: viewer, service: payment, method: GET, path: /payment/reviews }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
@@ -127,6 +130,9 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/statement" }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }
+    - { role: viewer, service: event-flow, method: GET, path: /flows/parked-records }
+    - { role: operator, service: event-flow, method: POST, path: "/flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again" }
+    - { role: operator, service: event-flow, method: POST, path: "/flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close" }
 customerSite:
   site: frontend-web
   issuer: ""

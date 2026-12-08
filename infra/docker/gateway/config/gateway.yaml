@@ -243,6 +243,9 @@ spec:
       name: admin-operator-banking
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
+      name: admin-operator-event-flow
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
       name: admin-operator-membership
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
@@ -848,6 +851,40 @@ spec:
 apiVersion: gateway.networking.k8s.io/v1
 kind: HTTPRoute
 metadata:
+  name: admin-operator-event-flow
+  labels:
+    app.kubernetes.io/name: gateway
+    app.kubernetes.io/part-of: jaypay
+spec:
+  parentRefs:
+    -
+      name: gateway
+      sectionName: admin
+  rules:
+    - matches:
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/event-flow/flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/event-flow/flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: admin-api-event-flow
+      backendRefs:
+        - group: gateway.envoyproxy.io
+          kind: Backend
+          name: event-flow-service
+
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
   name: admin-operator-membership
   labels:
     app.kubernetes.io/name: gateway
@@ -963,6 +1000,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money-query/money/query/recharges-waiting-for-address/[0-9a-f-]+/close
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money-query/money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money-query/money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1167,6 +1212,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/event-flow/flows/[^/]+/[^/]+
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/event-flow/flows/parked-records
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -1327,6 +1376,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money-query/money/query/recharges-waiting-for-address
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money-query/money/query/parked-records
       filters:
         - type: ExtensionRef
           extensionRef:
@@ -3059,6 +3112,9 @@ spec:
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-banking
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: admin-operator-event-flow
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
       name: admin-operator-membership

@@ -47,6 +47,9 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/resolve` |
 | event-flow-service | GET | `/flows` |
+| event-flow-service | GET | `/flows/parked-records` |
+| event-flow-service | POST | `/flows/parked-records/{topic}/{partition}/{offset}/close` |
+| event-flow-service | POST | `/flows/parked-records/{topic}/{partition}/{offset}/process-again` |
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
 | membership-service | GET | `/memberships` |
 | membership-service | GET | `/memberships/address/{addressName}` |
@@ -60,6 +63,9 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-query-service | GET | `/money/query/parked-records` |
+| money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/close` |
+| money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/process-again` |
 | money-query-service | GET | `/money/query/recharges-waiting-for-address` |
 | money-query-service | POST | `/money/query/recharges-waiting-for-address/{messageId}/close` |
 | money-service | GET | `/ledger/bank-balance/comparisons` |
@@ -709,6 +715,56 @@ Response body: `list of object`
 | `[].stepCount` | `int32` |
 | `[].updatedAt` | `string` |
 
+### GET `/flows/parked-records`
+
+The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64` |
+| `records` | `list of object` |
+| `records[].error` | `string` |
+| `records[].offset` | `int64` |
+| `records[].parkedAt` | `string`, a time |
+| `records[].partition` | `int32` |
+| `records[].topic` | `string` |
+| `records[].tries` | `int32`, how often the handler got the record |
+| `records[].value` | `string`, the value of the record as text |
+
+### POST `/flows/parked-records/{topic}/{partition}/{offset}/close`
+
+A staff member ends a parked record without processing it. The staff member is the header `X-JayPay-Staff`, which the gateway sets. The row stays, with the name, the reason and the evidence.
+
+The request body and the response body are those of `process-again` below, with `endedHow` `CLOSED`.
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN` for a record that was processed again or closed before.
+
+### POST `/flows/parked-records/{topic}/{partition}/{offset}/process-again`
+
+A staff member hands a parked record to its handler again. A step the service already holds keeps its first copy, so a repeat changes nothing. When the handler takes it, the record leaves the list. When it does not, the row keeps the new error and one more try.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `endedBy` | `string` |
+| `endedHow` | `string`: `PROCESSED` |
+| `offset` | `int64` |
+| `partition` | `int32` |
+| `topic` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN`, 409 `RECORD_STILL_REFUSED` when the handler still does not take the record.
+
 ### GET `/flows/{flowType}/{flowId}`
 
 `GET /flows/{flowType}/{flowId}` returns one flow with its steps in the order of its flow type, or 404 `FLOW_NOT_FOUND`.
@@ -985,6 +1041,56 @@ Request body: none
 Response body: `int64`
 
 The total leaves out the top-ups that wait for the address of their member. `GET /money/query/recharges-waiting-for-address` says how many wait.
+
+### GET `/money/query/parked-records`
+
+The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64` |
+| `records` | `list of object` |
+| `records[].error` | `string` |
+| `records[].offset` | `int64` |
+| `records[].parkedAt` | `string`, a time |
+| `records[].partition` | `int32` |
+| `records[].topic` | `string` |
+| `records[].tries` | `int32`, how often the handler got the record |
+| `records[].value` | `string`, the value of the record as text |
+
+### POST `/money/query/parked-records/{topic}/{partition}/{offset}/close`
+
+A staff member ends a parked record without processing it. The staff member is the header `X-JayPay-Staff`, which the gateway sets. The row stays, with the name, the reason and the evidence.
+
+The request body and the response body are those of `process-again` below, with `endedHow` `CLOSED`.
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN` for a record that was processed again or closed before.
+
+### POST `/money/query/parked-records/{topic}/{partition}/{offset}/process-again`
+
+A staff member hands a parked record to its handler again. A top-up that was counted before is not counted again, because its message id is in the inbox. When the handler takes it, the record leaves the list. When it does not, the row keeps the new error and one more try.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `endedBy` | `string` |
+| `endedHow` | `string`: `PROCESSED` |
+| `offset` | `int64` |
+| `partition` | `int32` |
+| `topic` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN`, 409 `RECORD_STILL_REFUSED` when the handler still does not take the record.
 
 ### GET `/money/query/recharges-waiting-for-address`
 

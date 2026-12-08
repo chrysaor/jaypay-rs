@@ -29,6 +29,10 @@ pub const OFFSETS_TABLE: &str = "CREATE TABLE kafka_consumer_offset (consumer_gr
      topic varchar(255) NOT NULL, kafka_partition integer NOT NULL, next_offset bigint NOT NULL, \
      PRIMARY KEY (consumer_group, topic, kafka_partition))";
 
+pub const PARKED_TABLE: &str = include_str!(
+    "../../../../services/money-query-service/migrations/0007_kafka_parked_record.sql"
+);
+
 pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
     let port = free_port();
     let container = GenericImage::new(KAFKA, KAFKA_TAG)
@@ -84,6 +88,10 @@ pub async fn postgres() -> (ContainerAsync<GenericImage>, Database) {
         .await
         .unwrap();
     sqlx::query(OFFSETS_TABLE)
+        .execute(database.pool())
+        .await
+        .unwrap();
+    sqlx::raw_sql(PARKED_TABLE)
         .execute(database.pool())
         .await
         .unwrap();
