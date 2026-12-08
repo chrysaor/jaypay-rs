@@ -13,6 +13,7 @@ type Stored = {
   returnUrl: string
   status: 'OPEN' | 'PAID' | 'FAILED' | 'EXPIRED'
   paymentId: number | null
+  paymentStatus: string | null
   createdAt: string
   expiresAt: string
 }
@@ -52,6 +53,7 @@ export async function fakeJayPay(credential: string) {
         returnUrl: order.returnUrl,
         status: 'OPEN' as const,
         paymentId: null,
+        paymentStatus: null,
         createdAt: '2026-12-06T01:00:00Z',
         expiresAt: '2026-12-06T01:15:00Z',
       }

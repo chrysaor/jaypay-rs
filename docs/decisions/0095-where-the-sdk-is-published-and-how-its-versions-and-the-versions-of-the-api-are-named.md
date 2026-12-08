@@ -6,13 +6,13 @@
 
 ## Status
 
-open
+accepted
 
 ## Context
 
 #201 took over the question from #29 and #31: where the SDK is published, and how its versions and the versions of the API are named. The owner asked for the options and a recommendation, and that nothing is published yet.
 
-Today `@jaypay/checkout` is a private workspace of `frontend/` without a version. Its entries point at TypeScript sources, so only a workspace of this repository can import it. The API has no version: the checkout sessions answer at `/api/payment/checkout/sessions` of the customer site. The SDK ignores a field it does not know, which a test holds, and refuses a `status` it does not know as `INVALID_RESPONSE`.
+When the question came up, `@jaypay/checkout` was a private workspace of `frontend/` without a version. Its entries point at TypeScript sources, so only a workspace of this repository can import it. The API has no version: the checkout sessions answer at `/api/payment/checkout/sessions` of the customer site. The SDK ignores a field it does not know, which a test holds, and refuses a `status` it does not know as `INVALID_RESPONSE`.
 
 ## Options
 
@@ -35,15 +35,16 @@ How a version of the API is named:
 
 ## Decision
 
-None yet. The owner decides. The agent that built the step recommends:
+The owner decided on 2026-12-08:
 
-- The public npm registry, published by the release workflow with the trusted publishing of npm, so no publishing token is stored. Until the organisation exists the package stays private.
-- An own semantic version for the SDK, and the README of the package names the API version each SDK version speaks.
-- `/v1` in the path, introduced before the first merchant outside the repository, together with the written rule of what is not a breaking change: a new field in an answer, a new optional field in a request, a new endpoint, a new error code on a new condition. A new value of an existing field, such as a `status`, is a breaking change, because the SDK refuses a value it does not know. #290 follows that rule by adding the field `paymentStatus` and leaving `status` alone.
+- The SDK is not published to npm or to another registry. It stays a private workspace of `frontend/`.
+- The SDK has its own semantic version all the same, starting at `0.1.0`. A change of what a shop imports or receives raises the version in the same pull request, and the README of the package lists every version with what changed and the release of JayPay it came with. A test of the package fails when the newest row of that list is not the version of `package.json`.
+
+How a version of the API is named is not decided. The agent that built the step recommends `/v1` in the path, introduced before the first merchant outside the repository, together with the written rule of what is not a breaking change: a new field in an answer, a new optional field in a request, a new endpoint, a new error code on a new condition. A new value of an existing field, such as a `status`, is a breaking change, because the SDK refuses a value it does not know. #290 follows that rule by adding the field `paymentStatus` and leaving `status` alone.
 
 ## What we gave up
 
-Nothing yet. With the recommendation: a version on npm cannot be taken back after three days, the name `@jaypay` must be free on npm, and `/v1` moves the two endpoints once, which the SDK hides and a merchant that calls them itself must follow.
+A merchant outside the repository cannot install the package. It copies the package or calls the two endpoints itself, as shop-server does. The version names a state of the repository and no artifact, so nothing stops two states from carrying one version except the review of the pull request.
 
 ## When to decide again
 
@@ -53,3 +54,4 @@ Before the first merchant outside this repository integrates, and before the SDK
 
 - [#201](https://github.com/chrysaor/jaypay-rs/issues/201)
 - [#290](https://github.com/chrysaor/jaypay-rs/issues/290)
+- [#372](https://github.com/chrysaor/jaypay-rs/issues/372)

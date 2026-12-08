@@ -109,6 +109,8 @@ export async function orderIsPaid(jaypay: JayPay, order: ShopOrder & { sessionId
 
 `paidFor` is true only when the session is `PAID` and its `orderId` and `amount` are those of the order.
 
+The session also carries `paymentStatus`, the status of the payment it took: `REQUESTED`, `PAID`, `FAILED` or `SETTLED`, and `null` while it took none. `SETTLED` says that JayPay paid the merchant out for the order, while `status` stays `PAID`. It is text and not a fixed list, so a status that a later release of JayPay adds reaches the shop as it is. `paidFor` does not read it.
+
 ## Check a webhook before acting on it
 
 JayPay tells the endpoints a merchant registered about its refunds with a signed `POST`. Nothing is sent yet when a checkout session is paid, so the order is still completed by step 4. `webhookIsGenuine` takes the signing secret of the endpoint, the header `JayPay-Signature` and the body as it arrived, before any parsing, and is true only when one `v1` of the header is the HMAC-SHA256 of the time, a `.` and the body under that secret, and the time is at most 5 minutes from now.
@@ -137,7 +139,7 @@ An event can arrive more than once, so the receiver keeps `JayPay-Event-Id` and 
 
 ## Fields the package does not know
 
-`createSession` and `findSession` ignore a field of the answer that the package does not know, so a release of JayPay that adds a field, such as the status of the payment of a session, breaks no shop. They answer only the fields of `sessionSchema`. A `status` the package does not know is refused as `INVALID_RESPONSE`, because the package cannot say whether such a session is paid.
+`createSession` and `findSession` ignore a field of the answer that the package does not know, so a release of JayPay that adds a field breaks no shop. They answer only the fields of `sessionSchema`. A `status` the package does not know is refused as `INVALID_RESPONSE`, because the package cannot say whether such a session is paid.
 
 ## Do not trust the return address
 
@@ -168,6 +170,15 @@ The server entry helps: it sends the key only over `https:`, or to `localhost`, 
 | `MISSING_API_KEY`, `INVALID_API_URL`, `INVALID_SESSION_ID` | The call was refused before anything was sent |
 
 Any other code is the `error` of an answer of JayPay, as `docs/api-contract.md` and `docs/services.md` describe it.
+
+## Versions
+
+The package has its own semantic version, apart from the releases of JayPay. A change of what a shop imports or receives raises it in the same pull request, and adds a row here, the newest first. It is not published to a registry, so the version names a state of this repository.
+
+| Version | JayPay | What changed for a shop |
+| --- | --- | --- |
+| `0.2.0` | 0.15.0 | A session carries `paymentStatus`. |
+| `0.1.0` | 0.15.0 | `redirectToCheckout`, `checkoutUrl`, `returnedSessionId`, `createSession`, `findSession`, `paidFor` and `webhookIsGenuine`. |
 
 ## Tests
 
