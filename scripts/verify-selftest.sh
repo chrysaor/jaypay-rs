@@ -435,6 +435,30 @@ dir=$(copy_repo charts-policy-default)
 perl -pi -e 's/^  podSelector: \{\}$/  podSelector: {matchLabels: {app.kubernetes.io\/name: nothing}}/' "$dir/deploy/charts/network-policy/templates/network-policy.yaml"
 expect charts fail "$dir" "no NetworkPolicy denies ingress to every pod by default"
 
+dir=$(copy_repo charts-admission-missing)
+rm "$dir/deploy/envs/prod/admission-policy/pods.yaml"
+expect charts fail "$dir" "prod: no ValidatingAdmissionPolicy jaypay-prod-pinned-image"
+
+dir=$(copy_repo charts-admission-deny-and-warn)
+perl -pi -e 's/^validationActions: .*/validationActions: [Deny, Warn]/' "$dir/deploy/envs/local/admission-policy.yaml"
+expect charts fail "$dir" "validationActions"
+
+dir=$(copy_repo charts-admission-ephemeral)
+perl -pi -e 's/resources: \[pods, pods\/ephemeralcontainers\]/resources: [pods]/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
+expect charts fail "$dir" "the policy jaypay-local-pinned-image must match the creation and the update of pods and pods/ephemeralcontainers"
+
+dir=$(copy_repo charts-admission-namespace)
+perl -pi -e 's/^(        kubernetes\.io\/metadata\.name: ).*/$1local/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
+expect charts fail "$dir" "dev: the binding jaypay-dev-pinned-image must select the namespace dev and nothing else"
+
+dir=$(copy_repo charts-admission-shared-name)
+perl -pi -e 's/^jaypay-\{\{ \.root\.Release\.Namespace \}\}-/jaypay-/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
+expect charts fail "$dir" "the ValidatingAdmissionPolicy jaypay-non-root is not one of the rules of"
+
+dir=$(copy_repo charts-admission-project)
+perl -0pi -e 's/  clusterResourceWhitelist:\n(?:    .*\n)*/  clusterResourceWhitelist: []\n/' "$dir/deploy/charts/gitops/templates/appproject.yaml"
+expect charts fail "$dir" "the AppProject local must allow exactly the ValidatingAdmissionPolicies and their bindings named jaypay-local-\*"
+
 dir=$(copy_repo charts-policy-port)
 perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/local/service/banking-service.yaml"
 expect charts fail "$dir" "points at membership-service:9999, a port that the Service membership-service does not expose"
