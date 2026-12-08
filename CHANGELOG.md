@@ -36,6 +36,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - money-service, payment-service and remittance-service read the reason of an action of staff with one reader, and lifting a payout stop takes a reasonCode and a reference besides the reason, kept with the lift and shown on the settlement site, so a lift without a known reasonCode answers 400 `REVIEW_REASON_CODE_UNKNOWN` instead of passing ([#332](https://github.com/chrysaor/jaypay-rs/issues/332))
 - The settlement site opens its Approvals and Refunds pages, the negative balances included, to the group `risk` besides `finance` and `merchant-operations`, and payment-service admits the same groups on those routes ([#35](https://github.com/chrysaor/jaypay-rs/issues/35))
 - money-service checks the member with membership-service before it opens the transaction of a wallet change or a refund of a payment, so a slow membership-service no longer holds the claimed wallet change, the debit row and a database connection for as long as it takes to answer ([#268](https://github.com/chrysaor/jaypay-rs/issues/268))
+- The Collector no longer restarts when a cluster starts. Its ClickHouse exporter connects once at the start and the Collector exited when ClickHouse was not ready yet, once or twice at every cold start. An init container now waits until ClickHouse accepts a connection, `waitFor` of the dependency chart, and `check-deploy` fails when an exporter that connects at the start has no such wait ([#367](https://github.com/chrysaor/jaypay-rs/issues/367))
 
 ### Security
 
