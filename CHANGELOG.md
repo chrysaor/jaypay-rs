@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.15.0] - 2026-12-08
+
 ### Added
 
 - The settlement site has a page Reports: sales, fees and payouts by merchant and day, the time from payment to settlement, the payables over time and the failed payments, from `GET /settlement/reports/sales`, `/settlement-times`, `/payables` and `/failed-payments` of payment-service. They read copies that a new workload, `settlement-clickhouse`, makes from PostgreSQL every minute as roles that may only `SELECT` the columns of the reports, and PostgreSQL stays the truth. Each report says as of when it is and how old its copies are, `GET /settlement/reports/copies` and the page show the state, the last failure and the time of the last copy of each table, and the alerts `SettlementReadModelNotAnswering`, `SettlementCopyBehind` and `SettlementCopySlow` fire when ClickHouse does not answer, a copy is older than 5 minutes, or a copy takes more than 20 seconds of its minute, which is when the tables have outgrown a whole copy every minute. An operator adds `SETTLEMENT_COPY_PASSWORD` and `SETTLEMENT_READ_MODEL_PASSWORD` to the secrets of the stack, which `scripts/init-env.py` does for Compose, and restarts PostgreSQL once so that the roles get their password ([#36](https://github.com/chrysaor/jaypay-rs/issues/36))
