@@ -37,22 +37,22 @@ x-service-env: &service-env
   SERVICE_IDENTITY: declared
 
 x-realm-env: &realm-env
-  STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/init-env.py}
-  STAFF_ADMIN_PASSWORD: ${STAFF_ADMIN_PASSWORD:?run scripts/init-env.py}
-  STAFF_OPERATOR_USERNAME: ${STAFF_OPERATOR_USERNAME:?run scripts/init-env.py}
-  STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/init-env.py}
-  STAFF_VIEWER_USERNAME: ${STAFF_VIEWER_USERNAME:?run scripts/init-env.py}
-  STAFF_VIEWER_PASSWORD: ${STAFF_VIEWER_PASSWORD:?run scripts/init-env.py}
-  STAFF_SETTLEMENT_VIEWER_USERNAME: ${STAFF_SETTLEMENT_VIEWER_USERNAME:?run scripts/init-env.py}
-  STAFF_SETTLEMENT_VIEWER_PASSWORD: ${STAFF_SETTLEMENT_VIEWER_PASSWORD:?run scripts/init-env.py}
-  STAFF_SETTLEMENT_OPERATOR_USERNAME: ${STAFF_SETTLEMENT_OPERATOR_USERNAME:?run scripts/init-env.py}
-  STAFF_SETTLEMENT_OPERATOR_PASSWORD: ${STAFF_SETTLEMENT_OPERATOR_PASSWORD:?run scripts/init-env.py}
-  STAFF_SETTLEMENT_MANAGER_USERNAME: ${STAFF_SETTLEMENT_MANAGER_USERNAME:?run scripts/init-env.py}
-  STAFF_SETTLEMENT_MANAGER_PASSWORD: ${STAFF_SETTLEMENT_MANAGER_PASSWORD:?run scripts/init-env.py}
+  STAFF_ADMIN_USERNAME: ${STAFF_ADMIN_USERNAME:?run scripts/stack/init-env.py}
+  STAFF_ADMIN_PASSWORD: ${STAFF_ADMIN_PASSWORD:?run scripts/stack/init-env.py}
+  STAFF_OPERATOR_USERNAME: ${STAFF_OPERATOR_USERNAME:?run scripts/stack/init-env.py}
+  STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/stack/init-env.py}
+  STAFF_VIEWER_USERNAME: ${STAFF_VIEWER_USERNAME:?run scripts/stack/init-env.py}
+  STAFF_VIEWER_PASSWORD: ${STAFF_VIEWER_PASSWORD:?run scripts/stack/init-env.py}
+  STAFF_SETTLEMENT_VIEWER_USERNAME: ${STAFF_SETTLEMENT_VIEWER_USERNAME:?run scripts/stack/init-env.py}
+  STAFF_SETTLEMENT_VIEWER_PASSWORD: ${STAFF_SETTLEMENT_VIEWER_PASSWORD:?run scripts/stack/init-env.py}
+  STAFF_SETTLEMENT_OPERATOR_USERNAME: ${STAFF_SETTLEMENT_OPERATOR_USERNAME:?run scripts/stack/init-env.py}
+  STAFF_SETTLEMENT_OPERATOR_PASSWORD: ${STAFF_SETTLEMENT_OPERATOR_PASSWORD:?run scripts/stack/init-env.py}
+  STAFF_SETTLEMENT_MANAGER_USERNAME: ${STAFF_SETTLEMENT_MANAGER_USERNAME:?run scripts/stack/init-env.py}
+  STAFF_SETTLEMENT_MANAGER_PASSWORD: ${STAFF_SETTLEMENT_MANAGER_PASSWORD:?run scripts/stack/init-env.py}
   CUSTOMER_SITE_URL: http://localhost:8090
   PARTNER_SITE_URL: http://localhost:8094
   SETTLEMENT_SITE_URL: http://localhost:8097
-  CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
+  CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/stack/init-env.py}
 
 services:
   kafka:
@@ -141,8 +141,8 @@ services:
       - "127.0.0.1:5432:5432"
     environment:
       POSTGRES_USER: jaypay
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
-      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/init-env.py}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
+      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/stack/init-env.py}
     volumes:
       - postgres-18-data:/var/lib/postgresql
       - ./postgres/initdb.d:/docker-entrypoint-initdb.d:ro
@@ -174,7 +174,7 @@ services:
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
       KC_DB_USERNAME: jaypay
-      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KC_DB_POOL_MAX_SIZE: "10"
       JAVA_OPTS_KC_HEAP: -XX:MaxRAMPercentage=50 -XX:InitialRAMPercentage=25
       KC_HOSTNAME: http://localhost:8091
@@ -183,7 +183,7 @@ services:
       KC_HEALTH_ENABLED: "true"
       KC_CACHE: local
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
-      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run scripts/init-env.py}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run scripts/stack/init-env.py}
     volumes:
       - ./keycloak/import:/opt/keycloak/data/import:ro
       - ./keycloak/password-blacklists:/opt/keycloak/data/password-blacklists:ro
@@ -212,7 +212,7 @@ services:
       <<: *realm-env
       KEYCLOAK_URL: http://keycloak:8080
       KEYCLOAK_USER: admin
-      KEYCLOAK_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run scripts/init-env.py}
+      KEYCLOAK_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?run scripts/stack/init-env.py}
       KEYCLOAK_AVAILABILITYCHECK_ENABLED: "true"
       IMPORT_FILES_LOCATIONS: /config/*
       IMPORT_VARSUBSTITUTION_ENABLED: "true"
@@ -236,11 +236,11 @@ services:
     ports:
       - "127.0.0.1:8200:8200"
     environment:
-      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?run scripts/init-env.py}
+      VAULT_DEV_ROOT_TOKEN_ID: ${VAULT_TOKEN:?run scripts/stack/init-env.py}
       VAULT_DEV_LISTEN_ADDRESS: 0.0.0.0:8200
-      VAULT_TOKEN: ${VAULT_TOKEN:?run scripts/init-env.py}
-      VAULT_MEMBERSHIP_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/init-env.py}
-      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run scripts/init-env.py}
+      VAULT_TOKEN: ${VAULT_TOKEN:?run scripts/stack/init-env.py}
+      VAULT_MEMBERSHIP_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/stack/init-env.py}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:?run scripts/stack/init-env.py}
     volumes:
       - ./vault:/scripts:ro
     tmpfs:
@@ -269,8 +269,8 @@ services:
       - "127.0.0.1:8123:8123"
     environment:
       CLICKHOUSE_SKIP_USER_SETUP: "1"
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/init-env.py}
-      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/init-env.py}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/stack/init-env.py}
+      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/stack/init-env.py}
     ulimits:
       nofile:
         soft: 262144
@@ -299,8 +299,8 @@ services:
     environment:
       CLICKHOUSE_SKIP_USER_SETUP: "1"
       SETTLEMENT_POSTGRES_ADDRESS: postgres:5432
-      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/init-env.py}
-      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_COPY_PASSWORD: ${SETTLEMENT_COPY_PASSWORD:?run scripts/stack/init-env.py}
+      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/stack/init-env.py}
     ulimits:
       nofile:
         soft: 262144
@@ -333,7 +333,7 @@ services:
       - "127.0.0.1:4317:4317"
       - "127.0.0.1:4318:4318"
     environment:
-      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/init-env.py}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run scripts/stack/init-env.py}
     depends_on:
       clickhouse:
         condition: service_healthy
@@ -413,11 +413,11 @@ services:
     ports:
       - "127.0.0.1:3030:3000"
     environment:
-      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/init-env.py}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?run scripts/stack/init-env.py}
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/dashboards/service-overview.json
-      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/init-env.py}
+      CLICKHOUSE_GRAFANA_PASSWORD: ${CLICKHOUSE_GRAFANA_PASSWORD:?run scripts/stack/init-env.py}
     volumes:
       - grafana-data:/var/lib/grafana
       - ./grafana/provisioning:/etc/grafana/provisioning:ro
@@ -444,11 +444,11 @@ services:
     environment:
       <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/membership
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       VAULT_ADDR: http://vault:8200
-      VAULT_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/init-env.py}
+      VAULT_TOKEN: ${VAULT_MEMBERSHIP_TOKEN:?run scripts/stack/init-env.py}
       CUSTOMER_ACCOUNTS_URL: http://keycloak:8080
-      CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/init-env.py}
+      CUSTOMER_ACCOUNTS_CLIENT_SECRET: ${CUSTOMER_ACCOUNTS_CLIENT_SECRET:?run scripts/stack/init-env.py}
     depends_on:
       <<: *database-depends-on
       vault:
@@ -462,7 +462,7 @@ services:
     environment:
       <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/banking
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       BANKING_BANK_ANSWER_SECONDS: "30"
       BANKING_TRANSFER_LEASE_SECONDS: "60"
@@ -482,7 +482,7 @@ services:
       APPROVAL_ALONE_DAILY_LIMIT: "1000000"
       APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/money
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_BANKING_URL: http://banking-service:8080
@@ -500,7 +500,7 @@ services:
       APPROVAL_ALONE_DAILY_LIMIT: "1000000"
       APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/remittance
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS: ${REVIEW_SECONDS:-3600}
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
@@ -519,7 +519,7 @@ services:
       APPROVAL_ALONE_DAILY_LIMIT: "1000000"
       APPROVAL_SECOND_PERSON_ABOVE: "100000"
       DATABASE_URL: postgres://jaypay@postgres:5432/payment
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       PAYOUT_PROCESSING_ALERT_SECONDS: ${REVIEW_SECONDS:-3600}
       PAYOUT_UNANSWERED_REVIEW_SECONDS: ${REVIEW_SECONDS:-3600}
@@ -527,11 +527,11 @@ services:
       PAYMENT_NEGATIVE_BALANCE_OVERDUE_AFTER_SECONDS: "604800"
       PAYMENT_REFUND_LIMIT_PER_PAYMENT: "20"
       PAYMENT_REFUND_WINDOW_DAYS: "180"
-      PAYMENT_WEBHOOK_ENCRYPTION_KEY: ${PAYMENT_WEBHOOK_ENCRYPTION_KEY:?run scripts/init-env.py}
+      PAYMENT_WEBHOOK_ENCRYPTION_KEY: ${PAYMENT_WEBHOOK_ENCRYPTION_KEY:?run scripts/stack/init-env.py}
       SERVICE_BANKING_URL: http://banking-service:8080
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
       SERVICE_MONEY_URL: http://money-service:8080
-      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/init-env.py}
+      SETTLEMENT_READ_MODEL_PASSWORD: ${SETTLEMENT_READ_MODEL_PASSWORD:?run scripts/stack/init-env.py}
       SETTLEMENT_READ_MODEL_URL: http://settlement-clickhouse:8123
     depends_on: *kafka-depends-on
 
@@ -560,9 +560,9 @@ services:
       CUSTOMER_SITE_URL: http://localhost:8090
       ADMIN_CONSOLE_URL: http://localhost:8091
       TRAFFIC_INTERVAL_SECONDS: "10"
-      TRAFFIC_CUSTOMER_PASSWORD: ${SEED_CUSTOMER_PASSWORD:?run scripts/init-env.py}
-      STAFF_OPERATOR_USERNAME: ${STAFF_OPERATOR_USERNAME:?run scripts/init-env.py}
-      STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/init-env.py}
+      TRAFFIC_CUSTOMER_PASSWORD: ${SEED_CUSTOMER_PASSWORD:?run scripts/stack/init-env.py}
+      STAFF_OPERATOR_USERNAME: ${STAFF_OPERATOR_USERNAME:?run scripts/stack/init-env.py}
+      STAFF_OPERATOR_PASSWORD: ${STAFF_OPERATOR_PASSWORD:?run scripts/stack/init-env.py}
     depends_on:
       otel-collector:
         condition: service_healthy
@@ -590,7 +590,7 @@ services:
     environment:
       <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/money_query
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
       SERVICE_MEMBERSHIP_URL: http://membership-service:8080
     depends_on: *kafka-depends-on
@@ -603,7 +603,7 @@ services:
     environment:
       <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/event_flow
-      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/init-env.py}
+      DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
       KAFKA_BOOTSTRAP_SERVERS: kafka:29092
     depends_on: *kafka-depends-on
 

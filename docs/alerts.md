@@ -29,7 +29,7 @@ The webhook addresses are secrets. They come from `ALERT_SLACK_WEBHOOK_URL` and 
 
 A message names the alert, its service and environment, whether it fires or is resolved, its summary with the ids or counts an operator needs, every label, the time it started, and a link to the Grafana dashboard of the alert in its environment. `AlertDeliveryFailing` fires when Alertmanager could not deliver to Slack or Discord.
 
-`scripts/check-alert-delivery.sh`, part of `make verify STEPS=charts`, checks the delivery without a workspace: it runs `start.sh` with every combination of addresses through `amtool check-config`, tests the routes with `amtool config routes test`, and then runs Alertmanager against a local server that records what Slack and Discord would receive, adds alerts with `amtool alert add`, and checks the messages, the mention of a critical alert and the inhibition.
+`scripts/verify/check-alert-delivery.sh`, part of `make verify STEPS=charts`, checks the delivery without a workspace: it runs `start.sh` with every combination of addresses through `amtool check-config`, tests the routes with `amtool config routes test`, and then runs Alertmanager against a local server that records what Slack and Discord would receive, adds alerts with `amtool alert add`, and checks the messages, the mention of a critical alert and the inhibition.
 
 ## The alerts
 

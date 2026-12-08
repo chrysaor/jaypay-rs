@@ -49,7 +49,7 @@ The Secret `jaypay` of each namespace is not a volume and not in git, and one of
 
 | Where the Secret comes from | What holds the value | What protects it today |
 | --- | --- | --- |
-| The local cluster, `make k8s-up` | `infra/docker/.env`, which `scripts/init-env.py` writes once with random values and git ignores | Nothing but that one file. A new file has a new key |
+| The local cluster, `make k8s-up` | `infra/docker/.env`, which `scripts/stack/init-env.py` writes once with random values and git ignores | Nothing but that one file. A new file has a new key |
 | A cluster of `make cluster-up` without the directory `secrets` in its environment | The file that `K8S_SECRETS` names | Nothing but that one file |
 | A cluster of `make cluster-up` with the directory `secrets` | AWS Secrets Manager, one secret for each environment, `infra/terraform/modules/secrets` | Secrets Manager. A deleted secret can be restored for 30 days unless `kept_after_destroy` is false |
 

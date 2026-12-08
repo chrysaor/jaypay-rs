@@ -43,9 +43,9 @@ def main():
     compose = read(os.path.join(docker_dir, "compose.yaml"))
     used = set(INTERPOLATION.findall(compose))
     defaulted = set(DEFAULTED.findall(compose))
-    seed = read(os.path.join(root, "scripts", "seed.py"))
+    seed = read(os.path.join(root, "scripts", "stack", "seed.py"))
     problems += [f"compose.yaml uses ${{{name}}} but .env.example has no {name}" for name in sorted(used - set(example) - defaulted)]
-    problems += [f".env.example has {name} but neither compose.yaml nor scripts/seed.py uses it"
+    problems += [f".env.example has {name} but neither compose.yaml nor scripts/stack/seed.py uses it"
                  for name in sorted(set(example) - used) if not re.search(rf"\b{name}\b", seed)]
 
     for name, service in sorted(compose_config(docker_dir)["services"].items()):

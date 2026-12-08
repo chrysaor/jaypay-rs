@@ -3,13 +3,16 @@ import pathlib
 import shutil
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
 import uuid
 
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify"))
+
 import service_images
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 CHART_REVISION = "3d04049" + "0" * 33
 PLANTED_CONTENT = uuid.uuid4().hex
 DIGEST = "sha256:" + "4" * 64
@@ -40,7 +43,7 @@ class EnvironmentRepository(unittest.TestCase):
         self.addCleanup(directory.cleanup)
         self.work = pathlib.Path(directory.name)
         self.root = self.work / "jaypay"
-        for path in ["scripts/k8s.sh", "scripts/k8s-lib.sh", "scripts/verify.sh", "scripts/service_images.py", "infra/docker/service-images.yaml", *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]:
+        for path in ["scripts/cluster/k8s.sh", "scripts/cluster/k8s-lib.sh", "scripts/verify/verify.sh", "scripts/verify/service_images.py", "infra/docker/service-images.yaml", *[str(p.relative_to(ROOT)) for p in ROOT.glob("deploy/envs/*/gitops.yaml")]]:
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / path, self.root / path)
         for name, script in (("kubectl", KUBECTL), ("docker", DOCKER)):
@@ -67,7 +70,7 @@ class EnvironmentRepository(unittest.TestCase):
     def run_step(self, **variables):
         env = {key: value for key, value in os.environ.items() if not key.startswith("K8S_ENV_REPO")}
         env.update(PATH=f"{self.work}:{os.environ['PATH']}", FAKE_STATE=str(self.work), **variables)
-        result = subprocess.run([str(self.root / "scripts" / "k8s.sh"), "environment-repository"],
+        result = subprocess.run([str(self.root / "scripts" / "cluster" / "k8s.sh"), "environment-repository"],
                                 capture_output=True, text=True, env=env, timeout=60)
         calls = self.work / "calls"
         return result, calls.read_text() if calls.exists() else ""

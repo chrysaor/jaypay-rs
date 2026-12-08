@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 config_dir=$root/infra/docker/alertmanager
 image=$(sed -n 's/^ *image: *\(prom\/alertmanager:.*\)$/\1/p' "$root/infra/docker/compose.yaml")
 [ -n "$image" ] || { echo "check-alert-delivery: infra/docker/compose.yaml runs no prom/alertmanager image" >&2; exit 1; }
 [ -f "$config_dir/start.sh" ] || { echo "check-alert-delivery: infra/docker/alertmanager/start.sh is missing" >&2; exit 1; }
-"$root/scripts/pull-image.sh" "$image" || exit 1
+"$root/scripts/verify/pull-image.sh" "$image" || exit 1
 
 random() { od -An -N8 -tx1 /dev/urandom | tr -d ' \n'; }
 run=jaypay-alert-delivery-$(random)

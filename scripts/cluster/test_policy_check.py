@@ -2,13 +2,16 @@ import importlib.util
 import os
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "verify"))
 
 import network_policy
 
 SCRIPTS = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(SCRIPTS)
+ROOT = os.path.dirname(os.path.dirname(SCRIPTS))
 spec = importlib.util.spec_from_file_location("policy_check", os.path.join(SCRIPTS, "policy-check.py"))
 policy_check = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(policy_check)

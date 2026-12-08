@@ -9,8 +9,8 @@ on:
       - infra/docker/compose.yaml
       - infra/docker/*/Dockerfile
       - deploy/**
-      - scripts/verify.sh
-      - scripts/image_scan.py
+      - scripts/verify/verify.sh
+      - scripts/verify/image_scan.py
       - image-exceptions.json
       - Makefile
       - .github/workflows/images.yml
@@ -33,7 +33,7 @@ jobs:
           persist-credentials: false
 
       - name: Check the exceptions
-        run: python3 scripts/image_scan.py check image-exceptions.json
+        run: python3 scripts/verify/image_scan.py check image-exceptions.json
 
       - name: List the images that Compose and the charts run and this repository does not build
         run: make third-party-images | tee "$RUNNER_TEMP/images.txt"
@@ -44,8 +44,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
           git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
-          (cd "$RUNNER_TEMP/base" && scripts/verify.sh render >/dev/null)
-          python3 scripts/image_scan.py list "$RUNNER_TEMP/base" "$RUNNER_TEMP/base/build/charts" ghcr.io/chrysaor | sort >"$RUNNER_TEMP/base-images.txt"
+          make --no-print-directory -C "$RUNNER_TEMP/base" third-party-images | sort >"$RUNNER_TEMP/base-images.txt"
           sort "$RUNNER_TEMP/images.txt" | comm -13 "$RUNNER_TEMP/base-images.txt" - | tee "$RUNNER_TEMP/changed.txt"
           mv "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/images.txt"
 

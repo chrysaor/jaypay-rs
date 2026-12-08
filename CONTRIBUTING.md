@@ -37,7 +37,10 @@ Docker must be running for `make verify`. The terraform, actionlint, Helm, kubec
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |
 | `deploy/` | Helm charts and the values of every workload per environment, see [deploy/README.md](deploy/README.md) |
-| `scripts/` | The scripts behind the `make` targets and the checks that `make verify` runs |
+| `scripts/verify/` | `verify.sh`, its self-test and the checks that `make verify` runs |
+| `scripts/stack/` | What starts, seeds, checks, drives and reads the Compose stack |
+| `scripts/cluster/` | What starts and checks a cluster |
+| `scripts/release/` | Release candidates, promotion, the charts and the merge of a Dependabot PR |
 | `docs/` | The documents that the [README](README.md#documents) lists |
 
 `master` holds released code and `develop` is the integration branch. A change goes from `feature/<issue>-<name>` through a pull request into `develop`, a release from `release/X.Y.Z` through a pull request into `master` and the tag `vX.Y.Z`, which publishes the images this repository builds to `ghcr.io/chrysaor/jaypay-rs-<name>` and creates the GitHub Release. [CONTRIBUTING.md](CONTRIBUTING.md) has the branch table, the steps for a change, the release steps and the hotfix flow.
@@ -153,7 +156,7 @@ The `changelog` step of `make verify` checks the format. On a PR into `develop`,
 4. Open a PR from `release/X.Y.Z` into `master`, and merge it once the owner confirms.
 5. After the merge, and with the owner's confirmation, tag the merge commit and push the tag:
    `git tag vX.Y.Z <merge-commit> && git push origin vX.Y.Z`
-   `release.yml` builds nothing. `scripts/release_candidate.py` takes the second parent of the merge commit, the head of the release branch, and fails when the merge commit holds anything else, such as a change on `master` that the release branch lacks. `make promote` then gives `ghcr.io/chrysaor/jaypay-rs-<name>:vX.Y.Z` to the digest of `X.Y.Z-rc.<sha>` of that commit, the candidate that passed the smoke, `make verify` and the scan, and fails before it tags any image when one candidate is missing. It creates the GitHub Release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. On both the release branch and the tag, the release workflow reads that section first and fails before it builds or tags anything when it is missing. Creating the Release is retried, and a rerun passes when the Release exists.
+   `release.yml` builds nothing. `scripts/release/release_candidate.py` takes the second parent of the merge commit, the head of the release branch, and fails when the merge commit holds anything else, such as a change on `master` that the release branch lacks. `make promote` then gives `ghcr.io/chrysaor/jaypay-rs-<name>:vX.Y.Z` to the digest of `X.Y.Z-rc.<sha>` of that commit, the candidate that passed the smoke, `make verify` and the scan, and fails before it tags any image when one candidate is missing. It creates the GitHub Release with the `## [X.Y.Z]` section of `CHANGELOG.md` as its notes. On both the release branch and the tag, the release workflow reads that section first and fails before it builds or tags anything when it is missing. Creating the Release is retried, and a rerun passes when the Release exists.
 6. Merge `release/X.Y.Z` back into `develop`.
 
 ## Running locally
@@ -169,7 +172,7 @@ make down
 | --- | --- |
 | `make images` | Builds the eight services, the three sites and the gateway |
 | `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy |
-| `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/seed.json`, through the customer site. The operator account of `infra/docker/.env` makes the merchant corporate through the admin console. Everything else that the stack held is gone. It prints every address it seeds with its balance |
+| `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/stack/seed.json`, through the customer site. The operator account of `infra/docker/.env` makes the merchant corporate through the admin console. Everything else that the stack held is gone. It prints every address it seeds with its balance |
 | `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure |
 | `make down` | Stops the stack and keeps its volumes |
 

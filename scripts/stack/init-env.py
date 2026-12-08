@@ -6,7 +6,7 @@ import string
 import subprocess
 import sys
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 EXAMPLE = os.path.join(ROOT, "infra", "docker", ".env.example")
 COMPOSE_ENV = os.path.join(ROOT, "infra", "docker", ".env")
 COMPOSE_FILE = os.path.join(ROOT, "infra", "docker", "compose.yaml")

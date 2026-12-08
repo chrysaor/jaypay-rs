@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -uo pipefail
 
-root=$(cd "$(dirname "$0")/.." && pwd)
+root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
 TERRAFORM_IMAGE=hashicorp/terraform:1.17.2@sha256:6e9c1e647c31a960dc9b59e13272f9111d90010c10b717f77ffb324767660475
@@ -9,7 +9,7 @@ ACTIONLINT_IMAGE=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d
 HELM_IMAGE=alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184599af5fd408a361b2e67
 KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
 KUBECTL_IMAGE=registry.k8s.io/kubectl:v1.34.9@sha256:06a7ce6adc8e89486cedf0afe1e818c10e1f4da2d45493bf2ee87336838e3187
-KUBERNETES_VERSION=$(sed -n 's/^kubernetes_version=v//p' scripts/k8s.sh)
+KUBERNETES_VERSION=$(sed -n 's/^kubernetes_version=v//p' scripts/cluster/k8s.sh)
 ARGOCD_VERSION=v3.6.4
 ARGOCD_INSTALL_SHA256=949354c9682e0cfb4b307ba6bc3d7e6d366fe9b7bdafeceae35328433fed3bfc
 ENVOY_GATEWAY_VERSION=v1.10.0
@@ -23,35 +23,37 @@ CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8c
 ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend)
 
 step_changelog() {
-  python3 scripts/changelog.py check CHANGELOG.md &&
-    { [ -z "${CHANGELOG_BASE:-}" ] || python3 scripts/changelog.py entry CHANGELOG.md "$CHANGELOG_BASE"; }
+  python3 scripts/verify/changelog.py check CHANGELOG.md &&
+    { [ -z "${CHANGELOG_BASE:-}" ] || python3 scripts/verify/changelog.py entry CHANGELOG.md "$CHANGELOG_BASE"; }
 }
 
 step_migrations() {
-  python3 scripts/check-migrations.py .
+  python3 scripts/verify/check-migrations.py .
 }
 
 step_docs() {
-  python3 scripts/check-docs.py .
+  python3 scripts/verify/check-docs.py .
 }
 
 step_english() {
-  python3 scripts/check-english.py .
+  python3 scripts/verify/check-english.py .
 }
 
 step_env() {
-  python3 scripts/check-env.py .
+  python3 scripts/verify/check-env.py .
 }
 
 step_scripts() {
-  (cd scripts && python3 -m unittest discover --pattern 'test_*.py') &&
-    python3 scripts/image_scan.py check image-exceptions.json
+  for folder in verify stack cluster release; do
+    (cd "scripts/$folder" && python3 -m unittest discover --pattern 'test_*.py') || return 1
+  done &&
+    python3 scripts/verify/image_scan.py check image-exceptions.json
 }
 
 terraform_run() {
   local dir=$1
   shift
-  scripts/pull-image.sh "$TERRAFORM_IMAGE" || return
+  scripts/verify/pull-image.sh "$TERRAFORM_IMAGE" || return
   docker run --rm --user "$(id -u):$(id -g)" -e CHECKPOINT_DISABLE=1 \
     -v "$root/infra/terraform:/tf" -w "/tf/$dir" "$TERRAFORM_IMAGE" "$@"
 }
@@ -69,7 +71,7 @@ step_terraform() {
 
 step_actionlint() {
   local workflows=(.github/workflows/*.yml)
-  scripts/pull-image.sh "$ACTIONLINT_IMAGE" || return
+  scripts/verify/pull-image.sh "$ACTIONLINT_IMAGE" || return
   docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color "${workflows[@]}"
 }
 
@@ -81,7 +83,7 @@ pinned_install() {
   if [ ! -f "$install" ]; then
     curl -fsSL --retry 3 --retry-all-errors -o "$install.part" "$url" && mv "$install.part" "$install" || return
   fi
-  scripts/pull-image.sh "$KUBECTL_IMAGE" || return
+  scripts/verify/pull-image.sh "$KUBECTL_IMAGE" || return
   echo "$sha256  $install" | shasum -a 256 -c --quiet - ||
     { echo "$name: $file of $version does not match its pinned SHA-256" >&2; return 1; }
   for overlay in deploy/"$name"/*/; do
@@ -107,41 +109,41 @@ step_render() {
       "https://github.com/envoyproxy/gateway/releases/download/$ENVOY_GATEWAY_VERSION/install.yaml" "$out/envoy-gateway" &&
     pinned_install external-secrets external-secrets.yaml "$ESO_VERSION" "$ESO_INSTALL_SHA256" \
       "https://github.com/external-secrets/external-secrets/releases/download/$ESO_VERSION/external-secrets.yaml" "$out/external-secrets" &&
-    scripts/pull-image.sh "$HELM_IMAGE" &&
+    scripts/verify/pull-image.sh "$HELM_IMAGE" &&
     docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$root:/repo" -w /repo \
-      --entrypoint sh "$HELM_IMAGE" scripts/render-charts.sh "$out" &&
+      --entrypoint sh "$HELM_IMAGE" scripts/verify/render-charts.sh "$out" &&
     mkdir -p "$out/cluster" && cp deploy/cluster/*.yaml "$out/cluster/"
 }
 
 step_charts() {
   local out=build/charts schemas=build/install/schemas
   rm -rf "$schemas" && step_render &&
-    python3 scripts/crd-schemas.py "$out/argocd.json" "$schemas" &&
-    python3 scripts/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
-    python3 scripts/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
-    scripts/pull-image.sh "$KUBECONFORM_IMAGE" &&
+    python3 scripts/verify/crd-schemas.py "$out/argocd.json" "$schemas" &&
+    python3 scripts/verify/crd-schemas.py "$out/envoy-gateway.json" "$schemas" &&
+    python3 scripts/verify/crd-schemas.py "$out/external-secrets.json" "$schemas" &&
+    scripts/verify/pull-image.sh "$KUBECONFORM_IMAGE" &&
     docker run --rm -v "$root/$out:/rendered:ro" -v "$root/$schemas:/schemas:ro" "$KUBECONFORM_IMAGE" \
       -strict -summary -kubernetes-version "$KUBERNETES_VERSION" -ignore-filename-pattern '\.json$' -skip CustomResourceDefinition \
       -schema-location default -schema-location '/schemas/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json' /rendered &&
-    python3 scripts/check-deploy.py . "$out" &&
-    python3 scripts/check-collector-logs.py . "$out" &&
+    python3 scripts/verify/check-deploy.py . "$out" &&
+    python3 scripts/verify/check-collector-logs.py . "$out" &&
     prometheus_rules &&
-    python3 scripts/alert_rules.py . &&
-    bash scripts/check-alert-delivery.sh
+    python3 scripts/verify/alert_rules.py . &&
+    bash scripts/verify/check-alert-delivery.sh
 }
 
 prometheus_rules() {
   local image
   image=$(sed -n 's/^ *image: *\(prom\/prometheus:.*\)$/\1/p' infra/docker/compose.yaml)
   [ -n "$image" ] || { echo "verify: infra/docker/compose.yaml runs no prom/prometheus image" >&2; return 1; }
-  scripts/pull-image.sh "$image" || return
+  scripts/verify/pull-image.sh "$image" || return
   docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" check config --lint-fatal prometheus.yml &&
     docker run --rm --entrypoint promtool -v "$root/infra/docker/prometheus:/config:ro" -w /config "$image" test rules alerts.test.yml
 }
 
 step_dependencies() {
   local arch sha256 cache archive name
-  scripts/pull-image.sh "$RUST_IMAGE" || return
+  scripts/verify/pull-image.sh "$RUST_IMAGE" || return
   arch=$(docker run --rm "$RUST_IMAGE" uname -m) || return
   case $arch in
     aarch64) sha256=$CARGO_DENY_SHA256_AARCH64 ;;
@@ -175,9 +177,9 @@ docker_host() {
 
 step_backend() {
   docker_host
-  bash scripts/remove-left-test-containers.sh || return
+  bash scripts/verify/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
-  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --no-run && python3 ../scripts/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked --workspace)
+  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked --workspace)
 }
 
 steps=("$@")

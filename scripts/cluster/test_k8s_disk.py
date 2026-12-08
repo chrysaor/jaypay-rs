@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 DOCKER = """#!/usr/bin/env bash
 echo "$*" >>"$FAKE_STATE/calls"
@@ -20,7 +20,7 @@ class DockerDisk(unittest.TestCase):
             docker.write_text(DOCKER)
             docker.chmod(docker.stat().st_mode | stat.S_IEXEC)
             env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", FAKE_STATE=work, FAKE_FREE_GIB=free)
-            result = subprocess.run([str(ROOT / "scripts" / "k8s.sh"), "docker-disk"],
+            result = subprocess.run([str(ROOT / "scripts" / "cluster" / "k8s.sh"), "docker-disk"],
                                     capture_output=True, text=True, env=env, timeout=60)
             return result, (pathlib.Path(work) / "calls").read_text()
 

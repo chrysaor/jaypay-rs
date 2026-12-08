@@ -4,7 +4,7 @@ import unittest
 
 import change_records
 
-ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
+ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..")
 
 WEB = """
 pub fn router() -> Router {

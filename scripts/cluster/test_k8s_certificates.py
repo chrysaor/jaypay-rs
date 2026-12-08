@@ -5,7 +5,7 @@ import subprocess
 import tempfile
 import unittest
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+ROOT = pathlib.Path(__file__).resolve().parents[2]
 
 KUBECTL = """#!/usr/bin/env bash
 state=$FAKE_STATE
@@ -31,7 +31,7 @@ class GatewayCertificates(unittest.TestCase):
             kubectl.write_text(KUBECTL)
             kubectl.chmod(kubectl.stat().st_mode | stat.S_IEXEC)
             env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}", FAKE_STATE=work, K8S_POLL="0")
-            result = subprocess.run([str(ROOT / "scripts" / "k8s.sh"), "gateway-certificates"],
+            result = subprocess.run([str(ROOT / "scripts" / "cluster" / "k8s.sh"), "gateway-certificates"],
                                     capture_output=True, text=True, env=env, timeout=60)
             calls = (state / "calls").read_text()
             return result, calls

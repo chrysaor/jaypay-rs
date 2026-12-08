@@ -10,8 +10,8 @@ import urllib.request
 
 from sign_in import sign_in
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-DATA = os.path.join(ROOT, "scripts", "seed.json")
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+DATA = os.path.join(ROOT, "scripts", "stack", "seed.json")
 ENV_FILE = os.path.join(ROOT, "infra", "docker", ".env")
 PASSWORD_KEY = "SEED_CUSTOMER_PASSWORD"
 REALM = "customer"
@@ -48,7 +48,7 @@ def settings_from(path):
 def setting(path, key):
     value = settings_from(path).get(key, "")
     if value == "" or value.startswith("<"):
-        sys.exit(f"seed: FAILED: {key} is not set in {os.path.relpath(path, ROOT)}, run python3 scripts/init-env.py")
+        sys.exit(f"seed: FAILED: {key} is not set in {os.path.relpath(path, ROOT)}, run python3 scripts/stack/init-env.py")
     return value
 
 
