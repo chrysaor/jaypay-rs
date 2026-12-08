@@ -21,7 +21,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams lock release-branch cluster-up cluster-down traffic shop-key k8s-admission-check
+.PHONY: help build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -57,6 +57,7 @@ help:
 	@echo "make dependency-images         write the image of each dependency in compose.yaml into deploy/envs/*/dependency"
 	@echo "make gateway-config            regenerate infra/docker/gateway/config/gateway.yaml from the gateway chart"
 	@echo "make diagrams                  redraw docs/diagrams/*.svg from the calls, compose.yaml and the code"
+	@echo "make terraform-docs            rewrite the table of inputs and outputs in the README.md of each module of infra/terraform/modules"
 	@echo "make lock                      refresh backend/Cargo.lock and frontend/package-lock.json"
 	@echo "make release-branch VERSION=X.Y.Z  cut release/X.Y.Z from origin/develop, Unreleased becomes X.Y.Z"
 
@@ -213,6 +214,9 @@ gateway-config:
 
 diagrams:
 	python3 scripts/verify/check-docs.py . --write-diagrams
+
+terraform-docs:
+	scripts/verify/verify.sh terraform_docs
 
 lock:
 	cd backend && cargo update --workspace

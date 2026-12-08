@@ -1,9 +1,11 @@
 variable "name" {
-  type = string
+  description = "The name of the S3 bucket that holds the state. The alias of its KMS key and the name of each policy start with it."
+  type        = string
 }
 
 variable "environments" {
-  type = set(string)
+  description = "The names of the environments. Each gets the state key `jaypay/<environment>/terraform.tfstate` and an IAM policy for that state alone."
+  type        = set(string)
 
   validation {
     condition     = alltrue([for environment in var.environments : can(regex("^[a-z][a-z0-9-]*$", environment))])
