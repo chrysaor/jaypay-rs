@@ -27,6 +27,29 @@ Each service that sends flow steps counts the steps it dropped in `flow_steps_dr
 
 The alert `FlowStepsDropped` fires for 10 minutes after a drop. Each drop also logs a `WARN` with the reason, the step and the flow id. A step that was in the queue when the process stopped is not counted, because the counter stops with the process.
 
+## A message that comes again
+
+At least once means a receiver can get the same message twice, minutes or months apart. This table says, for each receiver, what makes a message a repeat, what refuses it, and for how long.
+
+| Receiver | What it receives | A repeat is | What refuses it | For how long | Moves money |
+| --- | --- | --- | --- | --- | --- |
+| banking-service | A charge, a refund or a transfer, over HTTP from money-service, remittance-service and payment-service | The same `request_id` | The primary key of `bank_transfer`. The stored answer is given again | Always. No row is deleted | Yes |
+| money-service, a change of a balance | A credit, a debit or a refund, over HTTP | The same `request_id` | The primary key of `wallet_change` | Always. No row is deleted | Yes |
+| money-service, the top-up saga | An answer of membership-service or banking-service | The same message id | `durably_inbox` of the saga while the saga is kept, then `wallet_change`, which answers the first result and changes no balance | The inbox 30 days after the saga ended. `wallet_change` always | Yes |
+| remittance-service | A request for a remittance | The same `request_id` | The unique key of `remittance`. Each move of it has a request id of its own at money-service and banking-service | Always | Yes |
+| payment-service | A request for a payment, a refund | The same request id, the same order number of the merchant, the same idempotency key of the merchant | The unique keys of `payment` and of the refunds | Always | Yes |
+| money-query-service | `jaypay.wallet.recharged` | The same `messageId` | `durably_inbox`, in the transaction that counts the top-up. A top-up that waited for an address or was closed is refused by its row in `recharge_waiting_for_address`, which stays | 30 days, `KEEP_HANDLED_RECHARGES`. The broker keeps a record 7 days, `KAFKA_LOG_RETENTION_HOURS` | No. A total for reading |
+| event-flow-service | `jaypay.flow.events` | The same flow and step | The unique key of `flow_step` | Until the flow is deleted, 30 days after its newest step | No. A copy for reading |
+
+Every receiver that moves money refuses a repeat by a key of its own tables that is never deleted, so a repeat at any age moves nothing. `the_rows_of_a_recharge_that_ended_long_ago_are_deleted_and_its_repeat_is_not_charged_again` in the tests of money-service holds this for the one that also forgets rows.
+
+money-query-service is the only receiver whose only guard is an inbox that forgets. A top-up that came again after 30 days would be counted twice, which a test of the service shows. It cannot come from Kafka, because the broker drops a record after 7 days, and `make verify` fails when a broker of `infra/docker/compose.yaml` or of `deploy/envs/` names no retention or one that is not shorter than the kept period. Two ways around the broker remain, and both take a person:
+
+- A parked record that was counted before it was parked, and that is processed again more than 30 days later, is counted twice.
+- A record that is written to the topic again by hand.
+
+A step that comes again after its flow was deleted makes a flow of that one step, which is deleted 30 days later.
+
 ## Choosing a guarantee for a new message
 
 A message goes through `durably_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.

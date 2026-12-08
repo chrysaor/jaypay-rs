@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- The Kafka broker names how long it keeps a record, `KAFKA_LOG_RETENTION_HOURS` 168, in `infra/docker/compose.yaml` and in every environment under `deploy/envs/`, where it was the default before. `make verify` fails when that time is not shorter than the 30 days money-query-service remembers a handled top-up, and `docs/message-guarantees.md` lists for each receiver what refuses a message that comes again and for how long ([#414](https://github.com/chrysaor/jaypay-rs/issues/414))
 - `make cluster-up` refuses a cluster that does not enforce NetworkPolicy. Before it installs anything, one pod calls another and has to be refused once a policy allows no caller, so a cluster such as EKS with the add-on `vpc-cni` left at its default no longer runs the policies as objects that stop nothing ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
 - The Terraform module `network` creates a NAT gateway in each zone, and a private subnet leaves through the gateway of its own zone. An environment costs one more gateway and one more address by the hour ([#411](https://github.com/chrysaor/jaypay-rs/issues/411))
 - TLS to PostgreSQL, to the API of the cluster and to the webhook address of a merchant runs on `aws-lc-rs` instead of `ring`, with `rustls` 0.23.48, which adds the key exchange X25519MLKEM768. Each service image is about 1 MB larger ([#402](https://github.com/chrysaor/jaypay-rs/issues/402))

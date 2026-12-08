@@ -419,3 +419,33 @@ async fn the_records_of_recharges_handled_long_ago_are_deleted_and_the_totals_st
     assert_eq!(query.rows("SELECT count(*) FROM durably_inbox").await, 1);
     assert_eq!(query.total_of(&payer).await, 3500);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_that_comes_again_within_the_kept_period_is_refused_and_one_that_comes_after_it_is_counted_again()
+ {
+    let query = MoneyQuery::start().await;
+    let payer = member();
+    let record = recharged(&payer, 3000);
+    query.send(&record).await;
+    sqlx::query("UPDATE durably_inbox SET received_at = now() - interval '29 days'")
+        .execute(query.database.pool())
+        .await
+        .unwrap();
+    forget_handled_recharges(query.database.pool(), KEEP_HANDLED_RECHARGES)
+        .await
+        .unwrap();
+    query.send(&record).await;
+    let within = query.total_of(&payer).await;
+
+    sqlx::query("UPDATE durably_inbox SET received_at = now() - interval '31 days'")
+        .execute(query.database.pool())
+        .await
+        .unwrap();
+    forget_handled_recharges(query.database.pool(), KEEP_HANDLED_RECHARGES)
+        .await
+        .unwrap();
+    query.send(&record).await;
+
+    assert_eq!(within, 3000);
+    assert_eq!(query.total_of(&payer).await, 6000);
+}
