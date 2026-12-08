@@ -1,4 +1,4 @@
-# 0096. The API server checks every pod of an environment against three rules, and warns before it refuses
+# 0097. The API server checks every pod of an environment against three rules, and warns before it refuses
 
 ## Release
 

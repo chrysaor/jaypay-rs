@@ -263,7 +263,7 @@ kindnet, the network that kind installs, enforces NetworkPolicy through the kube
 
 ## Admission policy
 
-The API server checks every pod of the namespace of an environment against three rules, whoever creates it: Argo CD, a controller or a person with `kubectl`. The `admission-policy` chart renders one ValidatingAdmissionPolicy and one ValidatingAdmissionPolicyBinding for each rule. The API server evaluates them itself, without a webhook and without a new component, decision [0096](../docs/decisions/0096-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md).
+The API server checks every pod of the namespace of an environment against three rules, whoever creates it: Argo CD, a controller or a person with `kubectl`. The `admission-policy` chart renders one ValidatingAdmissionPolicy and one ValidatingAdmissionPolicyBinding for each rule. The API server evaluates them itself, without a webhook and without a new component, decision [0097](../docs/decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md).
 
 | Policy | A pod breaks it when |
 | --- | --- |
