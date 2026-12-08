@@ -24,6 +24,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The outbox, the inbox, the deadlines, the sagas and the event store of the services come from the crate `durably` 0.1.0 on crates.io, which has its own repository, [chrysaor/durably](https://github.com/chrysaor/durably), instead of the eight crates in `backend/libs`. The tables and their migrations are the same, and an operator has nothing to do ([#308](https://github.com/chrysaor/jaypay-rs/issues/308))
 - The SDK hands on `paymentStatus` of a checkout session, so a shop that uses `@jaypay/checkout` reads whether JayPay paid the merchant out for an order. It is text, so a status that a later release adds reaches the shop as it is, and `paidFor` still decides by `status` alone. The SDK has its own version from now on, `0.2.0` with this change, listed in its README, and is not published to a registry ([#372](https://github.com/chrysaor/jaypay-rs/issues/372))
 
+### Changed
+
+- A request body is read in the JSON type of each field only. An amount, a fee, a limit or a number of seconds sent as a string, with a fraction or with an exponent, such as `"1000"`, `1000.0` or `1e3`, a text field such as `membershipId` or `paymentId` sent as a number, a flag sent as `"true"`, `"TRUE"`, `1` or `0`, and a body that names a field twice are refused with 400, where they were read the way the Java version read them ([#350](https://github.com/chrysaor/jaypay-rs/issues/350))
+
 ### Fixed
 
 - Thirteen alerts, among them `BankClaimsDoNotReconcile`, `BankStatementDifferencesUnresolved` and `BankBalanceDifferencesUnresolved`, carry a severity and a service, and `docs/alerts.md` lists them. They had none, so Alertmanager delivered the three that say money may have moved wrongly as warnings, every 12 hours and without `@here`. `make verify` fails for an alert without a severity, without a service or without its row in `docs/alerts.md` ([#364](https://github.com/chrysaor/jaypay-rs/issues/364))

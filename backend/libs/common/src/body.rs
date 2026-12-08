@@ -37,6 +37,13 @@ pub fn read<T: DeserializeOwned>(headers: &HeaderMap, body: &[u8]) -> Result<T, 
         .map_err(|_| BodyRefused::Unreadable)
 }
 
+pub fn text(headers: &HeaderMap, body: &[u8]) -> Option<String> {
+    if !is_json(headers) {
+        return None;
+    }
+    Json::<String>::from_bytes(body).ok().map(|Json(text)| text)
+}
+
 pub fn is_json(headers: &HeaderMap) -> bool {
     headers
         .get(CONTENT_TYPE)
@@ -91,6 +98,12 @@ impl Whole {
 
     pub fn from_zero_up_to(self, largest: u64) -> Option<u64> {
         self.0.filter(|value| *value <= largest)
+    }
+
+    pub fn within(self, least: i64, largest: i64) -> Option<i64> {
+        self.0
+            .and_then(|value| i64::try_from(value).ok())
+            .filter(|value| (least..=largest).contains(value))
     }
 }
 
