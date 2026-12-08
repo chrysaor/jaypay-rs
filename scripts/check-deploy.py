@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 
+import admission_policy
 import collector_start
 import database_connections
 import image_scan
@@ -322,6 +323,19 @@ def network_policies(root, rendered_dir, write):
     return problems
 
 
+def admission_policies(root, rendered_dir):
+    problems, owners = [], {}
+    for env in sorted(os.listdir(os.path.join(root, "deploy", "envs"))):
+        manifests = network_policy.load(os.path.join(rendered_dir, f"{env}.json"))
+        namespace = re.search(r"^namespace: *(\S+)", read(os.path.join(root, "deploy", "envs", env, "gitops.yaml")), re.MULTILINE).group(1)
+        problems += [f"{env}: {problem}" for problem in admission_policy.problems(namespace, manifests)]
+        for kind in (admission_policy.POLICY, admission_policy.BINDING):
+            for name in admission_policy.named(manifests, kind):
+                if owners.setdefault((kind, name), env) != env:
+                    problems.append(f"{env}: the {kind} {name} is also rendered by {owners[(kind, name)]}, and both are one object of the cluster")
+    return problems
+
+
 def gateway_config(root, rendered_dir, write):
     rendered = "".join(line for line in read(os.path.join(rendered_dir, "compose", "gateway.yaml")).splitlines(keepends=True) if not line.startswith("# Source: "))
     path = os.path.join(root, "infra", "docker", "gateway", "config", "gateway.yaml")
@@ -561,6 +575,7 @@ def main():
     problems += authorities_named_and_not_mounted(rendered_dir)
     problems += repo_server_mount(rendered_dir)
     problems += network_policies(root, rendered_dir, write=False)
+    problems += admission_policies(root, rendered_dir)
     problems += gateway_config(root, rendered_dir, write=False)
     problems += site_ports(root, services, local)
     problems += limits_that_miss_query_strings(local)
@@ -570,7 +585,7 @@ def main():
     problems += password_lists_too_short(root)
     problems += gateway_images_by_tag(rendered_dir)
     problems += dashboards_blind_to_environment(root)
-    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
+    report(problems, f"check-deploy: deploy/envs/local and compose.yaml agree on {len(expected)} workloads, {len(dependencies)} dependencies and {len(job_pods)} job{'' if len(job_pods) == 1 else 's'}, every NetworkPolicy matches the calls, every environment binds the three pod rules to its namespace, the site addresses match the gateway listeners, and every dashboard query filters by the environment")
 
 
 if __name__ == "__main__":
