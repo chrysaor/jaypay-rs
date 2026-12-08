@@ -218,7 +218,7 @@ async fn a_transfer_stored_with_another_source_account_is_answered_as_a_repeat_o
 async fn refuses_an_amount_outside_one_won_to_the_limit() {
     let banking = Banking::start().await;
 
-    for amount in ["0", "-1", "10000001", "1.5", "null", "\"\"", "\"null\""] {
+    for amount in ["0", "-1", "10000001", "1.5", "1.0", "1e2", "null"] {
         let request_id = new_request_id();
         let (status, answer) = banking.transfer(&request_id, "777", amount).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{amount}");
@@ -232,16 +232,27 @@ async fn refuses_an_amount_outside_one_won_to_the_limit() {
 }
 
 #[tokio::test]
-async fn reads_an_amount_the_way_java_reads_a_big_decimal() {
+async fn refuses_an_amount_that_is_not_a_json_number() {
     let banking = Banking::start().await;
 
-    for (amount, read) in [
-        ("\" 1e2 \"", 100),
-        ("1.0", 1),
-        ("\".5e1\"", 5),
-        ("\"+7\"", 7),
-        ("10000000", 10_000_000),
-    ] {
+    for amount in ["\"\"", "\"100\"", "\" 1e2 \"", "\"+7\"", "true", "[100]"] {
+        let request_id = new_request_id();
+        let (status, answer) = banking.transfer(&request_id, "777", amount).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{amount}");
+        assert_refused(
+            &answer,
+            "INVALID_REQUEST",
+            "Send a JSON body with requestId, both bank accounts and moneyAmount.",
+        );
+        assert_eq!(banking.bank.asked(&request_id), 0);
+    }
+}
+
+#[tokio::test]
+async fn takes_an_amount_that_is_a_json_integer_within_the_limit() {
+    let banking = Banking::start().await;
+
+    for (amount, read) in [("1", 1), ("100", 100), ("10000000", 10_000_000)] {
         let (status, answer) = banking.transfer(&new_request_id(), "777", amount).await;
         assert_eq!(status, StatusCode::OK, "{amount}: {answer}");
         assert_eq!(answer["moneyAmount"], read, "{amount}");
