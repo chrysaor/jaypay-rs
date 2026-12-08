@@ -12,6 +12,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- A Kafka record that money-query-service or event-flow-service does not take, because it cannot be read or PostgreSQL refuses it, is no longer passed with a log line only. The reader parks it in the table `kafka_parked_record` in the transaction that moves its offset, and goes on. The alert `KafkaRecordParked` fires on the first one, and the new Parked records page of the admin console lists them with the actions to process one again and to close it with a reason. Each service gets the table in a migration ([#221](https://github.com/chrysaor/jaypay-rs/issues/221))
 - money-query-service keeps a top-up whose address membership-service did not give, because it did not answer or the member has none, and adds it to the region total when the address is there. Before, it logged the top-up and left it out for good. `GET /money/query/recharges-waiting-for-address` lists the top-ups that wait, a staff member closes one with a reason, and the alert `RechargeWaitsForAddress` fires when one waits 15 minutes ([#415](https://github.com/chrysaor/jaypay-rs/issues/415))
 
 ### Security

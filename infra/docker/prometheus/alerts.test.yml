@@ -737,6 +737,29 @@ tests:
             exp_annotations:
               summary: 3 top-ups are not in the region total because the address of their member could not be read. Read GET /money/query/recharges-waiting-for-address
 
+  - name: the first parked Kafka record raises the alert and the last one ended clears it
+    interval: 1m
+    input_series:
+      - series: 'jaypay_kafka_parked_records{instance="money-query-service:9080", job="jaypay", service="money-query-service"}'
+        values: '0x5 1x5 2x5 0x5'
+      - series: 'jaypay_kafka_parked_records{instance="event-flow-service:9080", job="jaypay", service="event-flow-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: KafkaRecordParked
+        exp_alerts: []
+      - eval_time: 7m
+        alertname: KafkaRecordParked
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-query-service
+            exp_annotations:
+              summary: 1 Kafka records of money-query-service are parked because their handler does not take them, and its reader went on without them. Read the Parked records page of the admin console
+      - eval_time: 18m
+        alertname: KafkaRecordParked
+        exp_alerts: []
+
   - name: a bank transfer refused although its money moved raises the alert
     interval: 1m
     input_series:

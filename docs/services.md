@@ -155,7 +155,7 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `durably_inbox` and `kafka_consumer_offset` |
+| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `durably_inbox`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | `membership-service` |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service` |
@@ -166,9 +166,9 @@ money-query-service calls `GET /memberships/{membershipId}` on membership-servic
 
 - **Responsibility**: the total that saga top-ups added per address, kept as a read model.
 - **Owns**: the tables of the row Database.
-- **Interface**: three endpoints, under [money-query-service](api-contract.md#money-query-service) in the contract, and the Kafka topic of the row Kafka.
+- **Interface**: six endpoints, under [money-query-service](api-contract.md#money-query-service) in the contract, and the Kafka topic of the row Kafka.
 - **Guarantees**: each top-up is counted once, because its message id and the total change in one transaction.
-- **When something fails**: a record that cannot be read is skipped with a warning. While Kafka is away the totals stay behind and catch up afterwards. A top-up whose address cannot be read waits in `recharge_waiting_for_address` and is added later, see [Messages](flow-states.md#messages).
+- **When something fails**: a record that is not a whole top-up, or that PostgreSQL refuses, is parked in `kafka_parked_record` at once, and the reader goes on. The totals add amounts, so going on past a record changes no other top-up: the total misses that amount until the record is processed again. `KafkaRecordParked` fires on the first one and the Parked records page of the admin console lists them. While Kafka is away the totals stay behind and catch up afterwards. A top-up whose address cannot be read waits in `recharge_waiting_for_address` and is added later, see [Messages](flow-states.md#messages).
 - **Read more**: [message-guarantees.md](message-guarantees.md), [limitations.md](limitations.md#money-query-service).
 
 ## event-flow-service
@@ -179,7 +179,7 @@ Read model of the flows that move money: it collects the step records of each sa
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m`. The process held 7 MiB while it read 284,803 records again, which took 141 seconds |
-| Database | PostgreSQL `event_flow`, tables `flow_step`, `flow` and `kafka_consumer_offset` |
+| Database | PostgreSQL `event_flow`, tables `flow_step`, `flow`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | none |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service` |
@@ -194,7 +194,7 @@ The admin console reaches both through `/api/event-flow/` for every staff role.
 - **Owns**: the tables of the row Database. They are a copy for reading: no money depends on them.
 - **Interface**: the endpoints under [event-flow-service](api-contract.md#event-flow-service) in the contract, and the Kafka topic of the row Kafka.
 - **Guarantees**: a step is stored once per flow, and a flow is deleted 30 days after its newest step.
-- **When something fails**: a flow whose records were lost shows fewer steps or stays in progress. The books of the services, not this copy, say what happened to the money.
+- **When something fails**: a record that is not a well formed step, or that PostgreSQL refuses, is parked in `kafka_parked_record` at once, and the reader goes on. A flow orders its steps by their type and not by arrival, so a step that is processed later lands in its place, and until then the flow shows one step less or stays in progress. A flow whose records were lost shows fewer steps or stays in progress. The books of the services, not this copy, say what happened to the money.
 - **Read more**: [Messages](flow-states.md#messages), [observability.md](observability.md#steps-of-the-flows), [limitations.md](limitations.md#event-flow-service).
 
 ## frontend-web
@@ -373,6 +373,9 @@ On the listener `admin`, port 8091:
 | `GET /api/money-query/money/query/get-money-sum-by-address/{address}` | viewer |
 | `GET /api/money-query/money/query/recharges-waiting-for-address` | viewer |
 | `POST /api/money-query/money/query/recharges-waiting-for-address/{messageId}/close` | operator |
+| `GET /api/money-query/money/query/parked-records` | viewer |
+| `POST /api/money-query/money/query/parked-records/{topic}/{partition}/{offset}/process-again` | operator |
+| `POST /api/money-query/money/query/parked-records/{topic}/{partition}/{offset}/close` | operator |
 | `GET /api/payment/payment/normal-status` | viewer |
 | `GET /api/payment/merchants/{id}` | viewer |
 | `PUT /api/payment/merchants/{id}` | operator |
@@ -380,6 +383,9 @@ On the listener `admin`, port 8091:
 | `DELETE /api/payment/merchants/{id}/api-keys/{keyId}` | operator |
 | `GET /api/event-flow/flows` | viewer |
 | `GET /api/event-flow/flows/{type}/{id}` | viewer |
+| `GET /api/event-flow/flows/parked-records` | viewer |
+| `POST /api/event-flow/flows/parked-records/{topic}/{partition}/{offset}/process-again` | operator |
+| `POST /api/event-flow/flows/parked-records/{topic}/{partition}/{offset}/close` | operator |
 
 The realm roles `viewer`, `operator` and `admin` in `realm_access.roles` are the roles. A route for viewer admits all three, a route for operator admits operator and admin, and a route for admin admits only admin. A disabled account or a removed role stops new sign-ins and refreshes at once, and an access token issued before keeps working until it expires, at most 3 minutes later.
 
