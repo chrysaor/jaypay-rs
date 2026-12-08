@@ -244,7 +244,7 @@ impl Accounts for PgBanking {
         by: &ChangedBy,
     ) -> Result<RegisteredBankAccount, StoreFailed> {
         let id = self.ids.next(&self.database).await.map_err(failed)?;
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended(coalesce($1, ''), 292))")
             .bind(registration.membership_id.as_deref())
             .execute(&mut *transaction)
@@ -477,7 +477,7 @@ impl Transfers for PgBanking {
         closing: Closing,
         by: &ClosedBy,
     ) -> Result<TransferStatus, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query(
             "INSERT INTO bank_transfer (request_id, amount, status, requested_at) \
              VALUES ($1, 0, 'CANCELLED', now()) ON CONFLICT (request_id) DO NOTHING",
@@ -587,6 +587,7 @@ impl Transfers for PgBanking {
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The banking store failed");
     StoreFailed
 }

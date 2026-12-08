@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+import math
+import re
+
+POSTGRES = "postgres"
+DEFAULT_MAX = 100
+DEFAULT_POOL = 10
+RESERVED = 3
+SURGE = 0.25
+SETTING = re.compile(r"^max_connections=(\d+)$")
+ON_POSTGRES = re.compile(rf"^postgres://[^/]*@{POSTGRES}[:/]")
+
+
+def max_connections(args):
+    return next((int(found.group(1)) for found in map(SETTING.match, args) if found), DEFAULT_MAX)
+
+
+def pool_of(env):
+    if ON_POSTGRES.match(env.get("DATABASE_URL", "")):
+        return int(env.get("DATABASE_POOL_SIZE", DEFAULT_POOL))
+    return int(env.get("KC_DB_POOL_MAX_SIZE", 0))
+
+
+def pods_of(kind, replicas):
+    return replicas + (math.ceil(replicas * SURGE) if kind == "Deployment" else 0)
+
+
+def workloads(manifests):
+    for manifest in manifests:
+        if manifest.get("kind") in ("Deployment", "StatefulSet"):
+            for container in manifest["spec"]["template"]["spec"]["containers"]:
+                yield manifest["kind"], manifest["metadata"]["name"], manifest["spec"].get("replicas", 1), container
+
+
+def held(manifests):
+    pools = {}
+    for kind, name, replicas, container in workloads(manifests):
+        pool = pool_of({entry["name"]: entry.get("value", "") for entry in container.get("env") or []})
+        if pool:
+            pools[name] = pools.get(name, 0) + pool * pods_of(kind, replicas)
+    return pools
+
+
+def too_many(maximum, pools):
+    total = sum(pools.values())
+    if not pools or total + RESERVED <= maximum:
+        return []
+    left = max(maximum - total, 0)
+    return [f"{POSTGRES}: max_connections is {maximum}, and {len(pools)} workloads can hold {total} connections while a rollout "
+            f"runs the old and the new pod of a service together, which leaves {left or 'none'} of the {RESERVED} that PostgreSQL "
+            f"keeps for a superuser"]
+
+
+def problems(manifests):
+    args = next((container.get("args", []) for kind, name, _, container in workloads(manifests)
+                 if kind == "StatefulSet" and name == POSTGRES), None)
+    return [] if args is None else too_many(max_connections(args), held(manifests))
+
+
+def compose_problems(services):
+    if POSTGRES not in services:
+        return []
+    pools = {}
+    for name, service in services.items():
+        env = service.get("environment") or {}
+        pool = pool_of(env)
+        if pool:
+            pools[name] = pool * pods_of("Deployment" if "DATABASE_URL" in env else "StatefulSet", 1)
+    return too_many(max_connections(service_command(services[POSTGRES])), pools)
+
+
+def service_command(service):
+    command = service.get("command") or []
+    return command if isinstance(command, list) else command.split()

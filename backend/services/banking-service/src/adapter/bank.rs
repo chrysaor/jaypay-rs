@@ -348,7 +348,7 @@ impl PretendBank {
     }
 
     async fn statement_of(&self, account: &str, day: Date) -> Result<Statement, sqlx::Error> {
-        let mut transaction = self.database.pool().begin().await?;
+        let mut transaction = self.database.begin().await?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
             .execute(&mut *transaction)
             .await?;

@@ -136,6 +136,7 @@ services:
     restart: unless-stopped
     mem_limit: 512m
     logging: *logging
+    command: ["-c", "max_connections=200"]
     ports:
       - "127.0.0.1:5432:5432"
     environment:

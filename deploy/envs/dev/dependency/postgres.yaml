@@ -4,6 +4,7 @@ group: 70
 scratch:
   - /var/run/postgresql
   - /tmp
+maxConnections: 200
 env:
   POSTGRES_USER: jaypay
 secretEnv:

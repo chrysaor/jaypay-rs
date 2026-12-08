@@ -322,7 +322,7 @@ impl Store for PgMoney {
     type Work = PgWork;
 
     async fn begin(&self) -> Result<PgWork, StoreFailed> {
-        let transaction = self.database.pool().begin().await.map_err(failed)?;
+        let transaction = self.database.begin().await.map_err(failed)?;
         Ok(PgWork {
             transaction,
             recharge: self.recharge.clone(),
@@ -469,7 +469,7 @@ impl Store for PgMoney {
     }
 
     async fn reconcile(&self, mismatches_shown: i64) -> Result<Reconciliation, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *transaction)
             .await
@@ -566,7 +566,7 @@ impl Store for PgMoney {
         &self,
         page: &MerchantLedgerPage,
     ) -> Result<MerchantLedgers, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *transaction)
             .await
@@ -1217,6 +1217,7 @@ fn number(value: &str) -> Result<i64, StoreFailed> {
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The money store failed");
     StoreFailed
 }

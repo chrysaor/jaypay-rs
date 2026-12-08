@@ -134,6 +134,7 @@ impl PgRemittances {
 type SqlQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The remittance store failed");
     StoreFailed
 }
@@ -452,7 +453,7 @@ impl Remittances for PgRemittances {
     }
 
     async fn act(&self, action: &ReviewAction) -> Result<bool, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let moves_to = action.moves_to();
         let refund = action.refund.as_ref().filter(|_| moves_to.is_some());
         let refused = refund.and_then(RefundAnswer::refusal);

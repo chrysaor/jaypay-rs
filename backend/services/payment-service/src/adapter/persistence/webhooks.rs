@@ -338,7 +338,7 @@ impl WebhookStore for PgStore {
         most: i64,
         reason: &ChangeReason,
     ) -> Result<Option<WebhookEndpoint>, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('webhook_endpoint:' || $1, 0))")
             .bind(merchant.as_str())
             .execute(&mut *transaction)
@@ -395,7 +395,7 @@ impl WebhookStore for PgStore {
         id: i64,
         reason: &ChangeReason,
     ) -> Result<EndpointActed, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = locked_endpoint(&mut transaction, merchant, id).await? else {
             return Ok(EndpointActed::NotFound);
         };
@@ -442,7 +442,7 @@ impl WebhookStore for PgStore {
         previous_lasts: Duration,
         reason: &ChangeReason,
     ) -> Result<EndpointActed, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let Some(held) = locked_endpoint(&mut transaction, merchant, id).await? else {
             return Ok(EndpointActed::NotFound);
         };
@@ -544,7 +544,7 @@ impl WebhookStore for PgStore {
         id: i64,
         reason: &ChangeReason,
     ) -> Result<ResendActed, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         let held = sqlx::query(
             "SELECT d.delivery_status, d.attempts, e.endpoint_status FROM webhook_delivery d \
              JOIN webhook_endpoint e ON e.endpoint_id = d.endpoint_id \

@@ -55,7 +55,7 @@ async fn the_management_port_answers_the_pool_and_the_request_timings_under_the_
         "db_pool_connections_active ",
         "db_pool_connections_idle ",
         "db_pool_connections_pending 0",
-        "db_pool_connections_max 3",
+        "db_pool_connections_max 10",
     ] {
         assert!(
             text.lines().any(|line| line.starts_with(name)),
