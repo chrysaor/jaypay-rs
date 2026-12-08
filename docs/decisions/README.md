@@ -89,4 +89,5 @@ This table holds the recent records. The older ones are in [archive/0001-0050](a
 | [0099](0099-a-request-body-is-read-into-a-struct-in-its-own-json-types.md) | A request body is read into a struct, each field in its own JSON type | 0.15.0 | accepted | [#350](https://github.com/chrysaor/jaypay-rs/issues/350) |
 | [0100](0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) | A wait of one second for a lock, and ten for a transaction that stays idle | 0.15.0 | accepted | [#348](https://github.com/chrysaor/jaypay-rs/issues/348) |
 | [0101](0101-tls-runs-on-aws-lc-rs-instead-of-ring.md) | TLS runs on aws-lc-rs instead of ring | 0.16.0 (unreleased) | accepted | [#402](https://github.com/chrysaor/jaypay-rs/issues/402) |
+| [0102](0102-a-nat-gateway-in-each-zone.md) | A NAT gateway in each zone | 0.16.0 (unreleased) | accepted | [#411](https://github.com/chrysaor/jaypay-rs/issues/411) |
 | [0104](0104-a-top-up-without-an-address-waits-in-a-table-of-money-query-service.md) | A top-up without an address waits in a table of money-query-service | 0.16.0 (unreleased) | accepted | [#415](https://github.com/chrysaor/jaypay-rs/issues/415) |

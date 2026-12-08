@@ -1,6 +1,5 @@
 locals {
   zones                     = { for index, zone in var.zones : zone => index }
-  egress                    = var.zones[0]
   discovered_by_the_cluster = { "kubernetes.io/cluster/${var.cluster}" = "shared" }
   flow_log_group            = "/aws/vpc/${var.name}/flow"
   flow_log_group_arn        = "arn:${data.aws_partition.current.partition}:logs:${data.aws_region.current.region}:${data.aws_caller_identity.current.account_id}:log-group:${local.flow_log_group}"
@@ -131,16 +130,20 @@ resource "aws_subnet" "private" {
 }
 
 resource "aws_eip" "egress" {
+  for_each = local.zones
+
   domain = "vpc"
 
-  tags = { Name = "${var.name}-egress" }
+  tags = { Name = "${var.name}-egress-${each.key}" }
 }
 
 resource "aws_nat_gateway" "egress" {
-  allocation_id = aws_eip.egress.id
-  subnet_id     = aws_subnet.public[local.egress].id
+  for_each = local.zones
 
-  tags = { Name = "${var.name}-egress" }
+  allocation_id = aws_eip.egress[each.key].id
+  subnet_id     = aws_subnet.public[each.key].id
+
+  tags = { Name = "${var.name}-egress-${each.key}" }
 
   depends_on = [aws_internet_gateway.this]
 }
@@ -157,14 +160,16 @@ resource "aws_route_table" "public" {
 }
 
 resource "aws_route_table" "private" {
+  for_each = local.zones
+
   vpc_id = aws_vpc.this.id
 
   route {
     cidr_block     = "0.0.0.0/0"
-    nat_gateway_id = aws_nat_gateway.egress.id
+    nat_gateway_id = aws_nat_gateway.egress[each.key].id
   }
 
-  tags = { Name = "${var.name}-private" }
+  tags = { Name = "${var.name}-private-${each.key}" }
 }
 
 resource "aws_route_table_association" "public" {
@@ -178,5 +183,5 @@ resource "aws_route_table_association" "private" {
   for_each = local.zones
 
   subnet_id      = aws_subnet.private[each.key].id
-  route_table_id = aws_route_table.private.id
+  route_table_id = aws_route_table.private[each.key].id
 }
