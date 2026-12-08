@@ -34,12 +34,12 @@ jobs:
         env:
           REF_TYPE: ${{ github.ref_type }}
           REF_NAME: ${{ github.ref_name }}
-        run: python3 scripts/release_candidate.py resolve "$REF_TYPE" "$REF_NAME" >> "$GITHUB_OUTPUT"
+        run: python3 scripts/release/release_candidate.py resolve "$REF_TYPE" "$REF_NAME" >> "$GITHUB_OUTPUT"
 
       - name: Extract the release notes from CHANGELOG.md
         env:
           VERSION: ${{ steps.version.outputs.version }}
-        run: python3 scripts/changelog.py notes CHANGELOG.md "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+        run: python3 scripts/verify/changelog.py notes CHANGELOG.md "$VERSION" > "$RUNNER_TEMP/release-notes.md"
 
   images:
     if: github.ref_type == 'branch'
@@ -61,7 +61,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: lts/*
           cache: npm
@@ -124,7 +124,7 @@ jobs:
       - name: Extract the release notes from CHANGELOG.md
         env:
           VERSION: ${{ needs.version.outputs.version }}
-        run: python3 scripts/changelog.py notes CHANGELOG.md "$VERSION" > "$RUNNER_TEMP/release-notes.md"
+        run: python3 scripts/verify/changelog.py notes CHANGELOG.md "$VERSION" > "$RUNNER_TEMP/release-notes.md"
 
       - name: Log in to ghcr.io
         env:

@@ -391,6 +391,14 @@ async fn refuses_a_request_id_reused_for_a_different_remittance() {
     }
     assert_eq!(remittance.jaypay.balance(&sender), 7000);
     assert_eq!(remittance.jaypay.balance(&receiver), 3000);
+    let metrics = remittance.metrics().await;
+    assert!(
+        metrics.contains(
+            "\njaypay_repeated_requests_total{request=\"REMITTANCE\",answer=\"OTHER_CONTENT\"} 3\n"
+        ),
+        "{metrics}"
+    );
+    assert!(!metrics.contains("answer=\"SAME_REQUEST\""), "{metrics}");
 }
 
 #[tokio::test]
@@ -437,6 +445,13 @@ async fn a_debit_without_an_answer_is_finished_by_the_same_request_again() {
     assert_eq!(status(&finished), "COMPLETED");
     assert_eq!(remittance.jaypay.balance(&sender), 7500);
     assert_eq!(remittance.jaypay.balance(&receiver), 2500);
+    let metrics = remittance.metrics().await;
+    assert!(
+        metrics.contains(
+            "\njaypay_repeated_requests_total{request=\"REMITTANCE\",answer=\"SAME_REQUEST\"} 1\n"
+        ),
+        "{metrics}"
+    );
 }
 
 #[tokio::test]

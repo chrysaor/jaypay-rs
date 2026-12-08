@@ -349,6 +349,8 @@ impl Others {
                 )
                 .route("/money/refund", post(refund))
                 .route("/ledger/transfers/confirm", post(confirm))
+                .route("/ledger/staff-alone-actions", post(alone))
+                .route("/ledger/bank-claims/answer", post(claim_answered))
                 .route("/banking/firmbanking/request", post(transfer))
                 .route("/banking/firmbanking/inquire", post(inquire))
                 .with_state(self.clone()),
@@ -509,6 +511,19 @@ async fn decrease(State(others): State<Others>, Json(asked): Json<Value>) -> Res
 
 async fn increase(State(others): State<Others>, Json(asked): Json<Value>) -> Response {
     changes(&others, Call::Credit, &asked).await
+}
+
+async fn alone() -> Response {
+    Json(json!({"recorded": true, "totalBefore": 0})).into_response()
+}
+
+async fn claim_answered(Json(asked): Json<Value>) -> Response {
+    let settled = if asked["bankPaid"] == json!(true) {
+        "RECOVERABLE"
+    } else {
+        "SETTLED"
+    };
+    Json(json!({"requestId": asked["requestId"], "status": settled})).into_response()
 }
 
 async fn refund(State(others): State<Others>, Json(asked): Json<Value>) -> Response {

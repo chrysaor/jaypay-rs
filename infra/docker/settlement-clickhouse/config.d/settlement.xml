@@ -1,0 +1,115 @@
+<clickhouse>
+    <logger>
+        <level>warning</level>
+        <console>true</console>
+        <log remove="remove"/>
+        <errorlog remove="remove"/>
+    </logger>
+    <max_server_memory_usage_to_ram_ratio>0.75</max_server_memory_usage_to_ram_ratio>
+    <mark_cache_size>67108864</mark_cache_size>
+    <uncompressed_cache_size>0</uncompressed_cache_size>
+    <index_mark_cache_size>33554432</index_mark_cache_size>
+    <concurrent_threads_soft_limit_num>2</concurrent_threads_soft_limit_num>
+    <query_log remove="remove"/>
+    <query_thread_log remove="remove"/>
+    <query_views_log remove="remove"/>
+    <query_metric_log remove="remove"/>
+    <part_log remove="remove"/>
+    <trace_log remove="remove"/>
+    <text_log remove="remove"/>
+    <metric_log remove="remove"/>
+    <latency_log remove="remove"/>
+    <error_log remove="remove"/>
+    <asynchronous_metric_log remove="remove"/>
+    <asynchronous_insert_log remove="remove"/>
+    <backup_log remove="remove"/>
+    <blob_storage_log remove="remove"/>
+    <processors_profile_log remove="remove"/>
+    <opentelemetry_span_log remove="remove"/>
+    <session_log remove="remove"/>
+    <zookeeper_log remove="remove"/>
+    <crash_log remove="remove"/>
+    <named_collections>
+        <settlement_payment>
+            <addresses_expr from_env="SETTLEMENT_POSTGRES_ADDRESS"/>
+            <user>clickhouse_payment</user>
+            <password from_env="SETTLEMENT_COPY_PASSWORD"/>
+            <database>payment</database>
+        </settlement_payment>
+        <settlement_money>
+            <addresses_expr from_env="SETTLEMENT_POSTGRES_ADDRESS"/>
+            <user>clickhouse_money</user>
+            <password from_env="SETTLEMENT_COPY_PASSWORD"/>
+            <database>money</database>
+        </settlement_money>
+    </named_collections>
+    <startup_scripts>
+        <throw_on_error>true</throw_on_error>
+        <scripts>
+            <query>DROP DATABASE IF EXISTS settlement SYNC</query>
+        </scripts>
+        <scripts>
+            <query>DROP DATABASE IF EXISTS settlement_source SYNC</query>
+        </scripts>
+        <scripts>
+            <query>CREATE DATABASE settlement_source</query>
+        </scripts>
+        <scripts>
+            <query>CREATE DATABASE settlement</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement_source.payment (payment_id Int64, franchise_id Int64, request_price Int64, fee Int64, payout Int64, refunded_amount Int64, refunded_fee Int64, payment_status String, requested_at DateTime64(6, 'UTC'), approved_at Nullable(DateTime64(6, 'UTC')), settled_at Nullable(DateTime64(6, 'UTC'))) ENGINE = PostgreSQL(settlement_payment, table = 'payment')</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement.payment (payment_id Int64, franchise_id Int64, request_price Int64, fee Int64, payout Int64, refunded_amount Int64, refunded_fee Int64, payment_status String, requested_at DateTime64(6, 'UTC'), approved_at Nullable(DateTime64(6, 'UTC')), settled_at Nullable(DateTime64(6, 'UTC'))) ENGINE = MergeTree ORDER BY payment_id</query>
+        </scripts>
+        <scripts>
+            <query>CREATE MATERIALIZED VIEW settlement.copy_of_payment REFRESH EVERY 1 MINUTE TO settlement.payment AS SELECT payment_id, franchise_id, request_price, fee, payout, refunded_amount, refunded_fee, payment_status, requested_at, approved_at, settled_at FROM settlement_source.payment</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement_source.payout (payout_id Int64, merchant_id Int64, amount Int64, payout_status String, requested_at DateTime64(6, 'UTC'), answered_at Nullable(DateTime64(6, 'UTC'))) ENGINE = PostgreSQL(settlement_payment, table = 'payout')</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement.payout (payout_id Int64, merchant_id Int64, amount Int64, payout_status String, requested_at DateTime64(6, 'UTC'), answered_at Nullable(DateTime64(6, 'UTC'))) ENGINE = MergeTree ORDER BY payout_id</query>
+        </scripts>
+        <scripts>
+            <query>CREATE MATERIALIZED VIEW settlement.copy_of_payout REFRESH EVERY 1 MINUTE TO settlement.payout AS SELECT payout_id, merchant_id, amount, payout_status, requested_at, answered_at FROM settlement_source.payout</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement_source.ledger_entry (entry_key String, recorded_at DateTime64(6, 'UTC')) ENGINE = PostgreSQL(settlement_money, table = 'ledger_entry')</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement.ledger_entry (entry_key String, recorded_at DateTime64(6, 'UTC')) ENGINE = MergeTree ORDER BY entry_key</query>
+        </scripts>
+        <scripts>
+            <query>CREATE MATERIALIZED VIEW settlement.copy_of_ledger_entry REFRESH EVERY 1 MINUTE TO settlement.ledger_entry AS SELECT entry_key, recorded_at FROM settlement_source.ledger_entry</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement_source.ledger_line (line_id Int64, entry_key String, account_type String, account_owner String, amount Int64) ENGINE = PostgreSQL(settlement_money, table = 'ledger_line')</query>
+        </scripts>
+        <scripts>
+            <query>CREATE TABLE settlement.ledger_line (line_id Int64, entry_key String, account_type String, account_owner String, amount Int64) ENGINE = MergeTree ORDER BY line_id</query>
+        </scripts>
+        <scripts>
+            <query>CREATE MATERIALIZED VIEW settlement.copy_of_ledger_line REFRESH EVERY 1 MINUTE TO settlement.ledger_line AS SELECT line_id, entry_key, account_type, account_owner, amount FROM settlement_source.ledger_line</query>
+        </scripts>
+        <scripts>
+            <query>CREATE VIEW settlement.sales_by_merchant_and_day AS SELECT merchant_id, day, sum(payments) AS payments, sum(sales) AS sales, sum(fees) AS fees, sum(refunded) AS refunded, sum(fees_given_back) AS fees_given_back, sum(payouts) AS payouts, sum(paid_out) AS paid_out FROM (SELECT franchise_id AS merchant_id, toDate(requested_at) AS day, count() AS payments, sum(request_price) AS sales, sum(fee) AS fees, sum(refunded_amount) AS refunded, sum(refunded_fee) AS fees_given_back, 0 AS payouts, 0 AS paid_out FROM settlement.payment WHERE payment_status IN ('PAID', 'SETTLED') GROUP BY merchant_id, day UNION ALL SELECT merchant_id, toDate(coalesce(answered_at, requested_at)) AS day, 0 AS payments, 0 AS sales, 0 AS fees, 0 AS refunded, 0 AS fees_given_back, count() AS payouts, sum(amount) AS paid_out FROM settlement.payout WHERE payout_status IN ('PAID', 'PAID_DESPITE_REFUSAL', 'CLOSED_AS_PAID', 'CLOSED_BUT_PAID') GROUP BY merchant_id, day) GROUP BY merchant_id, day</query>
+        </scripts>
+        <scripts>
+            <query>CREATE VIEW settlement.settlement_time_by_day AS SELECT toDate(settled_at) AS day, count() AS payments, sum(seconds) AS total_seconds, quantileExactInclusive(0.5)(seconds) AS median_seconds, quantileExactInclusive(0.95)(seconds) AS p95_seconds, max(seconds) AS longest_seconds FROM (SELECT assumeNotNull(settled_at) AS settled_at, toInt64(floor(dateDiff('microsecond', assumeNotNull(approved_at), assumeNotNull(settled_at)) / 1000000)) AS seconds FROM settlement.payment WHERE payment_status = 'SETTLED' AND settled_at IS NOT NULL AND approved_at IS NOT NULL AND settled_at &gt;= approved_at) GROUP BY day</query>
+        </scripts>
+        <scripts>
+            <query>CREATE VIEW settlement.payables_by_merchant_and_day AS SELECT merchant_id, day, change, sum(change) OVER (PARTITION BY merchant_id ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance FROM (SELECT account_owner AS merchant_id, toDate(recorded_at) AS day, -sum(amount) AS change FROM settlement.ledger_line INNER JOIN settlement.ledger_entry USING (entry_key) WHERE account_type = 'MERCHANT_PAYABLES' GROUP BY merchant_id, day)</query>
+        </scripts>
+        <scripts>
+            <query>CREATE VIEW settlement.payables_by_day AS SELECT day, change, sum(change) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance FROM (SELECT toDate(recorded_at) AS day, -sum(amount) AS change FROM settlement.ledger_line INNER JOIN settlement.ledger_entry USING (entry_key) WHERE account_type = 'MERCHANT_PAYABLES' GROUP BY day)</query>
+        </scripts>
+        <scripts>
+            <query>CREATE VIEW settlement.failed_payments_by_merchant_and_day AS SELECT franchise_id AS merchant_id, toDate(requested_at) AS day, count() AS payments, countIf(payment_status = 'FAILED') AS failed, sumIf(request_price, payment_status = 'FAILED') AS failed_amount FROM settlement.payment GROUP BY merchant_id, day</query>
+        </scripts>
+        <scripts>
+            <query>CREATE VIEW settlement.copies AS SELECT substring(view, 9) AS copy, status, last_success_time AS copied_at, last_success_duration_ms AS copy_took_milliseconds, last_refresh_time AS last_tried_at, next_refresh_time AS next_try_at, exception AS failure, now() AS read_at, now() - toIntervalSecond(uptime()) AS started_at FROM system.view_refreshes WHERE database = 'settlement'</query>
+        </scripts>
+    </startup_scripts>
+</clickhouse>

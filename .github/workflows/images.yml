@@ -1,0 +1,58 @@
+name: Third-party images
+
+on:
+  schedule:
+    - cron: "0 21 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - infra/docker/compose.yaml
+      - infra/docker/*/Dockerfile
+      - deploy/**
+      - scripts/verify/verify.sh
+      - scripts/verify/image_scan.py
+      - image-exceptions.json
+      - Makefile
+      - .github/workflows/images.yml
+
+permissions:
+  contents: read
+
+concurrency:
+  group: images-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check the exceptions
+        run: python3 scripts/verify/image_scan.py check image-exceptions.json
+
+      - name: List the images that Compose and the charts run and this repository does not build
+        run: make third-party-images | tee "$RUNNER_TEMP/images.txt"
+
+      - name: Keep the images that the pull request adds or changes
+        if: github.event_name == 'pull_request'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git worktree add --detach "$RUNNER_TEMP/base" "$BASE"
+          make --no-print-directory -C "$RUNNER_TEMP/base" third-party-images | sort >"$RUNNER_TEMP/base-images.txt"
+          sort "$RUNNER_TEMP/images.txt" | comm -13 "$RUNNER_TEMP/base-images.txt" - | tee "$RUNNER_TEMP/changed.txt"
+          mv "$RUNNER_TEMP/changed.txt" "$RUNNER_TEMP/images.txt"
+
+      - name: Scan
+        run: |
+          images=$(tr '\n' ' ' <"$RUNNER_TEMP/images.txt")
+          if [ -z "${images// /}" ]; then
+            echo "No image to scan: the pull request adds or changes none." | tee -a "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          make scan-third-party-images THIRD_PARTY_IMAGES="$images"

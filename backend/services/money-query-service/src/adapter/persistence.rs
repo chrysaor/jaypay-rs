@@ -1,4 +1,4 @@
-use durably_inbox::Receipt;
+use durably::inbox::Receipt;
 use jaypay_common::database::Database;
 use sqlx::{Connection, migrate::Migrator};
 use tracing::{debug, error, info, warn};
@@ -25,6 +25,7 @@ impl PgRegionTotals {
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     let refused = failure
         .as_database_error()
         .and_then(|database| database.code())
@@ -43,7 +44,7 @@ impl RegionTotals for PgRegionTotals {
         let mut connection = self.database.acquire().await.map_err(failed)?;
         let mut transaction = connection.begin().await.map_err(failed)?;
         let receipt =
-            durably_inbox::receive(&mut *transaction, INBOX_CONSUMER, recharge.message_id)
+            durably::inbox::receive(&mut *transaction, INBOX_CONSUMER, recharge.message_id)
                 .await
                 .map_err(failed)?;
         if receipt == Receipt::AlreadyProcessed {

@@ -235,6 +235,65 @@ pub const SIGNED_UP_INSIDE: &str =
 pub const SIGN_UP_UNDONE: &str = "SIGN_UP_UNDONE";
 pub const SIGN_UP_UNDONE_REASON: &str =
     "The sign-in service did not create the account, so the sign-up was undone";
+pub const BY_THIS_SERVICE: &str = "SELF";
+pub const ACCOUNT_CHECK: &str = "ACCOUNT_CHECK";
+pub const ACCOUNT_CHECK_REASON: &str =
+    "Asked the sign-in service whether it holds the account of a sign-up that did not finish";
+pub const ACCOUNT_CHECK_ATTEMPTS: i32 = 5;
+pub const SIGN_UP_AGAIN: &str = "SIGN_UP_AGAIN";
+pub const SIGN_UP_AGAIN_REASON: &str = "The same email address signed up again before the account of its first sign-up was confirmed, so the sign-up went on with the new values";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountAction {
+    Check,
+    CheckAgain,
+    SignUpAgain,
+}
+
+impl AccountAction {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Check => "CHECK",
+            Self::CheckAgain => "CHECK_AGAIN",
+            Self::SignUpAgain => "SIGN_UP_AGAIN",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountCheck {
+    Created,
+    Missing,
+    NotAnswered,
+    Resumed,
+    Existed,
+}
+
+impl AccountCheck {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Created => "ACCOUNT_CREATED",
+            Self::Missing => "ACCOUNT_MISSING",
+            Self::NotAnswered => "NOT_ANSWERED",
+            Self::Resumed => "SIGN_UP_RESUMED",
+            Self::Existed => "ACCOUNT_EXISTED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingAccount {
+    pub id: MembershipId,
+    pub name: Option<String>,
+    pub pending_since: OffsetDateTime,
+    pub checks: i32,
+}
+
+impl PendingAccount {
+    pub fn given_up(&self) -> bool {
+        self.checks >= ACCOUNT_CHECK_ATTEMPTS
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StaffReason {
@@ -248,10 +307,12 @@ pub struct StaffReason {
 pub enum ChangedBy {
     Staff(StaffReason),
     Member,
+    MemberSigningUpAgain,
     System {
         code: &'static str,
         reason: &'static str,
         service: String,
+        proof: &'static str,
     },
 }
 
@@ -259,8 +320,15 @@ impl ChangedBy {
     pub fn kind(&self) -> &'static str {
         match self {
             Self::Staff(_) => "STAFF",
-            Self::Member => "MEMBER",
+            Self::Member | Self::MemberSigningUpAgain => "MEMBER",
             Self::System { .. } => "SYSTEM",
+        }
+    }
+
+    pub fn signing_up_again(self) -> Self {
+        match self {
+            Self::Member => Self::MemberSigningUpAgain,
+            other => other,
         }
     }
 
@@ -275,6 +343,7 @@ impl ChangedBy {
         match self {
             Self::Staff(reason) => Some(&reason.code),
             Self::Member => None,
+            Self::MemberSigningUpAgain => Some(SIGN_UP_AGAIN),
             Self::System { code, .. } => Some(code),
         }
     }
@@ -283,6 +352,7 @@ impl ChangedBy {
         match self {
             Self::Staff(reason) => Some(&reason.note),
             Self::Member => None,
+            Self::MemberSigningUpAgain => Some(SIGN_UP_AGAIN_REASON),
             Self::System { reason, .. } => Some(reason),
         }
     }
@@ -300,6 +370,12 @@ impl ChangedBy {
             _ => None,
         }
     }
+    pub fn service_proof(&self) -> Option<&'static str> {
+        match self {
+            Self::System { proof, .. } => Some(proof),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -312,6 +388,7 @@ pub struct RecordedChange {
     pub reason: Option<String>,
     pub reference: Option<String>,
     pub service: Option<String>,
+    pub service_proof: Option<String>,
     pub changed_at: OffsetDateTime,
 }
 

@@ -18,9 +18,24 @@ spec:
     kubernetes:
       envoyDeployment:
         replicas: {{ .Values.replicas }}
+        pod:
+          volumes:
+            - name: service-tokens
+              projected:
+                sources:
+                  {{- range $backend := values (include "gateway.serviceAudiences" . | fromJson) | uniq | sortAlpha }}
+                  - serviceAccountToken:
+                      audience: {{ $backend }}
+                      path: {{ $backend }}
+                      expirationSeconds: {{ $.Values.serviceTokenSeconds }}
+                  {{- end }}
         container:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: service-tokens
+              mountPath: {{ .Values.serviceTokens }}
+              readOnly: true
       envoyService:
         name: {{ .Release.Name }}-{{ .Release.Namespace }}
         {{- if .Values.nodePorts }}
@@ -31,8 +46,10 @@ spec:
             spec:
               ports:
                 {{- range $name, $nodePort := .Values.nodePorts }}
+                {{- if or (ne $name "shop") $.Values.shopSite.enabled }}
                 - port: {{ get $.Values.listeners $name }}
                   nodePort: {{ $nodePort }}
+                {{- end }}
                 {{- end }}
         {{- else }}
         type: ClusterIP
@@ -56,6 +73,7 @@ spec:
   {{- end }}
   listeners:
     {{- range $name, $port := .Values.listeners }}
+    {{- if or (ne $name "shop") $.Values.shopSite.enabled }}
     - name: {{ $name }}
       protocol: HTTP
       port: {{ $port }}
@@ -63,6 +81,47 @@ spec:
         namespaces:
           from: Same
     {{- end }}
+    {{- end }}
+{{- if not .Values.standalone }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: EnvoyExtensionPolicy
+metadata:
+  name: {{ .Release.Name }}-service-token
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Release.Name }}
+  lua:
+    - type: Inline
+      inline: |
+        local audiences = {
+          {{- range $prefix, $backend := include "gateway.serviceAudiences" . | fromJson }}
+          [{{ $prefix | quote }}] = {{ $backend | quote }},
+          {{- end }}
+        }
+        function envoy_on_request(handle)
+          local headers = handle:headers()
+          headers:remove({{ .Values.serviceTokenHeader | lower | quote }})
+          local prefix = string.match(headers:get(":path") or "", "^/api/([%w%-]+)/")
+          local audience = prefix and audiences[prefix]
+          if audience == nil then
+            return
+          end
+          local file = io.open({{ printf "%s/" .Values.serviceTokens | quote }} .. audience, "r")
+          if file == nil then
+            return
+          end
+          local token = string.gsub(file:read("*a") or "", "%s+$", "")
+          file:close()
+          if token ~= "" then
+            headers:replace({{ .Values.serviceTokenHeader | lower | quote }}, token)
+          end
+        end
+{{- end }}
 {{- with .Values.dns }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

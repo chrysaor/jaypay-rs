@@ -48,6 +48,13 @@ spec:
 ---
 {{- end }}
 {{- range $role, $allowed := .Values.staff.roles }}
+{{- $targets := list }}
+{{- range $name, $group := $staffRoutes }}
+{{- if eq $group.role $role }}
+{{- $targets = append $targets $name }}
+{{- end }}
+{{- end }}
+{{- if $targets }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: SecurityPolicy
 metadata:
@@ -56,12 +63,10 @@ metadata:
     {{- include "gateway.labels" $ | nindent 4 }}
 spec:
   targetRefs:
-    {{- range $name, $group := $staffRoutes }}
-    {{- if eq $group.role $role }}
+    {{- range $targets }}
     - group: gateway.networking.k8s.io
       kind: HTTPRoute
-      name: {{ $name }}
-    {{- end }}
+      name: {{ . }}
     {{- end }}
   jwt:
     providers:
@@ -88,6 +93,7 @@ spec:
                 values:
                   {{- toYaml $allowed | nindent 18 }}
 ---
+{{- end }}
 {{- end }}
 apiVersion: gateway.envoyproxy.io/v1alpha1
 kind: BackendTrafficPolicy
@@ -142,6 +148,8 @@ spec:
     earlyRequestHeaders:
       remove:
         - {{ .Values.staff.nameHeader }}
+        - {{ .Values.staff.rolesHeader }}
+        - {{ .Values.staff.groupsHeader }}
         - {{ $.Values.serviceHeader }}
 ---
 apiVersion: gateway.envoyproxy.io/v1alpha1

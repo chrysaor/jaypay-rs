@@ -14,6 +14,7 @@ use std::{
 
 use axum::Router;
 use jaypay_common::{
+    approval::Tiers,
     database::Database,
     flow::{FlowEvents, WaitingSteps},
     http_client::Url,
@@ -21,10 +22,10 @@ use jaypay_common::{
     server::App,
 };
 use payment_service::{
-    AMOUNT_MAX, Neighbours, Payments, Policy,
-    adapter::persistence::migrations,
+    AMOUNT_MAX, Neighbours, PaymentApprovals, Payments, Policy,
+    adapter::{encryption::Aes, persistence::migrations, reports::ReadModel},
     application::{PayoutPolicy, SweepPolicy},
-    domain::{FeeRate, ReconcileEvery},
+    domain::{FeeRate, ReconcileEvery, RefundPolicy, webhook::WebhookPolicy},
 };
 use reqwest::StatusCode;
 use serde_json::Value;
@@ -43,7 +44,7 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
@@ -54,14 +55,51 @@ pub fn test_policy() -> Policy {
     Policy {
         fee_rate: FeeRate::new(250).unwrap(),
         sweep: TEST_SWEEP,
+        refund: RefundPolicy::default(),
+        negative_balance_overdue_after: payment_service::domain::NEGATIVE_BALANCE_OVERDUE_AFTER,
         payouts: PayoutPolicy::default(),
         request_timeout: Duration::from_secs(2),
+        webhook: TEST_WEBHOOKS,
         merchant_reconcile_every: ReconcileEvery::of_seconds(3600).unwrap(),
     }
 }
 
+pub const TEST_WEBHOOKS: WebhookPolicy = WebhookPolicy {
+    attempts: 3,
+    first_retry: Duration::from_secs(30),
+    longest_retry: Duration::from_secs(3600),
+    timeout: Duration::from_secs(1),
+    lease: Duration::from_secs(60),
+    previous_secret_lasts: Duration::from_secs(3600),
+    senders: 4,
+    private_addresses_allowed: true,
+};
+
+pub fn test_encryption() -> Aes {
+    Aes::new(&Uuid::new_v4().simple().to_string()).unwrap()
+}
+
 pub const DROPS_WHAT_JAVA_READS: i64 = 2;
 pub const MERCHANT_STAFF: &str = "operator-lee";
+pub const TEST_SERVICE: &str = "payment-service-tests";
+pub const SETTLEMENT_ROLES: &str = "settlement-manager";
+pub const SETTLEMENT_GROUPS: &str = "finance,merchant-operations,risk";
+
+pub fn settlement_manager_client() -> reqwest::Client {
+    let mut headers = reqwest::header::HeaderMap::new();
+    headers.insert(
+        "x-jaypay-staff-roles",
+        reqwest::header::HeaderValue::from_static(SETTLEMENT_ROLES),
+    );
+    headers.insert(
+        "x-jaypay-staff-groups",
+        reqwest::header::HeaderValue::from_static(SETTLEMENT_GROUPS),
+    );
+    reqwest::Client::builder()
+        .default_headers(headers)
+        .build()
+        .unwrap()
+}
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -164,10 +202,54 @@ pub fn url(address: SocketAddr) -> Url {
     Url::parse(&format!("http://{address}")).unwrap()
 }
 
+pub fn owner_tiers() -> Tiers {
+    Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
+}
+
+pub const NO_READ_MODEL: &str = "http://127.0.0.1:9";
+
+pub fn staffed_router(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+) -> (Router, Arc<PaymentApprovals>) {
+    let read_model = payment_service::read_model(
+        metrics,
+        Url::parse(NO_READ_MODEL).unwrap(),
+        &Uuid::new_v4().simple().to_string(),
+    )
+    .unwrap();
+    staffed_router_reading(payments, pool, money, metrics, read_model)
+}
+
+pub fn staffed_router_reading(
+    payments: Arc<Payments>,
+    pool: sqlx::PgPool,
+    money: Url,
+    metrics: &Metrics,
+    read_model: ReadModel,
+) -> (Router, Arc<PaymentApprovals>) {
+    let approvals = payment_service::approvals(
+        payments.clone(),
+        pool,
+        metrics,
+        Duration::from_secs(7 * 24 * 60 * 60),
+    );
+    let gate =
+        payment_service::staff_gate(approvals.clone(), owner_tiers(), money, metrics).unwrap();
+    (
+        payment_service::router(payments, AMOUNT_MAX, approvals.clone(), gate, read_model),
+        approvals,
+    )
+}
+
 pub struct Payment {
     pub service: String,
     pub management: String,
     pub payments: Arc<Payments>,
+    pub approvals: Arc<PaymentApprovals>,
+    pub balances: payment_service::BalanceGauges,
     pub database: Database,
     pub jaypay: JayPay,
     pub postgres: Postgres,
@@ -182,6 +264,10 @@ impl Payment {
     }
 
     pub async fn start_on(postgres: Postgres) -> Self {
+        Self::start_with(postgres, test_policy()).await
+    }
+
+    pub async fn start_with(postgres: Postgres, policy: Policy) -> Self {
         let jaypay = JayPay::default();
         let url = jaypay.start().await;
         let metrics = Metrics::default();
@@ -190,7 +276,7 @@ impl Payment {
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         jaypay.settles_through(database.pool().clone());
-        let (flow, steps) = FlowEvents::waiting();
+        let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let neighbours = Neighbours {
             membership: url.clone(),
             banking: url.clone(),
@@ -202,24 +288,30 @@ impl Payment {
                 neighbours.clone(),
                 flow,
                 metrics.clone(),
-                test_policy(),
+                policy,
+                test_encryption(),
             )
             .unwrap(),
         );
-        let app = App::with_database(
-            payment_service::router(payments.clone(), AMOUNT_MAX),
-            metrics,
-            database.clone(),
+        let balances = payment_service::BalanceGauges::new(&metrics);
+        let (router, approvals) = staffed_router(
+            payments.clone(),
+            database.pool().clone(),
+            neighbours.money.clone(),
+            &metrics,
         );
+        let app = App::with_database(router, metrics, database.clone());
         Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             payments,
+            approvals,
+            balances,
             database,
             jaypay,
             postgres,
             neighbours,
-            client: reqwest::Client::new(),
+            client: settlement_manager_client(),
             steps: Mutex::new((steps, Vec::new())),
         }
     }
@@ -232,6 +324,7 @@ impl Payment {
             FlowEvents::waiting().0,
             metrics,
             policy,
+            test_encryption(),
         )
         .unwrap()
     }
@@ -241,7 +334,18 @@ impl Payment {
     }
 
     pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
-        let response = request.send().await.unwrap();
+        let (client, request) = request.build_split();
+        let mut request = request.unwrap();
+        if request.url().path().starts_with("/settlement/")
+            && !request.headers().contains_key("x-jaypay-staff")
+            && !request.headers().contains_key("x-jaypay-service")
+        {
+            request.headers_mut().insert(
+                "x-jaypay-service",
+                reqwest::header::HeaderValue::from_static(TEST_SERVICE),
+            );
+        }
+        let response = client.execute(request).await.unwrap();
         let status = response.status();
         let text = response.text().await.unwrap();
         (status, serde_json::from_str(&text).unwrap_or(Value::Null))

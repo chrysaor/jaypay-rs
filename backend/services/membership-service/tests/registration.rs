@@ -199,19 +199,37 @@ async fn a_body_that_is_not_json_or_not_an_object_gets_the_default_error() {
 }
 
 #[tokio::test]
-async fn a_field_takes_what_jackson_2_takes_for_it() {
+async fn a_field_is_read_only_in_its_own_json_type_and_an_unknown_field_is_ignored() {
     let service = Membership::start().await;
+    let password = support::generated(12);
+    let with = |field: &str| {
+        format!(
+            r#"{{"email":"kim@example.com","password":"{password}","address":"Seoul",{field}}}"#
+        )
+    };
+
+    for refused in [
+        r#""name":12.50"#,
+        r#""name":true"#,
+        r#""name":["Kim"]"#,
+        r#""name":"Kim","corp":1"#,
+        r#""name":"Kim","corp":"true""#,
+        r#""name":"Kim","corp":"True""#,
+    ] {
+        let (status, answer) = service.post_json("/memberships", &with(refused)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {answer}");
+        assert_eq!(answer["error"], "Bad Request", "{refused}");
+    }
 
     let (status, answer) = service
         .post_json(
             "/memberships",
-            r#"{"name":12.50,"email":"kim@example.com","password":true,"address":"Seoul","corp":1,"isCorp":false,"unknown":[1]}"#,
+            &with(r#""name":"Kim","corp":null,"isCorp":true,"unknown":[1]"#),
         )
         .await;
-
     assert_eq!(status, StatusCode::OK, "{answer}");
-    assert_eq!(answer["name"], "12.50");
-    assert_eq!(answer["corp"], true);
+    assert_eq!(answer["name"], "Kim");
+    assert_eq!(answer["corp"], false);
 }
 
 #[tokio::test]

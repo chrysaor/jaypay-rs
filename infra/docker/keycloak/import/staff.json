@@ -36,9 +36,35 @@
       {
         "name": "admin",
         "description": "Everything an operator can do"
+      },
+      {
+        "name": "settlement-viewer",
+        "description": "Opens the views of the settlement site for the groups of the person, with totals"
+      },
+      {
+        "name": "settlement-operator",
+        "description": "Also reads the rows of the settlement site with member ids masked"
+      },
+      {
+        "name": "settlement-manager",
+        "description": "Also reads member ids and acts on payouts, reconciliation and the payout stop"
       }
     ]
   },
+  "groups": [
+    {
+      "name": "finance",
+      "path": "/finance"
+    },
+    {
+      "name": "merchant-operations",
+      "path": "/merchant-operations"
+    },
+    {
+      "name": "risk",
+      "path": "/risk"
+    }
+  ],
   "clients": [
     {
       "clientId": "jaypay-admin-console",
@@ -80,6 +106,64 @@
             "access.token.claim": "true",
             "id.token.claim": "false",
             "introspection.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "jaypay-settlement-site",
+      "name": "JayPay settlement site",
+      "rootUrl": "${SETTLEMENT_SITE_URL}",
+      "enabled": true,
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": true,
+      "redirectUris": [
+        "/callback"
+      ],
+      "webOrigins": [
+        "+"
+      ],
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "post.logout.redirect.uris": "/signed-out",
+        "oauth2.device.authorization.grant.enabled": "false",
+        "oidc.ciba.grant.enabled": "false"
+      },
+      "defaultClientScopes": [
+        "basic",
+        "profile",
+        "roles"
+      ],
+      "optionalClientScopes": [],
+      "protocolMappers": [
+        {
+          "name": "settlement site audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.client.audience": "jaypay-settlement-site",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true"
+          }
+        },
+        {
+          "name": "settlement groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "config": {
+            "claim.name": "groups",
+            "full.path": "false",
+            "access.token.claim": "true",
+            "id.token.claim": "false",
+            "introspection.token.claim": "true",
+            "userinfo.token.claim": "false"
           }
         }
       ]
@@ -139,6 +223,72 @@
           "type": "password",
           "userLabel": "initial",
           "value": "${STAFF_VIEWER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "${STAFF_SETTLEMENT_VIEWER_USERNAME}",
+      "enabled": true,
+      "firstName": "Settlement",
+      "lastName": "Viewer",
+      "email": "${STAFF_SETTLEMENT_VIEWER_USERNAME}@staff.jaypay.localhost",
+      "emailVerified": true,
+      "realmRoles": [
+        "settlement-viewer"
+      ],
+      "groups": [
+        "/finance"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "userLabel": "initial",
+          "value": "${STAFF_SETTLEMENT_VIEWER_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "${STAFF_SETTLEMENT_OPERATOR_USERNAME}",
+      "enabled": true,
+      "firstName": "Settlement",
+      "lastName": "Operator",
+      "email": "${STAFF_SETTLEMENT_OPERATOR_USERNAME}@staff.jaypay.localhost",
+      "emailVerified": true,
+      "realmRoles": [
+        "settlement-operator"
+      ],
+      "groups": [
+        "/merchant-operations"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "userLabel": "initial",
+          "value": "${STAFF_SETTLEMENT_OPERATOR_PASSWORD}",
+          "temporary": false
+        }
+      ]
+    },
+    {
+      "username": "${STAFF_SETTLEMENT_MANAGER_USERNAME}",
+      "enabled": true,
+      "firstName": "Settlement",
+      "lastName": "Manager",
+      "email": "${STAFF_SETTLEMENT_MANAGER_USERNAME}@staff.jaypay.localhost",
+      "emailVerified": true,
+      "realmRoles": [
+        "settlement-manager"
+      ],
+      "groups": [
+        "/finance"
+      ],
+      "credentials": [
+        {
+          "type": "password",
+          "userLabel": "initial",
+          "value": "${STAFF_SETTLEMENT_MANAGER_PASSWORD}",
           "temporary": false
         }
       ]

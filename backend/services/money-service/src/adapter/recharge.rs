@@ -1,5 +1,5 @@
-use durably_outbox::{BoxError, Message, Transport};
-use durably_saga::{Delivery, Saga, Step, deliver};
+use durably::outbox::{BoxError, Message, Transport};
+use durably::saga::{Delivery, Saga, Step, deliver};
 use jaypay_common::instant::text_in_millis;
 use jaypay_common::{
     metrics::Metrics,
@@ -190,7 +190,7 @@ impl Recharge {
         &self,
         transaction: &mut PgTransaction<'_>,
         order: RechargeOrder,
-    ) -> Result<(), durably_saga::Error> {
+    ) -> Result<(), durably::saga::Error> {
         let delivery = deliver(
             transaction,
             self,
@@ -265,7 +265,7 @@ pub async fn tell_recharged(
         amount: change.amount,
         recharged_at: text_in_millis(OffsetDateTime::now_utc()),
     };
-    durably_outbox::publish(
+    durably::outbox::publish(
         connection,
         &format!("{WALLET_RECHARGED}:{}", change.membership_id),
         WALLET_RECHARGED,

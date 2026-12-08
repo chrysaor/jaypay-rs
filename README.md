@@ -6,11 +6,20 @@
 [![Security](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml/badge.svg?branch=develop)](https://github.com/chrysaor/jaypay-rs/actions/workflows/security.yml?query=branch%3Adevelop)
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
-JayPay is a study project that builds a payment service. Members sign up, register a bank account, top up a wallet, send money and pay merchants, and a batch job settles the payments.
+JayPay builds what a payment service does, for a member, a merchant, an operator and the people who run settlement. It runs with no real money: the bank is a fake inside banking-service, and no bank or card network is connected.
 
-- Eight Rust services, each with its own PostgreSQL database, behind one gateway.
-- Two React sites, the customer site and the admin console, and a partner test site.
+| Who | What they can do |
+| --- | --- |
+| A member | Signs up, links a bank account, tops up a wallet, sends money to a member or a bank account, and pays a merchant on the customer site or through the checkout of a shop. See [Top-up](docs/flow-states.md#top-up-through-the-saga), [Remittance](docs/flow-states.md#remittance) and [Payment](docs/flow-states.md#payment) |
+| A merchant | Takes payments on its own site with an API key, a checkout session and the SDK `@jaypay/checkout`, finds a payment by its order id, refunds all or part of a payment, gets a signed webhook for each refund, and reads its sales, fees, payouts, statement and reconciliation in the merchant console. See the [developer site](frontend/apps/developers/README.md), [Refund](docs/flow-states.md#refund) and [Webhook to a merchant](docs/flow-states.md#webhook-to-a-merchant) |
+| An operator | Follows every money flow step by step in the admin console, closes a remittance or a payment that waits for review with a reason and its evidence, and needs a second person for an action on money above an amount. Alerts reach Slack and Discord. See [the admin console](frontend/apps/admin/README.md), [approval by amount](docs/runbooks/approval-by-amount.md) and [alerts](docs/alerts.md) |
+| Settlement staff | Run settlement on a site of its own, with views that open by role and group: payouts, unpaid payments, the reconciliation of each merchant, the payout stop, refunds and their controls, approvals, reports and CSV exports. See [the runbooks](docs/runbooks/README.md) |
+
+- Eight Rust services, each with its own PostgreSQL database, behind one gateway. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
+- Six React sites: the customer site with the merchant console, the admin console, the settlement site, a partner test site, a demo shop and the developer site.
+- The outbox, the inbox, the deadlines and the sagas of the services come from the crate [durably](https://github.com/chrysaor/durably) on PostgreSQL.
 - A Docker Compose stack and a local Kubernetes cluster that run the same workloads.
+- On a cluster the API server checks every pod against three rules, see [Admission policy](deploy/README.md#admission-policy), and [docs/cluster-state.md](docs/cluster-state.md) says what each volume holds and what is lost with it.
 - Logs, traces and metrics for every service, and one `make` gate that CI runs.
 
 This is the Rust version. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay, and [From Java to Rust](docs/java-to-rust.md) says why the backend moved and compares the two.
@@ -21,7 +30,11 @@ JayPay is not safe to run with real money or real users, see [Known limitations]
 
 ![The event flow page of the admin console with the steps of a failed remittance above the list of recent flows](docs/images/admin-event-flow.jpg)
 
-The customer site after a top-up, and the event flow of the admin console showing a remittance that money-service refused.
+![The merchant console of the customer site with the sales, refunds, fees and payouts of a period](docs/images/web-merchant-console.jpg)
+
+![The payouts page of the settlement site with a paid payout below the filter by status](docs/images/settlement-payouts.jpg)
+
+The customer site after a top-up, the event flow of the admin console showing a remittance that money-service refused, the merchant console of a merchant with four payments, and the payouts of the settlement site.
 
 ## Quick start
 
@@ -39,8 +52,9 @@ make down
 | --- | --- |
 | `make images` | Builds the services, the sites and the gateway |
 | `make up` | Writes `infra/docker/.env` with random secrets the first time and starts the stack |
-| `make seed` | Deletes the data of the stack and fills it with the customers, the merchant and the payments of `scripts/seed.json` |
+| `make seed` | Deletes the data of the stack and fills it with the customers, the merchant and the payments of `scripts/stack/seed.json` |
 | `make smoke` | Drives the stack end to end through both sites and exits non-zero on the first failure |
+| `make traffic` | Drives every flow at the rates of `scripts/stack/traffic.json`, then checks the ledger, the merchants, the wallets and what is left over, and exits non-zero when one check fails |
 | `make down` | Stops the stack and keeps its volumes |
 
 Then open these. Every host port binds to `127.0.0.1`.
@@ -50,10 +64,13 @@ Then open these. Every host port binds to `127.0.0.1`.
 | Customer site | http://localhost:8090 |
 | Admin console | http://localhost:8091 |
 | Partner test site | http://localhost:8094 |
+| Settlement site | http://localhost:8097 |
+| Demo shop | http://localhost:8098 |
+| Developer site | http://localhost:8099 |
 | Grafana | http://localhost:3030 |
 | Keycloak admin console | http://localhost:8092 |
 
-Sign in to the customer site with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. The admin console takes a staff account, `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in the same file. [infra/docker/README.md](infra/docker/README.md) lists every address and key, what the seed holds and what the smoke test checks.
+Sign in to the customer site with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. The admin console takes a staff account, `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in the same file, and the settlement site one of the settlement accounts, `STAFF_SETTLEMENT_<ROLE>_USERNAME` and `STAFF_SETTLEMENT_<ROLE>_PASSWORD`. [infra/docker/README.md](infra/docker/README.md) lists every address and key, what the seed holds and what the smoke test checks.
 
 `make k8s-up`, `make k8s-smoke` and `make k8s-down` run the same stack on a local kind cluster, see [deploy/README.md](deploy/README.md#local-cluster).
 
@@ -61,7 +78,7 @@ Sign in to the customer site with an address that `make seed` prints and `SEED_C
 
 The browser calls only its own site, and each site is a port of the gateway. The gateway checks the Keycloak token and forwards `/api/<service>/...` to the service. The services call each other over HTTP, and Kafka carries the steps of each money flow to the admin console.
 
-![A browser opens one of the 3 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics, and Grafana shows all three.](docs/diagrams/overview.svg)
+![A browser opens one of the 6 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097, the demo shop on port 8098, the developer site on port 8099. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. A ClickHouse of its own copies payments, payouts and the ledger from PostgreSQL, and payment-service reads the reports of the settlement site from it. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.](docs/diagrams/overview.svg)
 
 [docs/architecture.md](docs/architecture.md) has the request path of each site, the calls between services, messaging, storage and the components the stack runs.
 
@@ -81,9 +98,13 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [frontend-web](docs/services.md#frontend-web) | Customer site | none |
 | [frontend-admin](docs/services.md#frontend-admin) | Admin console | none |
 | [frontend-partner](docs/services.md#frontend-partner) | Partner test site, signs in with a JayPay account over OIDC or SAML | none |
-| [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094 |
+| [frontend-settlement](docs/services.md#frontend-settlement) | Settlement site, payouts, reconciliation and the payout stop by role and group | none |
+| [frontend-shop](docs/services.md#frontend-shop) | Demo shop, the site of a company outside JayPay that takes JayPay payments | none |
+| [shop-server](docs/services.md#shop-server) | The server of the demo shop: holds its API key, opens a checkout session for each order and reads the result | none |
+| [frontend-developers](docs/services.md#frontend-developers) | Developer site, the documentation a merchant takes payments with | none |
+| [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097, 8098, 8099 |
 
-[docs/services.md](docs/services.md) has a section for each with its endpoints, data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
+[docs/services.md](docs/services.md) has a profile of each with its data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
 
 ## Observability
 
@@ -95,19 +116,20 @@ Every service writes JSON logs, sends traces over OpenTelemetry and serves metri
 | --- | --- |
 | `make build`, `make test` | Builds and tests the backend and the frontend |
 | `make verify` | Runs the gate that CI runs. Docker must be running |
-| `make e2e` | Drives the three sites of the running stack in a browser |
+| `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
 | `make` | Lists every target |
 
 A change goes from `feature/<issue>-<name>` through a pull request into `develop`, and a release from `release/X.Y.Z` into `master`. One maintainer develops JayPay with coding agents that follow [CLAUDE.md](CLAUDE.md). [CONTRIBUTING.md](CONTRIBUTING.md) has every command, the layout of the repository, the steps for a change and a release, and how the agents work.
 
 ## Known limitations
 
-JayPay is a study project and is not safe to run with real money or real users. Among its limits:
+JayPay is not safe to run with real money or real users. Among its limits:
 
-- The bank is a fake inside banking-service that accepts almost every transfer.
-- A service port that is reached directly, not through the gateway, trusts the request without a token.
+- The bank is a fake inside banking-service that accepts almost every transfer, and no bank or card network is connected. JayPay takes no card.
+- On Compose a service trusts a request that reaches its port from inside the Compose network without a token. On Kubernetes a service takes a call only from a service that proves its name.
 - A customer cannot reset a forgotten password, and the email address of an account is not verified.
-- Vault, Kafka and Grafana run without the protection a real deployment needs.
+- No test covers the loss of a database volume or load at the limits of the pools, see [docs/testing.md](docs/testing.md).
+- Vault, Kafka and Grafana of the local stack run without the protection a real deployment needs.
 
 [docs/limitations.md](docs/limitations.md) has the full list. [SECURITY.md](SECURITY.md) explains how to report a vulnerability and lists the automated checks.
 
@@ -116,12 +138,18 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | Document | What it answers |
 | --- | --- |
 | [docs/architecture.md](docs/architecture.md) | The request path, the calls, messaging, storage, components and observability |
-| [docs/services.md](docs/services.md) | What each service and site does, with its endpoints, data, calls and configuration |
+| [docs/services.md](docs/services.md) | A profile of each service and site: what it is responsible for, its data, calls and configuration, what it guarantees and what happens when something fails |
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
+| [docs/errors.md](docs/errors.md) | Every error code: its status, what it means and what the caller does |
+| [docs/testing.md](docs/testing.md) | Which fault each test covers, and what no test covers yet |
+| [docs/observability.md](docs/observability.md) | Logs, traces and metrics: what a service writes, how the stack collects it and how to raise a log level |
+| [docs/runbooks/](docs/runbooks/README.md) | What an operator does: settlement, the payout stop, the reconciliation of each merchant, the refund controls and the approval by amount |
+| [docs/traffic.md](docs/traffic.md) | The traffic generator, and `make traffic` with its check of the money |
 | [docs/limitations.md](docs/limitations.md) | What JayPay does not do or protect |
-| [docs/project-context.md](docs/project-context.md) | The context for AI reviewers: the known setup, the review rules, the proposed roadmap and the decision principles |
 | [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
+| [docs/alerts.md](docs/alerts.md) | Every alert: its severity, what it means and what to do, and how Alertmanager delivers it to Slack and Discord |
 | [docs/flow-states.md](docs/flow-states.md) | Every state of every money flow: which row holds it, what moves it on, which alert and page show it, and what is missing |
+| [docs/cluster-state.md](docs/cluster-state.md) | Every volume of the cluster: what is in it, what is lost with it, whether it can be built again and what protects it |
 | [docs/decisions/](docs/decisions/README.md), [docs/retrospectives/](docs/retrospectives/README.md) | Why things are the way they are, and what went wrong |
 | [infra/docker/README.md](infra/docker/README.md) | The Compose stack: addresses, staff accounts, environment keys |
 | [deploy/README.md](deploy/README.md) | The Helm charts, the gateway, the network policy, the local cluster and GitOps |
@@ -133,4 +161,4 @@ JayPay is a study project and is not safe to run with real money or real users. 
 
 ## License
 
-JayPay is released under the [MIT License](LICENSE). The durably crates in `backend/libs` are licensed under either the MIT license or the Apache License 2.0, as the `LICENSE-MIT` and `LICENSE-APACHE` files in each crate say.
+JayPay is released under the [MIT License](LICENSE). The crate [durably](https://github.com/chrysaor/durably), which the services depend on, is licensed under either the MIT license or the Apache License 2.0.

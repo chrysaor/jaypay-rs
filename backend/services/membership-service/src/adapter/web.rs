@@ -6,31 +6,41 @@ use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use jaypay_common::{
+    body,
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    instant,
-    jackson::{Fields, Unreadable},
-    java,
+    instant, java,
     paging::Page,
-    staff::{self, Requester},
+    service_identity,
+    staff::{self, ReasonSent, Requester},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Memberships,
     application::{AccountsFailed, Failed, StoreFailed, signed_up_inside},
     domain::{
-        ChangedBy, Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest, RecordedChange,
-        SIGNED_UP_INSIDE, Search, SignUp, StaffReason, well_formed_email,
+        AccountCheck, ChangedBy, Edit, LONGEST_TEXT, Membership, MembershipId, PageRequest,
+        RecordedChange, SIGNED_UP_INSIDE, Search, SignUp, StaffReason, well_formed_email,
     },
 };
 
 const CORPORATE_BY_STAFF: Refusal = Refusal {
     error: "CORPORATE_BY_STAFF",
     message: "Sign up without the corporate flag. The staff makes a member corporate.",
+};
+
+const PENDING_ACCOUNT_NOT_FOUND: Refusal = Refusal {
+    error: "PENDING_ACCOUNT_NOT_FOUND",
+    message: "No member with this id waits for its account. Its sign-up finished or was undone.",
+};
+
+const SIGN_UP_IN_PROGRESS: Refusal = Refusal {
+    error: "SIGN_UP_IN_PROGRESS",
+    message: "Another sign-up with this email address went on at the same moment. Sign in, or send the request again.",
 };
 
 const DEFAULT_PAGE: i32 = 0;
@@ -42,6 +52,11 @@ pub fn routes(memberships: Arc<Memberships>) -> Router {
     Router::new()
         .route("/memberships", get(list).post(register))
         .route("/memberships/merchants", get(merchants).put(modify))
+        .route("/memberships/pending-accounts", get(pending_accounts))
+        .route(
+            "/memberships/pending-accounts/{id}/check-again",
+            post(check_account_again),
+        )
         .route("/memberships/address/{address}", get(at_address))
         .route("/memberships/{id}", get(find).put(modify))
         .route("/memberships/{id}/name", get(public))
@@ -134,14 +149,12 @@ async fn register(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let mut request: SignUpRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
         Err(refused) => return refused.answer(path),
     };
-    let Ok(request) = SignUpRequest::read(&fields) else {
-        return default_error(StatusCode::BAD_REQUEST, path);
-    };
-    if request.corp && headers.contains_key(SITE_HEADER) {
+    let reason = std::mem::take(&mut request.reason);
+    if request.corp == Some(true) && headers.contains_key(SITE_HEADER) {
         return CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN);
     }
     let sign_up = match request.check() {
@@ -150,12 +163,16 @@ async fn register(
     };
     let by = match staff::requester(&headers) {
         Requester::CustomerSite => ChangedBy::Member,
-        Requester::AdminConsole => match staff_changed(&fields, &headers) {
+        Requester::AdminConsole => match staff_changed(reason, &headers) {
             Ok(by) => by,
             Err(refused) => return *refused,
         },
         Requester::Network => match staff::service_named(&headers) {
-            Some(service) => signed_up_inside(SIGNED_UP_INSIDE, service),
+            Some(service) => signed_up_inside(
+                SIGNED_UP_INSIDE,
+                service,
+                service_identity::proof(&headers).as_str(),
+            ),
             None => return staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         },
     };
@@ -172,13 +189,11 @@ async fn modify(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let mut request: EditRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
         Err(refused) => return refused.answer(path),
     };
-    let Ok(request) = EditRequest::read(&fields) else {
-        return default_error(StatusCode::BAD_REQUEST, path);
-    };
+    let reason = std::mem::take(&mut request.reason);
     let edit = match request.check() {
         Ok(edit) => edit,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
@@ -189,18 +204,18 @@ async fn modify(
         }
         ChangedBy::Member
     } else {
-        match staff_changed(&fields, &headers) {
+        match staff_changed(reason, &headers) {
             Ok(by) => by,
             Err(refused) => return *refused,
         }
     };
     match memberships.modify(edit, by).await {
-        Ok(edit) => Json(MembershipResponse {
+        Ok((edit, valid)) => Json(MembershipResponse {
             membership_id: edit.membership_id.clone(),
             name: Some(&edit.name),
             email: Some(&edit.email),
             address: Some(&edit.address),
-            valid: true,
+            valid,
             corp: edit.corp,
         })
         .into_response(),
@@ -208,8 +223,82 @@ async fn modify(
     }
 }
 
-fn staff_changed(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
-    let reason = staff::staff_reason(fields, headers)?;
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PendingAccountView {
+    membership_id: String,
+    name: Option<String>,
+    pending_since: String,
+    checks: i32,
+    given_up: bool,
+}
+
+async fn pending_accounts(State(memberships): Service, uri: Uri, headers: HeaderMap) -> Response {
+    if !staff::names_staff(&headers) {
+        return staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN);
+    }
+    match memberships.pending_accounts().await {
+        Ok(pending) => Json(
+            pending
+                .into_iter()
+                .map(|pending| PendingAccountView {
+                    membership_id: pending.id.to_string(),
+                    given_up: pending.given_up(),
+                    name: pending.name,
+                    pending_since: instant::text(pending.pending_since),
+                    checks: pending.checks,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountChecked {
+    membership_id: String,
+    outcome: &'static str,
+}
+
+async fn check_account_again(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let path = uri.path();
+    let reason: ReasonSent = match body::read(&headers, &body) {
+        Ok(reason) => reason,
+        Err(refused) => return refused.answer(path),
+    };
+    let by = match staff_changed(reason, &headers) {
+        Ok(by) => by,
+        Err(refused) => return *refused,
+    };
+    let Some(member) = MembershipId::parse(&id) else {
+        return failed_answer(Failed::NotPending, path);
+    };
+    match memberships.check_account_again(member, by).await {
+        Ok(check) => Json(AccountChecked {
+            membership_id: member.to_string(),
+            outcome: match check {
+                AccountCheck::Missing => "SIGN_UP_UNDONE",
+                AccountCheck::Created
+                | AccountCheck::NotAnswered
+                | AccountCheck::Resumed
+                | AccountCheck::Existed => check.as_str(),
+            },
+        })
+        .into_response(),
+        Err(failed) => failed_answer(failed, path),
+    }
+}
+
+fn staff_changed(sent: ReasonSent, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+    let reason = staff::staff_reason(sent, headers)?;
     Ok(ChangedBy::Staff(StaffReason {
         code: reason.code.to_owned(),
         note: reason.note,
@@ -231,6 +320,7 @@ struct ChangeView {
     reason: Option<String>,
     reference: Option<String>,
     service: Option<String>,
+    service_proof: Option<String>,
     changed_at: String,
 }
 
@@ -247,6 +337,7 @@ impl ChangeView {
             reason: recorded.reason,
             reference: recorded.reference,
             service: recorded.service,
+            service_proof: recorded.service_proof,
             changed_at: instant::text(recorded.changed_at),
         }
     }
@@ -445,6 +536,8 @@ fn failed_answer(failed: Failed, path: &str) -> Response {
     match failed {
         Failed::Accounts(failed) => accounts_failed(failed),
         Failed::CorporateByStaff => CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN),
+        Failed::NotPending => PENDING_ACCOUNT_NOT_FOUND.answer(StatusCode::NOT_FOUND),
+        Failed::SignUpInProgress => SIGN_UP_IN_PROGRESS.answer(StatusCode::CONFLICT),
         Failed::StoreFailed | Failed::EmailUnreadable | Failed::NothingToChange => {
             store_failed(path)
         }
@@ -483,57 +576,54 @@ fn accounts_failed(failed: AccountsFailed) -> Response {
     }
 }
 
+#[derive(Deserialize)]
 struct SignUpRequest {
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     email: Option<String>,
+    #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
     address: Option<String>,
-    corp: bool,
+    #[serde(default)]
+    corp: Option<bool>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 impl SignUpRequest {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            name: fields.text("name")?,
-            email: fields.text("email")?,
-            password: fields.text("password")?,
-            address: fields.text("address")?,
-            corp: fields.flag("corp")?,
-        })
-    }
-
     fn check(self) -> Result<SignUp, Rejection> {
         Ok(SignUp {
             name: name(self.name)?,
             email: email(self.email)?,
             password: required(self.password, "PASSWORD_REQUIRED", "Send a password.")?,
             address: address(self.address)?,
-            corp: self.corp,
+            corp: self.corp.unwrap_or(false),
         })
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EditRequest {
+    #[serde(default)]
     membership_id: Option<String>,
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     email: Option<String>,
+    #[serde(default)]
     address: Option<String>,
-    valid: bool,
-    corp: bool,
+    #[serde(default)]
+    valid: Option<bool>,
+    #[serde(default)]
+    corp: Option<bool>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 impl EditRequest {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            membership_id: fields.text("membershipId")?,
-            name: fields.text("name")?,
-            email: fields.text("email")?,
-            address: fields.text("address")?,
-            valid: fields.flag("valid")?,
-            corp: fields.flag("corp")?,
-        })
-    }
-
     fn check(self) -> Result<Edit, Rejection> {
         let edit = Edit {
             membership_id: required(
@@ -544,9 +634,9 @@ impl EditRequest {
             name: name(self.name)?,
             email: email(self.email)?,
             address: address(self.address)?,
-            corp: self.corp,
+            corp: self.corp.unwrap_or(false),
         };
-        if !self.valid {
+        if self.valid != Some(true) {
             return Err(Rejection::new(
                 "MEMBERSHIP_MUST_STAY_VALID",
                 "A membership cannot be made invalid, so nothing changed.",

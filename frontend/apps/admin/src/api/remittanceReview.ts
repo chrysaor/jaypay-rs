@@ -1,5 +1,6 @@
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
+import { approvalSchema } from './approval'
 
 const remittanceReviewSchema = z.object({
   remittanceId: z.string(),
@@ -17,6 +18,7 @@ const remittanceReviewSchema = z.object({
     'BANK_STILL_PROCESSING',
     'BANK_NOT_REACHED',
     'BANK_ANSWER_MISMATCH',
+    'REFUND_REFUSED',
   ]),
   bankAnswer: z.string().nullable(),
   bankAnsweredAt: z.string().nullable(),
@@ -25,12 +27,14 @@ const remittanceReviewSchema = z.object({
   refusalCode: z.string().nullable(),
   refusalMessage: z.string().nullable(),
   bankAnswerMismatch: z.boolean(),
+  refundRefusal: z.string().nullable(),
+  refundRefusedAt: z.string().nullable(),
 })
 
 const actedSchema = z.object({
   remittanceId: z.string(),
   remittanceStatus: z.string(),
-  decidedBy: z.enum(['STAFF', 'BANK']).optional(),
+  decidedBy: z.enum(['STAFF', 'BANK', 'LEDGER']).optional(),
   outcome: z.string().optional(),
   bankAnswer: z.string().nullable().optional(),
 })
@@ -48,6 +52,7 @@ export const reviewReasons = {
   BANK_STILL_PROCESSING: 'The bank still processes the transfer',
   BANK_NOT_REACHED: 'The inquiry does not reach the bank',
   BANK_ANSWER_MISMATCH: 'The bank refused the transfer although its money moved',
+  REFUND_REFUSED: 'The ledger refuses the refund of the sender',
 }
 
 export type ReasonCode = keyof typeof reasonCodes
@@ -61,6 +66,7 @@ export type RemittanceReviewAction = {
     | 'close-as-paid'
     | 'close-as-not-paid'
     | 'acknowledge-refunded-but-paid'
+    | 'close-refused-refund'
   reasonCode: ReasonCode
   reason: string
   reference: string
@@ -75,7 +81,7 @@ export function actOnRemittanceReview({ remittanceId, action, reasonCode, reason
   return call(
     'remittance',
     `/remittance/reviews/${encodeURIComponent(remittanceId)}/${action}`,
-    actedSchema,
+    z.union([actedSchema, approvalSchema]),
     postJson(body),
   )
 }

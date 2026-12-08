@@ -13,10 +13,16 @@
     "connectTimeout",
     "dns",
     "serviceHeader",
+    "serviceTokenHeader",
+    "serviceTokens",
+    "serviceTokenSeconds",
     "staff",
     "adminConsole",
     "customerSite",
-    "partnerSite"
+    "partnerSite",
+    "settlementSite",
+    "shopSite",
+    "developersSite"
   ],
   "definitions": {
     "name": {
@@ -36,6 +42,27 @@
       "type": "integer",
       "minimum": 30000,
       "maximum": 32767
+    },
+    "rate": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requests",
+        "unit"
+      ],
+      "properties": {
+        "requests": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "unit": {
+          "enum": [
+            "Second",
+            "Minute",
+            "Hour"
+          ]
+        }
+      }
     }
   },
   "properties": {
@@ -77,7 +104,10 @@
       "required": [
         "web",
         "admin",
-        "partner"
+        "partner",
+        "settlement",
+        "shop",
+        "developers"
       ],
       "properties": {
         "web": {
@@ -87,6 +117,15 @@
           "$ref": "#/definitions/port"
         },
         "partner": {
+          "$ref": "#/definitions/port"
+        },
+        "settlement": {
+          "$ref": "#/definitions/port"
+        },
+        "shop": {
+          "$ref": "#/definitions/port"
+        },
+        "developers": {
           "$ref": "#/definitions/port"
         }
       }
@@ -103,6 +142,15 @@
         },
         "partner": {
           "$ref": "#/definitions/nodePort"
+        },
+        "settlement": {
+          "$ref": "#/definitions/nodePort"
+        },
+        "shop": {
+          "$ref": "#/definitions/nodePort"
+        },
+        "developers": {
+          "$ref": "#/definitions/nodePort"
         }
       }
     },
@@ -116,6 +164,18 @@
     "serviceHeader": {
       "type": "string",
       "pattern": "^X-[A-Za-z0-9-]+$"
+    },
+    "serviceTokenHeader": {
+      "type": "string",
+      "pattern": "^X-[A-Za-z0-9-]+$"
+    },
+    "serviceTokens": {
+      "type": "string",
+      "pattern": "^/[a-z0-9/-]+$"
+    },
+    "serviceTokenSeconds": {
+      "type": "integer",
+      "minimum": 600
     },
     "dns": {
       "type": "object",
@@ -139,7 +199,9 @@
         "audience",
         "nameClaim",
         "nameHeader",
-        "roles"
+        "roles",
+        "rolesHeader",
+        "groupsHeader"
       ],
       "properties": {
         "issuer": {
@@ -172,6 +234,14 @@
               "$ref": "#/definitions/name"
             }
           }
+        },
+        "rolesHeader": {
+          "type": "string",
+          "pattern": "^X-[A-Za-z0-9-]+$"
+        },
+        "groupsHeader": {
+          "type": "string",
+          "pattern": "^X-[A-Za-z0-9-]+$"
         }
       }
     },
@@ -267,7 +337,9 @@
         "identity",
         "services",
         "routes",
-        "limits"
+        "merchantRoutes",
+        "limits",
+        "merchantLimit"
       ],
       "properties": {
         "site": {
@@ -360,6 +432,37 @@
             }
           }
         },
+        "merchantRoutes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "service",
+              "method",
+              "path"
+            ],
+            "properties": {
+              "service": {
+                "$ref": "#/definitions/name"
+              },
+              "method": {
+                "enum": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            }
+          }
+        },
         "limits": {
           "type": "object",
           "required": [
@@ -369,26 +472,11 @@
             "$ref": "#/definitions/limit"
           },
           "additionalProperties": {
-            "type": "object",
-            "additionalProperties": false,
-            "required": [
-              "requests",
-              "unit"
-            ],
-            "properties": {
-              "requests": {
-                "type": "integer",
-                "minimum": 1
-              },
-              "unit": {
-                "enum": [
-                  "Second",
-                  "Minute",
-                  "Hour"
-                ]
-              }
-            }
+            "$ref": "#/definitions/rate"
           }
+        },
+        "merchantLimit": {
+          "$ref": "#/definitions/rate"
         }
       }
     },
@@ -423,6 +511,162 @@
               }
             }
           }
+        }
+      }
+    },
+    "settlementSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "site",
+        "audience",
+        "groupsClaim",
+        "roles",
+        "identity",
+        "services",
+        "views",
+        "routes"
+      ],
+      "properties": {
+        "site": {
+          "$ref": "#/definitions/name"
+        },
+        "audience": {
+          "$ref": "#/definitions/name"
+        },
+        "groupsClaim": {
+          "type": "string",
+          "pattern": "^[a-z][a-z_.]*$"
+        },
+        "roles": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/definitions/name"
+            }
+          }
+        },
+        "identity": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "backend",
+            "paths"
+          ],
+          "properties": {
+            "backend": {
+              "$ref": "#/definitions/name"
+            },
+            "paths": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "string",
+                "pattern": "^/.+/$"
+              }
+            }
+          }
+        },
+        "services": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "$ref": "#/definitions/name"
+          }
+        },
+        "views": {
+          "type": "object",
+          "minProperties": 1,
+          "additionalProperties": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "$ref": "#/definitions/name"
+            }
+          }
+        },
+        "routes": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "view",
+              "role",
+              "service",
+              "method",
+              "path"
+            ],
+            "properties": {
+              "view": {
+                "$ref": "#/definitions/name"
+              },
+              "role": {
+                "$ref": "#/definitions/name"
+              },
+              "service": {
+                "$ref": "#/definitions/name"
+              },
+              "method": {
+                "enum": [
+                  "GET",
+                  "POST",
+                  "PUT",
+                  "PATCH",
+                  "DELETE"
+                ]
+              },
+              "path": {
+                "type": "string",
+                "pattern": "^/"
+              }
+            }
+          }
+        }
+      }
+    },
+    "shopSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "enabled",
+        "site",
+        "server",
+        "serverPath",
+        "limit"
+      ],
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "site": {
+          "$ref": "#/definitions/name"
+        },
+        "server": {
+          "$ref": "#/definitions/name"
+        },
+        "serverPath": {
+          "type": "string",
+          "pattern": "^/[a-z0-9/-]*/$"
+        },
+        "limit": {
+          "$ref": "#/definitions/rate"
+        }
+      }
+    },
+    "developersSite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "site"
+      ],
+      "properties": {
+        "site": {
+          "$ref": "#/definitions/name"
         }
       }
     }

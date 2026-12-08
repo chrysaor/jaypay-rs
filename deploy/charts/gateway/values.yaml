@@ -11,17 +11,25 @@ listeners:
   web: 8090
   admin: 8091
   partner: 8094
+  settlement: 8097
+  shop: 8098
+  developers: 8099
 nodePorts: {}
 backendPort: 8080
 connectTimeout: 5s
 dns: {}
 serviceHeader: X-JayPay-Service
+serviceTokenHeader: X-JayPay-Service-Token
+serviceTokens: /var/run/jaypay/service-tokens
+serviceTokenSeconds: 600
 staff:
   issuer: ""
   jwksUri: ""
   audience: jaypay-admin-console
   nameClaim: preferred_username
   nameHeader: X-JayPay-Staff
+  rolesHeader: X-JayPay-Staff-Roles
+  groupsHeader: X-JayPay-Staff-Groups
   roles:
     viewer: [viewer, operator, admin]
     operator: [operator, admin]
@@ -45,16 +53,34 @@ adminConsole:
     - { role: viewer, service: membership, method: GET, path: "/memberships/[^/]+" }
     - { role: operator, service: membership, method: PUT, path: "/memberships/[^/]+" }
     - { role: viewer, service: membership, method: GET, path: "/memberships/[0-9]+/changes" }
+    - { role: operator, service: membership, method: POST, path: "/memberships/pending-accounts/[0-9]+/check-again" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+" }
     - { role: viewer, service: banking, method: GET, path: "/banking/account/[0-9]+/changes" }
+    - { role: viewer, service: banking, method: GET, path: /banking/statement-reconciliation/runs }
+    - { role: viewer, service: banking, method: GET, path: /banking/statement-reconciliation/differences }
+    - { role: viewer, service: banking, method: GET, path: "/banking/statement-reconciliation/statements/[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]" }
+    - { role: viewer, service: banking, method: GET, path: "/banking/statement-reconciliation/differences/[0-9]+/changes" }
+    - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/investigate" }
+    - { role: operator, service: banking, method: POST, path: "/banking/statement-reconciliation/differences/[0-9]+/resolve" }
     - { role: viewer, service: money, method: POST, path: /money/member-money }
     - { role: viewer, service: money, method: GET, path: "/money/top-ups/[0-9]+" }
     - { role: viewer, service: money, method: GET, path: /money/reviews }
     - { role: viewer, service: money, method: GET, path: /money/late-work }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
+    - { role: operator, service: money, method: POST, path: /ledger/adjustments }
+    - { role: viewer, service: money, method: GET, path: /money/approvals }
+    - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/approve" }
+    - { role: admin, service: money, method: POST, path: "/money/approvals/[0-9]+/approve-as-admin" }
+    - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/refuse" }
+    - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/cancel" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/deadlines/[^/]+/run-again" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/cancel" }
+    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
+    - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
+    - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }
+    - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/investigate" }
+    - { role: operator, service: money, method: POST, path: "/ledger/bank-balance/differences/[0-9]+/resolve" }
     - { role: viewer, service: remittance, method: GET, path: "/remittance/[0-9]+" }
     - { role: viewer, service: remittance, method: GET, path: /remittance/reviews }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/retry" }
@@ -63,12 +89,19 @@ adminConsole:
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-paid" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-as-not-paid" }
     - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/acknowledge-refunded-but-paid" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/reviews/[^/]+/close-refused-refund" }
+    - { role: viewer, service: remittance, method: GET, path: /remittance/approvals }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/approve" }
+    - { role: admin, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/approve-as-admin" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/refuse" }
+    - { role: operator, service: remittance, method: POST, path: "/remittance/approvals/[0-9]+/cancel" }
     - { role: viewer, service: payment, method: GET, path: "/payment/history/[0-9]+" }
     - { role: viewer, service: money-aggregation, method: POST, path: /money/aggregation/get-money-sum-by-address }
     - { role: viewer, service: money-query, method: GET, path: "/money/query/get-money-sum-by-address/[^/]+" }
     - { role: viewer, service: payment, method: GET, path: /payment/normal-status }
     - { role: viewer, service: payment, method: GET, path: /payment/reviews }
     - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/retry" }
+    - { role: operator, service: payment, method: POST, path: "/payment/reviews/[0-9]+/close" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+" }
     - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/payments" }
@@ -77,22 +110,19 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
-    - { role: viewer, service: payment, method: GET, path: /settlement/payout-stop }
-    - { role: viewer, service: payment, method: GET, path: /settlement/unpaid-payments }
-    - { role: viewer, service: payment, method: GET, path: /settlement/payouts }
-    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
-    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/new-attempt" }
-    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge" }
-    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge-closed-but-paid" }
-    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-paid" }
-    - { role: operator, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-not-paid" }
-    - { role: operator, service: payment, method: POST, path: "/settlement/unpaid-payments/[0-9]+/settle-again" }
-    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation }
-    - { role: operator, service: payment, method: POST, path: "/settlement/merchant-reconciliation/[0-9]+/reconcile-again" }
-    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule }
-    - { role: operator, service: payment, method: PUT, path: /settlement/merchant-reconciliation/schedule }
-    - { role: viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule/changes }
-    - { role: admin, service: payment, method: POST, path: /settlement/payout-stop/lift }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-keys" }
+    - { role: operator, service: payment, method: DELETE, path: "/merchants/[0-9]+/api-keys/[0-9]+" }
+    - { role: viewer, service: payment, method: GET, path: "/payments/[0-9]+/refunds" }
+    - { role: operator, service: payment, method: POST, path: "/payments/[0-9]+/refunds" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refunds" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls" }
+    - { role: operator, service: payment, method: PUT, path: "/merchants/[0-9]+/refund-controls" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls/changes" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/webhook-endpoints" }
+    - { role: operator, service: payment, method: POST, path: "/merchants/[0-9]+/webhook-endpoints/[0-9]+/disable" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/webhook-endpoints/[0-9]+/changes" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/webhook-deliveries" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/statement" }
     - { role: viewer, service: event-flow, method: GET, path: /flows }
     - { role: viewer, service: event-flow, method: GET, path: "/flows/[^/]+/[^/]+" }
 customerSite:
@@ -135,11 +165,112 @@ customerSite:
     - { service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
     - { service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/statistics" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/statement" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/refunds" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/refund-controls" }
+    - { service: payment, method: GET, path: "/payments/[0-9]+/refunds" }
+    - { service: payment, method: POST, path: "/payments/[0-9]+/refunds" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/webhook-endpoints" }
+    - { service: payment, method: POST, path: "/merchants/[0-9]+/webhook-endpoints" }
+    - { service: payment, method: POST, path: "/merchants/[0-9]+/webhook-endpoints/[0-9]+/disable" }
+    - { service: payment, method: POST, path: "/merchants/[0-9]+/webhook-endpoints/[0-9]+/rotate-signing-secret" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/webhook-deliveries" }
+    - { service: payment, method: POST, path: "/merchants/[0-9]+/webhook-deliveries/[0-9]+/resend" }
+    - { service: payment, method: GET, path: "/merchants/[0-9]+/api-keys" }
+    - { service: payment, method: POST, path: "/merchants/[0-9]+/api-keys" }
+    - { service: payment, method: DELETE, path: "/merchants/[0-9]+/api-keys/[0-9]+" }
+    - { service: payment, method: GET, path: "/payment/checkout/cs_[0-9a-f]{32}" }
+    - { service: payment, method: POST, path: "/payment/checkout/cs_[0-9a-f]{32}/approve" }
+  merchantRoutes:
+    - { service: payment, method: POST, path: /checkout/sessions }
+    - { service: payment, method: GET, path: "/checkout/sessions/cs_[0-9a-f]{32}" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }
+  merchantLimit: { requests: 120, unit: Minute }
 partnerSite:
   site: frontend-partner
   identity:
     backend: keycloak
     paths: [/realms/partner/, /resources/]
+shopSite:
+  enabled: true
+  site: frontend-shop
+  server: shop-server
+  serverPath: /api/
+  limit: { requests: 60, unit: Minute }
+developersSite:
+  site: frontend-developers
+settlementSite:
+  site: frontend-settlement
+  audience: jaypay-settlement-site
+  groupsClaim: groups
+  roles:
+    settlement-viewer: [settlement-viewer, settlement-operator, settlement-manager]
+    settlement-operator: [settlement-operator, settlement-manager]
+    settlement-manager: [settlement-manager]
+  identity:
+    backend: keycloak
+    paths: [/realms/staff/, /resources/]
+  services:
+    payment: payment-service
+  views:
+    payouts: [finance, merchant-operations]
+    unpaid-payments: [finance, merchant-operations]
+    merchant-reconciliation: [finance, merchant-operations, risk]
+    reconciliation-schedule: [finance]
+    payout-stop: [finance, risk]
+    approvals: [finance, merchant-operations, risk]
+    refunds: [finance, merchant-operations, risk]
+    webhook-deliveries: [merchant-operations]
+    reports: [finance, merchant-operations, risk]
+    exports: [finance, merchant-operations, risk]
+  routes:
+    - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts }
+    - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/ask-again" }
+    - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/new-attempt" }
+    - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge" }
+    - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/acknowledge-closed-but-paid" }
+    - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-paid" }
+    - { view: payouts, role: settlement-manager, service: payment, method: POST, path: "/settlement/payouts/[0-9]+/close-as-not-paid" }
+    - { view: unpaid-payments, role: settlement-operator, service: payment, method: GET, path: /settlement/unpaid-payments }
+    - { view: unpaid-payments, role: settlement-manager, service: payment, method: POST, path: "/settlement/unpaid-payments/[0-9]+/settle-again" }
+    - { view: merchant-reconciliation, role: settlement-operator, service: payment, method: GET, path: /settlement/merchant-reconciliation }
+    - { view: merchant-reconciliation, role: settlement-manager, service: payment, method: POST, path: "/settlement/merchant-reconciliation/[0-9]+/reconcile-again" }
+    - { view: reconciliation-schedule, role: settlement-viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule }
+    - { view: reconciliation-schedule, role: settlement-viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule/changes }
+    - { view: reconciliation-schedule, role: settlement-manager, service: payment, method: PUT, path: /settlement/merchant-reconciliation/schedule }
+    - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop }
+    - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop/merchants }
+    - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop }
+    - { view: payout-stop, role: settlement-manager, service: payment, method: POST, path: /settlement/payout-stop/lift }
+    - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals }
+    - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve" }
+    - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/approve-as-admin" }
+    - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/refuse" }
+    - { view: approvals, role: settlement-manager, service: payment, method: POST, path: "/settlement/approvals/[0-9]+/cancel" }
+    - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/refunds }
+    - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/negative-balances }
+    - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/ask-again" }
+    - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/close" }
+    - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/approve" }
+    - { view: refunds, role: settlement-manager, service: payment, method: POST, path: "/settlement/refunds/[0-9]+/refuse" }
+    - { view: webhook-deliveries, role: settlement-operator, service: payment, method: GET, path: /settlement/webhook-deliveries }
+    - { view: webhook-deliveries, role: settlement-manager, service: payment, method: POST, path: "/settlement/webhook-deliveries/[0-9]+/resend" }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/copies }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/sales }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/settlement-times }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/payables }
+    - { view: reports, role: settlement-viewer, service: payment, method: GET, path: /settlement/reports/failed-payments }
+    - { view: payouts, role: settlement-operator, service: payment, method: GET, path: /settlement/payouts/export }
+    - { view: unpaid-payments, role: settlement-operator, service: payment, method: GET, path: /settlement/unpaid-payments/export }
+    - { view: merchant-reconciliation, role: settlement-operator, service: payment, method: GET, path: /settlement/merchant-reconciliation/export }
+    - { view: reconciliation-schedule, role: settlement-viewer, service: payment, method: GET, path: /settlement/merchant-reconciliation/schedule/changes/export }
+    - { view: payout-stop, role: settlement-viewer, service: payment, method: GET, path: /settlement/payout-stop/merchants/export }
+    - { view: approvals, role: settlement-operator, service: payment, method: GET, path: /settlement/approvals/export }
+    - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/refunds/export }
+    - { view: refunds, role: settlement-operator, service: payment, method: GET, path: /settlement/negative-balances/export }
+    - { view: webhook-deliveries, role: settlement-operator, service: payment, method: GET, path: /settlement/webhook-deliveries/export }
+    - { view: exports, role: settlement-manager, service: payment, method: GET, path: /settlement/exports }
+    - { view: exports, role: settlement-manager, service: payment, method: GET, path: /settlement/exports/export }

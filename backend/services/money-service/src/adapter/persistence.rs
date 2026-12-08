@@ -1,7 +1,7 @@
-use durably_deadline::DeadlineId;
-use durably_events::{Appended, Expected, NewEvent, Stream, append};
-use durably_saga::Saga;
-use jaypay_common::{database::Database, trace_context::carried};
+use durably::deadline::DeadlineId;
+use durably::events::{Appended, Expected, NewEvent, Stream, append};
+use durably::saga::Saga;
+use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
@@ -20,10 +20,11 @@ use crate::{
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, ChangeStatus, ChangeType, DeadlineRunAgain, Entry, LateDeadline,
-        LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers,
-        MessageCancelled, OpenItems, Reconciliation, RegisteredAccount, Review, ReviewAction,
-        ReviewState, TopUp, Wallet, WalletChange, WalletEvent, WalletMismatch,
+        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimStatus, DeadlineRunAgain,
+        Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage,
+        MerchantLedgers, MessageCancelled, OpenItems, PaymentRefund, Reconciliation,
+        RegisteredAccount, Review, ReviewAction, ReviewState, TopUp, Wallet, WalletChange,
+        WalletEvent, WalletMismatch,
     },
 };
 
@@ -34,7 +35,7 @@ pub fn migrations() -> Migrator {
 macro_rules! counted {
     () => {
         "($1::bigint IS NULL OR coalesce(substring(entry_key FROM \
-         '^(?:payment-|payout:|confirmed:payout:|opening:payment:)([0-9]{1,18})(?:-decrease)?$')::bigint \
+         '^(?:payment-|payout:|confirmed:payout:|opening:payment:|refund:)([0-9]{1,18})(?:-decrease|:[0-9]{1,18})?$')::bigint \
          <= $1, true))"
     };
 }
@@ -50,11 +51,17 @@ struct MerchantLedgerRow {
     payables: i64,
     open_payouts: i64,
     confirmed_payouts: i64,
+    refunds: i64,
+    receivable: i64,
 }
 
 impl PgMoney {
     pub fn new(database: Database, recharge: Recharge) -> Self {
         Self { database, recharge }
+    }
+
+    pub fn pool(&self) -> &sqlx::PgPool {
+        self.database.pool()
     }
 }
 
@@ -315,7 +322,7 @@ impl Store for PgMoney {
     type Work = PgWork;
 
     async fn begin(&self) -> Result<PgWork, StoreFailed> {
-        let transaction = self.database.pool().begin().await.map_err(failed)?;
+        let transaction = self.database.begin().await.map_err(failed)?;
         Ok(PgWork {
             transaction,
             recharge: self.recharge.clone(),
@@ -390,10 +397,10 @@ impl Store for PgMoney {
 
     async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
         let pool = self.database.pool();
-        let deadlines = durably_deadline::late(pool, longer_than, shown)
+        let deadlines = durably::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = durably_outbox::late(pool, longer_than, shown)
+        let messages = durably::outbox::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
         Ok(LateWork {
@@ -462,7 +469,7 @@ impl Store for PgMoney {
     }
 
     async fn reconcile(&self, mismatches_shown: i64) -> Result<Reconciliation, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *transaction)
             .await
@@ -523,6 +530,12 @@ impl Store for PgMoney {
                 .fetch_one(&mut *transaction)
                 .await
                 .map_err(failed)?;
+        let bank_claims: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(amount), 0)::bigint FROM bank_claim WHERE status IN ('OPEN', 'RECOVERABLE')",
+        )
+        .fetch_one(&mut *transaction)
+        .await
+        .map_err(failed)?;
         let unbalanced_entries: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM (SELECT entry_key FROM ledger_line GROUP BY entry_key HAVING sum(amount) <> 0) unbalanced",
         )
@@ -535,6 +548,7 @@ impl Store for PgMoney {
             &debits,
             &open_items,
             wallet_balances,
+            bank_claims,
             unbalanced_entries,
             mismatched_wallet_count,
             mismatches
@@ -552,7 +566,7 @@ impl Store for PgMoney {
         &self,
         page: &MerchantLedgerPage,
     ) -> Result<MerchantLedgers, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
         sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
             .execute(&mut *transaction)
             .await
@@ -575,10 +589,15 @@ impl Store for PgMoney {
                  WHERE account_type = 'MERCHANT_PAYABLES' AND ($2::text IS NULL OR account_owner > $2) \
                  GROUP BY account_owner ORDER BY account_owner LIMIT $3 \
              ), payouts AS ( \
-                 SELECT entry_key AS payout_key, account_owner AS merchant_id, sum(amount) AS recorded \
+                 SELECT entry_key AS payout_key, account_owner AS merchant_id \
                  FROM counted WHERE account_type = 'MERCHANT_PAYABLES' AND entry_key LIKE 'payout:%' \
                    AND account_owner IN (SELECT merchant_id FROM merchants) \
                  GROUP BY entry_key, account_owner \
+             ), sent AS ( \
+                 SELECT entry_key AS payout_key, -sum(amount) AS recorded FROM counted \
+                 WHERE account_type = 'BANK_TRANSFER_CLEARING' AND account_owner = entry_key \
+                   AND entry_key IN (SELECT payout_key FROM payouts) \
+                 GROUP BY entry_key \
              ), clearing AS ( \
                  SELECT account_owner AS payout_key, -sum(amount) AS open FROM counted \
                  WHERE account_type = 'BANK_TRANSFER_CLEARING' \
@@ -586,14 +605,29 @@ impl Store for PgMoney {
                  GROUP BY account_owner \
              ), paid_out AS ( \
                  SELECT payouts.merchant_id, sum(coalesce(clearing.open, 0)) AS open, \
-                        sum(payouts.recorded - coalesce(clearing.open, 0)) AS confirmed \
+                        sum(coalesce(sent.recorded, 0) - coalesce(clearing.open, 0)) AS confirmed \
                  FROM payouts LEFT JOIN clearing ON clearing.payout_key = payouts.payout_key \
+                 LEFT JOIN sent ON sent.payout_key = payouts.payout_key \
                  GROUP BY payouts.merchant_id \
+             ), refunded AS ( \
+                 SELECT account_owner AS merchant_id, count(DISTINCT entry_key) AS refunds FROM counted \
+                 WHERE account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES') AND entry_key LIKE 'refund:%' \
+                   AND account_owner IN (SELECT merchant_id FROM merchants) \
+                 GROUP BY account_owner \
+             ), owed AS ( \
+                 SELECT account_owner AS merchant_id, sum(amount) AS receivable FROM counted \
+                 WHERE account_type = 'MERCHANT_RECEIVABLES' \
+                   AND account_owner IN (SELECT merchant_id FROM merchants) \
+                 GROUP BY account_owner \
              ) \
              SELECT merchants.merchant_id, merchants.payables::bigint AS payables, \
                     coalesce(paid_out.open, 0)::bigint AS open_payouts, \
-                    coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts \
+                    coalesce(paid_out.confirmed, 0)::bigint AS confirmed_payouts, \
+                    coalesce(refunded.refunds, 0)::bigint AS refunds, \
+                    coalesce(owed.receivable, 0)::bigint AS receivable \
              FROM merchants LEFT JOIN paid_out ON paid_out.merchant_id = merchants.merchant_id \
+             LEFT JOIN refunded ON refunded.merchant_id = merchants.merchant_id \
+             LEFT JOIN owed ON owed.merchant_id = merchants.merchant_id \
              ORDER BY merchants.merchant_id"
         ))
         .bind(page.up_to)
@@ -617,6 +651,8 @@ impl Store for PgMoney {
                     payables: row.payables,
                     open_payouts: row.open_payouts,
                     confirmed_payouts: row.confirmed_payouts,
+                    refunds: row.refunds,
+                    receivable: row.receivable,
                 })
                 .collect(),
             next_after,
@@ -680,7 +716,7 @@ impl Work for PgWork {
             return Ok(DeadlineRunAgain::NamesNoTopUp);
         };
         Ok(
-            if durably_deadline::run_again(&mut *self.transaction, DeadlineId(id))
+            if durably::deadline::run_again(&mut *self.transaction, DeadlineId(id))
                 .await
                 .map_err(failed)?
             {
@@ -728,7 +764,7 @@ impl Work for PgWork {
             return Ok(MessageCancelled::TopUpHasNoDeadline);
         }
         Ok(
-            if durably_outbox::cancel(&mut *self.transaction, id)
+            if durably::outbox::cancel(&mut *self.transaction, id)
                 .await
                 .map_err(failed)?
             {
@@ -1023,9 +1059,165 @@ impl Books for PgConnection {
             StoreFailed
         })
     }
+
+    async fn open_bank_claim(&mut self, claim: &BankClaim) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO bank_claim (debit_request_id, refund_request_id, membership_id, amount, status) \
+             VALUES ($1, $2, $3, $4, $5)",
+        )
+        .bind(&claim.debit_request_id)
+        .bind(&claim.refund_request_id)
+        .bind(&claim.membership_id)
+        .bind(claim.amount)
+        .bind(claim.status.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn bank_claim_for_update(
+        &mut self,
+        debit_request_id: &str,
+    ) -> Result<Option<BankClaim>, StoreFailed> {
+        let row = sqlx::query_as::<_, (String, String, String, i64, String)>(
+            "SELECT debit_request_id, refund_request_id, membership_id, amount, status \
+             FROM bank_claim WHERE debit_request_id = $1 FOR UPDATE",
+        )
+        .bind(debit_request_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        row.map(
+            |(debit_request_id, refund_request_id, membership_id, amount, status)| {
+                Ok(BankClaim {
+                    debit_request_id,
+                    refund_request_id,
+                    membership_id,
+                    amount,
+                    status: ClaimStatus::named(&status).ok_or_else(|| {
+                        error!(status, "A claim on the bank holds an unknown status");
+                        StoreFailed
+                    })?,
+                })
+            },
+        )
+        .transpose()
+    }
+
+    async fn answer_bank_claim(
+        &mut self,
+        debit_request_id: &str,
+        status: ClaimStatus,
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE bank_claim SET status = $2, answered_at = now() WHERE debit_request_id = $1",
+        )
+        .bind(debit_request_id)
+        .bind(status.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn approval_carried_out(
+        &mut self,
+        approval_id: i64,
+        outcome: &str,
+    ) -> Result<bool, StoreFailed> {
+        carried_out_in(self, approval_id, outcome)
+            .await
+            .map_err(failed)
+    }
+
+    async fn refunds_of(&mut self, debit_request_id: &str) -> Result<Vec<Entry>, StoreFailed> {
+        refund_entries(self, debit_request_id, false).await
+    }
+
+    async fn refunds_before_payout_of(
+        &mut self,
+        debit_request_id: &str,
+    ) -> Result<Vec<Entry>, StoreFailed> {
+        refund_entries(self, debit_request_id, true).await
+    }
+
+    async fn note_refund(&mut self, refund: &PaymentRefund) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO payment_refund \
+             (entry_key, payment_id, refund_id, debit_request_id, payer_id, merchant_id, amount, fee, after_payout) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+        )
+        .bind(refund.key())
+        .bind(number(&refund.payment_id)?)
+        .bind(number(&refund.refund_id)?)
+        .bind(&refund.debit_request_id)
+        .bind(member_number(&refund.payer_id)?)
+        .bind(member_number(&refund.merchant_id)?)
+        .bind(refund.amount)
+        .bind(refund.fee)
+        .bind(refund.after_payout)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn receivable_of(&mut self, merchant_id: &str) -> Result<i64, StoreFailed> {
+        sqlx::query(
+            "SELECT pg_advisory_xact_lock(hashtextextended('merchant-receivables:' || $1, 0))",
+        )
+        .bind(merchant_id)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT coalesce(sum(amount), 0)::bigint FROM ledger_line \
+             WHERE account_type = 'MERCHANT_RECEIVABLES' AND account_owner = $1",
+        )
+        .bind(merchant_id)
+        .fetch_one(&mut *self)
+        .await
+        .map_err(failed)
+    }
+}
+
+async fn refund_entries(
+    books: &mut PgConnection,
+    debit_request_id: &str,
+    before_payout_only: bool,
+) -> Result<Vec<Entry>, StoreFailed> {
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT entry_key FROM payment_refund WHERE debit_request_id = $1 \
+         AND NOT ($2 AND after_payout) ORDER BY entry_key",
+    )
+    .bind(debit_request_id)
+    .bind(before_payout_only)
+    .fetch_all(&mut *books)
+    .await
+    .map_err(failed)?;
+    let mut refunds = Vec::with_capacity(keys.len());
+    for key in keys {
+        refunds.push(books.find_entry(&key).await?.ok_or_else(|| {
+            error!(
+                entry_key = key,
+                "A refund of a payment names a ledger entry that holds no line"
+            );
+            StoreFailed
+        })?);
+    }
+    Ok(refunds)
+}
+
+fn number(value: &str) -> Result<i64, StoreFailed> {
+    value.parse().map_err(|_| {
+        error!(value, "A payment or refund id is not a number");
+        StoreFailed
+    })
 }
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The money store failed");
     StoreFailed
 }

@@ -1,0 +1,202 @@
+{{- $site := .Values.settlementSite }}
+{{- $parent := dict "name" .Release.Name "sectionName" "settlement" }}
+{{- $routes := include "gateway.settlementRoutes" . | fromJson }}
+{{- range $prefix, $backend := $site.services }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: HTTPRouteFilter
+metadata:
+  name: settlement-api-{{ $prefix }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  urlRewrite:
+    path:
+      type: ReplaceRegexMatch
+      replaceRegexMatch:
+        pattern: ^/api/{{ $prefix }}/
+        substitution: /
+---
+{{- end }}
+{{- range $name, $group := $routes }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  parentRefs:
+    - {{- toYaml $parent | nindent 6 }}
+  rules:
+    - matches:
+        {{- range $site.routes }}
+        {{- if and (eq .view $group.view) (eq .role $group.role) (eq .service $group.service) }}
+        - method: {{ .method }}
+          path:
+            type: RegularExpression
+            value: /api/{{ .service }}{{ .path }}
+        {{- end }}
+        {{- end }}
+      filters:
+        - type: ExtensionRef
+          extensionRef:
+            group: gateway.envoyproxy.io
+            kind: HTTPRouteFilter
+            name: settlement-api-{{ $group.service }}
+      backendRefs:
+        {{- include "gateway.backendRef" (get $site.services $group.service) | nindent 8 }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: SecurityPolicy
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "gateway.labels" $ | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $name }}
+  jwt:
+    providers:
+      - name: staff
+        issuer: {{ $.Values.staff.issuer }}
+        audiences:
+          - {{ $site.audience }}
+        remoteJWKS:
+          uri: {{ $.Values.staff.jwksUri }}
+        claimToHeaders:
+          - claim: {{ $.Values.staff.nameClaim }}
+            header: {{ $.Values.staff.nameHeader }}
+          - claim: realm_access.roles
+            header: {{ $.Values.staff.rolesHeader }}
+          - claim: {{ $site.groupsClaim }}
+            header: {{ $.Values.staff.groupsHeader }}
+  authorization:
+    defaultAction: Deny
+    rules:
+      - name: {{ $group.role }}-or-above-in-{{ $group.view }}
+        action: Allow
+        principal:
+          jwt:
+            provider: staff
+            claims:
+              - name: realm_access.roles
+                valueType: StringArray
+                values:
+                  {{- toYaml (get $site.roles $group.role) | nindent 18 }}
+              - name: {{ $site.groupsClaim }}
+                valueType: StringArray
+                values:
+                  {{- toYaml (get $site.views $group.view) | nindent 18 }}
+---
+{{- end }}
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: settlement-api
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    {{- range $name, $group := $routes }}
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: {{ $name }}
+    {{- end }}
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: {{ .Values.connectTimeout }}
+  responseOverride:
+    - match:
+        statusCodes:
+          - type: Value
+            value: 401
+      response:
+        contentType: application/json
+        body:
+          type: Inline
+          inline: '{"error":"UNAUTHENTICATED","message":"Sign in again."}'
+    - match:
+        statusCodes:
+          - type: Value
+            value: 403
+      response:
+        contentType: application/json
+        body:
+          type: Inline
+          inline: '{"error":"FORBIDDEN","message":"Your role or your groups do not open this view."}'
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: settlement
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Release.Name }}
+      sectionName: settlement
+  headers:
+    earlyRequestHeaders:
+      remove:
+        - {{ .Values.staff.nameHeader }}
+        - {{ .Values.staff.rolesHeader }}
+        - {{ .Values.staff.groupsHeader }}
+        - {{ $.Values.serviceHeader }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: settlement-identity
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-identity
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: settlement-site
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: {{ .Values.connectTimeout }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: settlement-identity
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - {{- toYaml $parent | nindent 6 }}
+  rules:
+    - matches:
+        {{- range $site.identity.paths }}
+        - path:
+            type: PathPrefix
+            value: {{ . }}
+        {{- end }}
+      backendRefs:
+        {{- include "gateway.backendRef" $site.identity.backend | nindent 8 }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: settlement-site
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - {{- toYaml $parent | nindent 6 }}
+  rules:
+    - filters:
+        {{- include "gateway.siteHeaders" "" | nindent 8 }}
+      backendRefs:
+        {{- include "gateway.backendRef" $site.site | nindent 8 }}

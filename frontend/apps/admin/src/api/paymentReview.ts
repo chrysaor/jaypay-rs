@@ -17,6 +17,12 @@ const paymentReviewSchema = z.object({
 
 const retriedSchema = z.object({ paymentId: z.number(), paymentStatus: z.string() })
 
+const closedSchema = z.object({
+  paymentId: z.number(),
+  paymentStatus: z.string(),
+  debit: z.enum(['VOIDED', 'FAILED', 'APPLIED']),
+})
+
 export type PaymentReview = z.output<typeof paymentReviewSchema>
 export type PaymentRetry = { paymentId: number; reasonCode: ReasonCode; reason: string; reference: string }
 
@@ -27,4 +33,9 @@ export function findPaymentReviews() {
 export function retryPaymentReview({ paymentId, reasonCode, reason, reference }: PaymentRetry) {
   const body = reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
   return call('payment', `/payment/reviews/${String(paymentId)}/retry`, retriedSchema, postJson(body))
+}
+
+export function closePaymentReview({ paymentId, reasonCode, reason, reference }: PaymentRetry) {
+  const body = reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
+  return call('payment', `/payment/reviews/${String(paymentId)}/close`, closedSchema, postJson(body))
 }

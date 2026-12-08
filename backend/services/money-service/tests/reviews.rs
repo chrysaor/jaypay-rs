@@ -1,6 +1,6 @@
 mod support;
 
-use durably_deadline::Outcome;
+use durably::deadline::Outcome;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -217,6 +217,13 @@ async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_a
                 json!({"reason": "Seen", "reasonCode": "BECAUSE"}),
             )
             .await,
+        stack
+            .act(
+                "resolve",
+                Some(STAFF),
+                json!({"outcome": "REFUNDED", "reason": "Seen at the bank", "reasonCode": "OTHER"}),
+            )
+            .await,
     ];
 
     let answers: Vec<_> = refused
@@ -233,6 +240,7 @@ async fn an_action_without_a_reason_or_without_a_named_staff_member_is_refused_a
             (400, "REVIEW_OUTCOME_UNKNOWN"),
             (400, "REVIEW_REASON_CODE_UNKNOWN"),
             (400, "REVIEW_REASON_CODE_UNKNOWN"),
+            (400, "REVIEW_REFERENCE_REQUIRED"),
         ]
     );
     assert_eq!(stack.status().await, "ROLLBACK_UNCONFIRMED");
@@ -310,14 +318,13 @@ async fn a_recharge_resolved_as_charged_credits_the_wallet_once_through_the_ledg
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn an_audit_row_is_neither_changed_nor_deleted_and_an_action_without_a_reference_stores_none()
-{
+async fn an_audit_row_is_neither_changed_nor_deleted() {
     let stack = Stack::with_a_recharge_that_needs_review().await;
     stack
         .act(
             "resolve",
             Some(STAFF),
-            json!({"outcome": "REFUNDED", "reason": "Seen at the bank", "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE"}),
+            json!({"outcome": "REFUNDED", "reason": "Seen at the bank", "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE", "reference": "statement 12"}),
         )
         .await;
     let pool = stack.money.database.pool();
@@ -335,7 +342,10 @@ async fn an_audit_row_is_neither_changed_nor_deleted_and_an_action_without_a_ref
     );
     assert_eq!(
         stack.evidence().await,
-        [("CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(), None)]
+        [(
+            "CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(),
+            Some("statement 12".to_owned())
+        )]
     );
 }
 
@@ -423,7 +433,7 @@ async fn an_action_on_a_recharge_that_is_not_in_review_is_refused() {
             stack.money.service
         ))
         .header("x-jaypay-staff", STAFF)
-        .json(&json!({"outcome": "REFUNDED", "reason": "A guess", "reasonCode": "OTHER"}))
+        .json(&json!({"outcome": "REFUNDED", "reason": "A guess", "reasonCode": "OTHER", "reference": "none"}))
         .send()
         .await
         .unwrap();

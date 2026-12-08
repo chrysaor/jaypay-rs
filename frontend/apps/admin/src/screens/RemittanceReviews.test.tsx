@@ -4,7 +4,11 @@ import userEvent from '@testing-library/user-event'
 import { describe, expect, test } from 'vitest'
 import { renderApp, signedInAs } from '../test/render'
 
-const topUps = { 'GET /api/money/money/reviews': { body: [] }, 'GET /api/payment/payment/reviews': { body: [] } }
+const topUps = {
+  'GET /api/money/money/reviews': { body: [] },
+  'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/membership/memberships/pending-accounts': { body: [] },
+}
 const listRoute = 'GET /api/remittance/remittance/reviews'
 const refundRoute = 'POST /api/remittance/remittance/reviews/id-1/refund'
 const retryRoute = 'POST /api/remittance/remittance/reviews/id-1/retry'
@@ -12,6 +16,7 @@ const confirmRoute = 'POST /api/remittance/remittance/reviews/id-1/confirm-bank-
 const paidRoute = 'POST /api/remittance/remittance/reviews/id-1/close-as-paid'
 const notPaidRoute = 'POST /api/remittance/remittance/reviews/id-1/close-as-not-paid'
 const acknowledgeRoute = 'POST /api/remittance/remittance/reviews/id-1/acknowledge-refunded-but-paid'
+const closeRefusedRefundRoute = 'POST /api/remittance/remittance/reviews/id-1/close-refused-refund'
 
 const review = {
   remittanceId: 'id-1',
@@ -31,6 +36,8 @@ const review = {
   refusalCode: null,
   refusalMessage: null,
   bankAnswerMismatch: false,
+  refundRefusal: null,
+  refundRefusedAt: null,
 }
 
 const notReached = {
@@ -65,6 +72,16 @@ const refundedButPaid = {
   reviewReason: 'REFUNDED_BUT_PAID',
   bankAnswer: 'APPLIED',
   bankAnsweredAt: '2026-12-06T03:00:00.000Z',
+}
+
+const refundRefused = {
+  ...review,
+  state: 'REFUNDING',
+  lastError:
+    'money-service refuses the refund of the sender: the ledger holds no debit of this remittance. Close the refused refund with the evidence of what was done for the sender, which asks the ledger once more',
+  reviewReason: 'REFUND_REFUSED',
+  refundRefusal: 'NO_DECREASE',
+  refundRefusedAt: '2026-12-06T02:00:00.000Z',
 }
 
 describe('remittance reviews', () => {
@@ -288,6 +305,43 @@ describe('remittance reviews', () => {
     expect(received.some((request) => `${request.method} ${request.url}` === notPaidRoute)).toBe(true)
   })
 
+  test('a closing above the amount one person may move says that it waits for approval', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [notReached] },
+      [notPaidRoute]: {
+        status: 202,
+        body: {
+          approvalId: 7,
+          action: 'CLOSE_AS_NOT_PAID',
+          subject: 'remittance:review:id-1',
+          amount: 250000,
+          needed: 'SECOND_PERSON',
+          why: 'AMOUNT',
+          requestedBy: 'jay',
+          reasonCode: 'SYSTEM_FAULT',
+          reason: 'The receiver says nothing came',
+          reference: 'CASE-9',
+          status: 'WAITING',
+          outcome: null,
+          requestedAt: '2026-12-07T01:00:00.000Z',
+          decisions: [],
+        },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for rm-1'), 'The receiver says nothing came')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'CASE-9')
+    await user.click(screen.getByRole('button', { name: 'Close as not paid' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The action waits for approval 7: A second person must approve it before it runs.',
+    )
+  })
+
   test.each([
     ['BANK_VOIDED', 'The bank cancelled the transfer, so the sender was refunded.'],
     [
@@ -343,5 +397,70 @@ describe('remittance reviews', () => {
       reason: 'The receiver returned the money',
       reference: 'CLAIM-3',
     })
+  })
+
+  test('a refund the ledger refuses says why, and is tried again or closed with the reference of the evidence', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [refundRefused] },
+      [closeRefusedRefundRoute]: {
+        body: {
+          remittanceId: 'id-1',
+          remittanceStatus: 'REFUND_CLOSED',
+          decidedBy: 'STAFF',
+          outcome: 'REFUND_CLOSED',
+          bankAnswer: null,
+          refundRefusal: 'NO_DECREASE',
+        },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const row = within(await screen.findByRole('row', { name: /rm-1/ }))
+    expect(row.getByText('The ledger refuses the refund of the sender')).toBeInTheDocument()
+    expect(row.getByText(refundRefused.lastError)).toBeInTheDocument()
+    expect(row.getByText('Refund refusal: NO_DECREASE')).toBeInTheDocument()
+    expect(row.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    const close = row.getByRole('button', { name: 'Close the refused refund' })
+    for (const other of ['Refund the sender', 'Close as paid', 'Close as not paid', 'Confirm the bank mismatch']) {
+      expect(row.queryByRole('button', { name: other })).not.toBeInTheDocument()
+    }
+    await user.type(screen.getByLabelText('Reason for rm-1'), 'The sender was paid back by an adjustment')
+    expect(close).toBeDisabled()
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'ADJ-7')
+    await user.click(close)
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The ledger still refuses the refund, so you closed it and the sender stays debited. The remittance is now REFUND_CLOSED.',
+    )
+    const sent = received.find((request) => `${request.method} ${request.url}` === closeRefusedRefundRoute)
+    expect(jsonBody(sent)).toEqual({
+      reasonCode: 'SYSTEM_FAULT',
+      reason: 'The sender was paid back by an adjustment',
+      reference: 'ADJ-7',
+    })
+  })
+
+  test('closing a refused refund says when the ledger decided instead of the person', async () => {
+    fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...topUps,
+      [listRoute]: { body: [refundRefused] },
+      [closeRefusedRefundRoute]: {
+        body: { remittanceId: 'id-1', remittanceStatus: 'REFUNDED', decidedBy: 'LEDGER', outcome: 'LEDGER_REFUNDED', bankAnswer: null },
+      },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    await user.type(await screen.findByLabelText('Reason for rm-1'), 'Checked')
+    await user.type(screen.getByLabelText('Reference for rm-1'), 'ADJ-7')
+    await user.click(screen.getByRole('button', { name: 'Close the refused refund' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'The ledger took the refund now, so the sender has the money back and nothing was closed by hand. The remittance is now REFUNDED.',
+    )
   })
 })

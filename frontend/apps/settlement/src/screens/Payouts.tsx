@@ -1,0 +1,216 @@
+import { ErrorNotice } from '@jaypay/ui/ErrorNotice'
+import { formatDateTime, formatWon } from '@jaypay/ui/format'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useSearchParams } from 'react-router'
+import { isApproval, waitingFor } from '../api/approval'
+import { actOnPayout, findPayouts, payoutStatuses, type Payout, type PayoutAction, type PayoutStatus } from '../api/payout'
+import { EvidenceForm } from '../EvidenceForm'
+import { exportPaths, withFilter } from '../api/export'
+import { ExportMenu } from '../ExportMenu'
+import { formatWaiting } from '../format'
+import { useAccess, useMemberId } from '../permissions'
+
+const statusLabels: Record<PayoutStatus, string> = {
+  CLOSED_BUT_PAID: 'Paid by the bank after a close as not paid',
+  UNCONFIRMED: 'Unconfirmed',
+  PROCESSING: 'Processing',
+  NEEDS_REVIEW: 'Needs review',
+  REFUSED: 'Refused',
+  PAID_DESPITE_REFUSAL: 'Paid despite a refusal',
+  NOT_SENT: 'Not sent',
+  PAID: 'Paid',
+  CLOSED_AS_PAID: 'Closed as paid',
+  CLOSED_AS_NOT_PAID: 'Closed as not paid',
+}
+
+const answers: Record<string, string> = {
+  PAID: 'The bank paid the payout.',
+  REFUSED: 'The bank refused the payout.',
+  UNCONFIRMED: 'The bank still has not answered.',
+  PROCESSING: 'The bank still processes the payout.',
+  NEEDS_REVIEW: 'The bank still has not answered, so the payout needs review.',
+  NOT_SENT: 'The bank never received the payout, so the next run sends a new attempt.',
+  PAID_DESPITE_REFUSAL: 'The bank refused the payout, and its money moved.',
+  CLOSED_AS_PAID: 'The payout is closed as paid.',
+  CLOSED_AS_NOT_PAID: 'The payout is closed as not paid, so the next run sends a new attempt.',
+  CLOSED_BUT_PAID: 'The bank paid the payout after it was closed as not paid.',
+}
+
+const outcomes: Record<string, string> = {
+  BANK_VOIDED: 'The bank voided it',
+  BANK_SAID_NOT_PAID: 'The bank said it was not paid',
+  CLOSED_WITHOUT_THE_BANK: 'Closed without the bank',
+}
+
+const actionLabels: Record<PayoutAction, string> = {
+  'ask-again': 'Ask the bank again',
+  'new-attempt': 'Send a new attempt',
+  acknowledge: 'Acknowledge',
+  'acknowledge-closed-but-paid': 'Acknowledge the late payment',
+  'close-as-paid': 'Close as paid',
+  'close-as-not-paid': 'Close as not paid',
+}
+
+function payoutStatusOf(value: string | null): PayoutStatus {
+  return payoutStatuses.find((status) => status === value) ?? 'UNCONFIRMED'
+}
+
+function actionsOf(payout: Payout): PayoutAction[] {
+  if (payout.payoutStatus === 'PAID_DESPITE_REFUSAL') return payout.acknowledgedAt === null ? ['acknowledge'] : []
+  if (payout.payoutStatus === 'CLOSED_BUT_PAID') {
+    return payout.acknowledgedAt === null ? ['acknowledge-closed-but-paid'] : []
+  }
+  if (!payout.lastAttempt || payout.paymentStatus !== 'PAID') return []
+  switch (payout.payoutStatus) {
+    case 'UNCONFIRMED':
+    case 'PROCESSING':
+      return ['ask-again']
+    case 'NEEDS_REVIEW':
+      return ['ask-again', 'close-as-paid', 'close-as-not-paid']
+    case 'REFUSED':
+      return ['new-attempt']
+    default:
+      return []
+  }
+}
+
+function Act({ payout, actions }: { payout: Payout; actions: PayoutAction[] }) {
+  const queryClient = useQueryClient()
+  const act = useMutation({
+    mutationFn: actOnPayout,
+    onSettled: () => {
+      void queryClient.invalidateQueries({ queryKey: ['payouts'] })
+      void queryClient.invalidateQueries({ queryKey: ['unpaid-payments'] })
+    },
+  })
+  return (
+    <div className="stack">
+      <EvidenceForm
+        subject={payout.requestId}
+        buttons={actions.map((action) => ({
+          key: action,
+          label: actionLabels[action],
+          needsReference: action === 'acknowledge-closed-but-paid',
+        }))}
+        pending={act.isPending}
+        onAct={(action, evidence) => {
+          act.mutate({ ...evidence, payoutId: payout.payoutId, action: action as PayoutAction })
+        }}
+      />
+      {act.data ? (
+        <p className="notice notice-success" role="status">
+          {isApproval(act.data)
+            ? waitingFor(act.data)
+            : `${answers[act.data.payoutStatus] ?? act.data.payoutStatus} The payment is ${act.data.paymentStatus}.`}
+        </p>
+      ) : null}
+      <ErrorNotice error={act.error} />
+    </div>
+  )
+}
+
+export function Payouts() {
+  const { acts: mayAct } = useAccess()
+  const memberId = useMemberId()
+  const queryClient = useQueryClient()
+  const [params, setParams] = useSearchParams()
+  const status = payoutStatusOf(params.get('status'))
+  const payouts = useQuery({ queryKey: ['payouts', status], queryFn: () => findPayouts(status) })
+  const rows = payouts.data ?? []
+  const acts = mayAct && rows.some((payout) => actionsOf(payout).length > 0)
+  return (
+    <>
+      <div className="heading-row">
+        <h1>Payouts</h1>
+        <button
+          type="button"
+          onClick={() => {
+            void queryClient.invalidateQueries({ queryKey: ['payouts'] })
+          }}
+        >
+          Refresh
+        </button>
+      </div>
+      <p className="summary">
+        The newest 200 payouts of a status. A payout is one transfer to the bank account of a merchant, under one request
+        id. Asking the bank again asks about that request id and sends nothing. A new attempt follows only a payout the
+        bank never received or refused without moving the money. A payout that needs review is closed as paid or as not
+        paid with the evidence in its reference, after the bank is asked once more. A refusal whose money moved stays
+        flagged until it is acknowledged, and so does a payout the bank paid after a person closed it as not paid without
+        the bank, which needs the reference of the evidence. Every action is recorded with its reason code, reason and
+        reference.
+      </p>
+      <div className="toolbar">
+        <label>
+          Payout status
+          <select
+            value={status}
+            onChange={(event) => {
+              const next = new URLSearchParams(params)
+              next.set('status', event.target.value)
+              setParams(next)
+            }}
+          >
+            {payoutStatuses.map((each) => (
+              <option key={each} value={each}>
+                {statusLabels[each]}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
+      <ExportMenu what="the payouts of this status" path={withFilter(exportPaths.payouts, { status })} />
+      <ErrorNotice error={payouts.error} />
+      {payouts.data?.length === 0 ? <p className="empty">No payout has this status.</p> : null}
+      {rows.length > 0 ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Payout</th>
+              <th>Payment</th>
+              <th>Merchant</th>
+              <th>Amount</th>
+              <th>Account</th>
+              <th>Requested</th>
+              <th>Answered</th>
+              <th>Refusal</th>
+              <th>Closed as not paid</th>
+              <th>Payment status</th>
+              {acts ? <th>Payout action</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((payout) => (
+              <tr key={payout.payoutId}>
+                <td>{payout.requestId}</td>
+                <td>
+                  #{payout.paymentId}, attempt {payout.attempt}
+                </td>
+                <td>{memberId(payout.merchantId)}</td>
+                <td>{formatWon(payout.amount)}</td>
+                <td>
+                  {payout.bankName} {payout.bankAccountNumber}
+                </td>
+                <td>{formatDateTime(payout.requestedAt)}</td>
+                <td>
+                  {payout.answeredAt === null
+                    ? `Not yet, ${formatWaiting(payout.waitingSeconds)}`
+                    : formatDateTime(payout.answeredAt)}
+                </td>
+                <td>{payout.refusalCode === null ? 'None' : `${payout.refusalCode}: ${payout.refusalMessage ?? ''}`}</td>
+                <td>{payout.outcome === null ? '-' : (outcomes[payout.outcome] ?? payout.outcome)}</td>
+                <td>{payout.lastAttempt ? payout.paymentStatus : `${payout.paymentStatus}, a later attempt followed`}</td>
+                {acts ? (
+                  <td>
+                    {actionsOf(payout).length > 0 ? <Act payout={payout} actions={actionsOf(payout)} /> : null}
+                    {payout.acknowledgedAt === null ? null : `Acknowledged ${formatDateTime(payout.acknowledgedAt)}`}
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+    </>
+  )
+}

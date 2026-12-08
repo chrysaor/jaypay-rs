@@ -22,10 +22,12 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use durably_deadline::DeadlineWorker;
-use durably_outbox::{Backoff, Dispatcher, DispatcherConfig};
-use durably_saga::Timeouts;
+use durably::deadline::DeadlineWorker;
+use durably::outbox::{Backoff, Dispatcher, DispatcherConfig};
+use durably::saga::Timeouts;
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::Approvals,
     database::Database,
     flow::{FlowEvents, FlowStepEvent, Trace},
     http_client::Url,
@@ -35,6 +37,7 @@ use jaypay_common::{
 use money_service::{
     DEADLINE_ATTEMPTS, Settings,
     adapter::{
+        approvals::MoneyCarry,
         metrics::LedgerGauges,
         persistence::migrations,
         recharge::{Calls, Recharge, RechargeTiming},
@@ -57,7 +60,7 @@ use uuid::Uuid;
 const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
@@ -72,6 +75,11 @@ pub const RECHARGE_TIMING: RechargeTiming = RechargeTiming {
 };
 
 pub const DROPS_WHAT_JAVA_READS: i64 = 4;
+pub const APPROVAL_WAITS_AT_MOST: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+pub fn owner_tiers() -> Tiers {
+    Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
+}
 
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
@@ -284,6 +292,8 @@ async fn member(
         .into_response()
 }
 
+const HELD_THROUGH_SAMPLES: usize = 20;
+
 pub struct Money {
     pub service: String,
     pub management: String,
@@ -291,6 +301,7 @@ pub struct Money {
     pub members: Members,
     pub postgres: Postgres,
     pub settings: Settings,
+    pub approvals: Arc<Approvals<MoneyCarry>>,
     flow: FlowEvents,
     waiting_steps: Mutex<mpsc::Receiver<(FlowStepEvent, Trace)>>,
     steps: Mutex<Vec<FlowStepEvent>>,
@@ -320,6 +331,8 @@ impl Money {
             request_timeout: TEST_TIMEOUT,
             recharge: RECHARGE_TIMING,
             deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             failpoints: Arc::default(),
         };
         Self::start_wired(postgres, members, settings).await
@@ -333,6 +346,8 @@ impl Money {
             request_timeout,
             recharge: RECHARGE_TIMING,
             deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
             failpoints: Arc::default(),
         };
         Self::start_wired(Postgres::start().await, members, settings).await
@@ -344,7 +359,7 @@ impl Money {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
-        let (flow, waiting_steps) = FlowEvents::waiting();
+        let (flow, waiting_steps) = FlowEvents::waiting_on(&metrics);
         let money = Arc::new(
             money_service::money(database.clone(), &settings, flow.clone(), metrics.clone())
                 .unwrap(),
@@ -354,7 +369,12 @@ impl Money {
             LedgerGauges::new(&metrics),
             RECONCILE_EVERY,
         ));
-        let app = App::with_database(money_service::router(money), metrics, database.clone());
+        let approvals = money_service::approvals(money.clone(), &settings, &metrics);
+        let app = App::with_database(
+            money_service::router(money, approvals.clone(), settings.tiers),
+            metrics,
+            database.clone(),
+        );
         Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
@@ -362,6 +382,7 @@ impl Money {
             members,
             postgres,
             settings,
+            approvals,
             flow,
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),
@@ -419,6 +440,17 @@ impl Money {
             .filter(|step| step.flow_id == flow_id)
             .cloned()
             .collect()
+    }
+
+    pub async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.management))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     pub fn client(&self) -> &reqwest::Client {
@@ -548,6 +580,43 @@ impl Money {
             .fetch_one(self.database.pool())
             .await
             .unwrap()
+    }
+
+    pub async fn transactions_held_while_membership_service_answers<F: Future>(
+        &self,
+        member: &str,
+        request: F,
+    ) -> (F::Output, Vec<String>) {
+        let asked_before = self.members.asked(member);
+        self.members.silent(member);
+        let held = async {
+            while self.members.asked(member) == asked_before {
+                sleep(Duration::from_millis(10)).await;
+            }
+            let mut held = self.open_transactions().await;
+            for _ in 0..HELD_THROUGH_SAMPLES {
+                if held.is_empty() {
+                    break;
+                }
+                sleep(Duration::from_millis(100)).await;
+                let still = self.open_transactions().await;
+                held.retain(|transaction| still.contains(transaction));
+            }
+            held.into_iter().map(|(_, _, query)| query).collect()
+        };
+        let answered = tokio::join!(request, held);
+        self.members.recover(member);
+        answered
+    }
+
+    async fn open_transactions(&self) -> Vec<(i32, String, String)> {
+        sqlx::query_as(
+            "SELECT pid, xact_start::text, query FROM pg_stat_activity \
+             WHERE datname = current_database() AND state = 'idle in transaction'",
+        )
+        .fetch_all(self.database.pool())
+        .await
+        .unwrap()
     }
 
     pub async fn execute(&self, sql: &str) {

@@ -6,12 +6,16 @@ COPY package.json package-lock.json ./
 COPY apps/web/package.json apps/web/
 COPY apps/admin/package.json apps/admin/
 COPY apps/partner/package.json apps/partner/
+COPY apps/settlement/package.json apps/settlement/
+COPY apps/shop/package.json apps/shop/
+COPY apps/developers/package.json apps/developers/
 COPY packages/api/package.json packages/api/
 COPY packages/ui/package.json packages/ui/
+COPY packages/checkout/package.json packages/checkout/
 RUN npm ci
 COPY . .
 ARG APP
-RUN test -n "$APP" || { echo "Build with --build-arg APP=web, APP=admin or APP=partner" >&2; exit 1; }
+RUN test -n "$APP" || { echo "Build with --build-arg APP=web, APP=admin, APP=partner, APP=settlement, APP=shop or APP=developers" >&2; exit 1; }
 RUN npm run build --workspace "apps/$APP"
 
 FROM nginx:1.31.10-alpine-slim@sha256:c293b28729906d97fa5302fce3bd79bd27a3ea9a5d9604e21c6ff0ebf14549fc AS runtime

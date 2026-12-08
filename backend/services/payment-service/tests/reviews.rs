@@ -42,6 +42,96 @@ impl Stuck {
         }
     }
 
+    async fn after_a_debit_whose_answer_was_lost(balance: i64) -> Self {
+        let service = Payment::start().await;
+        let payer = service.jaypay.member_with_balance(balance);
+        let merchant = service.jaypay.merchant();
+        let request_id = request_id();
+        service
+            .jaypay
+            .with(|ledger| ledger.lose_next_debit_answer.insert(payer.clone()));
+        let (status, _) = service
+            .post(&payment(&request_id, &payer, &merchant, "3000"))
+            .await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        service
+            .jaypay
+            .with(|ledger| ledger.money_silent.insert(payer.clone()));
+        for _ in 0..3 {
+            service.sweep().await;
+        }
+        let id = sqlx::query_scalar("SELECT payment_id FROM payment WHERE request_id = $1")
+            .bind(&request_id)
+            .fetch_one(service.database.pool())
+            .await
+            .unwrap();
+        Self {
+            service,
+            payer,
+            request_id,
+            id,
+        }
+    }
+
+    fn money_service_answers_again(&self) {
+        self.service
+            .jaypay
+            .with(|ledger| ledger.money_silent.remove(&self.payer));
+    }
+
+    fn debit(&self) -> String {
+        format!("payment-{}-decrease", self.id)
+    }
+
+    fn voids_asked(&self) -> usize {
+        self.service.jaypay.with(|ledger| ledger.void_calls.len())
+    }
+
+    async fn close_of(&self, id: &str, staff: Option<&str>, body: Value) -> (StatusCode, Value) {
+        let mut request = self
+            .service
+            .client()
+            .post(format!(
+                "{}/payment/reviews/{id}/close",
+                self.service.service
+            ))
+            .json(&body);
+        if let Some(staff) = staff {
+            request = request.header("x-jaypay-staff", staff);
+        }
+        self.service.send(request).await
+    }
+
+    async fn close(&self) -> (StatusCode, Value) {
+        self.close_of(
+            &self.id.to_string(),
+            Some(STAFF),
+            json!({"reasonCode": "SYSTEM_FAULT", "reason": " money-service lost the debit ", "reference": " CASE-9 "}),
+        )
+        .await
+    }
+
+    async fn closings(&self) -> Vec<(String, String, String)> {
+        sqlx::query_as(
+            "SELECT action || ' ' || status_before || ' ' || coalesce(outcome, '-'), \
+                    reason_code || ' ' || reason || ' ' || coalesce(reference, '-') || ' ' || staff, \
+                    coalesce(voided_request_id, '-') \
+             FROM review_action WHERE payment_id = $1 ORDER BY action_id",
+        )
+        .bind(self.id)
+        .fetch_all(self.service.database.pool())
+        .await
+        .unwrap()
+    }
+
+    fn closing(&self, outcome: &str, voided: bool) -> (String, String, String) {
+        (
+            format!("CLOSE REQUESTED {outcome}"),
+            format!("SYSTEM_FAULT money-service lost the debit CASE-9 {STAFF}"),
+            if voided { self.debit() } else { "-".to_owned() },
+        )
+    }
+
     async fn reviews(&self) -> Vec<Value> {
         let (status, body) = self.service.get("/payment/reviews").await;
         assert_eq!(status, StatusCode::OK, "{body}");
@@ -273,4 +363,211 @@ async fn an_audit_row_is_neither_changed_nor_deleted() {
         stuck.actions().await,
         [retried("OTHER", "Looked at it", None)]
     );
+}
+
+#[tokio::test]
+async fn closing_a_payment_voids_its_debit_first_and_ends_it_failed_with_who_closed_it_and_why() {
+    let stuck = Stuck::before_the_debit().await;
+    stuck.money_service_answers_again();
+
+    let closed = stuck.close().await;
+    let again = stuck.close().await;
+    let late = stuck
+        .retry(json!({"reasonCode": "OTHER", "reason": "Once more"}))
+        .await;
+    let repeated = stuck
+        .service
+        .post(&payment(
+            &stuck.request_id,
+            &stuck.payer,
+            closed.1["franchiseId"].as_str().unwrap_or_default(),
+            "3000",
+        ))
+        .await;
+
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentId"], stuck.id);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(closed.1["debit"], "VOIDED");
+    assert_eq!(again.0, StatusCode::CONFLICT);
+    assert_eq!(again.1["error"], "NOT_IN_REVIEW");
+    assert_eq!(late.1["error"], "NOT_IN_REVIEW");
+    assert_eq!(repeated.0, StatusCode::OK, "{}", repeated.1);
+    assert_eq!(repeated.1["paymentStatus"], "FAILED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+    assert_eq!(stuck.voids_asked(), 1);
+    assert_eq!(stuck.reviews().await.len(), 0);
+    assert_eq!(
+        stuck.closings().await,
+        [
+            stuck.closing("STARTED", false),
+            stuck.closing("DEBIT_VOIDED", true),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn closing_a_payment_whose_debit_was_applied_finishes_it_as_paid() {
+    let stuck = Stuck::after_a_debit_whose_answer_was_lost(10000).await;
+    stuck.money_service_answers_again();
+
+    let closed = stuck.close().await;
+
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "PAID");
+    assert_eq!(closed.1["debit"], "APPLIED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 7000);
+    assert_eq!(stuck.reviews().await.len(), 0);
+    assert_eq!(stuck.service.payable_ids().await, [stuck.id]);
+    assert_eq!(
+        stuck.closings().await,
+        [
+            stuck.closing("STARTED", false),
+            stuck.closing("DEBIT_APPLIED", false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn closing_a_payment_whose_debit_failed_ends_it_failed_without_a_void() {
+    let stuck = Stuck::after_a_debit_whose_answer_was_lost(100).await;
+    stuck.money_service_answers_again();
+
+    let closed = stuck.close().await;
+
+    assert_eq!(closed.0, StatusCode::OK, "{}", closed.1);
+    assert_eq!(closed.1["paymentStatus"], "FAILED");
+    assert_eq!(closed.1["debit"], "FAILED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 100);
+    assert_eq!(
+        stuck.closings().await,
+        [
+            stuck.closing("STARTED", false),
+            stuck.closing("DEBIT_FAILED", false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn closing_is_refused_while_money_service_does_not_say_what_became_of_the_debit_and_the_payment_stays()
+ {
+    let silent = Stuck::before_the_debit().await;
+    let running = Stuck::before_the_debit().await;
+    running.money_service_answers_again();
+    running
+        .service
+        .jaypay
+        .with(|ledger| ledger.debits_still_running.insert(running.debit()));
+
+    for stuck in [silent, running] {
+        let refused = stuck.close().await;
+
+        assert_eq!(refused.0, StatusCode::SERVICE_UNAVAILABLE, "{}", refused.1);
+        assert_eq!(refused.1["error"], "VOID_NOT_CONFIRMED");
+        assert_eq!(stuck.service.status_of(stuck.id).await, "REQUESTED");
+        assert_eq!(stuck.reviews().await.len(), 1);
+        assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+        assert_eq!(
+            stuck.closings().await,
+            [
+                stuck.closing("STARTED", false),
+                stuck.closing("VOID_NOT_CONFIRMED", false),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn closing_without_a_reason_a_named_staff_member_or_a_payment_in_review_is_refused_and_asks_nothing()
+ {
+    let stuck = Stuck::before_the_debit().await;
+    stuck.money_service_answers_again();
+    let merchant = stuck.service.jaypay.merchant();
+    let paid = stuck
+        .service
+        .pay(&payment(&request_id(), &stuck.payer, &merchant, "100"))
+        .await;
+    let reason = json!({"reasonCode": "OTHER", "reason": "Looked at it"});
+
+    let refused = [
+        stuck
+            .close_of(
+                &stuck.id.to_string(),
+                Some(STAFF),
+                json!({"reasonCode": "OTHER"}),
+            )
+            .await,
+        stuck
+            .close_of(
+                &stuck.id.to_string(),
+                Some(STAFF),
+                json!({"reasonCode": "BECAUSE", "reason": "Looked at it"}),
+            )
+            .await,
+        stuck
+            .close_of(&stuck.id.to_string(), None, reason.clone())
+            .await,
+        stuck
+            .close_of(&support::id(&paid).to_string(), Some(STAFF), reason.clone())
+            .await,
+        stuck.close_of("nothing", Some(STAFF), reason).await,
+    ];
+
+    let answers: Vec<_> = refused
+        .iter()
+        .map(|(status, body)| (status.as_u16(), body["error"].as_str().unwrap_or_default()))
+        .collect();
+    assert_eq!(
+        answers,
+        [
+            (400, "REVIEW_REASON_REQUIRED"),
+            (400, "REVIEW_REASON_CODE_UNKNOWN"),
+            (403, "STAFF_NOT_NAMED"),
+            (409, "NOT_IN_REVIEW"),
+            (409, "NOT_IN_REVIEW"),
+        ]
+    );
+    assert_eq!(stuck.voids_asked(), 0);
+    assert_eq!(stuck.closings().await, []);
+    assert_eq!(stuck.service.status_of(stuck.id).await, "REQUESTED");
+}
+
+#[tokio::test]
+async fn a_close_whose_audit_row_cannot_be_written_voids_nothing() {
+    let stuck = Stuck::before_the_debit().await;
+    stuck.money_service_answers_again();
+    sqlx::query(
+        "ALTER TABLE review_action ADD CONSTRAINT refuses_every_row CHECK (action = 'NEVER')",
+    )
+    .execute(stuck.service.database.pool())
+    .await
+    .unwrap();
+
+    let (status, _) = stuck.close().await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(stuck.voids_asked(), 0);
+    assert_eq!(stuck.reviews().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_debit_that_was_voided_and_whose_payment_was_not_closed_ends_the_payment_failed_when_tried_again()
+ {
+    let stuck = Stuck::before_the_debit().await;
+    stuck.money_service_answers_again();
+    stuck.service.jaypay.with(|ledger| {
+        ledger.money_results.insert(
+            stuck.debit(),
+            json!({"moneyChangingRequestId": stuck.debit(), "moneyChangingType": 2, "moneyChangingResultStatus": 4, "amount": 3000}).to_string(),
+        )
+    });
+
+    let tried = stuck
+        .retry(json!({"reasonCode": "OTHER", "reason": "Once more"}))
+        .await;
+
+    assert_eq!(tried.0, StatusCode::OK, "{}", tried.1);
+    assert_eq!(tried.1["paymentStatus"], "FAILED");
+    assert_eq!(stuck.service.jaypay.balance(&stuck.payer), 10000);
+    assert_eq!(stuck.reviews().await.len(), 0);
 }

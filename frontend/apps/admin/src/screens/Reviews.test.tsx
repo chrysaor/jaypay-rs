@@ -23,6 +23,7 @@ const review = {
 const remittances = {
   'GET /api/remittance/remittance/reviews': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
+  'GET /api/membership/memberships/pending-accounts': { body: [] },
 }
 
 describe('reviews', () => {

@@ -211,8 +211,8 @@ async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_
         held.push((service.paid(&merchant, 1000).await, error.to_owned()));
     }
 
-    payment_service::settle_once(&service.payments).await;
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     assert_eq!(reasons(&service).await, held);
     assert_eq!(service.jaypay.sent(), Vec::<String>::new());
@@ -239,7 +239,7 @@ async fn a_payment_whose_payout_the_ledger_refuses_for_its_debit_is_listed_with_
     service
         .jaypay
         .with(|ledger| ledger.ledger_refusing_with.clear());
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     assert_eq!(reasons(&service).await, []);
 }
@@ -253,6 +253,7 @@ async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_it
         .execute(service.database.pool())
         .await
         .unwrap();
+    let approved_two_hours_ago = std::time::Instant::now();
     let silent = Waiting::for_the_answer_of_the_bank().await;
 
     service.settle().await;
@@ -264,7 +265,8 @@ async fn an_unpaid_payment_says_its_merchant_its_amount_how_long_it_waits_and_it
     assert_eq!(listed[0]["amount"], 1000);
     assert_eq!(listed[0]["reason"], "NO_BANK_ACCOUNT");
     assert!(listed[0]["paidAt"].is_string());
-    assert!((7190..7260).contains(&listed[0]["waitingSeconds"].as_i64().unwrap()));
+    let waited_at_most = 7210 + approved_two_hours_ago.elapsed().as_secs() as i64;
+    assert!((7190..waited_at_most).contains(&listed[0]["waitingSeconds"].as_i64().unwrap()));
     assert_eq!(listed[0]["payoutId"], Value::Null);
     assert_eq!(listed[0]["payoutStatus"], Value::Null);
     let with_a_payout = unpaid(&silent.service).await;
@@ -321,8 +323,9 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     .execute(service.database.pool())
     .await
     .unwrap();
+    let approved_two_hours_ago = std::time::Instant::now();
 
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     let metrics = service.metrics().await;
     assert_eq!(
@@ -342,7 +345,8 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
     .unwrap()
     .parse()
     .unwrap();
-    assert!((7190..7260).contains(&oldest), "{oldest}");
+    let waited_at_most = 7210 + approved_two_hours_ago.elapsed().as_secs() as i64;
+    assert!((7190..waited_at_most).contains(&oldest), "{oldest}");
     for reason in [
         "MERCHANT_SWITCHED_OFF",
         "LEDGER_REFUSED",
@@ -377,7 +381,7 @@ async fn the_gauges_count_the_unpaid_payments_of_each_reason_and_the_age_of_the_
             (ACCOUNT.0.to_owned(), ACCOUNT.1.to_owned()),
         )
     });
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
     assert_eq!(
         gauge(
             &service.metrics().await,
@@ -401,7 +405,7 @@ async fn a_payment_whose_merchant_account_is_not_valid_records_and_sends_nothing
     let without_account = service.jaypay.merchant();
     let no_account = service.paid(&without_account, 2000).await;
 
-    payment_service::settle_once(&service.payments).await;
+    payment_service::settle_once(&service.payments, &service.balances).await;
 
     assert_eq!(service.status_of(payment).await, "PAID");
     assert_eq!(service.jaypay.payout_records(), Vec::<String>::new());
@@ -721,7 +725,7 @@ async fn nothing_is_asked_while_the_payouts_are_stopped_the_ledger_is_off_or_unr
     let (lifted, _) = service
         .lift(
             Some("admin-lee"),
-            r#"{"reason":"The ledger was corrected"}"#,
+            r#"{"reasonCode":"OTHER","reason":"The ledger was corrected"}"#,
         )
         .await;
     switch(service, &merchant.to_string(), "SUSPENDED").await;

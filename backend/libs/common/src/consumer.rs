@@ -320,6 +320,7 @@ async fn until_done<T, F: Future<Output = Result<T, sqlx::Error>>>(
         match attempt().await {
             Ok(value) => return value,
             Err(failure) => {
+                crate::database::noted(&failure);
                 warn!(error = %failure, "Could not {what} a partition, and will try again");
                 sleep(wait).await;
                 wait = (wait * 2).min(LAST_RETRY);

@@ -1,6 +1,7 @@
 use std::{
     error::Error,
     fmt,
+    path::PathBuf,
     time::{Duration, Instant},
 };
 
@@ -17,7 +18,8 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
     metrics::Metrics,
-    staff::{SERVICE_HEADER, STAFF_HEADER},
+    service_identity::{TOKEN_DIRECTORY, TOKEN_HEADER},
+    staff::SERVICE_HEADER,
 };
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
@@ -73,6 +75,7 @@ impl Error for Unanswered {
 pub struct HttpClient {
     client: Client,
     metrics: Metrics,
+    tokens: PathBuf,
 }
 
 impl HttpClient {
@@ -88,7 +91,27 @@ impl HttpClient {
             .timeout(request_timeout)
             .default_headers(caller)
             .build()?;
-        Ok(Self { client, metrics })
+        Ok(Self {
+            client,
+            metrics,
+            tokens: PathBuf::from(TOKEN_DIRECTORY),
+        })
+    }
+
+    pub fn with_tokens(self, directory: impl Into<PathBuf>) -> Self {
+        Self {
+            tokens: directory.into(),
+            ..self
+        }
+    }
+
+    async fn token_for(&self, base: &Url) -> Option<String> {
+        let audience = base.host_str()?;
+        let token = tokio::fs::read_to_string(self.tokens.join(audience))
+            .await
+            .ok()?;
+        let token = token.trim();
+        (!token.is_empty()).then(|| token.to_owned())
     }
 
     pub async fn get<T: DeserializeOwned>(
@@ -97,8 +120,24 @@ impl HttpClient {
         route: &'static str,
         variables: &[&str],
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::GET, base, route, variables, None::<&()>, None)
-            .await
+        self.get_with_query(base, route, variables, &[]).await
+    }
+
+    pub async fn get_with_query<T: DeserializeOwned>(
+        &self,
+        base: &Url,
+        route: &'static str,
+        variables: &[&str],
+        query: &[(&str, &str)],
+    ) -> Result<Reply<T>, Unanswered> {
+        self.send(Method::GET, base, route, variables, |request| {
+            if query.is_empty() {
+                request
+            } else {
+                request.query(query)
+            }
+        })
+        .await
     }
 
     pub async fn post<B: Serialize, T: DeserializeOwned>(
@@ -108,49 +147,22 @@ impl HttpClient {
         variables: &[&str],
         body: &B,
     ) -> Result<Reply<T>, Unanswered> {
-        self.send(Method::POST, base, route, variables, Some(body), None)
-            .await
-    }
-
-    pub async fn post_as_staff<B: Serialize, T: DeserializeOwned>(
-        &self,
-        base: &Url,
-        route: &'static str,
-        variables: &[&str],
-        staff: &str,
-        body: &B,
-    ) -> Result<Reply<T>, Unanswered> {
-        self.send(
-            Method::POST,
-            base,
-            route,
-            variables,
-            Some(body),
-            Some(staff),
-        )
+        self.send(Method::POST, base, route, variables, |request| {
+            request.json(body)
+        })
         .await
     }
 
-    async fn send<B: Serialize, T: DeserializeOwned>(
+    async fn send<T: DeserializeOwned>(
         &self,
         method: Method,
         base: &Url,
         route: &'static str,
         variables: &[&str],
-        body: Option<&B>,
-        staff: Option<&str>,
+        prepare: impl FnOnce(RequestBuilder) -> RequestBuilder,
     ) -> Result<Reply<T>, Unanswered> {
         let raw = self
-            .exchange(method, base, route, variables, |request| {
-                let request = match staff {
-                    Some(staff) => request.header(STAFF_HEADER, staff),
-                    None => request,
-                };
-                match body {
-                    Some(body) => request.json(body),
-                    None => request,
-                }
-            })
+            .exchange(method, base, route, variables, prepare)
             .await?;
         let body = if raw.status.is_success() && !raw.body.trim_ascii().is_empty() {
             Some(serde_json::from_slice(&raw.body).map_err(Unanswered::Unreadable)?)
@@ -190,12 +202,19 @@ impl HttpClient {
                     &mut HeaderInjector(&mut headers),
                 )
             });
-            let request = prepare(self.client.request(method.clone(), url).headers(headers));
+            let mut request = self.client.request(method.clone(), url).headers(headers);
+            if let Some(token) = self.token_for(base).await {
+                request = request.header(TOKEN_HEADER, token);
+            }
+            let request = prepare(request);
             let response = request.send().await.map_err(Unanswered::Transport)?;
             status = Some(response.status());
             Span::current().record("http.response.status_code", response.status().as_u16());
             let answered = response.status();
-            let body = response.bytes().await.map_err(Unanswered::Transport)?;
+            let body = response.bytes().await.map_err(|failure| {
+                status = None;
+                Unanswered::Transport(failure)
+            })?;
             Ok(RawReply {
                 status: answered,
                 body: body.to_vec(),
@@ -232,6 +251,42 @@ fn resolve(base: &Url, route: &str, variables: &[&str]) -> Url {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn counts_an_answer_cut_off_after_its_status_as_unanswered() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            let _ = stream.read(&mut request).await;
+            stream
+                .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 100\r\n\r\n{\"a\"")
+                .await
+                .unwrap();
+        });
+        let metrics = Metrics::default();
+        let client = HttpClient::new("test", metrics.clone(), REQUEST_TIMEOUT).unwrap();
+        let base = Url::parse(&format!("http://{address}")).unwrap();
+
+        let reply = client
+            .get::<serde_json::Value>(&base, "/members/{id}", &["7"])
+            .await;
+
+        assert!(matches!(reply, Err(Unanswered::Transport(_))), "{reply:?}");
+        let text = metrics.encode();
+        assert!(
+            text.contains(
+                r#"http_client_requests_seconds_count{method="GET",uri="/members/{id}",status="IO_ERROR",outcome="UNKNOWN"} 1"#
+            ),
+            "{text}"
+        );
+    }
 
     #[test]
     fn puts_each_variable_into_one_encoded_segment() {

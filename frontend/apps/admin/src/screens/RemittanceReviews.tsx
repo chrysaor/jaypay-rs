@@ -12,6 +12,7 @@ import {
   type RemittanceReview,
   type RemittanceReviewAction,
 } from '../api/remittanceReview'
+import { isApproval, waitingFor } from '../api/approval'
 import { useAccess } from '../permissions'
 import { PaymentReviews } from './PaymentReviews'
 
@@ -19,6 +20,11 @@ const closings: Partial<Record<string, string>> = {
   BANK_VOIDED: 'The bank cancelled the transfer, so the sender was refunded. ',
   CLOSED_WITHOUT_THE_BANK:
     'The bank did not answer the cancel, so you closed the transfer as not paid and the sender was refunded. The sweep keeps asking the bank. ',
+  REFUND_CLOSED: 'The ledger still refuses the refund, so you closed it and the sender stays debited. ',
+  LEDGER_REFUNDED:
+    'The ledger took the refund now, so the sender has the money back and nothing was closed by hand. ',
+  ALREADY_REFUNDED:
+    'The ledger answered that another request already refunded the sender, so nothing was closed by hand. ',
 }
 
 function Actions({ review }: { review: RemittanceReview }) {
@@ -46,6 +52,7 @@ function Actions({ review }: { review: RemittanceReview }) {
   const blocked = act.isPending || reason.trim() === ''
   const mismatch = review.reviewReason === 'BANK_ANSWER_MISMATCH'
   const paidTwice = review.reviewReason === 'REFUNDED_BUT_PAID'
+  const refundRefused = review.reviewReason === 'REFUND_REFUSED'
   const closes = review.reviewReason === 'BANK_STILL_PROCESSING' || review.reviewReason === 'BANK_NOT_REACHED'
   const unproven = blocked || reference.trim() === ''
   return (
@@ -117,15 +124,27 @@ function Actions({ review }: { review: RemittanceReview }) {
             >
               Try again
             </button>
-            <button
-              type="button"
-              disabled={blocked || review.state === 'REQUESTED'}
-              onClick={() => {
-                send('refund')
-              }}
-            >
-              Refund the sender
-            </button>
+            {refundRefused ? (
+              <button
+                type="button"
+                disabled={unproven}
+                onClick={() => {
+                  send('close-refused-refund')
+                }}
+              >
+                Close the refused refund
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={unproven || review.state === 'REQUESTED'}
+                onClick={() => {
+                  send('refund')
+                }}
+              >
+                Refund the sender
+              </button>
+            )}
             {closes ? (
               <>
                 <button
@@ -151,7 +170,11 @@ function Actions({ review }: { review: RemittanceReview }) {
           </>
         )}
       </div>
-      {act.data ? (
+      {act.data && isApproval(act.data) ? (
+        <p className="notice notice-success" role="status">
+          {waitingFor(act.data)}
+        </p>
+      ) : act.data ? (
         <p className="notice notice-success" role="status">
           {act.data.decidedBy === 'BANK'
             ? `The bank answered ${act.data.bankAnswer ?? ''}, so its answer decided instead of yours. `
@@ -162,6 +185,16 @@ function Actions({ review }: { review: RemittanceReview }) {
       ) : null}
       <ErrorNotice error={act.error} />
     </div>
+  )
+}
+
+function RefundRefusal({ review }: { review: RemittanceReview }) {
+  if (review.refundRefusal === null) return null
+  return (
+    <>
+      <br />
+      <span>Refund refusal: {review.refundRefusal}</span>
+    </>
   )
 }
 
@@ -195,14 +228,19 @@ export function RemittanceReviews() {
         Remittances the sweep gave up on, transfers the bank has processed for too long, transfers whose inquiry has not
         reached the bank for too long, and transfers the bank refused although their money moved. Trying again asks the
         bank about a transfer before it sends anything, and sends the call that got no answer once more. A refund gives
-        the sender the amount back through the ledger, and is off while nobody knows whether the sender was debited. A
+        the sender the amount back through the ledger with the reference of the evidence, and is off while nobody knows
+        whether the sender was debited. A refund or a closing above an amount, or after a staff member acted alone on
+        enough money today, waits on the Approvals page for a second person, and above a larger amount also for an
+        admin. A
         transfer the bank still processes or that the inquiry does not reach is closed as paid or as not paid with the
         reference of the evidence from the bank. Both ask the bank once more first, and a settled answer of the bank
         decides instead of the person. Closing as not paid asks the bank to cancel the transfer before it refunds the
         sender, and when the bank does not answer the cancel the person closes it and the sweep keeps asking the bank.
         A remittance the bank paid after that went out twice: claim the money back, then acknowledge it with the
         reference of the evidence. A mismatch with the bank is only confirmed, with the reference of the evidence from
-        the bank. Every action is recorded with its reason code, reason and reference, and the record
+        the bank. A refund the ledger refuses is listed at once with the reason of the ledger: trying again asks the
+        ledger once more, and closing the refused refund, with the reference of the evidence of what was done for the
+        sender, asks the ledger first and lets its answer decide when it takes the refund now. Every action is recorded with its reason code, reason and reference, and the record
         is never changed.
       </p>
       <ErrorNotice error={reviews.error} />
@@ -234,6 +272,7 @@ export function RemittanceReviews() {
                 <td>{reviewReasons[review.reviewReason]}</td>
                 <td>
                   {review.lastError}
+                  <RefundRefusal review={review} />
                   <BankAnswer review={review} />
                 </td>
                 {editMembers ? (

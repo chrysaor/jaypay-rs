@@ -47,9 +47,9 @@ async fn the_management_port_answers_the_pool_the_request_timings_and_the_payout
         "db_pool_connections_active ",
         "db_pool_connections_idle ",
         "db_pool_connections_pending 0",
-        "db_pool_connections_max 3",
+        "db_pool_connections_max 10",
         "# TYPE jaypay_settlement_payouts_stopped gauge",
-        "# HELP jaypay_settlement_payouts_stopped 1 while settlement pays nothing out until an admin lifts the payout stop, 0 while it pays out",
+        "# HELP jaypay_settlement_payouts_stopped 1 while settlement pays nothing out until a settlement manager lifts the payout stop, 0 while it pays out",
         "jaypay_settlement_payouts_stopped 0",
     ] {
         assert!(

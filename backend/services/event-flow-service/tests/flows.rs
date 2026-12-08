@@ -440,6 +440,71 @@ async fn collects_the_steps_of_a_remittance_a_payment_and_a_settlement_under_the
 }
 
 #[tokio::test]
+async fn collects_the_steps_of_a_refund_under_its_own_type_and_ends_it_once_the_payer_is_refunded()
+{
+    let flows = EventFlow::start().await;
+    let (refunded, refused) = (flow_id(), flow_id());
+
+    for record in [
+        step(
+            "REFUND",
+            &refunded,
+            "REFUND_REQUESTED",
+            "payment-service",
+            "SUCCEEDED",
+            None,
+            at(0),
+        ),
+        step(
+            "REFUND",
+            &refused,
+            "REFUND_REQUESTED",
+            "payment-service",
+            "SUCCEEDED",
+            None,
+            at(0),
+        ),
+    ] {
+        flows.send(&record).await;
+    }
+    assert_eq!(
+        flows.flow("REFUND", &refunded).await["status"],
+        "IN_PROGRESS"
+    );
+
+    for record in [
+        step(
+            "REFUND",
+            &refunded,
+            "PAYER_REFUNDED",
+            "payment-service",
+            "SUCCEEDED",
+            None,
+            at(10),
+        ),
+        step(
+            "REFUND",
+            &refused,
+            "PAYER_REFUNDED",
+            "payment-service",
+            "FAILED",
+            Some("REFUND_OVER_THE_PAYMENT"),
+            at(10),
+        ),
+    ] {
+        flows.send(&record).await;
+    }
+
+    let done = flows.flow("REFUND", &refunded).await;
+    assert_eq!(done["status"], "SUCCEEDED");
+    assert_eq!(steps(&done), ["REFUND_REQUESTED", "PAYER_REFUNDED"]);
+    let failed = flows.flow("REFUND", &refused).await;
+    assert_eq!(failed["status"], "FAILED");
+    assert_eq!(failed["failedStep"], "PAYER_REFUNDED");
+    assert_eq!(flows.get("/flows?flowType=REFUND").await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn skips_a_step_that_belongs_to_another_type_of_flow() {
     let flows = EventFlow::start().await;
     let id = flow_id();

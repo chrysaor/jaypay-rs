@@ -1,0 +1,361 @@
+use std::sync::Arc;
+
+use jaypay_common::{
+    approval::{AloneToday, Tiers},
+    approval_book::{
+        AloneAction, AloneBook, ApprovalRequest, Approvals, CarriedOut, CarryOut, carried_out_in,
+    },
+    staff::StaffReason,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{PgConnection, PgPool};
+use tracing::{info, warn};
+use uuid::Uuid;
+
+use crate::{
+    Money,
+    application::{Books, ReviewFailed},
+    domain::{Account, AccountType, Entry, Line, Reason, ReasonCode, Resolution},
+};
+
+pub const SERVICE: &str = "money-service";
+pub const LEDGER_ADJUSTMENT: &str = "LEDGER_ADJUSTMENT";
+pub const RESOLVE_REVIEW: &str = "RESOLVE_RECHARGE_REVIEW";
+const LONGEST_INCIDENT: usize = 200;
+const MOST_LINES: usize = 20;
+
+pub struct MoneyCarry {
+    pub money: Arc<Money>,
+    pub pool: PgPool,
+    #[cfg(feature = "failpoints")]
+    pub failpoints: Arc<crate::failpoints::FailPointRegistry>,
+}
+
+pub struct StaffActions {
+    pub money: Arc<Money>,
+    pub approvals: Arc<Approvals<MoneyCarry>>,
+    pub tiers: Tiers,
+    pub alone: PgAloneBook,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AdjustmentLine {
+    pub account_type: String,
+    #[serde(default)]
+    pub account_owner: String,
+    pub amount: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Adjustment {
+    pub lines: Vec<AdjustmentLine>,
+    pub incident: String,
+    pub amount: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Adjusted {
+    pub adjustment_id: i64,
+    pub entry_key: String,
+    pub amount: i64,
+    pub incident: String,
+    pub proposed_by: String,
+    pub approval_id: Option<i64>,
+    pub lines: Vec<AdjustmentLine>,
+}
+
+impl Adjustment {
+    pub fn read(lines: Vec<AdjustmentLine>, incident: Option<String>) -> Option<Self> {
+        let incident = incident
+            .map(|incident| incident.trim().to_owned())
+            .filter(|incident| {
+                !incident.is_empty() && incident.chars().count() <= LONGEST_INCIDENT
+            })?;
+        Self::checked(lines, incident)
+    }
+
+    pub fn of(detail: &Value) -> Option<Self> {
+        let lines: Vec<AdjustmentLine> = serde_json::from_value(detail["lines"].clone()).ok()?;
+        Self::checked(lines, detail["incident"].as_str()?.to_owned())
+    }
+
+    fn checked(lines: Vec<AdjustmentLine>, incident: String) -> Option<Self> {
+        if lines.len() > MOST_LINES {
+            return None;
+        }
+        let entry = Entry::adjustment("adjustment:check", ledger_lines(&lines)?)?;
+        Some(Self {
+            amount: entry.debits(),
+            lines,
+            incident,
+        })
+    }
+
+    pub fn detail(&self) -> Value {
+        json!({"lines": self.lines, "incident": self.incident})
+    }
+}
+
+fn ledger_lines(lines: &[AdjustmentLine]) -> Option<Vec<Line>> {
+    lines
+        .iter()
+        .map(|line| {
+            Some(Line {
+                account: Account::new(
+                    AccountType::named(&line.account_type)?,
+                    line.account_owner.trim(),
+                )?,
+                amount: line.amount,
+            })
+        })
+        .collect()
+}
+
+pub fn reason_of(reason: &StaffReason) -> Option<Reason> {
+    Some(Reason {
+        code: ReasonCode::named(reason.code)?,
+        note: reason.note.clone(),
+        reference: reason.reference.clone(),
+        staff: reason.staff.clone(),
+    })
+}
+
+pub async fn adjust(
+    connection: &mut PgConnection,
+    adjustment: &Adjustment,
+    by: &StaffReason,
+    approval_id: Option<i64>,
+) -> Result<Adjusted, sqlx::Error> {
+    let key = format!("adjustment:{}", Uuid::new_v4());
+    let entry = ledger_lines(&adjustment.lines)
+        .and_then(|lines| Entry::adjustment(&key, lines))
+        .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
+    Books::record(&mut *connection, &entry).await.map_err(|_| {
+        sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
+    })?;
+    let adjustment_id: i64 = sqlx::query_scalar(
+        "INSERT INTO ledger_adjustment (entry_key, amount, incident, proposed_by, reason_code, reason, reference, approval_id) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING adjustment_id",
+    )
+    .bind(&key)
+    .bind(adjustment.amount)
+    .bind(&adjustment.incident)
+    .bind(&by.staff)
+    .bind(by.code)
+    .bind(&by.note)
+    .bind(by.reference.as_deref().unwrap_or_default())
+    .bind(approval_id)
+    .fetch_one(&mut *connection)
+    .await?;
+    info!(
+        adjustment_id,
+        entry_key = key,
+        amount = adjustment.amount,
+        incident = adjustment.incident,
+        staff = by.staff,
+        approval_id,
+        "A staff member adjusted the ledger"
+    );
+    Ok(Adjusted {
+        adjustment_id,
+        entry_key: key,
+        amount: adjustment.amount,
+        incident: adjustment.incident.clone(),
+        proposed_by: by.staff.clone(),
+        approval_id,
+        lines: adjustment.lines.clone(),
+    })
+}
+
+#[derive(Clone)]
+pub struct PgAloneBook {
+    pool: PgPool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AloneRecorded {
+    pub recorded: bool,
+    pub total_before: i64,
+}
+
+impl PgAloneBook {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+
+    pub async fn record(
+        &self,
+        action: &AloneAction<'_>,
+        limit: i64,
+    ) -> Result<AloneRecorded, sqlx::Error> {
+        let staff = action.staff.trim();
+        let key = format!(
+            "{}:{}:{}:{}",
+            action.service, action.action, action.subject, staff
+        );
+        let mut transaction = self.pool.begin().await?;
+        let day: String =
+            sqlx::query_scalar("SELECT ((now() AT TIME ZONE 'Asia/Seoul')::date)::text")
+                .fetch_one(&mut *transaction)
+                .await?;
+        sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+            .bind(format!("staff-alone:{staff}:{day}"))
+            .execute(&mut *transaction)
+            .await?;
+        let total_before: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(amount), 0)::bigint FROM staff_alone_action \
+             WHERE staff = $1 AND business_day = $2::date AND action_key <> $3",
+        )
+        .bind(staff)
+        .bind(&day)
+        .bind(&key)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let earlier: Option<i64> =
+            sqlx::query_scalar("SELECT amount FROM staff_alone_action WHERE action_key = $1")
+                .bind(&key)
+                .fetch_optional(&mut *transaction)
+                .await?;
+        let recorded = if earlier.is_some() {
+            true
+        } else if total_before > limit {
+            false
+        } else {
+            sqlx::query(
+                "INSERT INTO staff_alone_action (action_key, staff, business_day, service, action, subject, amount) \
+                 VALUES ($1, $2, $3::date, $4, $5, $6, $7)",
+            )
+            .bind(&key)
+            .bind(staff)
+            .bind(&day)
+            .bind(action.service)
+            .bind(action.action)
+            .bind(action.subject)
+            .bind(action.amount)
+            .execute(&mut *transaction)
+            .await?;
+            true
+        };
+        transaction.commit().await?;
+        info!(
+            staff,
+            service = action.service,
+            action = action.action,
+            subject = action.subject,
+            amount = action.amount,
+            total_before,
+            recorded,
+            "An action a staff member takes alone was counted toward the day"
+        );
+        Ok(AloneRecorded {
+            recorded,
+            total_before,
+        })
+    }
+}
+
+impl AloneBook for PgAloneBook {
+    async fn record_alone(&self, action: &AloneAction<'_>, limit: i64) -> AloneToday {
+        match self.record(action, limit).await {
+            Ok(AloneRecorded {
+                recorded: true,
+                total_before,
+            }) => AloneToday::Total(total_before),
+            Ok(AloneRecorded { total_before, .. }) => {
+                AloneToday::Total(total_before.max(limit.saturating_add(1)))
+            }
+            Err(error) => {
+                warn!(%error, "The book of actions taken alone failed, so the action waits for approval");
+                AloneToday::Unknown
+            }
+        }
+    }
+}
+
+impl MoneyCarry {
+    async fn adjust_approved(&self, request: &ApprovalRequest) -> CarriedOut {
+        let Some(adjustment) = Adjustment::of(&request.detail) else {
+            return CarriedOut::Overtaken("ADJUSTMENT_UNREADABLE".to_owned());
+        };
+        let written = async {
+            let mut transaction = self.pool.begin().await?;
+            let earlier: Option<i64> = sqlx::query_scalar(
+                "SELECT adjustment_id FROM ledger_adjustment WHERE approval_id = $1",
+            )
+            .bind(request.id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            if earlier.is_none() {
+                adjust(
+                    &mut transaction,
+                    &adjustment,
+                    &request.requester(),
+                    Some(request.id),
+                )
+                .await?;
+            }
+            carried_out_in(&mut transaction, request.id, "ADJUSTED").await?;
+            transaction.commit().await
+        };
+        match written.await {
+            Ok(()) => CarriedOut::Done("ADJUSTED".to_owned()),
+            Err(error) => CarriedOut::NotYet(error.to_string()),
+        }
+    }
+
+    async fn resolve_approved(&self, request: &ApprovalRequest) -> CarriedOut {
+        let (Some(request_id), Some(resolution), Some(reason)) = (
+            request.detail["requestId"].as_str(),
+            request.detail["outcome"]
+                .as_str()
+                .and_then(Resolution::named),
+            reason_of(&request.requester()),
+        ) else {
+            return CarriedOut::Overtaken("RESOLUTION_UNREADABLE".to_owned());
+        };
+        match self
+            .money
+            .resolve_review(request_id, resolution, &reason, Some(request.id))
+            .await
+        {
+            Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
+            Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
+            Err(ReviewFailed::StoreFailed) => {
+                CarriedOut::NotYet("the store failed to resolve the review".to_owned())
+            }
+        }
+    }
+}
+
+impl CarryOut for MoneyCarry {
+    async fn carry_out(&self, request: &ApprovalRequest) -> CarriedOut {
+        #[cfg(feature = "failpoints")]
+        fail_parallel::fail_point!(
+            self.failpoints.clone(),
+            crate::failpoints::APPROVAL_BEFORE_CARRY_OUT
+        );
+        match request.action.as_str() {
+            LEDGER_ADJUSTMENT => self.adjust_approved(request).await,
+            RESOLVE_REVIEW => self.resolve_approved(request).await,
+            other => CarriedOut::Overtaken(format!("UNKNOWN_ACTION {other}")),
+        }
+    }
+
+    async fn still_fits(&self, request: &ApprovalRequest) -> Option<bool> {
+        match request.action.as_str() {
+            RESOLVE_REVIEW => {
+                let request_id = request.detail["requestId"].as_str()?;
+                self.money
+                    .in_review(request_id)
+                    .await
+                    .ok()
+                    .map(|change| change.is_some())
+            }
+            _ => Some(true),
+        }
+    }
+}

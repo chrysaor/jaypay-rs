@@ -1,6 +1,6 @@
 mod support;
 
-use durably_deadline::Outcome;
+use durably::deadline::Outcome;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::metrics::GaveUpGauges;
 use reqwest::StatusCode;

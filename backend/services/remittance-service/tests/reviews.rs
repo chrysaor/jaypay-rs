@@ -639,7 +639,7 @@ async fn an_action_on_a_remittance_that_is_not_in_review_is_refused() {
             "00000000-0000-0000-0000-000000000000",
             "refund",
             Some(STAFF),
-            json!({"reasonCode": "OTHER", "reason": "A guess"}),
+            json!({"reasonCode": "OTHER", "reason": "A guess", "reference": "CASE-1"}),
         )
         .await;
     let not_an_id = stuck

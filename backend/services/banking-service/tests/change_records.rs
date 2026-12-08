@@ -17,12 +17,13 @@ type Row = (
     Option<String>,
     Option<String>,
     Option<String>,
+    Option<String>,
 );
 
 async fn rows(banking: &Banking) -> Vec<Row> {
     sqlx::query_as(
-        "SELECT membership_id, account_before, account_after, changed_by, staff, reason_code, reason, service \
-         FROM bank_account_change ORDER BY change_id",
+        "SELECT membership_id, account_before, account_after, changed_by, staff, reason_code, reason, service, \
+         service_proof FROM bank_account_change ORDER BY change_id",
     )
     .fetch_all(banking.database.pool())
     .await
@@ -47,6 +48,7 @@ fn row(
         code.map(str::to_owned),
         reason.map(str::to_owned),
         (by == "SYSTEM").then(|| CALLER.to_owned()),
+        (by == "SYSTEM").then(|| "DECLARED".to_owned()),
     )
 }
 
@@ -331,7 +333,9 @@ async fn staff_and_the_member_read_the_account_history_newest_first_and_only_sta
     assert_eq!(changes[1]["accountBefore"], Value::Null);
     assert_eq!(changes[1]["changedBy"], "SYSTEM");
     assert_eq!(changes[1]["service"], CALLER);
+    assert_eq!(changes[1]["serviceProof"], "DECLARED");
     assert_eq!(newest["service"], Value::Null);
+    assert_eq!(newest["serviceProof"], Value::Null);
     let mut without_staff = by_staff.clone();
     without_staff["changes"][0]["staff"] = Value::Null;
     assert_eq!(by_member, without_staff);
@@ -420,13 +424,45 @@ const RECORDED: &[(&str, &str)] = &[
     ("POST", "/banking/account/register-eda"),
     ("POST", "/banking/firmbanking/void"),
     ("POST", "/banking/firmbanking/close-as-not-paid"),
+    (
+        "POST",
+        "/banking/statement-reconciliation/differences/{differenceId}/investigate",
+    ),
+    (
+        "POST",
+        "/banking/statement-reconciliation/differences/{differenceId}/resolve",
+    ),
 ];
+
+async fn a_difference(banking: &Banking) -> i64 {
+    let day: time::Date = sqlx::query_scalar(
+        "INSERT INTO pretend_bank_received_transfer \
+         (request_id, bank_decision, money_moved, amount, from_account, to_account, received_at) \
+         SELECT $1, 'ACCEPTED', true, 400, '300-1', $2, now() - interval '1 day' * (2 + kept.days) \
+         FROM (SELECT count(*)::int AS days FROM bank_statement) kept \
+         RETURNING (received_at AT TIME ZONE $3)::date",
+    )
+    .bind(support::new_request_id())
+    .bind(support::COMPANY_BANK_ACCOUNT_NUMBER)
+    .bind(support::BUSINESS_DAY_ZONE)
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap();
+    banking.statements.reconcile(day).await.unwrap();
+    sqlx::query_scalar(
+        "SELECT max(difference_id) FROM bank_statement_difference WHERE state = 'OPEN'",
+    )
+    .fetch_one(banking.database.pool())
+    .await
+    .unwrap()
+}
 
 async fn recorded(banking: &Banking) -> usize {
     banking
         .rows(
             "SELECT ((SELECT count(*) FROM bank_account_change) \
-             + (SELECT count(*) FROM bank_transfer_closing))::text",
+             + (SELECT count(*) FROM bank_transfer_closing) \
+             + (SELECT count(*) FROM bank_statement_difference_change WHERE changed_by = 'STAFF'))::text",
         )
         .await[0]
         .parse()
@@ -439,13 +475,25 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
     banking.members.answer("1", Reply::member(true));
 
     for (method, path) in RECORDED {
+        let path = if path.contains("{differenceId}") {
+            path.replace("{differenceId}", &a_difference(&banking).await.to_string())
+        } else {
+            (*path).to_owned()
+        };
         let before = recorded(&banking).await;
         let request = banking.client().post(format!("{}{path}", banking.service));
-        let request = if path.starts_with("/banking/firmbanking/") {
+        let request = if path.starts_with("/banking/statement-reconciliation/") {
             request.header("x-jaypay-staff", STAFF).json(&json!({
+                "reasonCode": "CONFIRMED_WITH_THE_OTHER_SIDE",
+                "reason": "The bank confirmed the line",
+                "reference": "BANK-CASE-1",
+            }))
+        } else if path.starts_with("/banking/firmbanking/") {
+            request.json(&json!({
                 "requestId": support::new_request_id(),
                 "reasonCode": "OTHER",
                 "reason": "The bank cannot find the transfer",
+                "staff": STAFF,
             }))
         } else {
             request
@@ -463,4 +511,55 @@ async fn every_route_that_changes_a_bank_account_writes_a_row_of_its_history() {
             "{method} {path} wrote no row"
         );
     }
+}
+
+#[tokio::test]
+async fn a_registration_from_a_service_the_cluster_proved_records_that_the_name_is_proven() {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+
+    let (status, _) = banking
+        .send(register(&banking, account("1", "100-1")).header("x-jaypay-service-proof", "PROVEN"))
+        .await;
+
+    assert_eq!(status, StatusCode::OK);
+    let (_, history) = banking
+        .send(
+            banking
+                .client()
+                .get(format!("{}/banking/account/1/changes", banking.service))
+                .header("x-jaypay-staff", STAFF),
+        )
+        .await;
+    assert_eq!(history["changes"][0]["service"], CALLER);
+    assert_eq!(history["changes"][0]["serviceProof"], "PROVEN");
+}
+
+#[tokio::test]
+async fn only_a_change_by_a_service_says_how_its_name_was_known() {
+    let banking = Banking::start().await;
+    banking.members.answer("1", Reply::member(true));
+    banking
+        .post_json(
+            "/banking/account/register",
+            &registration("1", "100-1", true),
+        )
+        .await;
+    let insert = |by: &'static str, service: Option<&'static str>, proof: &'static str| {
+        sqlx::query(
+            "INSERT INTO bank_account_change \
+             (membership_id, account_after, changed_by, staff, reason_code, reason, service, service_proof) \
+             SELECT '1', max(registered_bank_account_id), $1, $2, 'OTHER', 'Looked', $3, $4 \
+             FROM registered_bank_account",
+        )
+        .bind(by)
+        .bind((by == "STAFF").then_some(STAFF))
+        .bind(service)
+        .bind(proof)
+        .execute(banking.database.pool())
+    };
+
+    assert!(insert("SYSTEM", Some(CALLER), "PROVEN").await.is_ok());
+    assert!(insert("SYSTEM", Some(CALLER), "TRUSTED").await.is_err());
+    assert!(insert("STAFF", None, "DECLARED").await.is_err());
 }

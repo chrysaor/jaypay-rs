@@ -2,7 +2,9 @@ gateway:
   banking-service: [http]
   event-flow-service: [http]
   frontend-admin: [http]
+  frontend-developers: [http]
   frontend-partner: [http]
+  frontend-settlement: [http]
   frontend-web: [http]
   keycloak: [http]
   membership-service: [http]
@@ -34,8 +36,10 @@ calls:
   payment-service:
     management: [platform/prometheus]
   postgres:
-    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-query-service, money-service, payment-service, remittance-service]
+    postgres: [banking-service, event-flow-service, keycloak, membership-service, money-query-service, money-service, payment-service, remittance-service, settlement-clickhouse]
   remittance-service:
     management: [platform/prometheus]
+  settlement-clickhouse:
+    http: [payment-service]
   vault:
     http: [membership-service]

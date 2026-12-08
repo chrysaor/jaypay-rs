@@ -2,9 +2,11 @@ image:
   registry: localhost
   tag: working-tree
   pullPolicy: Never
+gatewayAccount: "system:serviceaccount:envoy-gateway-system:envoy-prod-gateway-"
 env:
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.platform:4318
   OTEL_RESOURCE_ATTRIBUTES: deployment.environment.name=prod
+  SERVICE_IDENTITY: proven
 resources:
   requests:
     cpu: 50m

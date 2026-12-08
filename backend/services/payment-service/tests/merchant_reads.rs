@@ -130,6 +130,16 @@ async fn order_of(service: &Payment, payment_id: i64, order_id: &str, amount: i6
     .execute(service.database.pool())
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE payment SET order_id = checkout_session.order_id FROM checkout_session \
+         WHERE payment.payment_id = $1 AND checkout_session.session_id = payment.request_id \
+           AND checkout_session.merchant_id = payment.franchise_id \
+           AND checkout_session.amount = payment.request_price",
+    )
+    .bind(payment_id)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
 }
 
 async fn pay(service: &Payment, payer: &str, merchant: &str, price: &str) -> i64 {
@@ -232,6 +242,8 @@ async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_a
     assert_eq!(oldest["payout"], 9750);
     assert_eq!(oldest["paymentStatus"], "SETTLED");
     assert_eq!(oldest["unpaidReason"], Value::Null);
+    assert_eq!(oldest["refundedAmount"], 0);
+    assert_eq!(oldest["refundableAmount"], 0);
     let mut fields = oldest.as_object().unwrap().keys().collect::<Vec<_>>();
     fields.sort();
     assert_eq!(
@@ -245,6 +257,8 @@ async fn a_merchant_lists_the_payments_it_received_newest_first_with_the_order_a
             "paymentId",
             "paymentStatus",
             "payout",
+            "refundableAmount",
+            "refundedAmount",
             "requestId",
             "requestedAt",
             "unpaidReason"

@@ -3,6 +3,8 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use time::{Date, OffsetDateTime};
+
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
 
@@ -11,6 +13,8 @@ const CREDIT_SUFFIX: &str = "-increase";
 const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const CONFIRMED_PREFIX: &str = "confirmed:";
+const NOT_PAID_PREFIX: &str = "not-paid:";
+const REFUND_PREFIX: &str = "refund:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
@@ -106,6 +110,34 @@ impl ChangeStatus {
             Self::Succeeded
         } else {
             Self::Failed
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum NotRefundable {
+    NoDecrease,
+    DecreaseNotApplied,
+    AlreadyRefunded { refunded_by: String },
+    RefundedInPart,
+    NotWaitingForTheBank,
+}
+
+impl NotRefundable {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::NoDecrease => "NO_DECREASE",
+            Self::DecreaseNotApplied => "DECREASE_NOT_APPLIED",
+            Self::AlreadyRefunded { .. } => "ALREADY_REFUNDED",
+            Self::RefundedInPart => "REFUNDED_IN_PART",
+            Self::NotWaitingForTheBank => "NOT_WAITING_FOR_THE_BANK",
+        }
+    }
+
+    pub fn refunded_by(&self) -> Option<&str> {
+        match self {
+            Self::AlreadyRefunded { refunded_by } => Some(refunded_by),
+            _ => None,
         }
     }
 }
@@ -213,11 +245,14 @@ impl RechargeFailure {
 pub enum AccountType {
     Wallet,
     MerchantPayables,
+    MerchantReceivables,
     FeeRevenue,
     Bank,
     DirectTopUpClearing,
     BankTransferClearing,
     RechargeSuspense,
+    PaidAheadOfBank,
+    Adjustments,
 }
 
 impl AccountType {
@@ -225,11 +260,14 @@ impl AccountType {
         match self {
             Self::Wallet => "WALLET",
             Self::MerchantPayables => "MERCHANT_PAYABLES",
+            Self::MerchantReceivables => "MERCHANT_RECEIVABLES",
             Self::FeeRevenue => "FEE_REVENUE",
             Self::Bank => "BANK",
             Self::DirectTopUpClearing => "DIRECT_TOP_UP_CLEARING",
             Self::BankTransferClearing => "BANK_TRANSFER_CLEARING",
             Self::RechargeSuspense => "RECHARGE_SUSPENSE",
+            Self::PaidAheadOfBank => "PAID_AHEAD_OF_BANK",
+            Self::Adjustments => "ADJUSTMENTS",
         }
     }
 
@@ -237,18 +275,21 @@ impl AccountType {
         [
             Self::Wallet,
             Self::MerchantPayables,
+            Self::MerchantReceivables,
             Self::FeeRevenue,
             Self::Bank,
             Self::DirectTopUpClearing,
             Self::BankTransferClearing,
             Self::RechargeSuspense,
+            Self::PaidAheadOfBank,
+            Self::Adjustments,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
     }
 
     fn owned(self) -> bool {
-        !matches!(self, Self::FeeRevenue | Self::Bank)
+        !matches!(self, Self::FeeRevenue | Self::Bank | Self::Adjustments)
     }
 }
 
@@ -289,6 +330,10 @@ impl Account {
         Self::of(AccountType::MerchantPayables, merchant_id)
     }
 
+    pub fn merchant_receivables(merchant_id: &str) -> Self {
+        Self::of(AccountType::MerchantReceivables, merchant_id)
+    }
+
     pub fn direct_top_up_clearing(entry_key: &str) -> Self {
         Self::of(AccountType::DirectTopUpClearing, entry_key)
     }
@@ -299,6 +344,10 @@ impl Account {
 
     pub fn recharge_suspense(request_id: &str) -> Self {
         Self::of(AccountType::RechargeSuspense, request_id)
+    }
+
+    pub fn paid_ahead_of_bank(debit_request_id: &str) -> Self {
+        Self::of(AccountType::PaidAheadOfBank, debit_request_id)
     }
 }
 
@@ -331,6 +380,37 @@ pub enum DebitMismatch {
     ForAnotherMerchant,
     OfAnotherAmount,
     OfAnotherFee,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RefundMismatch {
+    DebitNotInLedger,
+    ForAnotherMerchant,
+    OfAnotherPayer,
+    OverThePayment,
+    OverTheFee,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaymentRefund {
+    pub payment_id: String,
+    pub refund_id: String,
+    pub debit_request_id: String,
+    pub payer_id: String,
+    pub merchant_id: String,
+    pub amount: i64,
+    pub fee: i64,
+    pub after_payout: bool,
+}
+
+impl PaymentRefund {
+    pub fn key(&self) -> String {
+        format!(
+            "{}{}",
+            Entry::refunds_prefix(&self.payment_id),
+            self.refund_id
+        )
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -439,15 +519,104 @@ impl Entry {
         format!("{PAYOUT_PREFIX}{payment_id}")
     }
 
-    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64) -> Self {
+    pub fn payout(payment_id: &str, merchant_id: &str, amount: i64, offset: i64) -> Self {
         let key = Self::payout_key(payment_id);
         Self::of(
             &key,
             [
                 debit(Account::merchant_payables(merchant_id), amount),
-                credit(Account::bank_transfer_clearing(&key), amount),
+                credit(Account::bank_transfer_clearing(&key), amount - offset),
+                credit(Account::merchant_receivables(merchant_id), offset),
             ],
         )
+    }
+
+    pub fn refunds_prefix(payment_id: &str) -> String {
+        format!("{REFUND_PREFIX}{payment_id}:")
+    }
+
+    pub fn refund(refund: &PaymentRefund) -> Self {
+        Self::of(
+            &refund.key(),
+            [
+                debit(
+                    if refund.after_payout {
+                        Account::merchant_receivables(&refund.merchant_id)
+                    } else {
+                        Account::merchant_payables(&refund.merchant_id)
+                    },
+                    refund.amount - refund.fee,
+                ),
+                debit(Account::fee_revenue(), refund.fee),
+                credit(Account::wallet(&refund.payer_id), refund.amount),
+            ],
+        )
+    }
+
+    pub fn less(&self, refunds: &[Entry]) -> Self {
+        let mut lines: Vec<Line> = Vec::new();
+        for line in self
+            .lines
+            .iter()
+            .chain(refunds.iter().flat_map(|refund| refund.lines.iter()))
+        {
+            match lines.iter_mut().find(|net| net.account == line.account) {
+                Some(net) => net.amount += line.amount,
+                None => lines.push(line.clone()),
+            }
+        }
+        lines.retain(|line| line.amount != 0);
+        Self {
+            key: self.key.clone(),
+            lines,
+        }
+    }
+
+    fn sum_of(&self, kind: AccountType) -> i64 {
+        self.lines
+            .iter()
+            .filter(|line| line.account.kind == kind)
+            .map(|line| line.amount)
+            .sum()
+    }
+
+    pub fn backs_the_refund(
+        &self,
+        earlier: &[Entry],
+        refund: &PaymentRefund,
+    ) -> Result<(), RefundMismatch> {
+        let wallets: Vec<&Line> = self
+            .lines
+            .iter()
+            .filter(|line| line.account.kind == AccountType::Wallet && line.amount > 0)
+            .collect();
+        let owed: Vec<&Line> = self.credited(AccountType::MerchantPayables).collect();
+        let fee_taken = -self.sum_of(AccountType::FeeRevenue);
+        if wallets.is_empty() || (owed.is_empty() && fee_taken == 0) {
+            return Err(RefundMismatch::DebitNotInLedger);
+        }
+        if wallets
+            .iter()
+            .any(|line| line.account != Account::wallet(&refund.payer_id))
+        {
+            return Err(RefundMismatch::OfAnotherPayer);
+        }
+        let payables = Account::merchant_payables(&refund.merchant_id);
+        if owed.iter().any(|line| line.account != payables) {
+            return Err(RefundMismatch::ForAnotherMerchant);
+        }
+        let left = self.less(earlier);
+        let price_left = left.sum_of(AccountType::Wallet);
+        let fee_left = -left.sum_of(AccountType::FeeRevenue);
+        let owed_left = -left.sum_of(AccountType::MerchantPayables)
+            - left.sum_of(AccountType::MerchantReceivables);
+        if refund.fee > fee_left {
+            return Err(RefundMismatch::OverTheFee);
+        }
+        if refund.amount > price_left || refund.amount - refund.fee > owed_left {
+            return Err(RefundMismatch::OverThePayment);
+        }
+        Ok(())
     }
 
     fn credited(&self, kind: AccountType) -> impl Iterator<Item = &Line> {
@@ -509,6 +678,53 @@ impl Entry {
         })
     }
 
+    pub fn sent_to_the_bank(&self) -> i64 {
+        let item = Account::bank_transfer_clearing(&self.key);
+        -self
+            .lines
+            .iter()
+            .filter(|line| line.account == item)
+            .map(|line| line.amount)
+            .sum::<i64>()
+    }
+
+    pub fn paid_ahead_of_bank(
+        request_id: &str,
+        debit_request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Self {
+        Self::of(
+            request_id,
+            [
+                debit(Account::paid_ahead_of_bank(debit_request_id), amount),
+                credit(Account::wallet(membership_id), amount),
+            ],
+        )
+    }
+
+    pub fn not_paid_by_the_bank(debit_request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{NOT_PAID_PREFIX}{debit_request_id}"),
+            [
+                debit(Account::bank_transfer_clearing(debit_request_id), amount),
+                credit(Account::paid_ahead_of_bank(debit_request_id), amount),
+            ],
+        )
+    }
+
+    pub fn adjustment(key: &str, lines: Vec<Line>) -> Option<Self> {
+        Self::found(key, lines)
+    }
+
+    pub fn debits(&self) -> i64 {
+        self.lines
+            .iter()
+            .map(|line| line.amount)
+            .filter(|amount| *amount > 0)
+            .sum()
+    }
+
     pub fn reversed_as(&self, request_id: &str) -> Self {
         Self {
             key: request_id.to_owned(),
@@ -549,10 +765,15 @@ pub struct Reconciliation {
     pub bank: i64,
     pub wallets: i64,
     pub merchant_payables: i64,
+    pub merchant_receivables: i64,
     pub fee_revenue: i64,
     pub direct_top_up_clearing: Clearing,
     pub bank_transfer_clearing: Clearing,
     pub recharge_suspense: Clearing,
+    pub paid_ahead_of_bank: i64,
+    pub adjustments: i64,
+    pub bank_claims: i64,
+    pub bank_claims_difference: i64,
     pub wallet_balances: i64,
     pub difference: i64,
     pub unbalanced_entries: i64,
@@ -566,6 +787,8 @@ pub struct MerchantLedger {
     pub payables: i64,
     pub open_payouts: i64,
     pub confirmed_payouts: i64,
+    pub refunds: i64,
+    pub receivable: i64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -587,6 +810,7 @@ impl Reconciliation {
         debits: &HashMap<AccountType, i64>,
         open_items: &HashMap<AccountType, OpenItems>,
         wallet_balances: i64,
+        bank_claims: i64,
         unbalanced_entries: i64,
         mismatched_wallet_count: i64,
         mismatched_wallets: Vec<WalletMismatch>,
@@ -603,6 +827,7 @@ impl Reconciliation {
         let bank = debit_of(AccountType::Bank);
         let wallets = -debit_of(AccountType::Wallet);
         let merchant_payables = -debit_of(AccountType::MerchantPayables);
+        let merchant_receivables = debit_of(AccountType::MerchantReceivables);
         let fee_revenue = -debit_of(AccountType::FeeRevenue);
         let direct_top_ups = clearing(
             AccountType::DirectTopUpClearing,
@@ -616,21 +841,31 @@ impl Reconciliation {
             AccountType::RechargeSuspense,
             -debit_of(AccountType::RechargeSuspense),
         );
+        let paid_ahead_of_bank = debit_of(AccountType::PaidAheadOfBank);
+        let adjustments = debit_of(AccountType::Adjustments);
         Self {
             bank,
             wallets,
             merchant_payables,
+            merchant_receivables,
             fee_revenue,
             direct_top_up_clearing: direct_top_ups,
             bank_transfer_clearing: bank_transfers,
             recharge_suspense: held_recharges,
+            paid_ahead_of_bank,
+            adjustments,
+            bank_claims,
+            bank_claims_difference: paid_ahead_of_bank - bank_claims,
             wallet_balances,
             difference: bank + direct_top_ups.balance
                 - bank_transfers.balance
                 - held_recharges.balance
                 - wallet_balances
                 - merchant_payables
-                - fee_revenue,
+                + merchant_receivables
+                - fee_revenue
+                + paid_ahead_of_bank
+                + adjustments,
             unbalanced_entries,
             mismatched_wallet_count,
             mismatched_wallets,
@@ -818,6 +1053,46 @@ pub struct LateWork {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimStatus {
+    Open,
+    Settled,
+    Recoverable,
+}
+
+impl ClaimStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Settled => "SETTLED",
+            Self::Recoverable => "RECOVERABLE",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Open, Self::Settled, Self::Recoverable]
+            .into_iter()
+            .find(|status| status.name() == name)
+    }
+
+    pub fn answered(bank_paid: bool) -> Self {
+        if bank_paid {
+            Self::Recoverable
+        } else {
+            Self::Settled
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BankClaim {
+    pub debit_request_id: String,
+    pub refund_request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+    pub status: ClaimStatus,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Resolution {
     Refunded,
     Charged,
@@ -940,9 +1215,461 @@ pub struct TopUp {
     pub requested_at: SystemTime,
 }
 
+pub const BANK_BALANCE_REASON_CODE: &str = "BANK_BALANCE";
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BankSide {
+    pub statement_revision: i32,
+    pub closing_balance: i64,
+    pub statement_differences: i64,
+    pub booked_after_the_cut_off: i64,
+    pub before_the_first_statement: i64,
+    pub moved_remittances: i64,
+    pub moved_payouts: i64,
+    pub moved_other: i64,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LedgerSide {
+    pub openings: i64,
+    pub remittances: i64,
+    pub payouts: i64,
+    pub other: i64,
+    pub payouts_not_confirmed: i64,
+    pub remittances_not_sent: i64,
+    pub remittances_not_confirmed: i64,
+    pub top_ups_not_credited: i64,
+    pub recharges_held: i64,
+}
+
+impl LedgerSide {
+    pub fn balance(&self) -> i64 {
+        self.openings + self.remittances + self.payouts + self.other
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ComparisonOutcome {
+    StatementNotReconciled,
+    BankingDidNotAnswer,
+    Agrees,
+    Explained,
+    DifferenceFound,
+}
+
+impl ComparisonOutcome {
+    const ALL: [Self; 5] = [
+        Self::StatementNotReconciled,
+        Self::BankingDidNotAnswer,
+        Self::Agrees,
+        Self::Explained,
+        Self::DifferenceFound,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::StatementNotReconciled => "STATEMENT_NOT_RECONCILED",
+            Self::BankingDidNotAnswer => "BANKING_DID_NOT_ANSWER",
+            Self::Agrees => "AGREES",
+            Self::Explained => "EXPLAINED",
+            Self::DifferenceFound => "DIFFERENCE_FOUND",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|outcome| outcome.name() == name)
+    }
+
+    pub fn compared(self) -> bool {
+        matches!(self, Self::Agrees | Self::Explained | Self::DifferenceFound)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BalanceComparison {
+    pub ledger_balance: i64,
+    pub bank_balance: i64,
+    pub opening_balances: i64,
+    pub statement_differences: i64,
+    pub booked_after_the_cut_off: i64,
+    pub payouts_in_flight: i64,
+    pub remittances_in_flight: i64,
+    pub top_ups_in_flight: i64,
+    pub unexplained: i64,
+    pub outcome: ComparisonOutcome,
+}
+
+pub fn compare_balances(bank: &BankSide, ledger: &LedgerSide) -> BalanceComparison {
+    let payouts = ledger.payouts - bank.moved_payouts;
+    let remittances = ledger.remittances - bank.moved_remittances;
+    let other = ledger.other - bank.moved_other;
+    let payouts_in_flight = payouts.clamp(0, ledger.payouts_not_confirmed.max(0));
+    let remittances_in_flight = remittances.clamp(
+        -ledger.remittances_not_sent.max(0),
+        ledger.remittances_not_confirmed.max(0),
+    );
+    let top_ups_in_flight = other.clamp(
+        -ledger.top_ups_not_credited.max(0),
+        ledger.recharges_held.max(0),
+    );
+    let unexplained = bank.before_the_first_statement
+        + (payouts - payouts_in_flight)
+        + (remittances - remittances_in_flight)
+        + (other - top_ups_in_flight);
+    let ledger_balance = ledger.balance();
+    let outcome = if unexplained != 0 {
+        ComparisonOutcome::DifferenceFound
+    } else if ledger_balance == bank.closing_balance {
+        ComparisonOutcome::Agrees
+    } else {
+        ComparisonOutcome::Explained
+    };
+    BalanceComparison {
+        ledger_balance,
+        bank_balance: bank.closing_balance,
+        opening_balances: ledger.openings,
+        statement_differences: bank.statement_differences,
+        booked_after_the_cut_off: bank.booked_after_the_cut_off,
+        payouts_in_flight,
+        remittances_in_flight,
+        top_ups_in_flight,
+        unexplained,
+        outcome,
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceDifferenceState {
+    Open,
+    Investigating,
+    Resolved,
+}
+
+impl BalanceDifferenceState {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Investigating => "INVESTIGATING",
+            Self::Resolved => "RESOLVED",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::Open, Self::Investigating, Self::Resolved]
+            .into_iter()
+            .find(|state| state.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BalanceDifferenceAction {
+    Investigate,
+    Resolve,
+}
+
+impl BalanceDifferenceAction {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Investigate => "INVESTIGATE",
+            Self::Resolve => "RESOLVE",
+        }
+    }
+
+    pub fn state_after(self) -> BalanceDifferenceState {
+        match self {
+            Self::Investigate => BalanceDifferenceState::Investigating,
+            Self::Resolve => BalanceDifferenceState::Resolved,
+        }
+    }
+
+    pub fn allowed_from(self, state: BalanceDifferenceState) -> bool {
+        match self {
+            Self::Investigate => state == BalanceDifferenceState::Open,
+            Self::Resolve => state != BalanceDifferenceState::Resolved,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BankDay {
+    NothingYet,
+    NotDueYet,
+    NotReconciled(Date),
+    Reconciled {
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: BankSide,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComparedDay {
+    pub comparison_id: i64,
+    pub day: Date,
+    pub outcome: ComparisonOutcome,
+    pub attempts: i32,
+    pub cut_off: Option<OffsetDateTime>,
+    pub statement_revision: Option<i32>,
+    pub figures: Option<BalanceComparison>,
+    pub first_tried_at: OffsetDateTime,
+    pub last_tried_at: OffsetDateTime,
+    pub compared_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalanceDifference {
+    pub difference_id: i64,
+    pub day: Date,
+    pub amount: i64,
+    pub state: BalanceDifferenceState,
+    pub resolution: Option<String>,
+    pub closed_by_day: Option<Date>,
+    pub found_at: OffsetDateTime,
+    pub resolved_at: Option<OffsetDateTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BalanceDifferenceChange {
+    pub change_id: i64,
+    pub action: String,
+    pub state_before: Option<String>,
+    pub state_after: String,
+    pub changed_by: String,
+    pub staff: Option<String>,
+    pub service: Option<String>,
+    pub reason_code: String,
+    pub reason: String,
+    pub reference: Option<String>,
+    pub changed_at: OffsetDateTime,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn bank(closing_balance: i64) -> BankSide {
+        BankSide {
+            closing_balance,
+            ..BankSide::default()
+        }
+    }
+
+    fn adds_up(comparison: &BalanceComparison) -> bool {
+        comparison.ledger_balance - comparison.bank_balance
+            == comparison.opening_balances
+                + comparison.statement_differences
+                + comparison.booked_after_the_cut_off
+                + comparison.payouts_in_flight
+                + comparison.remittances_in_flight
+                + comparison.top_ups_in_flight
+                + comparison.unexplained
+    }
+
+    #[test]
+    fn the_ledger_agrees_with_the_bank_when_every_family_matches_what_moved() {
+        let compared = compare_balances(
+            &BankSide {
+                moved_payouts: -300,
+                moved_other: 1000,
+                ..bank(700)
+            },
+            &LedgerSide {
+                payouts: -300,
+                other: 1000,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.outcome, ComparisonOutcome::Agrees);
+        assert_eq!(compared.unexplained, 0);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn statement_differences_bookings_after_the_cut_off_and_openings_explain_the_gap() {
+        let compared = compare_balances(
+            &BankSide {
+                statement_differences: -40,
+                booked_after_the_cut_off: 25,
+                moved_other: 985,
+                ..bank(1000)
+            },
+            &LedgerSide {
+                openings: 500,
+                other: 985,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.outcome, ComparisonOutcome::Explained);
+        assert_eq!(compared.opening_balances, 500);
+        assert_eq!(compared.statement_differences, -40);
+        assert_eq!(compared.booked_after_the_cut_off, 25);
+        assert_eq!(compared.unexplained, 0);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn a_payout_the_bank_paid_and_the_ledger_has_not_confirmed_is_in_flight_up_to_the_open_payouts()
+    {
+        let paid_not_confirmed = LedgerSide {
+            payouts: -100,
+            payouts_not_confirmed: 200,
+            ..LedgerSide::default()
+        };
+        let within = compare_balances(
+            &BankSide {
+                moved_payouts: -300,
+                ..bank(-300)
+            },
+            &paid_not_confirmed,
+        );
+        assert_eq!(within.payouts_in_flight, 200);
+        assert_eq!(within.unexplained, 0);
+        assert_eq!(within.outcome, ComparisonOutcome::Explained);
+        let beyond = compare_balances(
+            &BankSide {
+                moved_payouts: -400,
+                ..bank(-400)
+            },
+            &paid_not_confirmed,
+        );
+        assert_eq!(beyond.payouts_in_flight, 200);
+        assert_eq!(beyond.unexplained, 100);
+        assert_eq!(beyond.outcome, ComparisonOutcome::DifferenceFound);
+        let confirmed_not_paid = compare_balances(
+            &BankSide {
+                moved_payouts: 0,
+                ..bank(0)
+            },
+            &paid_not_confirmed,
+        );
+        assert_eq!(confirmed_not_paid.payouts_in_flight, 0);
+        assert_eq!(confirmed_not_paid.unexplained, -100);
+        for compared in [within, beyond, confirmed_not_paid] {
+            assert!(adds_up(&compared), "{compared:?}");
+        }
+    }
+
+    #[test]
+    fn a_remittance_debited_and_not_yet_sent_is_in_flight_up_to_the_open_remittances() {
+        let debited = LedgerSide {
+            remittances: -500,
+            remittances_not_sent: 300,
+            ..LedgerSide::default()
+        };
+        let within = compare_balances(
+            &BankSide {
+                moved_remittances: -200,
+                ..bank(-200)
+            },
+            &debited,
+        );
+        assert_eq!(within.remittances_in_flight, -300);
+        assert_eq!(within.outcome, ComparisonOutcome::Explained);
+        let sent_twice = compare_balances(
+            &BankSide {
+                moved_remittances: -700,
+                ..bank(-700)
+            },
+            &debited,
+        );
+        assert_eq!(sent_twice.remittances_in_flight, 0);
+        assert_eq!(sent_twice.unexplained, 200);
+        let older_than_the_window = compare_balances(
+            &BankSide {
+                moved_remittances: 0,
+                ..bank(0)
+            },
+            &debited,
+        );
+        assert_eq!(older_than_the_window.remittances_in_flight, -300);
+        assert_eq!(older_than_the_window.unexplained, -200);
+        for compared in [within, sent_twice, older_than_the_window] {
+            assert!(adds_up(&compared), "{compared:?}");
+        }
+    }
+
+    #[test]
+    fn a_remittance_the_bank_sent_and_the_ledger_has_not_confirmed_is_in_flight() {
+        let compared = compare_balances(
+            &BankSide {
+                moved_remittances: -400,
+                ..bank(-400)
+            },
+            &LedgerSide {
+                remittances_not_confirmed: 400,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.remittances_in_flight, 400);
+        assert_eq!(compared.outcome, ComparisonOutcome::Explained);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn a_charge_not_yet_credited_and_a_recharge_held_in_suspense_are_in_flight() {
+        let charged = compare_balances(
+            &BankSide {
+                moved_other: 900,
+                ..bank(900)
+            },
+            &LedgerSide {
+                other: 600,
+                top_ups_not_credited: 300,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(charged.top_ups_in_flight, -300);
+        assert_eq!(charged.outcome, ComparisonOutcome::Explained);
+        let held = compare_balances(
+            &BankSide {
+                moved_other: 0,
+                ..bank(0)
+            },
+            &LedgerSide {
+                other: 250,
+                recharges_held: 250,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(held.top_ups_in_flight, 250);
+        assert_eq!(held.outcome, ComparisonOutcome::Explained);
+        for compared in [charged, held] {
+            assert!(adds_up(&compared), "{compared:?}");
+        }
+    }
+
+    #[test]
+    fn a_bank_balance_from_before_the_first_statement_that_our_transfers_do_not_hold_is_unexplained()
+     {
+        let compared = compare_balances(
+            &BankSide {
+                before_the_first_statement: -80,
+                moved_other: 1000,
+                ..bank(1080)
+            },
+            &LedgerSide {
+                other: 1000,
+                ..LedgerSide::default()
+            },
+        );
+        assert_eq!(compared.unexplained, -80);
+        assert_eq!(compared.outcome, ComparisonOutcome::DifferenceFound);
+        assert!(adds_up(&compared));
+    }
+
+    #[test]
+    fn a_balance_difference_is_investigated_while_open_and_resolved_until_it_is_resolved() {
+        use BalanceDifferenceAction::{Investigate, Resolve};
+        use BalanceDifferenceState::{Investigating, Open, Resolved};
+        assert!(Investigate.allowed_from(Open));
+        assert!(!Investigate.allowed_from(Investigating));
+        assert!(Resolve.allowed_from(Open));
+        assert!(Resolve.allowed_from(Investigating));
+        assert!(!Resolve.allowed_from(Resolved));
+        for outcome in ComparisonOutcome::ALL {
+            assert_eq!(ComparisonOutcome::named(outcome.name()), Some(outcome));
+        }
+    }
 
     #[test]
     fn names_the_debit_of_a_remittance_only_for_its_credit() {
@@ -1143,7 +1870,7 @@ mod tests {
 
     #[test]
     fn confirming_an_entry_moves_only_what_it_sent_to_the_bank_transfer_clearing() {
-        let payout = Entry::payout("9", "5", 2910);
+        let payout = Entry::payout("9", "5", 2910, 0);
 
         assert_eq!(
             payout.confirmed_by_the_bank(),

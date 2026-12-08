@@ -26,7 +26,7 @@ jobs:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - if: steps.update.outputs.update-type == 'version-update:semver-patch' || steps.update.outputs.update-type == 'version-update:semver-minor'
-        run: python3 scripts/merge_when_checks_pass.py "$PR_URL" "$HEAD_SHA" "$GITHUB_JOB"
+        run: python3 scripts/release/merge_when_checks_pass.py "$PR_URL" "$HEAD_SHA" "$GITHUB_JOB"
         env:
           PR_URL: ${{ github.event.pull_request.html_url }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}

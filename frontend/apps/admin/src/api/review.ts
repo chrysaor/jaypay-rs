@@ -1,5 +1,6 @@
 import { call, postJson } from '@jaypay/api/client'
 import { z } from 'zod'
+import { approvalSchema } from './approval'
 import type { ReasonCode } from './remittanceReview'
 
 const reviewSchema = z.object({
@@ -14,7 +15,7 @@ const reviewSchema = z.object({
   deadlineId: z.string().nullable(),
 })
 
-const actedSchema = z.object({ requestId: z.string(), outcome: z.string() })
+const actedSchema = z.union([z.object({ requestId: z.string(), outcome: z.string() }), approvalSchema])
 
 export type Review = z.output<typeof reviewSchema>
 export type ReviewAction = {

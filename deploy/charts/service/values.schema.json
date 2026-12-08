@@ -23,6 +23,8 @@
     "env": { "type": "object", "additionalProperties": { "type": "string" } },
     "secretEnv": { "type": "object", "additionalProperties": { "type": "string", "pattern": "^[A-Z][A-Z0-9_]*$" } },
     "authority": { "type": "string", "pattern": "^([a-z0-9]+(-[a-z0-9]+)*)?$" },
+    "gatewayAccount": { "type": "string", "pattern": "^(system:serviceaccount:[a-z0-9-]+:[a-z0-9-]+-)?$" },
+    "serviceTokenSeconds": { "type": "integer", "minimum": 600 },
     "resources": { "type": "object" }
   }
 }

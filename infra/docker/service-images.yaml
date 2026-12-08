@@ -23,6 +23,9 @@ services:
   remittance-service:
     image: jaypay/remittance-service
     pull_policy: never
+  shop-server:
+    image: jaypay/shop-server
+    pull_policy: never
   traffic-generator:
     image: jaypay/traffic-generator
     pull_policy: never

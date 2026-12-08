@@ -58,7 +58,9 @@ pub mod failpoints {
     pub const CLOSE_BY_HAND_AFTER_CALL: &str = "close-by-hand-after-call";
     pub const REVIEW_BEFORE_COMMIT: &str = "review-before-commit";
     pub const REVIEW_AFTER_COMMIT: &str = "review-after-commit";
+    pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
 
+    pub const OF_AN_APPROVAL: &[&str] = &[APPROVAL_BEFORE_CARRY_OUT];
     pub const OF_THE_SENDER_CHECK: &[&str] = &[SENDER_CHECK_BEFORE_CALL, SENDER_CHECK_AFTER_CALL];
     pub const OF_THE_RECEIVER_CHECK: &[&str] =
         &[RECEIVER_CHECK_BEFORE_CALL, RECEIVER_CHECK_AFTER_CALL];
@@ -115,6 +117,7 @@ pub mod failpoints {
             OF_A_VOID,
             OF_A_CLOSING_BY_HAND,
             OF_AN_INQUIRY,
+            OF_AN_APPROVAL,
         ]
         .concat()
     }
@@ -144,17 +147,21 @@ use std::{env, error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
 use jaypay_common::{
+    approval::Tiers,
+    approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},
     config,
     database::Database,
     flow::FlowEvents,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::{Gauge, Metrics},
     server::App,
+    workers::{RESTART_AFTER, Workers},
 };
 use tokio::time::sleep;
 
 use crate::{
     adapter::{
+        approvals::RemittanceCarry,
         banking::BankingService,
         flow::Flow,
         membership::MembershipService,
@@ -178,9 +185,12 @@ pub const BANK_ANSWER_MISMATCHES: &str = "jaypay_remittance_bank_answer_mismatch
 pub const BANK_ANSWER_MISMATCHES_HELP: &str = "Completed remittances whose transfer the bank refused although its money moved, which no person has confirmed yet";
 pub const REFUNDED_BUT_PAID: &str = "jaypay_remittance_refunded_but_paid";
 pub const REFUNDED_BUT_PAID_HELP: &str = "Refunded remittances whose transfer a person closed as not paid without an answer of the bank and that the bank then paid, which no person has acknowledged yet";
+pub const REFUNDS_REFUSED: &str = "jaypay_remittance_refunds_refused";
+pub const REFUNDS_REFUSED_HELP: &str = "Remittances whose refund of the sender money-service refuses, which stay debited until a person closes the refused refund or the ledger takes the refund";
 pub const BANK_PROCESSING_REVIEW_SECONDS: &str = "REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS";
 const LONGEST_REVIEW_SECONDS: u64 = 7 * 24 * 3600;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
+pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,
@@ -202,12 +212,14 @@ pub fn sweep_policy(bank_processing_review: Option<&str>) -> Result<SweepPolicy,
     }
 }
 
+#[derive(Clone)]
 pub struct Gauges {
     pub given_up: Gauge,
     pub bank_still_processing: Gauge,
     pub bank_not_reached: Gauge,
     pub bank_answer_mismatches: Gauge,
     pub refunded_but_paid: Gauge,
+    pub refunds_refused: Gauge,
 }
 
 impl Gauges {
@@ -219,6 +231,7 @@ impl Gauges {
             bank_answer_mismatches: metrics
                 .gauge(BANK_ANSWER_MISMATCHES, BANK_ANSWER_MISMATCHES_HELP),
             refunded_but_paid: metrics.gauge(REFUNDED_BUT_PAID, REFUNDED_BUT_PAID_HELP),
+            refunds_refused: metrics.gauge(REFUNDS_REFUSED, REFUNDS_REFUSED_HELP),
         }
     }
 }
@@ -245,6 +258,8 @@ impl Neighbours {
 
 pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let neighbours = Neighbours::from_env()?;
+    let tiers = config::approval_tiers()?;
+    let money = neighbours.money.clone();
     let sweep = sweep_policy(env::var(BANK_PROCESSING_REVIEW_SECONDS).ok().as_deref())?;
     let flow = FlowEvents::start(&config::required("KAFKA_BOOTSTRAP_SERVERS")?, &metrics);
     let database = Database::from_env(&metrics).await?;
@@ -256,13 +271,23 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         metrics.clone(),
         sweep,
     )?);
-    tokio::spawn(sweep_every(
+    let approving = approvals(
         remittances.clone(),
-        Gauges::of(&metrics),
-        SWEEP_EVERY,
-    ));
+        database.pool().clone(),
+        &metrics,
+        Duration::from_secs(u64::from(config::count_or(
+            "APPROVAL_WAITS_AT_MOST_SECONDS",
+            APPROVAL_WAITS_AT_MOST_SECONDS,
+        )?)),
+    );
+    let gate = staff_gate(approving.clone(), tiers, money, &metrics)?;
+    run_in_background(&remittances, &metrics, SWEEP_EVERY, RESTART_AFTER);
+    let swept = approving.clone();
+    Workers::new(&metrics).start("approvals", RESTART_AFTER, move || {
+        approvals_every(swept.clone(), SWEEP_EVERY)
+    });
     Ok(App::with_database(
-        router(remittances, AMOUNT_MAX),
+        router(remittances, AMOUNT_MAX, approving, gate),
         metrics,
         database,
     ))
@@ -286,8 +311,52 @@ pub fn remittances(
     ))
 }
 
-pub fn router(remittances: Arc<Remittances>, amount_max: i64) -> Router {
-    web::routes(remittances, amount_max)
+pub type RemittanceApprovals = Approvals<RemittanceCarry<Remittances>>;
+
+pub fn approvals(
+    remittances: Arc<Remittances>,
+    pool: sqlx::PgPool,
+    metrics: &Metrics,
+    waits_at_most: Duration,
+) -> Arc<RemittanceApprovals> {
+    Arc::new(Approvals {
+        book: ApprovalBook::new(pool),
+        carry: Arc::new(RemittanceCarry {
+            #[cfg(feature = "failpoints")]
+            failpoints: remittances.failpoints(),
+            remittances,
+        }),
+        gauges: ApprovalGauges::new(metrics),
+        waits_at_most,
+    })
+}
+
+pub fn staff_gate(
+    approvals: Arc<RemittanceApprovals>,
+    tiers: Tiers,
+    money: Url,
+    metrics: &Metrics,
+) -> Result<web::StaffGate, reqwest::Error> {
+    Ok(web::StaffGate {
+        tiers,
+        alone: HttpAloneBook::new(
+            HttpClient::new(NAME, metrics.clone(), REQUEST_TIMEOUT)?,
+            money,
+        ),
+        approvals,
+    })
+}
+
+pub fn router(
+    remittances: Arc<Remittances>,
+    amount_max: i64,
+    approvals: Arc<RemittanceApprovals>,
+    gate: web::StaffGate,
+) -> Router {
+    web::routes(remittances, amount_max, gate).merge(jaypay_common::approval_book::routes(
+        "/remittance",
+        approvals,
+    ))
 }
 
 pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
@@ -302,7 +371,30 @@ pub async fn sweep_once(remittances: &Remittances, gauges: &Gauges) {
             .bank_answer_mismatches
             .set(watched.bank_answer_mismatches);
         gauges.refunded_but_paid.set(watched.refunded_but_paid);
+        gauges.refunds_refused.set(watched.refunds_refused);
     }
+}
+
+async fn approvals_every(approvals: Arc<RemittanceApprovals>, every: Duration) {
+    loop {
+        if let Err(error) = approvals.sweep().await {
+            tracing::warn!(%error, "Could not sweep the actions of staff that wait for approval");
+        }
+        sleep(every).await;
+    }
+}
+
+pub fn run_in_background(
+    remittances: &Arc<Remittances>,
+    metrics: &Metrics,
+    sweep_every: Duration,
+    restart_after: Duration,
+) {
+    let gauges = Gauges::of(metrics);
+    let sweeping = remittances.clone();
+    Workers::new(metrics).start("sweep", restart_after, move || {
+        self::sweep_every(sweeping.clone(), gauges.clone(), sweep_every)
+    });
 }
 
 async fn sweep_every(remittances: Arc<Remittances>, gauges: Gauges, every: Duration) {

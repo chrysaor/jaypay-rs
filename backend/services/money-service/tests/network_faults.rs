@@ -10,8 +10,8 @@ use banking_service::{
     application::{Bank, BankAnswer},
     domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
-use durably_deadline::Outcome;
-use durably_outbox::Outcome as Sent;
+use durably::deadline::Outcome;
+use durably::outbox::Outcome as Sent;
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{DEADLINE_ATTEMPTS, Settings};
 use reqwest::StatusCode;
@@ -130,6 +130,8 @@ impl Stack {
             request_timeout,
             recharge: RECHARGE_TIMING,
             deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: support::owner_tiers(),
+            approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;

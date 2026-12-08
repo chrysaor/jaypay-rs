@@ -29,15 +29,9 @@ fn by_a_person(request_id: &str) -> Value {
 }
 
 async fn as_staff(banking: &Banking, path: &str, body: &Value) -> (StatusCode, Value) {
-    banking
-        .send(
-            banking
-                .client()
-                .post(format!("{}{path}", banking.service))
-                .header("x-jaypay-staff", STAFF)
-                .json(body),
-        )
-        .await
+    let mut named = body.clone();
+    named["staff"] = json!(STAFF);
+    banking.post_json(path, &named.to_string()).await
 }
 
 async fn close_as_not_paid(banking: &Banking, request_id: &str) -> (StatusCode, Value) {
@@ -540,6 +534,42 @@ async fn closing_as_not_paid_without_a_staff_member_and_a_reason_is_refused_and_
 }
 
 #[tokio::test]
+async fn the_staff_member_of_a_close_comes_from_the_body_that_the_calling_service_sends_and_not_from_a_header()
+ {
+    let banking = Banking::start().await;
+    let request_id = new_request_id();
+    pending_after_an_unanswered_cancel(&banking, &request_id).await;
+    let mut too_long = by_a_person(&request_id);
+    too_long["staff"] = json!("k".repeat(201));
+
+    let by_header = banking
+        .send(
+            banking
+                .client()
+                .post(format!("{}{CLOSE_AS_NOT_PAID}", banking.service))
+                .header("x-jaypay-staff", STAFF)
+                .json(&by_a_person(&request_id)),
+        )
+        .await;
+    let unreadable = banking
+        .post_json(CLOSE_AS_NOT_PAID, &too_long.to_string())
+        .await;
+    let closed = close_as_not_paid(&banking, &request_id).await;
+
+    assert_eq!(by_header.0, StatusCode::FORBIDDEN, "{}", by_header.1);
+    assert_eq!(by_header.1["error"], "STAFF_NOT_NAMED");
+    assert_eq!(unreadable.0, StatusCode::FORBIDDEN, "{}", unreadable.1);
+    assert_eq!(closed.1["outcome"], "CLOSED_AS_NOT_PAID", "{}", closed.1);
+    assert_eq!(
+        closings(&banking).await,
+        [
+            closing(&request_id, "VOID", "PENDING"),
+            closing(&request_id, "CLOSE_AS_NOT_PAID", "PENDING"),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn a_record_of_a_closed_transfer_is_neither_changed_nor_deleted() {
     let banking = Banking::start().await;
     as_staff(&banking, VOID, &by_a_person(&new_request_id())).await;
@@ -555,4 +585,44 @@ async fn a_record_of_a_closed_transfer_is_neither_changed_nor_deleted() {
     assert!(changed.is_err());
     assert!(deleted.is_err());
     assert_eq!(closings(&banking).await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_closing_keeps_whether_the_service_that_sent_it_proved_its_name() {
+    let banking = Banking::start().await;
+    let proven = new_request_id();
+    let declared = new_request_id();
+
+    let by_a_proven_service = banking
+        .send(
+            banking
+                .client()
+                .post(format!("{}{VOID}", banking.service))
+                .header("x-jaypay-service-proof", "PROVEN")
+                .json(&json!({ "requestId": proven })),
+        )
+        .await;
+    let by_a_declared_service = void(&banking, &declared).await;
+
+    assert_eq!(
+        by_a_proven_service.0,
+        StatusCode::OK,
+        "{}",
+        by_a_proven_service.1
+    );
+    assert_eq!(
+        by_a_declared_service.0,
+        StatusCode::OK,
+        "{}",
+        by_a_declared_service.1
+    );
+    assert_eq!(
+        banking
+            .rows(
+                "SELECT concat_ws(' ', request_id, service_proof) \
+                 FROM bank_transfer_closing ORDER BY closing_id"
+            )
+            .await,
+        [format!("{proven} PROVEN"), format!("{declared} DECLARED")]
+    );
 }

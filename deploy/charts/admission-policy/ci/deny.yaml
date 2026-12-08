@@ -1,0 +1,3 @@
+validationActions: [Deny, Audit]
+unpinnedImages:
+  - localhost/jaypay-rs-

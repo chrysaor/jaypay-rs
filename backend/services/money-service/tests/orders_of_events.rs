@@ -394,9 +394,9 @@ struct Drawn {
 struct Orders;
 
 fn points_of_a_step() -> Vec<&'static str> {
-    durably_outbox::failpoints::ALL
+    durably::outbox::failpoints::ALL
         .iter()
-        .chain(durably_saga::failpoints::ALL)
+        .chain(durably::saga::failpoints::ALL)
         .chain(OF_A_RECHARGE_STEP)
         .copied()
         .collect()
@@ -517,7 +517,7 @@ impl ReferenceStateMachine for Orders {
             (4, Just(Event::DeadlinesPass).boxed()),
             (
                 2,
-                select(durably_saga::failpoints::ALL)
+                select(durably::saga::failpoints::ALL)
                     .prop_map(|at| Event::DeadlineWorkerDies { at })
                     .boxed(),
             ),
@@ -640,6 +640,8 @@ impl Stack {
             request_timeout: TEST_TIMEOUT,
             recharge: RECHARGE_TIMING,
             deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: support::owner_tiers(),
+            approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             failpoints: Arc::default(),
         };
         let failpoints = settings.failpoints.clone();

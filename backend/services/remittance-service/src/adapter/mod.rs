@@ -1,3 +1,4 @@
+pub mod approvals;
 pub mod banking;
 pub mod flow;
 pub mod membership;

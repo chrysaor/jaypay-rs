@@ -1,4 +1,4 @@
-use jaypay_common::database::Database;
+use jaypay_common::{approval_book::carried_out_in, database::Database};
 use sqlx::{Row, migrate::Migrator, postgres::PgRow};
 use time::OffsetDateTime;
 use tracing::error;
@@ -8,8 +8,8 @@ use crate::{
     application::{Claimed, Remittances, Review, StoreFailed, SweepPolicy, Swept, Watched},
     domain::{
         BankAccount, BankAnswer, BankRefusal, BankState, MembershipId, NewRemittance, Receiver,
-        Remittance, RequestId, ReviewAction, ReviewActionKind, ReviewOutcome, ReviewReason,
-        Settles, Status,
+        RefundAnswer, RefundRefusal, RefundState, Remittance, RequestId, ReviewAction,
+        ReviewActionKind, ReviewOutcome, ReviewReason, Settles, Status,
     },
 };
 
@@ -25,7 +25,8 @@ macro_rules! columns {
         "remittance_id, request_id, from_membership_id, remittance_type, to_membership_id, \
          to_bank_name, to_bank_account_number, amount, remittance_status, requested_at, sweep_attempts, \
          bank_answer, bank_answered_at, bank_processing_since, bank_refusal_code, bank_refusal_message, \
-         bank_answer_mismatch, bank_unreached_since, paid_after_refund"
+         bank_answer_mismatch, bank_unreached_since, paid_after_refund, refund_refusal, \
+         refund_refused_at, refunded_by_request_id"
     };
 }
 
@@ -45,11 +46,19 @@ macro_rules! waits_for_the_bank {
     };
 }
 
+macro_rules! refund_refused {
+    () => {
+        "(remittance_status = 'REFUNDING' AND refund_refusal IS NOT NULL)"
+    };
+}
+
 macro_rules! given_up {
     () => {
         concat!(
             "(remittance_status = ANY($1) AND sweep_attempts >= $2 AND NOT ",
             waits_for_the_bank!(),
+            " AND NOT ",
+            refund_refused!(),
             ")"
         )
     };
@@ -83,7 +92,7 @@ macro_rules! mismatch_unconfirmed {
 
 macro_rules! refunded_but_paid {
     () => {
-        "(remittance_status IN ('REFUNDING', 'REFUNDED') AND paid_after_refund \
+        "(remittance_status IN ('REFUNDING', 'REFUNDED', 'REFUND_CLOSED') AND paid_after_refund \
           AND NOT EXISTS (SELECT 1 FROM review_action \
                           WHERE review_action.remittance_id = remittance.remittance_id \
                             AND review_action.action = $5))"
@@ -125,6 +134,7 @@ impl PgRemittances {
 type SqlQuery<'q> = sqlx::query::Query<'q, sqlx::Postgres, sqlx::postgres::PgArguments>;
 
 fn failed(failure: sqlx::Error) -> StoreFailed {
+    jaypay_common::database::noted(&failure);
     error!(error = %failure, "The remittance store failed");
     StoreFailed
 }
@@ -162,6 +172,7 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
     };
     let refusal_code: Option<String> = row.try_get("bank_refusal_code").map_err(failed)?;
     let refusal_message: Option<String> = row.try_get("bank_refusal_message").map_err(failed)?;
+    let refund_refusal: Option<String> = row.try_get("refund_refusal").map_err(failed)?;
     Ok(Remittance {
         id: row.try_get("remittance_id").map_err(failed)?,
         request,
@@ -181,6 +192,11 @@ fn remittance(row: &PgRow) -> Result<Remittance, StoreFailed> {
             answer_mismatch: row.try_get("bank_answer_mismatch").map_err(failed)?,
             unreached_since: row.try_get("bank_unreached_since").map_err(failed)?,
             paid_after_refund: row.try_get("paid_after_refund").map_err(failed)?,
+        },
+        refund: RefundState {
+            refusal: refund_refusal.map(|refusal| RefundRefusal::named(Some(&refusal))),
+            refused_at: row.try_get("refund_refused_at").map_err(failed)?,
+            refunded_by: row.try_get("refunded_by_request_id").map_err(failed)?,
         },
     })
 }
@@ -271,7 +287,7 @@ impl Remittances for PgRemittances {
              bank_answer_mismatch = bank_answer_mismatch OR $7, \
              bank_unreached_since = CASE WHEN $8 THEN coalesce(bank_unreached_since, now()) END, \
              paid_after_refund = paid_after_refund \
-                 OR ($9 AND remittance_status IN ('REFUNDING', 'REFUNDED')), \
+                 OR ($9 AND remittance_status IN ('REFUNDING', 'REFUNDED', 'REFUND_CLOSED')), \
              updated_at = now() \
              WHERE remittance_id = $1 AND remittance_status = $2",
         )
@@ -284,6 +300,26 @@ impl Remittances for PgRemittances {
         .bind(answer.contradicts_the_money())
         .bind(answer.did_not_reach_the_bank())
         .bind(answer.settles() == Settles::Arrived)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(updated.rows_affected() == 1)
+    }
+
+    async fn note_refund(&self, id: Uuid, answer: &RefundAnswer) -> Result<bool, StoreFailed> {
+        let refused = answer.refusal();
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let updated = sqlx::query(
+            "UPDATE remittance SET remittance_status = $2, refund_refusal = $3, \
+             refund_refused_at = CASE WHEN $3::text IS NOT NULL \
+                 THEN coalesce(refund_refused_at, now()) END, \
+             refunded_by_request_id = $4, updated_at = now() \
+             WHERE remittance_id = $1 AND remittance_status = 'REFUNDING'",
+        )
+        .bind(id)
+        .bind(answer.ends_as().unwrap_or(Status::Refunding).as_str())
+        .bind(refused.map(|refused| refused.why.as_str()))
+        .bind(refused.and_then(|refused| refused.refunded_by.as_deref()))
         .execute(&mut *connection)
         .await
         .map_err(failed)?;
@@ -322,6 +358,7 @@ impl Remittances for PgRemittances {
             bank_not_reached,
             bank_answer_mismatches,
             refunded_but_paid,
+            refunds_refused,
         ) = sqlx::query_as(concat!(
             "SELECT count(*) FILTER (WHERE ",
             given_up!(),
@@ -333,6 +370,8 @@ impl Remittances for PgRemittances {
             mismatch_unconfirmed!(),
             "), count(*) FILTER (WHERE ",
             refunded_but_paid!(),
+            "), count(*) FILTER (WHERE ",
+            refund_refused!(),
             ") FROM remittance"
         ))
         .bind(unfinished())
@@ -349,6 +388,7 @@ impl Remittances for PgRemittances {
             bank_not_reached,
             bank_answer_mismatches,
             refunded_but_paid,
+            refunds_refused,
         })
     }
 
@@ -363,6 +403,8 @@ impl Remittances for PgRemittances {
              CASE WHEN ",
             refunded_but_paid!(),
             " THEN 'REFUNDED_BUT_PAID' WHEN ",
+            refund_refused!(),
+            " THEN 'REFUND_REFUSED' WHEN ",
             mismatch_unconfirmed!(),
             " THEN 'BANK_ANSWER_MISMATCH' WHEN ",
             processing_too_long!(),
@@ -379,6 +421,8 @@ impl Remittances for PgRemittances {
             mismatch_unconfirmed!(),
             " OR ",
             refunded_but_paid!(),
+            " OR ",
+            refund_refused!(),
             " ORDER BY requested_at, remittance_id"
         ))
         .bind(unfinished())
@@ -409,14 +453,25 @@ impl Remittances for PgRemittances {
     }
 
     async fn act(&self, action: &ReviewAction) -> Result<bool, StoreFailed> {
-        let mut transaction = self.database.pool().begin().await.map_err(failed)?;
+        let mut transaction = self.database.begin().await.map_err(failed)?;
+        let moves_to = action.moves_to();
+        let refund = action.refund.as_ref().filter(|_| moves_to.is_some());
+        let refused = refund.and_then(RefundAnswer::refusal);
         let found = sqlx::query(
-            "UPDATE remittance SET remittance_status = $3, updated_at = now() \
+            "UPDATE remittance SET remittance_status = $3, \
+             refund_refusal = CASE WHEN $4 THEN $5 ELSE refund_refusal END, \
+             refund_refused_at = CASE WHEN $4 AND $5::text IS NULL THEN NULL \
+                 ELSE refund_refused_at END, \
+             refunded_by_request_id = CASE WHEN $4 THEN $6 ELSE refunded_by_request_id END, \
+             updated_at = now() \
              WHERE remittance_id = $1 AND remittance_status = $2",
         )
         .bind(action.remittance_id)
         .bind(action.status_before.as_str())
-        .bind(action.moves_to().unwrap_or(action.status_before).as_str())
+        .bind(moves_to.unwrap_or(action.status_before).as_str())
+        .bind(refund.is_some())
+        .bind(refused.map(|refused| refused.why.as_str()))
+        .bind(refused.and_then(|refused| refused.refunded_by.as_deref()))
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
@@ -426,8 +481,8 @@ impl Remittances for PgRemittances {
         sqlx::query(
             "INSERT INTO review_action \
              (remittance_id, action, status_before, reason_code, reason, reference, staff, \
-              outcome, voided_request_id) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)",
+              outcome, voided_request_id, approval_id) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)",
         )
         .bind(action.remittance_id)
         .bind(action.kind.as_str())
@@ -438,9 +493,17 @@ impl Remittances for PgRemittances {
         .bind(&action.reason.staff)
         .bind(action.outcome.as_str())
         .bind(&action.voided_request_id)
+        .bind(action.approval)
         .execute(&mut *transaction)
         .await
         .map_err(failed)?;
+        if let Some(approval) = action.approval
+            && action.outcome.took_effect()
+        {
+            carried_out_in(&mut transaction, approval, action.outcome.as_str())
+                .await
+                .map_err(failed)?;
+        }
         transaction.commit().await.map_err(failed)?;
         Ok(true)
     }
@@ -450,7 +513,7 @@ impl Remittances for PgRemittances {
         let rows = sqlx::query(concat!(
             "SELECT ",
             columns!(),
-            " FROM remittance WHERE remittance_status IN ('REFUNDING', 'REFUNDED') \
+            " FROM remittance WHERE remittance_status IN ('REFUNDING', 'REFUNDED', 'REFUND_CLOSED') \
              AND NOT paid_after_refund \
              AND (bank_answer IS NULL OR bank_answer = 'STILL_PROCESSING' OR bank_answer IN ",
             did_not_reach_the_bank!(),
@@ -467,6 +530,54 @@ impl Remittances for PgRemittances {
         rows.iter().map(remittance).collect()
     }
 
+    async fn was_closed_without_the_bank(&self, id: Uuid) -> Result<bool, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM review_action \
+             WHERE remittance_id = $1 AND action = $2 AND outcome = $3)",
+        )
+        .bind(id)
+        .bind(ReviewActionKind::CloseAsNotPaid.as_str())
+        .bind(ReviewOutcome::ClosedWithoutTheBank.as_str())
+        .fetch_one(&mut *connection)
+        .await
+        .map_err(failed)
+    }
+
+    async fn claims_the_bank_answered(&self) -> Result<Vec<Remittance>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        let rows = sqlx::query(concat!(
+            "SELECT ",
+            columns!(),
+            " FROM remittance WHERE remittance_status = 'REFUNDED' \
+             AND bank_claim_answered_at IS NULL \
+             AND bank_answer IN ('APPLIED', 'REFUSED_BUT_MOVED', 'REFUSED', 'NEVER_RECEIVED', 'VOIDED') \
+             AND EXISTS (SELECT 1 FROM review_action \
+                         WHERE review_action.remittance_id = remittance.remittance_id \
+                           AND review_action.action = $1 AND review_action.outcome = $2) \
+             ORDER BY requested_at, remittance_id"
+        ))
+        .bind(ReviewActionKind::CloseAsNotPaid.as_str())
+        .bind(ReviewOutcome::ClosedWithoutTheBank.as_str())
+        .fetch_all(&mut *connection)
+        .await
+        .map_err(failed)?;
+        rows.iter().map(remittance).collect()
+    }
+
+    async fn claim_answered(&self, id: Uuid) -> Result<(), StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        sqlx::query(
+            "UPDATE remittance SET bank_claim_answered_at = now() \
+             WHERE remittance_id = $1 AND bank_claim_answered_at IS NULL",
+        )
+        .bind(id)
+        .execute(&mut *connection)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn sweep_next(
         &self,
         sweep: SweepPolicy,
@@ -479,7 +590,9 @@ impl Remittances for PgRemittances {
                                     WHERE remittance_status = ANY($1) \
                                       AND (sweep_attempts < $2 OR ",
             waits_for_the_bank!(),
-            ") AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
+            ") AND NOT ",
+            refund_refused!(),
+            " AND requested_at < now() - make_interval(secs => $3 * (sweep_attempts + 1)) \
                                       AND remittance_id <> ALL($4) \
                                     LIMIT 1 FOR UPDATE SKIP LOCKED) \
              RETURNING ",

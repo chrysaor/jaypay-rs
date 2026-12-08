@@ -12,6 +12,7 @@ use std::{
 
 use axum::Router;
 use jaypay_common::{
+    approval::Tiers,
     database::Database,
     flow::{FlowEvents, WaitingSteps},
     http_client::Url,
@@ -19,7 +20,7 @@ use jaypay_common::{
     server::App,
 };
 use remittance_service::{
-    AMOUNT_MAX, Neighbours, Remittances, adapter::persistence::migrations,
+    AMOUNT_MAX, Neighbours, RemittanceApprovals, Remittances, adapter::persistence::migrations,
     application::SweepPolicy, failpoints::FailPointRegistry,
 };
 use reqwest::StatusCode;
@@ -39,7 +40,7 @@ const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 pub const CONCURRENT_REQUESTS: usize = 16;
 pub const TEST_SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::ZERO,
@@ -155,6 +156,7 @@ pub struct Remittance {
     pub others: String,
     pub postgres: Postgres,
     pub failpoints: Arc<FailPointRegistry>,
+    pub approvals: Arc<RemittanceApprovals>,
     client: reqwest::Client,
     steps: Mutex<(WaitingSteps, Vec<Value>)>,
 }
@@ -186,7 +188,7 @@ impl Remittance {
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
-        let (flow, steps) = FlowEvents::waiting();
+        let (flow, steps) = FlowEvents::waiting_on(&metrics);
         let failpoints = Arc::<FailPointRegistry>::default();
         let others = url.to_string().trim_end_matches('/').to_owned();
         let neighbours = Neighbours {
@@ -205,8 +207,21 @@ impl Remittance {
             .unwrap()
             .with_failpoints(failpoints.clone()),
         );
+        let approvals = remittance_service::approvals(
+            remittances.clone(),
+            database.pool().clone(),
+            &metrics,
+            Duration::from_secs(7 * 24 * 60 * 60),
+        );
+        let gate = remittance_service::staff_gate(
+            approvals.clone(),
+            owner_tiers(),
+            Url::parse(&others).unwrap(),
+            &metrics,
+        )
+        .unwrap();
         let app = App::with_database(
-            remittance_service::router(remittances.clone(), AMOUNT_MAX),
+            remittance_service::router(remittances.clone(), AMOUNT_MAX, approvals.clone(), gate),
             metrics,
             database.clone(),
         );
@@ -219,6 +234,7 @@ impl Remittance {
             others,
             postgres,
             failpoints,
+            approvals,
             client: reqwest::Client::new(),
             steps: Mutex::new((steps, Vec::new())),
         }
@@ -226,6 +242,17 @@ impl Remittance {
 
     pub fn client(&self) -> &reqwest::Client {
         &self.client
+    }
+
+    pub async fn metrics(&self) -> String {
+        self.client
+            .get(format!("{}/metrics", self.management))
+            .send()
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap()
     }
 
     pub async fn post(&self, body: &str) -> (StatusCode, Value) {
@@ -368,6 +395,10 @@ pub struct StoredBank {
     pub mismatch: bool,
     pub answered: bool,
     pub processing: bool,
+}
+
+pub fn owner_tiers() -> Tiers {
+    Tiers::new(100_000, 1_000_000, 1_000_000).unwrap()
 }
 
 pub fn request_id() -> String {

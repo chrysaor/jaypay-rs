@@ -3,6 +3,7 @@ import { formatDateTime, formatWon } from '@jaypay/ui/format'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 import { Link } from 'react-router'
+import { isApproval, waitingFor } from '../api/approval'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { actOnReview, findReviews, type Review, type ReviewAction } from '../api/review'
 import { useAccess } from '../permissions'
@@ -101,7 +102,7 @@ function Actions({ review }: { review: Review }) {
       </div>
       {act.data ? (
         <p className="notice notice-success" role="status">
-          {outcomes[act.data.outcome] ?? act.data.outcome}
+          {isApproval(act.data) ? waitingFor(act.data) : (outcomes[act.data.outcome] ?? act.data.outcome)}
         </p>
       ) : null}
       <ErrorNotice error={act.error} />

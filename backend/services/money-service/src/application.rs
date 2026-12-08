@@ -1,12 +1,15 @@
 use std::time::Duration;
 
-use tracing::info;
+use time::{Date, OffsetDateTime};
+use tracing::{info, warn};
 
 use crate::domain::{
-    ChangeStatus, ChangeType, DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage,
-    MerchantLedgers, MessageCancelled, Payee, Reason, RechargeFailure, Reconciliation, RefundAsked,
-    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
-    WalletChange, WalletEvent, debit_of_the_remittance,
+    BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
+    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimStatus, ComparedDay,
+    DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
+    MessageCancelled, NotRefundable, Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation,
+    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
+    ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -28,7 +31,7 @@ pub struct AccountNotConfirmed;
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChangeFailed {
     RequestIdReused,
-    NotRefundable,
+    NotRefundable(NotRefundable),
     MembershipNotConfirmed,
     AccountNotConfirmed,
     StoreFailed,
@@ -68,6 +71,7 @@ impl From<StoreFailed> for VoidFailed {
 pub enum PayoutFailed {
     RecordedOtherwise,
     DebitMismatch(DebitMismatch),
+    OffsetOverTheReceivable,
     NotRecorded,
     StoreFailed,
 }
@@ -79,6 +83,30 @@ pub struct PayoutRequest {
     pub merchant_id: String,
     pub amount: i64,
     pub fee: Option<i64>,
+    pub offset: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum RefundFailed {
+    RecordedOtherwise,
+    PayoutRecorded,
+    RefundedWhole,
+    Mismatch(RefundMismatch),
+    NoWalletToReceive,
+    MembershipNotConfirmed,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for RefundFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+impl From<MembershipNotConfirmed> for RefundFailed {
+    fn from(_: MembershipNotConfirmed) -> Self {
+        Self::MembershipNotConfirmed
+    }
 }
 
 impl From<StoreFailed> for PayoutFailed {
@@ -118,6 +146,19 @@ pub enum ReviewFailed {
     StoreFailed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClaimFailed {
+    NotFound,
+    AnsweredOtherwise(ClaimStatus),
+    StoreFailed,
+}
+
+impl From<StoreFailed> for ClaimFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
 impl From<StoreFailed> for ReviewFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
@@ -139,6 +180,41 @@ impl From<StoreFailed> for LateWorkFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Repeatable {
+    Recharge,
+    Increase,
+    Decrease,
+    IncreaseVoid,
+    DecreaseVoid,
+    Refund,
+    Payout,
+    PayoutConfirmation,
+    TransferConfirmation,
+}
+
+impl Repeatable {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Recharge => "RECHARGE",
+            Self::Increase => "INCREASE",
+            Self::Decrease => "DECREASE",
+            Self::IncreaseVoid => "INCREASE_VOID",
+            Self::DecreaseVoid => "DECREASE_VOID",
+            Self::Refund => "REFUND",
+            Self::Payout => "PAYOUT",
+            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
+            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
+        }
+    }
+}
+
+pub trait RepeatedRequests: Send + Sync {
+    fn same_request(&self, request: Repeatable);
+
+    fn other_content(&self, request: Repeatable);
 }
 
 pub trait RechargeSteps: Send + Sync {
@@ -286,6 +362,48 @@ pub trait Books: Send {
         &mut self,
         key: &str,
     ) -> impl Future<Output = Result<Option<Entry>, StoreFailed>> + Send;
+
+    fn open_bank_claim(
+        &mut self,
+        claim: &BankClaim,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn bank_claim_for_update(
+        &mut self,
+        debit_request_id: &str,
+    ) -> impl Future<Output = Result<Option<BankClaim>, StoreFailed>> + Send;
+
+    fn answer_bank_claim(
+        &mut self,
+        debit_request_id: &str,
+        status: ClaimStatus,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn approval_carried_out(
+        &mut self,
+        approval_id: i64,
+        outcome: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn refunds_of(
+        &mut self,
+        debit_request_id: &str,
+    ) -> impl Future<Output = Result<Vec<Entry>, StoreFailed>> + Send;
+
+    fn note_refund(
+        &mut self,
+        refund: &PaymentRefund,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn refunds_before_payout_of(
+        &mut self,
+        debit_request_id: &str,
+    ) -> impl Future<Output = Result<Vec<Entry>, StoreFailed>> + Send;
+
+    fn receivable_of(
+        &mut self,
+        merchant_id: &str,
+    ) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
 }
 
 pub struct MoneyService<S, M, A, F> {
@@ -295,7 +413,13 @@ pub struct MoneyService<S, M, A, F> {
     steps: F,
 }
 
-impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, F> {
+impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
+    MoneyService<S, M, A, F>
+{
+    pub fn store(&self) -> &S {
+        &self.store
+    }
+
     pub fn new(store: S, members: M, accounts: A, steps: F) -> Self {
         Self {
             store,
@@ -315,14 +439,19 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
         if let Some(stored) = self.store.find_change(request_id).await? {
             return if stored.same_change_as(&pending) {
+                self.steps.same_request(Repeatable::Recharge);
                 Ok(stored)
             } else {
+                self.steps.other_content(Repeatable::Recharge);
                 Err(ChangeFailed::RequestIdReused)
             };
         }
         let account = self.accounts.registered_account(membership_id).await?;
         let mut work = self.store.begin().await?;
-        if let Some(earlier) = earlier(work.books(), &pending).await? {
+        if let Some(earlier) = self
+            .earlier(work.books(), &pending, Repeatable::Recharge)
+            .await?
+        {
             return Ok(earlier);
         }
         let Some(account) = account else {
@@ -352,6 +481,12 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         membership_id: &str,
         amount: i64,
     ) -> Result<WalletChange, ChangeFailed> {
+        let pending =
+            WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
+        let valid = match self.member_checked(&pending, Repeatable::Increase).await? {
+            Checked::Stored(stored) => return Ok(stored),
+            Checked::Valid(valid) => valid,
+        };
         let mut work = self.store.begin().await?;
         let books = work.books();
         let credit_of_a_remittance = match debit_of_the_remittance(request_id) {
@@ -379,9 +514,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 },
             )
         };
-        let pending =
-            WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
-        let changed = self.change(books, &pending, &entry, &event).await?;
+        let changed = self
+            .change(books, &pending, &entry, &event, valid, Repeatable::Increase)
+            .await?;
         work.commit().await?;
         Ok(changed)
     }
@@ -453,12 +588,45 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         entry: Entry,
         event: WalletEvent,
     ) -> Result<WalletChange, ChangeFailed> {
-        let mut work = self.store.begin().await?;
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Decrease, amount);
-        let changed = self.change(work.books(), &pending, &entry, &event).await?;
+        let valid = match self.member_checked(&pending, Repeatable::Decrease).await? {
+            Checked::Stored(stored) => return Ok(stored),
+            Checked::Valid(valid) => valid,
+        };
+        let mut work = self.store.begin().await?;
+        let changed = self
+            .change(
+                work.books(),
+                &pending,
+                &entry,
+                &event,
+                valid,
+                Repeatable::Decrease,
+            )
+            .await?;
         work.commit().await?;
         Ok(changed)
+    }
+
+    async fn member_checked(
+        &self,
+        pending: &WalletChange,
+        request: Repeatable,
+    ) -> Result<Checked, ChangeFailed> {
+        match self.store.find_change(&pending.request_id).await? {
+            Some(stored) if stored.same_change_as(pending) => {
+                self.steps.same_request(request);
+                Ok(Checked::Stored(stored))
+            }
+            Some(_) => {
+                self.steps.other_content(request);
+                Err(ChangeFailed::RequestIdReused)
+            }
+            None => Ok(Checked::Valid(
+                self.members.is_valid(&pending.membership_id).await?,
+            )),
+        }
     }
 
     async fn change<B: Books>(
@@ -467,12 +635,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         pending: &WalletChange,
         entry: &Entry,
         event: &WalletEvent,
+        valid: bool,
+        request: Repeatable,
     ) -> Result<WalletChange, ChangeFailed> {
-        if let Some(earlier) = earlier(books, pending).await? {
+        if let Some(earlier) = self.earlier(books, pending, request).await? {
             return Ok(earlier);
         }
-        let applied = self.members.is_valid(&pending.membership_id).await?
-            && books.apply(&pending.membership_id, event).await?;
+        let applied = valid && books.apply(&pending.membership_id, event).await?;
         if applied {
             books.record(entry).await?;
         }
@@ -481,27 +650,37 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             .await?)
     }
 
-    pub async fn void_increase(
+    pub async fn void(
         &self,
+        change_type: ChangeType,
         request_id: &str,
         membership_id: &str,
         amount: i64,
     ) -> Result<Voiding, VoidFailed> {
+        let request = match change_type {
+            ChangeType::Increase => Repeatable::IncreaseVoid,
+            ChangeType::Decrease => Repeatable::DecreaseVoid,
+        };
         let mut work = self.store.begin().await?;
-        let void = WalletChange::voided(request_id, membership_id, ChangeType::Increase, amount);
+        let void = WalletChange::voided(request_id, membership_id, change_type, amount);
         let stored = match work.books().claim(&void).await? {
             None => void,
             Some(earlier) if !earlier.same_change_as(&void) => {
+                self.steps.other_content(request);
                 return Err(VoidFailed::RequestIdReused);
             }
-            Some(earlier) => earlier,
+            Some(earlier) => {
+                self.steps.same_request(request);
+                earlier
+            }
         };
         work.commit().await?;
         let voiding = Voiding::of(stored.status);
         info!(
             request_id,
             outcome = voiding.name(),
-            "An increase was asked to be void"
+            change_type = change_type.code(),
+            "A change of a wallet was asked to be void"
         );
         Ok(voiding)
     }
@@ -510,29 +689,40 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         &self,
         request_id: &str,
         refunded_request_id: &str,
+        ahead_of_bank: bool,
     ) -> Result<WalletChange, ChangeFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
         let refundable = match books.find_for_update(refunded_request_id).await? {
-            Some(decrease)
-                if decrease.change_type == ChangeType::Decrease
-                    && decrease.status == ChangeStatus::Succeeded =>
-            {
-                books
-                    .refund_of(refunded_request_id)
-                    .await?
-                    .is_none_or(|refund| refund == request_id)
-                    .then_some(decrease)
+            Some(decrease) if decrease.change_type == ChangeType::Decrease => {
+                if decrease.status != ChangeStatus::Succeeded {
+                    Err(NotRefundable::DecreaseNotApplied)
+                } else if !books.refunds_of(refunded_request_id).await?.is_empty() {
+                    Err(NotRefundable::RefundedInPart)
+                } else {
+                    match books.refund_of(refunded_request_id).await? {
+                        Some(refund) if refund != request_id => {
+                            Err(NotRefundable::AlreadyRefunded {
+                                refunded_by: refund,
+                            })
+                        }
+                        _ => Ok(decrease),
+                    }
+                }
             }
-            _ => None,
+            _ => Err(NotRefundable::NoDecrease),
         };
-        let Some(refunded) = refundable else {
-            info!(
-                request_id,
-                refunded_request_id,
-                "A refund is refused because it names no decrease that can still be refunded"
-            );
-            return Err(ChangeFailed::NotRefundable);
+        let refunded = match refundable {
+            Ok(refunded) => refunded,
+            Err(why) => {
+                info!(
+                    request_id,
+                    refunded_request_id,
+                    reason = why.name(),
+                    "A refund is refused because it names no decrease that can still be refunded"
+                );
+                return Err(ChangeFailed::NotRefundable(why));
+            }
         };
         let pending = WalletChange::pending(
             request_id,
@@ -540,7 +730,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             ChangeType::Increase,
             refunded.amount,
         );
-        if let Some(earlier) = earlier(books, &pending).await?
+        if let Some(earlier) = self.earlier(books, &pending, Repeatable::Refund).await?
             && earlier.status != ChangeStatus::Failed
         {
             work.commit().await?;
@@ -556,7 +746,36 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
                 },
             )
             .await?;
-        let entry = match books.find_entry(&refunded.request_id).await? {
+        let decrease = books.find_entry(&refunded.request_id).await?;
+        let sent = decrease.as_ref().map_or(0, Entry::sent_to_the_bank);
+        let entry = match decrease {
+            Some(_) if ahead_of_bank && sent == pending.amount => {
+                books
+                    .open_bank_claim(&BankClaim {
+                        debit_request_id: refunded.request_id.clone(),
+                        refund_request_id: request_id.to_owned(),
+                        membership_id: pending.membership_id.clone(),
+                        amount: pending.amount,
+                        status: ClaimStatus::Open,
+                    })
+                    .await?;
+                Entry::paid_ahead_of_bank(
+                    request_id,
+                    &refunded.request_id,
+                    &pending.membership_id,
+                    pending.amount,
+                )
+            }
+            _ if ahead_of_bank => {
+                info!(
+                    request_id,
+                    refunded_request_id,
+                    "A refund ahead of the bank is refused because the decrease waits for no answer of the bank"
+                );
+                return Err(ChangeFailed::NotRefundable(
+                    NotRefundable::NotWaitingForTheBank,
+                ));
+            }
             Some(decrease) => decrease.reversed_as(request_id),
             None => Entry::bank_to_wallet(request_id, &pending.membership_id, pending.amount),
         };
@@ -588,16 +807,25 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     pub async fn record_payout(&self, asked: &PayoutRequest) -> Result<(), PayoutFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
-        let payout = Entry::payout(&asked.payment_id, &asked.merchant_id, asked.amount);
+        books.find_for_update(&asked.debit_request_id).await?;
+        let payout = Entry::payout(
+            &asked.payment_id,
+            &asked.merchant_id,
+            asked.amount,
+            asked.offset,
+        );
         if let Some(recorded) = books.find_entry(&payout.key).await? {
-            return if recorded == payout {
-                Ok(())
-            } else {
-                Err(PayoutFailed::RecordedOtherwise)
-            };
+            return self.recorded_payout(recorded == payout);
         }
+        let refunds = books
+            .refunds_before_payout_of(&asked.debit_request_id)
+            .await?;
         let backed = match books.find_entry(&asked.debit_request_id).await? {
-            Some(debit) => debit.backs_the_payout(&asked.merchant_id, asked.amount, asked.fee),
+            Some(debit) => {
+                debit
+                    .less(&refunds)
+                    .backs_the_payout(&asked.merchant_id, asked.amount, asked.fee)
+            }
             None => Err(DebitMismatch::NotInLedger),
         };
         if let Err(mismatch) = backed {
@@ -611,13 +839,82 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             );
             return Err(PayoutFailed::DebitMismatch(mismatch));
         }
+        if asked.offset > 0 && books.receivable_of(&asked.merchant_id).await? < asked.offset {
+            info!(
+                payment_id = asked.payment_id,
+                merchant_id = asked.merchant_id,
+                offset = asked.offset,
+                "The payout of payment {} is refused, because merchant {} owes less than the offset {}",
+                asked.payment_id,
+                asked.merchant_id,
+                asked.offset
+            );
+            return Err(PayoutFailed::OffsetOverTheReceivable);
+        }
         if !books.record(&payout).await? {
             match books.find_entry(&payout.key).await? {
-                Some(recorded) if recorded == payout => {}
-                Some(_) => return Err(PayoutFailed::RecordedOtherwise),
+                Some(recorded) => self.recorded_payout(recorded == payout)?,
                 None => return Err(PayoutFailed::StoreFailed),
             }
         }
+        work.commit().await?;
+        Ok(())
+    }
+
+    pub async fn record_refund(&self, asked: &PaymentRefund) -> Result<(), RefundFailed> {
+        let payer_valid = self.members.is_valid(&asked.payer_id).await;
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        books.find_for_update(&asked.debit_request_id).await?;
+        let refund = Entry::refund(asked);
+        if let Some(recorded) = books.find_entry(&refund.key).await? {
+            return if recorded == refund {
+                Ok(())
+            } else {
+                Err(RefundFailed::RecordedOtherwise)
+            };
+        }
+        let refused = |failed: RefundFailed| {
+            info!(
+                payment_id = asked.payment_id,
+                refund_id = asked.refund_id,
+                debit_request_id = asked.debit_request_id,
+                ?failed,
+                "A refund of payment {} is refused and the ledger is unchanged",
+                asked.payment_id
+            );
+            Err(failed)
+        };
+        if !asked.after_payout
+            && books
+                .find_entry(&Entry::payout_key(&asked.payment_id))
+                .await?
+                .is_some()
+        {
+            return refused(RefundFailed::PayoutRecorded);
+        }
+        if books.refund_of(&asked.debit_request_id).await?.is_some() {
+            return refused(RefundFailed::RefundedWhole);
+        }
+        let Some(debit) = books.find_entry(&asked.debit_request_id).await? else {
+            return refused(RefundFailed::Mismatch(RefundMismatch::DebitNotInLedger));
+        };
+        let earlier = books.refunds_of(&asked.debit_request_id).await?;
+        if let Err(mismatch) = debit.backs_the_refund(&earlier, asked) {
+            return refused(RefundFailed::Mismatch(mismatch));
+        }
+        if !payer_valid? {
+            return refused(RefundFailed::NoWalletToReceive);
+        }
+        let event = WalletEvent::Refunded {
+            request_id: refund.key.clone(),
+            refunded_request_id: asked.debit_request_id.clone(),
+            amount: asked.amount,
+        };
+        if !books.apply(&asked.payer_id, &event).await? || !books.record(&refund).await? {
+            return Err(RefundFailed::StoreFailed);
+        }
+        books.note_refund(asked).await?;
         work.commit().await?;
         Ok(())
     }
@@ -629,8 +926,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
             .find_entry(&Entry::payout_key(payment_id))
             .await?
             .ok_or(PayoutFailed::NotRecorded)?;
-        if let Some(confirmed) = payout.confirmed_by_the_bank() {
-            books.record(&confirmed).await?;
+        if let Some(confirmed) = payout.confirmed_by_the_bank()
+            && !books.record(&confirmed).await?
+        {
+            self.steps.same_request(Repeatable::PayoutConfirmation);
         }
         work.commit().await?;
         Ok(())
@@ -639,14 +938,87 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     pub async fn confirm_transfer(&self, debit_request_id: &str) -> Result<(), StoreFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
+        if books
+            .bank_claim_for_update(debit_request_id)
+            .await?
+            .is_some()
+        {
+            drop(work);
+            return match self.answer_bank_claim(debit_request_id, true).await {
+                Ok(_) | Err(ClaimFailed::NotFound) => Ok(()),
+                Err(ClaimFailed::AnsweredOtherwise(status)) => {
+                    warn!(
+                        debit_request_id,
+                        status = status.name(),
+                        "The bank confirmed a transfer whose claim was settled as not paid, so the ledger is left for review"
+                    );
+                    Ok(())
+                }
+                Err(ClaimFailed::StoreFailed) => Err(StoreFailed),
+            };
+        }
         if let Some(confirmed) = books
             .find_entry(debit_request_id)
             .await?
             .and_then(|debit| debit.confirmed_by_the_bank())
+            && !books.record(&confirmed).await?
         {
-            books.record(&confirmed).await?;
+            self.steps.same_request(Repeatable::TransferConfirmation);
         }
         work.commit().await
+    }
+
+    pub async fn answer_bank_claim(
+        &self,
+        debit_request_id: &str,
+        bank_paid: bool,
+    ) -> Result<ClaimStatus, ClaimFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let claim = books
+            .bank_claim_for_update(debit_request_id)
+            .await?
+            .ok_or(ClaimFailed::NotFound)?;
+        let answer = ClaimStatus::answered(bank_paid);
+        match claim.status {
+            ClaimStatus::Open => {}
+            status if status == answer => {
+                work.commit().await?;
+                return Ok(status);
+            }
+            status => return Err(ClaimFailed::AnsweredOtherwise(status)),
+        }
+        let entry = if bank_paid {
+            books
+                .find_entry(debit_request_id)
+                .await?
+                .and_then(|debit| debit.confirmed_by_the_bank())
+        } else {
+            Some(Entry::not_paid_by_the_bank(debit_request_id, claim.amount))
+        };
+        if let Some(entry) = entry {
+            books.record(&entry).await?;
+        }
+        books.answer_bank_claim(debit_request_id, answer).await?;
+        work.commit().await?;
+        info!(
+            debit_request_id,
+            status = answer.name(),
+            amount = claim.amount,
+            "The bank answered a transfer that was refunded ahead of it"
+        );
+        Ok(answer)
+    }
+
+    pub async fn in_review(&self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let change = match books.find_for_update(request_id).await? {
+            Some(change) if books.in_review(request_id).await? => Some(change),
+            _ => None,
+        };
+        work.commit().await?;
+        Ok(change)
     }
 
     pub async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
@@ -662,10 +1034,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         request_id: &str,
         resolution: Resolution,
         reason: &Reason,
+        approval: Option<i64>,
     ) -> Result<(), ReviewFailed> {
         let mut work = self.store.begin().await?;
         let change = reviewed(work.books(), request_id).await?;
         settle_review(&mut work, &change, resolution).await?;
+        if let Some(approval_id) = approval {
+            work.books()
+                .approval_carried_out(approval_id, resolution.name())
+                .await?;
+        }
         work.books()
             .audit(&ReviewAction {
                 request_id: request_id.to_owned(),
@@ -752,6 +1130,34 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
         self.store.wallets_not_matching_events().await
     }
 
+    fn recorded_payout(&self, as_asked: bool) -> Result<(), PayoutFailed> {
+        if as_asked {
+            self.steps.same_request(Repeatable::Payout);
+            Ok(())
+        } else {
+            self.steps.other_content(Repeatable::Payout);
+            Err(PayoutFailed::RecordedOtherwise)
+        }
+    }
+
+    async fn earlier<B: Books>(
+        &self,
+        books: &mut B,
+        pending: &WalletChange,
+        request: Repeatable,
+    ) -> Result<Option<WalletChange>, ChangeFailed> {
+        let earlier = books.claim(pending).await?;
+        match &earlier {
+            Some(found) if !found.same_change_as(pending) => {
+                self.steps.other_content(request);
+                return Err(ChangeFailed::RequestIdReused);
+            }
+            Some(_) => self.steps.same_request(request),
+            None => {}
+        }
+        Ok(earlier)
+    }
+
     pub async fn merchant_ledgers(
         &self,
         page: &MerchantLedgerPage,
@@ -760,14 +1166,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps> MoneyService<S, M, A, 
     }
 }
 
-async fn earlier<B: Books>(
-    books: &mut B,
-    pending: &WalletChange,
-) -> Result<Option<WalletChange>, ChangeFailed> {
-    match books.claim(pending).await? {
-        Some(earlier) if !earlier.same_change_as(pending) => Err(ChangeFailed::RequestIdReused),
-        earlier => Ok(earlier),
-    }
+enum Checked {
+    Stored(WalletChange),
+    Valid(bool),
 }
 
 async fn reviewed<B: Books>(books: &mut B, request_id: &str) -> Result<WalletChange, ReviewFailed> {
@@ -818,7 +1219,9 @@ async fn settle_review<W: Work>(
     Ok(())
 }
 
-impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps> MoneyService<S, M, A, F> {
+impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedRequests>
+    MoneyService<S, M, A, F>
+{
     pub async fn ask_again(
         &self,
         request_id: &str,
@@ -939,4 +1342,154 @@ pub async fn need_review<B: Books>(
 ) -> Result<(), StoreFailed> {
     hold_in_suspense(books, request_id).await?;
     books.need_review(request_id, attempts, error).await
+}
+
+pub const DAYS_COMPARED_AT_ONCE: usize = 31;
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct BankingNotAnswered;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum BalanceActFailed {
+    NotFound,
+    StateConflict,
+    EvidenceRequired,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for BalanceActFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
+pub trait BankBalanceSource: Send + Sync {
+    fn balance_after(
+        &self,
+        after: Option<Date>,
+    ) -> impl Future<Output = Result<BankDay, BankingNotAnswered>> + Send;
+}
+
+pub trait BalanceBooks: Send + Sync {
+    fn last_compared(&self) -> impl Future<Output = Result<Option<Date>, StoreFailed>> + Send;
+
+    fn not_reconciled(&self, day: Date) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn banking_did_not_answer(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn compare(
+        &self,
+        day: Date,
+        cut_off: OffsetDateTime,
+        bank: BankSide,
+    ) -> impl Future<Output = Result<Option<BalanceComparison>, StoreFailed>> + Send;
+
+    fn recount(&self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn comparisons(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<ComparedDay>, StoreFailed>> + Send;
+
+    fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Vec<BalanceDifference>, StoreFailed>> + Send;
+
+    fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> impl Future<Output = Result<Option<Vec<BalanceDifferenceChange>>, StoreFailed>> + Send;
+
+    fn act(
+        &self,
+        difference_id: i64,
+        action: BalanceDifferenceAction,
+        by: &Reason,
+    ) -> impl Future<Output = Result<BalanceDifference, BalanceActFailed>> + Send;
+}
+
+pub struct BankBalances<S, B> {
+    store: S,
+    bank: B,
+}
+
+impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
+    pub fn new(store: S, bank: B) -> Self {
+        Self { store, bank }
+    }
+
+    pub async fn compare_due_days(&self) -> Result<Vec<BalanceComparison>, StoreFailed> {
+        let mut compared = Vec::new();
+        for _ in 0..DAYS_COMPARED_AT_ONCE {
+            let last = self.store.last_compared().await?;
+            match self.bank.balance_after(last).await {
+                Err(BankingNotAnswered) => {
+                    warn!("banking-service did not answer the balance of its statement");
+                    self.store.banking_did_not_answer().await?;
+                    break;
+                }
+                Ok(BankDay::NothingYet | BankDay::NotDueYet) => break,
+                Ok(BankDay::NotReconciled(day)) => {
+                    self.store.not_reconciled(day).await?;
+                    break;
+                }
+                Ok(BankDay::Reconciled { day, cut_off, bank }) => {
+                    if let Some(comparison) = self.store.compare(day, cut_off, bank).await? {
+                        info!(%day, outcome = comparison.outcome.name(), unexplained = comparison.unexplained, "Compared the balance of the bank with the ledger");
+                        compared.push(comparison);
+                    }
+                }
+            }
+        }
+        self.store.recount().await?;
+        Ok(compared)
+    }
+
+    pub async fn comparisons(
+        &self,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<ComparedDay>, StoreFailed> {
+        self.store.comparisons(before, limit).await
+    }
+
+    pub async fn differences(
+        &self,
+        unresolved_only: bool,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Vec<BalanceDifference>, StoreFailed> {
+        self.store.differences(unresolved_only, before, limit).await
+    }
+
+    pub async fn difference_changes(
+        &self,
+        difference_id: i64,
+        before: Option<i64>,
+        limit: i64,
+    ) -> Result<Option<Vec<BalanceDifferenceChange>>, StoreFailed> {
+        self.store
+            .difference_changes(difference_id, before, limit)
+            .await
+    }
+
+    pub async fn act(
+        &self,
+        difference_id: i64,
+        action: BalanceDifferenceAction,
+        by: &Reason,
+    ) -> Result<BalanceDifference, BalanceActFailed> {
+        if action == BalanceDifferenceAction::Resolve && by.reference.is_none() {
+            return Err(BalanceActFailed::EvidenceRequired);
+        }
+        let acted = self.store.act(difference_id, action, by).await?;
+        self.store.recount().await?;
+        Ok(acted)
+    }
 }

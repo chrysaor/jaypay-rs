@@ -2,7 +2,7 @@ mod support;
 
 use std::sync::Arc;
 
-use durably_outbox::failpoints::{AFTER_DELETE, AFTER_SEND, BEFORE_CLAIM, BEFORE_SEND};
+use durably::outbox::failpoints::{AFTER_DELETE, AFTER_SEND, BEFORE_CLAIM, BEFORE_SEND};
 use money_service::failpoints::{
     FailPointRegistry, MONEY_AFTER_COMMIT, MONEY_BEFORE_COMMIT, OF_A_RECHARGE_STEP, OF_A_REQUEST,
     RECHARGE_AFTER_CALL, RECHARGE_AFTER_COMMIT, RECHARGE_BEFORE_CALL, RECHARGE_BEFORE_COMMIT,
@@ -191,7 +191,7 @@ fn points_of_a_step() -> Vec<(&'static str, usize)> {
     let before_the_call = [BEFORE_CLAIM, BEFORE_SEND, RECHARGE_BEFORE_CALL];
     let after_the_call = [RECHARGE_AFTER_CALL]
         .into_iter()
-        .chain(durably_saga::failpoints::ALL.iter().copied())
+        .chain(durably::saga::failpoints::ALL.iter().copied())
         .chain([RECHARGE_BEFORE_COMMIT, RECHARGE_AFTER_COMMIT, AFTER_SEND]);
     let points: Vec<_> = before_the_call
         .into_iter()
@@ -201,7 +201,7 @@ fn points_of_a_step() -> Vec<(&'static str, usize)> {
         .collect();
     for point in OF_A_RECHARGE_STEP
         .iter()
-        .chain(durably_saga::failpoints::ALL)
+        .chain(durably::saga::failpoints::ALL)
     {
         assert!(points.iter().any(|(named, _)| named == point), "{point}");
     }
@@ -265,7 +265,7 @@ async fn a_deadline_whose_process_dies_at_any_point_of_its_step_fails_the_rechar
  {
     let stack = Stack::start().await;
     stack.banking.charge(Charge::Unconfirmed);
-    for point in durably_saga::failpoints::ALL {
+    for point in durably::saga::failpoints::ALL {
         let recharge = stack.requested().await;
         stack.another_process_sends_what_is_left().await;
 

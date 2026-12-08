@@ -2,13 +2,15 @@
 
 The endpoints of the Java version 0.9.0, which `make contract` generated from its controllers. Every service in this repository answers them the same way, whether it runs the Java image or the Rust code, and the smoke and end-to-end tests check that. Change this file by hand only together with the service that changes the endpoint. It lists every HTTP endpoint with its query parameters and the fields of its request and response bodies, as a caller sees them in JSON. The names in braces in a path are path variables.
 
+[errors.md](errors.md) has every error code with its status, its meaning and what the caller does. This page names the codes of an endpoint and says only what differs there.
+
 | Type | In JSON |
 | --- | --- |
 | `string` | a string |
 | `boolean` | `true` or `false` |
 | `int32` | an integer from -2147483648 to 2147483647 |
 | `int64` | an integer from -9223372036854775808 to 9223372036854775807 |
-| `decimal` | a number, read without rounding |
+| `decimal` | an amount: an integer written as a JSON number, without a fraction or an exponent |
 | `instant` | a string with a UTC time in ISO 8601 and 0, 3, 6 or 9 digits of fraction, such as `2026-11-30T09:15:00.123456Z` |
 | `one of A, B` | a string that is one of the names |
 | `object` | an object, with its fields in the rows that follow as `name.field` |
@@ -16,12 +18,23 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and an operator changes, see decision 0068. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid in the Rust version, and were added by hand, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. `POST /payment/finish-settlement` answers with the same fields as in the Java version, but the Rust version settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, where the Java version recorded the payout and settled it. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff` when a person closes the transfer, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `X-JayPay-Staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `X-JayPay-Staff` is refused with 403 `STAFF_NOT_NAMED`.
+Every endpoint of a service that uses PostgreSQL can answer 503 with `{"error": "DATABASE_BUSY", "message": "..."}` and `Retry-After: 1`: every connection of the service was in use and the request got none within the wait of the pool, 3 seconds unless `DATABASE_POOL_WAIT_MS` says otherwise. The caller sends the request again, with the same request id where the endpoint takes one.
+
+Every such endpoint can also answer 503 with `{"error": "RECORD_BUSY", "message": "..."}` and `Retry-After: 1`: another request held a record this one needed for longer than the service waits for a lock, 1 second unless set, or PostgreSQL ended the transaction to break a deadlock. The request changed nothing, and the same request can be sent again.
+
+A request body is a JSON object, and each field is read only in its own JSON type: a `string` is a JSON string, an amount and any other number is a JSON integer, and a `boolean` is `true` or `false`. A number sent as a string, a string sent as a number, an amount with a fraction or an exponent such as `1000.0` or `1e3`, and `"true"` or `1` for a boolean are refused with 400, like a body that is not JSON. A field the endpoint does not name is ignored, and a field name sent twice makes the body unreadable. The Java version 0.9.0 took these looser forms, see decision 0099.
+
+The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust version of banking-service. They take the place of the Axon commands `RequestFirmBankingCommand` and `RollbackFirmBankingRequestCommand` of the top-up saga, the Rust version of money-service calls them from the saga behind `POST /money/increase-eda`, the gateway does not route them, and `make contract` did not generate them, so they were added by hand with that service. `POST /money/increase/void` and `POST /banking/firmbanking/void` also exist only in the Rust version: remittance-service calls them before a refund by hand, payment-service calls `POST /banking/firmbanking/void` when a person closes a payout as not paid, and the gateway does not route them. `POST /banking/firmbanking/close-as-not-paid` exists only in the Rust version too, remittance-service and payment-service call it when a person closes a remittance or a payout as not paid and the bank does not answer the cancel, and the gateway does not route it. The seven endpoints under `/banking/statement-reconciliation` exist only in the Rust version and came with the reconciliation of each day with the statement of the bank, see decision 0079. `GET /banking/statement-reconciliation/statements/{day}` lists the revisions the bank issued for a day, newest first, and what each changed from the one before it, and answers 404 `STATEMENT_NOT_FOUND` for a day without a statement and 400 `INVALID_DAY` for a day not written as `YYYY-MM-DD`. `GET /banking/statement-reconciliation/balance` answers the first day after `after` with its `state`, `NOTHING_YET`, `NOT_DUE_YET`, `NOT_RECONCILED` or `RECONCILED`, and the figures of the revision in force only when it is reconciled; money-service calls it, and the gateway does not route it. The five endpoints under `/ledger/bank-balance` of money-service came with the comparison of the `BANK` account of the ledger with the balance of the bank, see decision 0080, and the same rules as those of the statement apply to their actions. Only staff reach them through the admin console gateway, a viewer reads and an operator acts, and they were added by hand. An action reads `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, and is refused with 403 `STAFF_NOT_NAMED` without one, with 400 `EVIDENCE_REQUIRED` when a resolution sends no `reference`, with 404 `DIFFERENCE_NOT_FOUND` and with 409 `DIFFERENCE_STATE_CONFLICT` when the difference is resolved, or already under investigation for an investigation. `POST /banking/firmbanking/inquire` exists only in the Rust version too, remittance-service calls it before it sends a transfer again or refunds one, payment-service before it sends a payout again, when a person asks the bank again and before a close, and the gateway does not route it. `POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` and the fields `reviewReason`, `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch` of `GET /remittance/reviews` came with the inquiry of a remittance in the Rust version. `POST /remittance/reviews/{remittanceId}/close-as-paid` and `/close-as-not-paid` with the field `outcome` of their answer, `POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`, the field `bankUnreachedSince`, the reasons `BANK_NOT_REACHED` and `REFUNDED_BUT_PAID` and the state `REFUNDED` of `GET /remittance/reviews` came with the closing of a remittance by hand in the Rust version, and were added by hand. The fields `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` of the answer of `POST /banking/firmbanking/request` were added by the Rust version, and the Java version does not answer them. The same holds for the seven endpoints of payment-service under `/merchants/{merchantId}/api-keys`, `/checkout/sessions` and `/payment/checkout`, which came with the checkout sessions of the Rust version. `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` read the API key of the merchant from the header `Authorization: Bearer <key>`. `POST /checkout/sessions` with an `orderId` the merchant already used answers that session as it is, `EXPIRED` included, when `amount`, `orderName` and `returnUrl` are the same, and 409 `ORDER_ID_REUSED` when any of them differs. The three endpoints `GET /merchants/{merchantId}/payments`, `.../payments/summary` and `.../payouts` came with the reads of a merchant of the Rust version, and `GET /merchants/{merchantId}/changes` with the history of its terms. They and `GET /merchants/{merchantId}` answer the merchant that sends its own API key as `Authorization: Bearer <key>`, the member that the customer site signed in as that merchant, and staff, and refuse any other merchant, see decision 0064. `GET /merchants/{merchantId}/changes` names the staff member of a change only to staff, see decision 0066. `GET /memberships/pending-accounts` and `POST /memberships/pending-accounts/{membershipId}/check-again` came with the sign-ups that stop before the account is confirmed, which only staff reach, and were added by hand. `POST /settlement/payout-stop/lift` takes `reasonCode` and `reference` besides `reason`, like the stop it lifts, and refuses a lift without a known `reasonCode` with 400 `REVIEW_REASON_CODE_UNKNOWN`; the Java version took a reason only. The answers of the payout stop carry the `liftReasonCode` and `liftReference` of the lift. `GET /merchants/{merchantId}/reconciliation` came with the reconciliation of each merchant and answers the same callers. The other three endpoints of that reconciliation, `GET /ledger/merchants` of money-service, which only payment-service calls and the gateway does not route, and `GET /settlement/merchant-reconciliation` and `POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` of payment-service, which only staff reach, were added by hand with it, and so were `GET` and `PUT /settlement/merchant-reconciliation/schedule` and `GET /settlement/merchant-reconciliation/schedule/changes`, the schedule of that reconciliation that staff read and a settlement manager changes, see decision 0068. Every endpoint under `/settlement/` of payment-service is reached through the settlement site only, where the gateway checks the role and the groups of the view of each route, see decision 0075. `POST /settlement/payouts/{payoutId}/acknowledge-closed-but-paid`, the state `CLOSED_BUT_PAID` and the field `outcome` of a payout came with the payouts the bank pays after a person closed them as not paid in the Rust version, and were added by hand, see decision 0067. `GET /memberships/{membershipId}/changes`, `GET /banking/account/{membershipId}/changes` and `GET /merchants/{merchantId}/api-key-changes` came with the records of who changed a member, a bank account and an API key, and name the staff member only to staff, see decision 0069. `GET /banking/account/{membershipId}/changes` shows only the last four characters of an account number after `****`, and `****` alone for a number of four characters or fewer, to staff and to the member alike. A row whose `changedBy` is `SYSTEM` names in `service` the workload that made the change, and `service` is null on every other row. Every service of JayPay names itself in the header `X-JayPay-Service` on each call it makes to another, and both gateways remove that header from what they receive. A request from inside the network to `POST /memberships`, `POST /banking/account/register` or `POST /banking/account/register-eda` that sends neither `X-JayPay-Staff` nor `X-JayPay-Customer-Site` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`. With them `PUT /memberships/{membershipId}`, the two registrations of a bank account and the creating and revoking of an API key read `reasonCode`, `reason` and `reference` and the staff member from `X-JayPay-Staff`, which staff must send, while the member itself through the customer site sends none of them. The refunds added seven endpoints by hand: `POST /ledger/refunds` of money-service, which only payment-service calls, and `POST` and `GET /payments/{paymentId}/refunds`, `GET /merchants/{merchantId}/refunds`, `GET /settlement/refunds` and the two actions under `/settlement/refunds/{refundId}` of payment-service. `POST /payments/{paymentId}/refunds` requires the header `Idempotency-Key`, and it and `GET /payments/{paymentId}/refunds` answer the merchant of the payment with its API key and staff with `X-JayPay-Staff`, see decision 0070. `GET /merchants/{merchantId}/payments` and `.../payments/summary` added the refund fields. Paying out after a refund added `GET /settlement/negative-balances` of payment-service by hand, which only staff reach, the field `offset` of `POST /ledger/payouts`, `afterPayout` of `POST /ledger/refunds` and of every refund, `receivable` of `GET /ledger/merchants` and of the summary of a merchant, `merchantReceivables` of the reconciliation of the ledger, and `size` and `before` of `GET /payments/{paymentId}/refunds`, see decision 0072. A list answers its newest rows first, at most `size`, 50 when it is not sent and 200 at most, and `nextBefore` is the `before` of the next page, or null on the last page. `from` and `to` are instants, `from` included and `to` not, and both are compared with `requestedAt`. The webhooks to merchants added ten endpoints of payment-service by hand: the three actions and the two reads under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries`, the resend of a delivery there, `GET /merchants/{merchantId}/statement`, which answers the same callers as the reads of a merchant with the scope `READ` of a key, and `GET /settlement/webhook-deliveries` and its resend, which only staff reach. The endpoints under `/merchants/{merchantId}/webhook-endpoints` and `/merchants/{merchantId}/webhook-deliveries` answer the merchant with an API key of the scope `WEBHOOK`, the member that the customer site signed in as that merchant, and staff. `signingSecret` is in the answer to the registration and to the rotation only, see decision 0074. The merchant console added `GET /merchants/{merchantId}/statistics` by hand, the fields `grossFees`, `payments`, `failed`, `waitingForPayout`, `timedPayouts` and `secondsToPayout` of the summary of a merchant, and the member that the customer site signed in as the merchant as a caller of `POST /payments/{paymentId}/refunds`, whose refund names `MEMBER` in `requesterKind`, see decision 0078. The approval by amount added eighteen endpoints by hand, see decision 0077: `GET {prefix}/approvals` and `POST {prefix}/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` of money-service under `/money`, remittance-service under `/remittance` and payment-service under `/settlement`, which only staff reach, `POST /ledger/adjustments` of money-service, which only staff reach, and `POST /ledger/staff-alone-actions` and `POST /ledger/bank-claims/answer` of money-service, which only remittance-service and payment-service call and the gateway does not route. It added `aheadOfBank` to `POST /money/refund` and `adjustments`, `paidAheadOfBank`, `bankClaims` and `bankClaimsDifference` to `GET /ledger/reconciliation`. Each action it gates, the closings and the refund of a remittance, the closings of a payout, the resolution of a top-up and an adjustment, answers 202 with the approval request instead of its own body when it waits for approval. `POST /payment/finish-settlement` answers with the same fields as in the Java version, but the Rust version settles a paid payment only when its last payout moved money at the bank and refuses any other paid payment with 409 `PAYOUT_NOT_PAID`, or with 409 `REFUND_IN_PROGRESS` when no payout started and a refund of it is open or it is refunded in full, where the Java version recorded the payout and settled it. `POST /banking/firmbanking/void` and `POST /banking/firmbanking/close-as-not-paid` read `reasonCode`, `reason` and `reference` and the staff member from the field `staff` of the body when a person closes the transfer, because only the gateway may send `X-JayPay-Staff`, and keep who closed it in `bank_transfer_closing` in the transaction that closes it. A void without `staff` must name its service in `X-JayPay-Service`, or it is refused with 403 `SERVICE_NOT_NAMED`, and a close as not paid without `staff`, or with a `staff` that is blank or longer than 200 characters, is refused with 403 `STAFF_NOT_NAMED`. The reports of the settlement site added five endpoints of payment-service by hand, which only staff reach: `GET /settlement/reports/copies` and `GET /settlement/reports/sales`, `/settlement-times`, `/payables` and `/failed-payments`. They answer from copies that a ClickHouse makes from PostgreSQL every minute, each with `copiedAt`, `ageSeconds` and `state`, and answer 503 `COPY_NOT_READY` or `READ_MODEL_NOT_ANSWERING` without them, see decision 0088. The eleven `GET` endpoints of the exports, the ten paths that end in `/export` and `GET /settlement/exports`, exist only in the Rust version and came with the exports of the settlement site. An export answers 400 `EXPORT_TOO_LARGE` with `rows` and `limit` when its filter selects more than 50,000 rows, and 403 `STAFF_NOT_NAMED` to a call that names no staff member. `POST /remittance/reviews/{remittanceId}/close-refused-refund`, the fields `refundRefusal` and `refundRefusedAt` and the reason `REFUND_REFUSED` of `GET /remittance/reviews`, the value `LEDGER` of `decidedBy` and the remittance status `REFUND_CLOSED` came with the closing of a refund the ledger refuses in the Rust version, and were added by hand. The gateway routes them: the three of the keys on the customer site for the signed-in merchant, the list and the revocation on the admin console too, the two under `/payment/checkout` on the customer site behind the customer token, and the two under `/checkout/sessions` on the origin of the customer site without a token check.
 
 | Service | Method | Path |
 | --- | --- | --- |
 | banking-service | GET | `/banking/account/{membershipId}` |
 | banking-service | GET | `/banking/account/{membershipId}/changes` |
+| banking-service | GET | `/banking/statement-reconciliation/differences` |
+| banking-service | GET | `/banking/statement-reconciliation/differences/{differenceId}/changes` |
+| banking-service | GET | `/banking/statement-reconciliation/balance` |
+| banking-service | GET | `/banking/statement-reconciliation/runs` |
+| banking-service | GET | `/banking/statement-reconciliation/statements/{day}` |
 | banking-service | POST | `/banking/account/register` |
 | banking-service | POST | `/banking/account/register-eda` |
 | banking-service | POST | `/banking/firmbanking/close-as-not-paid` |
@@ -31,28 +44,47 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | banking-service | POST | `/banking/firmbanking/request` |
 | banking-service | POST | `/banking/firmbanking/void` |
 | banking-service | POST | `/banking/info` |
+| banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
+| banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/resolve` |
 | event-flow-service | GET | `/flows` |
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
 | membership-service | GET | `/memberships` |
 | membership-service | GET | `/memberships/address/{addressName}` |
 | membership-service | GET | `/memberships/merchants` |
+| membership-service | GET | `/memberships/pending-accounts` |
 | membership-service | GET | `/memberships/{membershipId}` |
 | membership-service | GET | `/memberships/{membershipId}/changes` |
 | membership-service | GET | `/memberships/{membershipId}/name` |
 | membership-service | POST | `/memberships` |
+| membership-service | POST | `/memberships/pending-accounts/{membershipId}/check-again` |
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-service | GET | `/ledger/bank-balance/comparisons` |
+| money-service | GET | `/ledger/bank-balance/differences` |
+| money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/reconciliation` |
+| money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
 | money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
+| money-service | POST | `/ledger/adjustments` |
+| money-service | POST | `/ledger/bank-claims/answer` |
+| money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
+| money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/payouts` |
 | money-service | POST | `/ledger/payouts/confirm` |
+| money-service | POST | `/ledger/refunds` |
+| money-service | POST | `/ledger/staff-alone-actions` |
 | money-service | POST | `/ledger/transfers/confirm` |
+| money-service | POST | `/money/approvals/{approvalId}/approve` |
+| money-service | POST | `/money/approvals/{approvalId}/approve-as-admin` |
+| money-service | POST | `/money/approvals/{approvalId}/cancel` |
+| money-service | POST | `/money/approvals/{approvalId}/refuse` |
 | money-service | POST | `/money/create-member-money` |
 | money-service | POST | `/money/decrease` |
+| money-service | POST | `/money/decrease/void` |
 | money-service | POST | `/money/increase` |
 | money-service | POST | `/money/increase-eda` |
 | money-service | POST | `/money/increase/void` |
@@ -72,23 +104,64 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | GET | `/merchants/{merchantId}/payments/summary` |
 | payment-service | GET | `/merchants/{merchantId}/payouts` |
 | payment-service | GET | `/merchants/{merchantId}/reconciliation` |
+| payment-service | GET | `/merchants/{merchantId}/refund-controls` |
+| payment-service | GET | `/merchants/{merchantId}/refund-controls/changes` |
+| payment-service | GET | `/merchants/{merchantId}/refunds` |
+| payment-service | GET | `/merchants/{merchantId}/statement` |
+| payment-service | GET | `/merchants/{merchantId}/statistics` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-deliveries` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-endpoints` |
+| payment-service | GET | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes` |
 | payment-service | GET | `/payment/checkout/{sessionId}` |
 | payment-service | GET | `/payment/history/{membershipId}` |
 | payment-service | GET | `/payment/normal-status` |
 | payment-service | GET | `/payment/reviews` |
+| payment-service | GET | `/payments/{paymentId}/refunds` |
+| payment-service | GET | `/settlement/approvals` |
+| payment-service | GET | `/settlement/approvals/export` |
+| payment-service | GET | `/settlement/exports` |
+| payment-service | GET | `/settlement/exports/export` |
 | payment-service | GET | `/settlement/merchant-reconciliation` |
+| payment-service | GET | `/settlement/merchant-reconciliation/export` |
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule` |
 | payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes` |
+| payment-service | GET | `/settlement/merchant-reconciliation/schedule/changes/export` |
+| payment-service | GET | `/settlement/negative-balances` |
+| payment-service | GET | `/settlement/negative-balances/export` |
 | payment-service | GET | `/settlement/payout-stop` |
+| payment-service | GET | `/settlement/payout-stop/merchants` |
+| payment-service | GET | `/settlement/payout-stop/merchants/export` |
 | payment-service | GET | `/settlement/payouts` |
+| payment-service | GET | `/settlement/payouts/export` |
+| payment-service | GET | `/settlement/refunds` |
+| payment-service | GET | `/settlement/refunds/export` |
+| payment-service | GET | `/settlement/reports/copies` |
+| payment-service | GET | `/settlement/reports/failed-payments` |
+| payment-service | GET | `/settlement/reports/payables` |
+| payment-service | GET | `/settlement/reports/sales` |
+| payment-service | GET | `/settlement/reports/settlement-times` |
 | payment-service | GET | `/settlement/unpaid-payments` |
+| payment-service | GET | `/settlement/unpaid-payments/export` |
+| payment-service | GET | `/settlement/webhook-deliveries` |
+| payment-service | GET | `/settlement/webhook-deliveries/export` |
 | payment-service | POST | `/checkout/sessions` |
 | payment-service | POST | `/merchants/{merchantId}/api-keys` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable` |
+| payment-service | POST | `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` |
 | payment-service | POST | `/payment/checkout/{sessionId}/approve` |
 | payment-service | POST | `/payment/finish-settlement` |
 | payment-service | POST | `/payment/request` |
+| payment-service | POST | `/payment/reviews/{paymentId}/close` |
 | payment-service | POST | `/payment/reviews/{paymentId}/retry` |
+| payment-service | POST | `/payments/{paymentId}/refunds` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/approve` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/approve-as-admin` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/cancel` |
+| payment-service | POST | `/settlement/approvals/{approvalId}/refuse` |
 | payment-service | POST | `/settlement/merchant-reconciliation/{merchantId}/reconcile-again` |
+| payment-service | POST | `/settlement/payout-stop` |
 | payment-service | POST | `/settlement/payout-stop/lift` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/acknowledge-closed-but-paid` |
@@ -96,24 +169,38 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | payment-service | POST | `/settlement/payouts/{payoutId}/close-as-not-paid` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/close-as-paid` |
 | payment-service | POST | `/settlement/payouts/{payoutId}/new-attempt` |
+| payment-service | POST | `/settlement/refunds/{refundId}/approve` |
+| payment-service | POST | `/settlement/refunds/{refundId}/ask-again` |
+| payment-service | POST | `/settlement/refunds/{refundId}/close` |
+| payment-service | POST | `/settlement/refunds/{refundId}/refuse` |
 | payment-service | POST | `/settlement/unpaid-payments/{paymentId}/settle-again` |
+| payment-service | POST | `/settlement/webhook-deliveries/{deliveryId}/resend` |
 | payment-service | PUT | `/merchants/{merchantId}` |
+| payment-service | PUT | `/merchants/{merchantId}/refund-controls` |
 | payment-service | PUT | `/settlement/merchant-reconciliation/schedule` |
+| remittance-service | GET | `/remittance/approvals` |
 | remittance-service | GET | `/remittance/reviews` |
 | remittance-service | GET | `/remittance/{membershipId}` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/approve` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/approve-as-admin` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/cancel` |
+| remittance-service | POST | `/remittance/approvals/{approvalId}/refuse` |
 | remittance-service | POST | `/remittance/request` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-not-paid` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/close-as-paid` |
+| remittance-service | POST | `/remittance/reviews/{remittanceId}/close-refused-refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/confirm-bank-mismatch` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/refund` |
 | remittance-service | POST | `/remittance/reviews/{remittanceId}/retry` |
 
-88 endpoints.
+132 endpoints.
 
 ## banking-service
 
 ### GET `/banking/account/{membershipId}`
+
+`GET /banking/account/{membershipId}` returns the registered account of a member, or 404 when the member has no registered account.
 
 Request body: none
 
@@ -129,6 +216,8 @@ Response body: `object`
 | `registeredBankAccountId` | `string` |
 
 ### GET `/banking/account/{membershipId}/changes`
+
+`GET /banking/account/{membershipId}/changes` lists the registrations of a member newest first, a page at a time as `GET /memberships/{membershipId}/changes` does, each with `accountBefore`, null for the first, and `accountAfter`, the account as `GET /banking/account/{membershipId}` answers it without `membershipId` and with only the last four characters of its number after `****`. `staff` is null unless the admin console asks, and the customer site reads only its own member.
 
 Query parameters:
 
@@ -161,7 +250,176 @@ Response body: `object`
 | `changes[].staff` | `string` |
 | `nextBefore` | `int64` |
 
+### GET `/banking/statement-reconciliation/balance`
+
+`GET /banking/statement-reconciliation/balance?after=<day>` answers the first day after `after` with the closing balance of its revision in force and what explains the gap to the transfers, or names why it has none. Only money-service calls it.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `after` | `date` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `beforeTheFirstStatement` | `int64` |
+| `bookedAfterTheCutOff` | `int64` |
+| `closingBalance` | `int64` |
+| `cutOff` | `instant` |
+| `day` | `date` |
+| `movedOther` | `int64` |
+| `movedPayouts` | `int64` |
+| `movedRemittances` | `int64` |
+| `outcome` | `one of STATEMENT_NOT_ISSUED, BANK_DID_NOT_ANSWER, STATEMENT_DOES_NOT_ADD_UP` |
+| `revision` | `int32` |
+| `state` | `one of NOTHING_YET, NOT_DUE_YET, NOT_RECONCILED, RECONCILED` |
+| `statementDifferences` | `int64` |
+
+### GET `/banking/statement-reconciliation/differences`
+
+`GET /banking/statement-reconciliation/differences` lists the unresolved differences newest first, a page at a time, and every difference with `state=all`.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `state` | `one of unresolved, all` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `differences[].bankAmount` | `int64` |
+| `differences[].bankLines` | `int32` |
+| `differences[].day` | `date` |
+| `differences[].differenceId` | `int64` |
+| `differences[].followsDifferenceId` | `int64` |
+| `differences[].foundAt` | `instant` |
+| `differences[].kind` | `one of ONLY_AT_THE_BANK, ONLY_IN_OUR_RECORDS, AMOUNT_DIFFERS, BOOKED_TWICE_AT_THE_BANK` |
+| `differences[].ourAmount` | `int64` |
+| `differences[].ourStatus` | `one of PENDING, SUCCEEDED, FAILED, CANCELLED, REFUSED_BUT_MOVED` |
+| `differences[].requestId` | `string` |
+| `differences[].resolution` | `one of MATCHED_LATER, SUPERSEDED, CORRECTED_BY_THE_BANK, RESOLVED_BY_STAFF` |
+| `differences[].resolvedAt` | `instant` |
+| `differences[].revision` | `int32` |
+| `differences[].state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+| `nextBefore` | `int64` |
+
+### GET `/banking/statement-reconciliation/differences/{differenceId}/changes`
+
+`GET /banking/statement-reconciliation/differences/{differenceId}/changes` lists every change of a difference newest first, naming the staff member only to staff.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].action` | `one of FOUND, INVESTIGATE, RESOLVE, MATCHED_LATER, SUPERSEDED, CORRECTED_BY_THE_BANK` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, SYSTEM` |
+| `changes[].differenceId` | `int64` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, BANK_STATEMENT` |
+| `changes[].reference` | `string` |
+| `changes[].revision` | `int32` |
+| `changes[].service` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].stateAfter` | `one of OPEN, INVESTIGATING, RESOLVED` |
+| `changes[].stateBefore` | `one of OPEN, INVESTIGATING` |
+| `nextBefore` | `int64` |
+
+### GET `/banking/statement-reconciliation/runs`
+
+`GET /banking/statement-reconciliation/runs` lists the reconciled days newest first, a page at a time, each with its outcome, attempts, counts, the revision it was reconciled with and the rechecks.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `runs[].attempts` | `int32` |
+| `runs[].day` | `date` |
+| `runs[].differences` | `int32` |
+| `runs[].firstTriedAt` | `instant` |
+| `runs[].lastRecheckedAt` | `instant` |
+| `runs[].lastTriedAt` | `instant` |
+| `runs[].matched` | `int32` |
+| `runs[].outcome` | `one of STATEMENT_NOT_ISSUED, BANK_DID_NOT_ANSWER, STATEMENT_DOES_NOT_ADD_UP, MATCHED, DIFFERENCES_FOUND` |
+| `runs[].rechecks` | `int32` |
+| `runs[].reconciledAt` | `instant` |
+| `runs[].revision` | `int32` |
+| `runs[].runId` | `int64` |
+
+### GET `/banking/statement-reconciliation/statements/{day}`
+
+`GET /banking/statement-reconciliation/statements/{day}` lists the revisions of the statement of a day newest first, which one is in force, when each was received, and the lines added, removed or of another amount and the balances that moved from the revision before.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `day` | `date` |
+| `revisions[].changes.amountsChanged[].after` | `int64` |
+| `revisions[].changes.amountsChanged[].before` | `int64` |
+| `revisions[].changes.amountsChanged[].requestId` | `string` |
+| `revisions[].changes.amountsChanged[].transactionNumber` | `int64` |
+| `revisions[].changes.closingBalance.after` | `int64` |
+| `revisions[].changes.closingBalance.before` | `int64` |
+| `revisions[].changes.linesAdded[].amount` | `int64` |
+| `revisions[].changes.linesAdded[].bookedAt` | `instant` |
+| `revisions[].changes.linesAdded[].requestId` | `string` |
+| `revisions[].changes.linesAdded[].transactionNumber` | `int64` |
+| `revisions[].changes.linesRemoved[].amount` | `int64` |
+| `revisions[].changes.linesRemoved[].bookedAt` | `instant` |
+| `revisions[].changes.linesRemoved[].requestId` | `string` |
+| `revisions[].changes.linesRemoved[].transactionNumber` | `int64` |
+| `revisions[].changes.openingBalance.after` | `int64` |
+| `revisions[].changes.openingBalance.before` | `int64` |
+| `revisions[].closingBalance` | `int64` |
+| `revisions[].inForce` | `boolean` |
+| `revisions[].lines[].amount` | `int64` |
+| `revisions[].lines[].bookedAt` | `instant` |
+| `revisions[].lines[].requestId` | `string` |
+| `revisions[].lines[].transactionNumber` | `int64` |
+| `revisions[].openingBalance` | `int64` |
+| `revisions[].receivedAt` | `instant` |
+| `revisions[].revision` | `int32` |
+
 ### POST `/banking/account/register`
+
+`POST /banking/account/register` registers a bank account for a member.
+
+Registering an account checks the member, asks the fake bank whether the account exists, and stores the account. The `-eda` variant skips the two checks and stores the account before it answers.
+
+Every registration writes a row to `bank_account_change` in its transaction, with the member, the id of the account it replaces, if any, and the id of the new one, so no account number is copied, and a trigger refuses every update and delete of the rows. The row names `MEMBER` for a request of the customer site, `STAFF` with the staff member of `X-JayPay-Staff`, a reason code and a reason, which a request of the admin console must send, or `SYSTEM` with `INSIDE_THE_NETWORK` and the calling service of `X-JayPay-Service` with `service_proof` `PROVEN` or `DECLARED` for a request from inside the network that names no person, which is refused with 403 `SERVICE_NOT_NAMED` when it names no service either. Decision [0069](decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md).
 
 Request body: `object`
 
@@ -188,6 +446,8 @@ Response body: `object`
 
 ### POST `/banking/account/register-eda`
 
+`POST /banking/account/register-eda` registers a bank account without the member and bank checks and returns no body.
+
 Request body: `object`
 
 | Field | Type |
@@ -204,6 +464,8 @@ Response body: none
 
 ### POST `/banking/firmbanking/close-as-not-paid`
 
+`POST /banking/firmbanking/close-as-not-paid` voids a request id as the void does, and when the bank does not answer the cancel marks the transfer closed as not paid by a person, so that it is never sent again.
+
 Request body: `object`
 
 | Field | Type |
@@ -212,6 +474,7 @@ Request body: `object`
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
 | `requestId` | `string` |
+| `staff` | `string` |
 
 Response body: `object`
 
@@ -221,6 +484,10 @@ Response body: `object`
 | `requestId` | `string` |
 
 ### POST `/banking/firmbanking/inquire`
+
+`POST /banking/firmbanking/inquire` asks the bank about a request id without sending it, settles the row by the answer, and says what the bank answered.
+
+`POST /banking/firmbanking/inquire` takes `requestId` and asks the bank what became of the transfer without sending it, decision [0062](decisions/0062-banking-service-asks-the-bank-about-a-transfer-without-sending-it.md). It takes the lease of a `PENDING` row as a send does, without counting an ask, so an inquiry and a send of one transfer never run at once. The bank answers whether it received the request, its decision and whether the money moved, and one `UPDATE` on the row, only while the lease is still the one the inquiry took, stores the answer with `inquired_at` and `inquiry_answer`: `LANDED`, accepted and moved, settles `SUCCEEDED`; `REFUSED`, refused and not moved, settles `FAILED` with `failure_reason` `BANK_REFUSED` and the refusal; `REFUSED_BUT_MOVED` settles `REFUSED_BUT_MOVED` with the refusal, a final state that is never sent again; `STILL_PROCESSING`, accepted and not moved yet, leaves `PENDING`; and `NEVER_RECEIVED` settles `FAILED` with `failure_reason` `NEVER_RECEIVED`, which closes the request id in the same statement, because a send only takes a `PENDING` row. Before it stores `NEVER_RECEIVED`, the inquiry asks the bank to cancel the request id, so that a request still on its way after a send that got no answer is refused when it arrives, [#321](https://github.com/chrysaor/jaypay-rs/issues/321). It stores `NEVER_RECEIVED` when the bank answers cancelled, what the cancel answers when the request reached the bank in between, such as `LANDED`, and nothing when the bank does not answer the cancel, which gives the lease back and answers `BANK_DID_NOT_ANSWER`. The cancel writes no row to `bank_transfer_closing`, because no person and no other service asked to close the transfer: `inquired_at` and `inquiry_answer` record it. It answers 200 with `requestId`, `outcome`, `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage`. `outcome` is `APPLIED`, `REFUSED`, `REFUSED_BUT_MOVED`, `NEVER_RECEIVED` or `STILL_PROCESSING` after an answer of the bank; for a row that is already final it is the same name, or `VOIDED` for a `CANCELLED` row, without asking the bank. `BANK_DID_NOT_ANSWER` means that the bank did not answer within 30 seconds: nothing changed, the lease is given back and the inquiry can be sent again. `BEING_SENT` means that a send held the lease for the 5 seconds the inquiry waited, and `NO_TRANSFER` that no row has the id, which the inquiry does not store. payment-service calls it for its payouts since [#279](https://github.com/chrysaor/jaypay-rs/issues/279). The remittance and the top-up do not yet, [#280](https://github.com/chrysaor/jaypay-rs/issues/280), and the gateway does not route it.
 
 Request body: `object`
 
@@ -240,6 +507,8 @@ Response body: `object`
 | `requestId` | `string` |
 
 ### POST `/banking/firmbanking/recharge`
+
+`POST /banking/firmbanking/recharge` takes `rechargeRequestId`, `fromBankName`, `fromBankAccountNumber` and `moneyAmount`, sends the charge of a top-up into the company account under `recharge-<rechargeRequestId>`, and answers the company account with `status` `0` when the bank confirmed it, `1` when the bank refused it or a rollback came first, and `2` when the bank did not answer. The same request sent again answers the stored result, and another charge under the same id answers 409 `REQUEST_ID_REUSED`. `rechargeRequestId` is 1 to 48 letters, digits, `-` or `_`, so that the refund id fits in 64.
 
 Request body: `object`
 
@@ -262,6 +531,8 @@ Response body: `object`
 
 ### POST `/banking/firmbanking/recharge/rollback`
 
+`POST /banking/firmbanking/recharge/rollback` takes `rechargeRequestId`, sends the charge back under `recharge-<rechargeRequestId>-refund`, and answers `outcome` `FINISHED`, `UNCONFIRMED` or `REFUSED`.
+
 Request body: `object`
 
 | Field | Type |
@@ -276,6 +547,8 @@ Response body: `object`
 | `rechargeRequestId` | `string` |
 
 ### POST `/banking/firmbanking/request`
+
+`POST /banking/firmbanking/request` sends a bank transfer once per request id and returns its result.
 
 Request body: `object`
 
@@ -304,6 +577,10 @@ Response body: `object`
 
 ### POST `/banking/firmbanking/void`
 
+`POST /banking/firmbanking/void` makes a request id void, asking the bank to cancel a transfer it was sent, and says whether it could.
+
+`POST /banking/firmbanking/void` takes `requestId` and makes sure that a firm banking request with that id never reaches the bank, decision [0055](decisions/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md). Without a row it stores one as `CANCELLED`. A `PENDING` row with `asks = 0` and no lease, or a lease that ran out, becomes `CANCELLED` through one `UPDATE` with those conditions, and the lease only takes a `PENDING` row, so a request and a void at once end with exactly one of them. It answers 200 with `requestId` and `outcome`: `VOIDED`, `FAILED` for a transfer the bank refused, `APPLIED` for one the bank accepted, and `BANK_ANSWER_UNKNOWN` for a `PENDING` row with `asks` above 0 or a lease that is held, which stays as it is and can be asked again. A firm banking request under a voided id answers `transferStatus` `FAILED` and the bank is not asked. remittance-service calls it before a refund by hand, and the gateway does not route it.
+
 Request body: `object`
 
 | Field | Type |
@@ -312,6 +589,7 @@ Request body: `object`
 | `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
 | `reference` | `string` |
 | `requestId` | `string` |
+| `staff` | `string` |
 
 Response body: `object`
 
@@ -321,6 +599,8 @@ Response body: `object`
 | `requestId` | `string` |
 
 ### POST `/banking/info`
+
+`POST /banking/info` asks the fake bank whether an account is valid.
 
 Request body: `object`
 
@@ -337,9 +617,71 @@ Response body: `object`
 | `bankName` | `string` |
 | `valid` | `boolean` |
 
+### POST `/banking/statement-reconciliation/differences/{differenceId}/investigate`
+
+`POST /banking/statement-reconciliation/differences/{differenceId}/investigate` and `/resolve` move a difference on with `reasonCode`, `reason` and, to resolve, the evidence in `reference`, and the staff member from `X-JayPay-Staff`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAmount` | `int64` |
+| `bankLines` | `int32` |
+| `day` | `date` |
+| `differenceId` | `int64` |
+| `followsDifferenceId` | `int64` |
+| `foundAt` | `instant` |
+| `kind` | `one of ONLY_AT_THE_BANK, ONLY_IN_OUR_RECORDS, AMOUNT_DIFFERS, BOOKED_TWICE_AT_THE_BANK` |
+| `ourAmount` | `int64` |
+| `ourStatus` | `one of PENDING, SUCCEEDED, FAILED, CANCELLED, REFUSED_BUT_MOVED` |
+| `requestId` | `string` |
+| `resolution` | `one of MATCHED_LATER, SUPERSEDED, CORRECTED_BY_THE_BANK, RESOLVED_BY_STAFF` |
+| `resolvedAt` | `instant` |
+| `revision` | `int32` |
+| `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
+### POST `/banking/statement-reconciliation/differences/{differenceId}/resolve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankAmount` | `int64` |
+| `bankLines` | `int32` |
+| `day` | `date` |
+| `differenceId` | `int64` |
+| `followsDifferenceId` | `int64` |
+| `foundAt` | `instant` |
+| `kind` | `one of ONLY_AT_THE_BANK, ONLY_IN_OUR_RECORDS, AMOUNT_DIFFERS, BOOKED_TWICE_AT_THE_BANK` |
+| `ourAmount` | `int64` |
+| `ourStatus` | `one of PENDING, SUCCEEDED, FAILED, CANCELLED, REFUSED_BUT_MOVED` |
+| `requestId` | `string` |
+| `resolution` | `one of MATCHED_LATER, SUPERSEDED, CORRECTED_BY_THE_BANK, RESOLVED_BY_STAFF` |
+| `resolvedAt` | `instant` |
+| `revision` | `int32` |
+| `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
 ## event-flow-service
 
 ### GET `/flows`
+
+`GET /flows` returns the 50 newest flows by start time, each with its status, member id, amount, start and last time, last step, failed step and step count. `?flowType=RECHARGE`, `REMITTANCE`, `PAYMENT` or `SETTLEMENT` keeps one type, and any other type answers 400 `INVALID_FLOW_TYPE`. `?status=IN_PROGRESS`, `SUCCEEDED` or `FAILED` keeps one status, and any other status answers 400 `INVALID_STATUS`. The two filters combine, and the type is checked first.
 
 Query parameters:
 
@@ -366,6 +708,8 @@ Response body: `list of object`
 | `[].updatedAt` | `string` |
 
 ### GET `/flows/{flowType}/{flowId}`
+
+`GET /flows/{flowType}/{flowId}` returns one flow with its steps in the order of its flow type, or 404 `FLOW_NOT_FOUND`.
 
 Request body: none
 
@@ -394,6 +738,10 @@ Response body: `object`
 
 ### GET `/memberships`
 
+`GET /memberships` returns one page of the members, searched by name or member id, without their email or address.
+
+`GET /memberships` lists the members for the admin console, newest first, one page at a time. Each member carries `membershipId`, `name`, `corp` and `valid`, and neither the email nor the address, which only `GET /memberships/{membershipId}` shows. `search` of digits only finds the member with that id, and any other `search` finds the members whose name holds it, without regard to case and with `%` and `_` taken as they are. The email is stored encrypted, so it cannot be searched. `page` counts from 0, and `size` is 20 unless given and at most 100. The answer adds `page`, `size` and `total`, the number of members that match. A request of the customer site answers 403 `NOT_YOUR_MEMBERSHIP`, whatever member it names, and the customer site has no route to it.
+
 Query parameters:
 
 | Name | Type | Required |
@@ -419,6 +767,8 @@ Response body: `object`
 
 ### GET `/memberships/address/{addressName}`
 
+`GET /memberships/address/{addressName}` returns the members at one address.
+
 Request body: none
 
 Response body: `list of object`
@@ -434,6 +784,10 @@ Response body: `list of object`
 
 ### GET `/memberships/merchants`
 
+`GET /memberships/merchants` returns the id, the name and the corporate flag of every valid corporate member.
+
+`GET /memberships/merchants` lists the valid corporate members, the ones payment-service accepts as a merchant, with the same three fields, ordered by name.
+
 Request body: none
 
 Response body: `list of object`
@@ -444,7 +798,27 @@ Response body: `list of object`
 | `[].membershipId` | `string` |
 | `[].name` | `string` |
 
+### GET `/memberships/pending-accounts`
+
+`GET /memberships/pending-accounts` lists every `PENDING` member oldest first, with `membershipId`, `name`, `pendingSince`, `checks` and `givenUp`, to staff only, and answers 403 `STAFF_NOT_NAMED` to any other caller. The admin console shows it on the Reviews page.
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].checks` | `int32` |
+| `[].givenUp` | `boolean` |
+| `[].membershipId` | `string` |
+| `[].name` | `string` |
+| `[].pendingSince` | `instant` |
+
 ### GET `/memberships/{membershipId}`
+
+`GET /memberships/{membershipId}` returns one member, or answers 404 when the id names no member.
+
+`GET /memberships/{membershipId}` answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site, which the gateway marks with `X-JayPay-Customer-Site`, names another member in `X-JayPay-Member-Id` or no member. A request without the mark, which is how the other services and the admin console call, is answered as before.
 
 Request body: none
 
@@ -460,6 +834,8 @@ Response body: `object`
 | `valid` | `boolean` |
 
 ### GET `/memberships/{membershipId}/changes`
+
+`GET /memberships/{membershipId}/changes` lists the history of a member newest first, 50 rows unless `size` asks for 1 to 200, older than `before` when given, and answers `nextBefore` for the next page. Each row carries `changeId`, `field`, `valueBefore`, `valueAfter`, `changedBy`, `staff`, `reasonCode`, `reason`, `reference` and `changedAt`, and `staff` is null unless the admin console asks. The customer site reads only its own member, 404 `MEMBERSHIP_NOT_FOUND` answers a member that does not exist, and 400 `INVALID_PAGE` a bad `size` or `before`.
 
 Query parameters:
 
@@ -489,6 +865,10 @@ Response body: `object`
 
 ### GET `/memberships/{membershipId}/name`
 
+`GET /memberships/{membershipId}/name` returns the name and the corporate flag of a valid member.
+
+`GET /memberships/{membershipId}/name` answers any caller with `membershipId`, `name` and `corp` of a valid member, so the customer site can show whom money goes to. A member that does not exist or is not valid answers 404 `MEMBERSHIP_NOT_FOUND`. It carries neither the email nor the address and decrypts nothing. Decision [0046](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0046-another-member-is-shown-only-the-name.md).
+
 Request body: none
 
 Response body: `object`
@@ -500,6 +880,10 @@ Response body: `object`
 | `name` | `string` |
 
 ### POST `/memberships`
+
+A sign-up through the customer site with `corp: true` answers 403 `CORPORATE_BY_STAFF` and stores nothing, because the staff makes a member corporate with the edit below, see decision [0028](decisions/0028-the-staff-makes-a-member-corporate.md).
+
+`POST /memberships` signs a member up. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED`, `PASSWORD_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED` for an email that is not of the form `name@domain.tld`, 400 `PASSWORD_REFUSED` with the rule the password breaks, 409 `EMAIL_TAKEN` for an email that has an account, 503 `ACCOUNTS_NOT_AVAILABLE` when Keycloak cannot be reached and nobody was signed up, 503 `ACCOUNT_NOT_CONFIRMED` when it is not known whether Keycloak created the account, and 500 `ACCOUNTS_REFUSE_THE_SERVICE` when Keycloak refuses membership-service itself.
 
 Request body: `object`
 
@@ -522,7 +906,28 @@ Response body: `object`
 | `name` | `string` |
 | `valid` | `boolean` |
 
+### POST `/memberships/pending-accounts/{membershipId}/check-again`
+
+`POST /memberships/pending-accounts/{membershipId}/check-again` asks Keycloak again for a `PENDING` member with `reasonCode`, `reason` and an optional `reference` and the staff member of `X-JayPay-Staff`, whatever its checks, and answers `outcome` `ACCOUNT_CREATED` or `SIGN_UP_UNDONE`. The undone sign-up writes `STAFF` rows in `membership_change`. Keycloak without an answer gives 503 `ACCOUNTS_NOT_AVAILABLE`, and a member that is not `PENDING` 404 `PENDING_ACCOUNT_NOT_FOUND`. Every check writes a row of `member_account_action` with the action `CHECK_AGAIN`, its outcome, `STAFF`, the staff member and the reason.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `membershipId` | `string` |
+| `outcome` | `one of ACCOUNT_CREATED, SIGN_UP_UNDONE` |
+
 ### PUT `/memberships/{membershipId}`
+
+`PUT /memberships/{membershipId}` edits a member. It answers 400 `MEMBERSHIP_ID_REQUIRED`, `NAME_REQUIRED`, `EMAIL_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED`, 400 `MEMBERSHIP_MUST_STAY_VALID` for `valid: false`, 409 `EMAIL_TAKEN` for an email that another account has, and the 503 and 500 answers of the sign-up when Keycloak does not take the change. None of these changes the member, and the same edit sent again settles a 503. Without the member's own mark it answers 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED`, and the member's own request that makes it corporate answers 403 `CORPORATE_BY_STAFF`. `PUT /memberships/merchants` does the same. `valid` must be `true` in the request, as in the Java version, but an edit keeps the stored `valid` of the member, answers it and records no change of it, so no edit lifts a member that is not valid.
 
 Request body: `object`
 
@@ -553,6 +958,12 @@ Response body: `object`
 
 ### POST `/money/aggregation/get-money-sum-by-address`
 
+`POST /money/aggregation/get-money-sum-by-address` returns the sum of the balances at one address.
+
+The service reads the member ids at the address from `GET /memberships/address/{addressName}`, with the address as one encoded path segment. It asks `POST /money/member-money` for their wallets in batches of at most 100 ids and returns the sum of the balances. It asks for no balance when nobody lives at the address and returns 0. The admin console shows this sum next to the one from money-query-service.
+
+When either service does not answer, answers a status other than 2xx, an empty body or a body that is not the JSON it expects, the request answers 503 with the error `MONEY_SUM_NOT_CONFIRMED`, and the same request sent again reads the whole sum again. A call gives up after 2 seconds to connect and 10 seconds in all. A request without `address` answers 500, as the Java version did.
+
 Request body: `object`
 
 | Field | Type |
@@ -565,13 +976,121 @@ Response body: `int64`
 
 ### GET `/money/query/get-money-sum-by-address/{address}`
 
+`GET /money/query/get-money-sum-by-address/{address}` returns the total that saga top-ups added for one address.
+
 Request body: none
 
 Response body: `int64`
 
 ## money-service
 
+**Every change of a balance**
+
+Every change of a balance takes a JSON body with `requestId`, `targetMembershipId` and `amount`, except a refund, which takes `requestId` and `refundedRequestId`.
+
+- `amount` is a whole number from 1 to 10000000. Any other amount answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
+- `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id records a `wallet_change` row under it. A repeated request answers with the result of the first and changes nothing. A request that reuses an id for another member, direction or amount answers 409 with `{"error":"REQUEST_ID_REUSED"}`. A missing or malformed id answers 400 with `{"error":"INVALID_REQUEST_ID"}`.
+- `wallet` holds one row per member, a unique `membership_id`, and a `bigint` balance that a check constraint keeps at or above 0. An increase is one `INSERT ... ON CONFLICT DO UPDATE` that adds the amount, so concurrent top-ups all count and a first top-up creates the only row. A decrease is one `UPDATE ... WHERE balance >= amount`, so it fails instead of going below 0.
+- The answer carries `moneyChangingRequestId`, the request id, `moneyChangingType` `1` for an increase or `2` for a decrease, `moneyChangingResultStatus` `1` for success, `2` for failure, `0` while a saga top-up is still running, or `3` for a saga top-up whose rollback banking-service never confirmed, and `amount`.
+
+### GET `/ledger/bank-balance/comparisons`
+
+`GET /ledger/bank-balance/comparisons` lists the days compared with the balance of the bank, newest first, with the figures that explain the gap.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `comparisons[].attempts` | `int32` |
+| `comparisons[].bankBalance` | `int64` |
+| `comparisons[].bookedAfterTheCutOff` | `int64` |
+| `comparisons[].comparedAt` | `instant` |
+| `comparisons[].comparisonId` | `int64` |
+| `comparisons[].cutOff` | `instant` |
+| `comparisons[].day` | `date` |
+| `comparisons[].firstTriedAt` | `instant` |
+| `comparisons[].lastTriedAt` | `instant` |
+| `comparisons[].ledgerBalance` | `int64` |
+| `comparisons[].openingBalances` | `int64` |
+| `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
+| `comparisons[].payoutsInFlight` | `int64` |
+| `comparisons[].remittancesInFlight` | `int64` |
+| `comparisons[].statementDifferences` | `int64` |
+| `comparisons[].statementRevision` | `int32` |
+| `comparisons[].topUpsInFlight` | `int64` |
+| `comparisons[].unexplained` | `int64` |
+| `nextBefore` | `int64` |
+
+### GET `/ledger/bank-balance/differences`
+
+`GET /ledger/bank-balance/differences` lists the unresolved balance differences, and every one with `state=all`, and `GET /ledger/bank-balance/differences/{differenceId}/changes` every change of one.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `state` | `one of unresolved, all` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `differences[].amount` | `int64` |
+| `differences[].closedByDay` | `date` |
+| `differences[].day` | `date` |
+| `differences[].differenceId` | `int64` |
+| `differences[].foundAt` | `instant` |
+| `differences[].resolution` | `one of CLOSED_BY_A_LATER_DAY, RESOLVED_BY_STAFF` |
+| `differences[].resolvedAt` | `instant` |
+| `differences[].state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+| `nextBefore` | `int64` |
+
+### GET `/ledger/bank-balance/differences/{differenceId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes[].action` | `one of FOUND, INVESTIGATE, RESOLVE, CLOSED_BY_A_LATER_DAY` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, SYSTEM` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, BANK_BALANCE` |
+| `changes[].reference` | `string` |
+| `changes[].service` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].stateAfter` | `one of OPEN, INVESTIGATING, RESOLVED` |
+| `changes[].stateBefore` | `one of OPEN, INVESTIGATING` |
+| `nextBefore` | `int64` |
+
 ### GET `/ledger/merchants`
+
+`GET /ledger/merchants` answers the payables, the open payouts, the confirmed payouts and the receivable of each merchant and the fee revenue. Only payment-service calls it.
+
+`GET /ledger/merchants` answers the ledger of each merchant for the reconciliation of each merchant in payment-service: `feeRevenue`, the balance of the fee revenue, and for each merchant with an account or a payout in the ledger `merchantId`, `payables`, the balance of `MERCHANT_PAYABLES:<merchantId>`, `openPayouts`, the payouts recorded and not confirmed, and `confirmedPayouts`, the payouts recorded and confirmed, all in their own sign, `refunds`, the number of refund entries that took a share from its payables or its receivable, and `receivable`, the balance of `MERCHANT_RECEIVABLES:<merchantId>`, what the merchant owes for refunds after its payouts. `upTo` counts only the entries of the payments up to that payment id, read from the keys `payment-<id>-decrease`, `payout:<id>`, `confirmed:payout:<id>`, `opening:payment:<id>` and `refund:<id>:<refundId>`, and an entry whose key names no payment always counts. The merchants come by their number, `size` at a time, 200 when it is not sent and 1000 at most, after the number `after`, and `nextAfter` is the `after` of the next page or null on the last page. It reads every number in one read-only `REPEATABLE READ` transaction. A bad `size` or `after` answers 400 `INVALID_PAGE`, and a bad `upTo` answers 400 `INVALID_PAYMENT_ID`. Only payment-service calls it, see decision [0068](decisions/0068-the-payments-of-each-merchant-are-reconciled-against-the-ledger-and-the-payouts.md).
 
 Query parameters:
 
@@ -593,9 +1112,15 @@ Response body: `object`
 | `merchants[].merchantId` | `string` |
 | `merchants[].openPayouts` | `int64` |
 | `merchants[].payables` | `int64` |
+| `merchants[].receivable` | `int64` |
+| `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
 ### GET `/ledger/reconciliation`
+
+`GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
+
+`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
 Request body: none
 
@@ -603,7 +1128,10 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `adjustments` | `int64` |
 | `bank` | `int64` |
+| `bankClaims` | `int64` |
+| `bankClaimsDifference` | `int64` |
 | `bankTransferClearing` | `object` |
 | `bankTransferClearing.balance` | `int64` |
 | `bankTransferClearing.items` | `int64` |
@@ -615,11 +1143,13 @@ Response body: `object`
 | `directTopUpClearing.oldestItemAgeSeconds` | `int64` |
 | `feeRevenue` | `int64` |
 | `merchantPayables` | `int64` |
+| `merchantReceivables` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |
 | `mismatchedWallets[].membershipId` | `string` |
 | `mismatchedWallets[].walletBalance` | `int64` |
+| `paidAheadOfBank` | `int64` |
 | `rechargeSuspense` | `object` |
 | `rechargeSuspense.balance` | `int64` |
 | `rechargeSuspense.items` | `int64` |
@@ -628,7 +1158,41 @@ Response body: `object`
 | `walletBalances` | `int64` |
 | `wallets` | `int64` |
 
+### GET `/money/approvals`
+
+`GET /money/approvals` and `POST /money/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` list and decide the requests of money-service, see [Approval of an action on money](services.md#approval-of-an-action-on-money).
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].action` | `string` |
+| `[].amount` | `int64` |
+| `[].approvalId` | `int64` |
+| `[].decisions` | `list of object` |
+| `[].decisions[].decidedAt` | `instant` |
+| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `[].decisions[].reason` | `string` |
+| `[].decisions[].reasonCode` | `string` |
+| `[].decisions[].reference` | `string` |
+| `[].decisions[].staff` | `string` |
+| `[].detail` | `object` |
+| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `[].outcome` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `string` |
+| `[].reference` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].requestedBy` | `string` |
+| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `[].subject` | `string` |
+| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### GET `/money/late-work`
+
+`GET /money/late-work` answers `{"deadlines":[…],"messages":[…]}`: the rows of `durably_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `durably_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. The admin console routes it for every staff role.
 
 Request body: none
 
@@ -654,6 +1218,8 @@ Response body: `object`
 
 ### GET `/money/reviews`
 
+`GET /money/reviews` lists the top-ups that need review, oldest first, each with `requestId`, `membershipId`, `amount`, `state`, `reviewNeededAt`, `ageSeconds`, `attempts`, `lastError` and `deadlineId`. The state `ROLLBACK_UNCONFIRMED` is a top-up stored so with `review_needed_at` set: `attempts` are the rollbacks sent so far, `lastError` is what the bank last answered and `deadlineId` is `null`. The state `DEADLINE_FAILED` is a top-up whose deadline in `durably_deadline` is marked failed, whatever `wallet_change.status` says: `reviewNeededAt` is the time the deadline failed, `attempts` and `lastError` are those of the deadline, and `deadlineId` is the one to run again. The two actions below answer 409 `NOT_IN_REVIEW` for it. `POST /money/reviews/{requestId}/ask-again` takes `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, sends the rollback to banking-service once more and answers `{"requestId":…,"outcome":…}`: `REFUNDED` settles the top-up as failed and releases its amount from `RECHARGE_SUSPENSE`, and `UNCONFIRMED`, `REFUSED` and `NOT_ANSWERED` leave it in the list with that answer. `POST /money/reviews/{requestId}/resolve` takes `outcome`, `REFUNDED` or `CHARGED`, with the same three fields: `REFUNDED` does the same without asking the bank, and `CHARGED` releases the amount, records the entry of a top-up that succeeded, raises the balance, stores the wallet change as `1` and writes the top-up to `jaypay.wallet.recharged`. Both take the staff member from the `X-JayPay-Staff` header, which the gateway fills, and answer 403 `STAFF_NOT_NAMED` without it, 400 `REVIEW_REASON_REQUIRED` without a reason, 400 `REVIEW_REASON_CODE_UNKNOWN` without a known code, 400 `REVIEW_OUTCOME_UNKNOWN` for another outcome and 409 `NOT_IN_REVIEW` for a top-up that does not wait for review. Each action writes a row to `review_action` with the action, its outcome, the reason code, the reason, the reference and the staff member in the transaction of the change, so neither exists without the other, and a trigger refuses updates and deletes of the table. The admin console routes the list for every staff role and the actions for an operator or an admin. See decisions [0049](decisions/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) and [0052](decisions/0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md).
+
 Request body: none
 
 Response body: `list of object`
@@ -672,6 +1238,10 @@ Response body: `list of object`
 
 ### GET `/money/top-ups/{membershipId}`
 
+`GET /money/top-ups/{membershipId}` returns the newest top-ups of a member.
+
+`GET /money/top-ups/{membershipId}` returns the newest 50 top-ups of the member, newest first, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED` or `ROLLBACK_UNCONFIRMED`) and `requestedAt`. A top-up is an increase that is no refund, that is not void and whose request id does not start with `remittance-`, the prefix of the credit of a remittance. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+
 Request body: none
 
 Response body: `list of object`
@@ -683,7 +1253,109 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED` |
 
+### POST `/ledger/adjustments`
+
+`POST /ledger/adjustments` records an adjustment entry of a staff member, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `incident` | `string` |
+| `lines` | `list of object` |
+| `lines[].accountOwner` | `string` |
+| `lines[].accountType` | `string` |
+| `lines[].amount` | `int64` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `adjustmentId` | `int64` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `entryKey` | `string` |
+| `incident` | `string` |
+| `lines` | `list of object` |
+| `lines[].accountOwner` | `string` |
+| `lines[].accountType` | `string` |
+| `lines[].amount` | `int64` |
+| `proposedBy` | `string` |
+
+### POST `/ledger/bank-claims/answer`
+
+`POST /ledger/bank-claims/answer` reads `requestId`, the request id of the debit of a remittance refunded ahead of the bank, and `bankPaid`, and settles its claim once. Only remittance-service calls it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `bankPaid` | `boolean` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+| `status` | `one of SETTLED, RECOVERABLE` |
+
+### POST `/ledger/bank-balance/differences/{differenceId}/investigate`
+
+`POST /ledger/bank-balance/differences/{differenceId}/investigate` and `/resolve` move a balance difference on with `reasonCode`, `reason` and, to resolve, the evidence in `reference`, and the staff member from `X-JayPay-Staff`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `closedByDay` | `date` |
+| `day` | `date` |
+| `differenceId` | `int64` |
+| `foundAt` | `instant` |
+| `resolution` | `one of CLOSED_BY_A_LATER_DAY, RESOLVED_BY_STAFF` |
+| `resolvedAt` | `instant` |
+| `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
+### POST `/ledger/bank-balance/differences/{differenceId}/resolve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `closedByDay` | `date` |
+| `day` | `date` |
+| `differenceId` | `int64` |
+| `foundAt` | `instant` |
+| `resolution` | `one of CLOSED_BY_A_LATER_DAY, RESOLVED_BY_STAFF` |
+| `resolvedAt` | `instant` |
+| `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
 ### POST `/ledger/payouts`
+
+`POST /ledger/payouts` records a payout in the ledger. Only payment-service calls it.
+
+`POST /ledger/payouts` takes `{"paymentId":"<payment number>","debitRequestId":"<request id of the debit>","merchantId":"<member number>","amount":<payout>,"fee":<fee>}` and records the payout once. `fee` may be left out or null, and is then not compared. A fee that is not a whole number from 0 to 10000000 answers 400 `INVALID_FEE`. The payout is recorded only when the entry under `debitRequestId` is the debit of a payment, which debits a wallet and credits the payables of a merchant or the fee revenue, that credits the payables of this merchant by `amount` and the fee revenue by `fee`, so a payout never takes the payables below zero and never pays a payment the ledger does not hold. Otherwise it answers 409 and writes nothing: `PAYMENT_DEBIT_NOT_IN_LEDGER` when the ledger holds no such debit, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT` when the debit credited only the payables of another merchant, `PAYMENT_DEBIT_OF_ANOTHER_AMOUNT` when it credited the payables of this merchant by another amount, and `PAYMENT_DEBIT_OF_ANOTHER_FEE` when it credited the fee revenue by another fee. Each refusal is logged at `INFO` with the payment, the debit and the merchant. A payout that is already recorded is answered before the debit is read, so one recorded with an opening entry before 0.15.0 is still repeated and confirmed. The same payment sent again answers the same and writes nothing, and the same payment with another merchant or amount answers 409 with `{"error":"PAYOUT_RECORDED_OTHERWISE"}`. A bad payment id answers 400 `INVALID_PAYMENT_ID`, and a bad `debitRequestId` answers 400 `INVALID_REQUEST_ID`. An optional `offset`, a whole number from 0 to `amount`, keeps that much of the payout back for what the merchant owes for refunds after its payouts: the payables go down by `amount`, `MERCHANT_RECEIVABLES:<merchantId>` by `offset` and the bank transfer clearing takes only `amount - offset`, the amount sent, a line of 0 left out. Another offset answers 400 `INVALID_OFFSET`, and an offset over what the merchant owes answers 409 `OFFSET_OVER_THE_RECEIVABLE`, checked under a lock of the receivable of the merchant. A payout that sends 0 is confirmed without a line, see decision [0072](decisions/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
 
 Request body: `object`
 
@@ -693,6 +1365,7 @@ Request body: `object`
 | `debitRequestId` | `string` |
 | `fee` | `decimal` |
 | `merchantId` | `string` |
+| `offset` | `decimal` |
 | `paymentId` | `string` |
 
 Response body: `object`
@@ -705,6 +1378,10 @@ Response body: `object`
 
 ### POST `/ledger/payouts/confirm`
 
+`POST /ledger/payouts/confirm` moves a payout the bank confirmed to the bank. Only payment-service calls it.
+
+`POST /ledger/payouts/confirm` takes `{"paymentId":"<payment number>"}` and moves the payout from the bank transfer clearing to the bank once, answering with the request. A payout that was not recorded answers 409 `PAYOUT_NOT_RECORDED` and writes nothing. A payout recorded before the clearing accounts already credited the bank, so it moves nothing.
+
 Request body: `object`
 
 | Field | Type |
@@ -716,9 +1393,64 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `paymentId` | `string` |
+
+### POST `/ledger/refunds`
+
+`POST /ledger/refunds` records the refund of a payment, from the merchant and the fee revenue to the wallet of the payer. Only payment-service calls it.
+
+`POST /ledger/refunds` takes `{"paymentId":"<payment number>","refundId":"<refund number>","debitRequestId":"<request id of the debit>","payerId":"<member number>","merchantId":"<member number>","amount":<amount>,"fee":<fee given back>}` and records one entry under the key `refund:<paymentId>:<refundId>`: the payables of the merchant down by `amount - fee`, the fee revenue down by `fee`, and the wallet of the payer up by `amount`, a line of 0 left out. A row of `payment_refund` keeps the fields. It checks the refund against the debit under `debitRequestId` less the refunds of the payment before it, and otherwise answers 409 and writes nothing: `PAYOUT_RECORDED` once a payout of the payment is recorded and `afterPayout` is not true, `PAYMENT_REFUNDED_OTHERWISE` when `/money/refund` gave the debit back whole, `PAYMENT_DEBIT_NOT_IN_LEDGER`, `PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT`, `PAYMENT_DEBIT_OF_ANOTHER_PAYER`, `REFUND_OVER_THE_PAYMENT` and `REFUND_OVER_THE_FEE`, and `NO_WALLET_TO_RECEIVE` when the payer can no longer receive money. A payer that membership-service cannot confirm answers 503 `MEMBERSHIP_NOT_CONFIRMED`. The same refund sent again answers the same, `paymentId`, `refundId`, `entryKey`, `amount` and `fee`, and writes nothing, and with other fields 409 `REFUND_RECORDED_OTHERWISE`. A bad `refundId` answers 400 `INVALID_REFUND_ID`, and a fee that is not a whole number from 0 to the amount 400 `INVALID_FEE`. A payout recorded after refunds carries only what is left of the payables of the payment. A refund with `"afterPayout":true` comes after the payout started, so it debits `MERCHANT_RECEIVABLES:<merchantId>` by `amount - fee` instead of the payables and is taken whether or not the payout is recorded yet, and `payment_refund.after_payout` keeps the flag. Only payment-service calls it, see decisions [0070](decisions/0070-a-paid-payment-is-refunded-in-full-or-in-part-until-its-payout-starts.md) and [0072](decisions/0072-a-refund-after-the-payout-is-owed-by-the-merchant-and-kept-back-from-its-next-payouts.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `decimal` |
+| `debitRequestId` | `string` |
+| `fee` | `decimal` |
+| `merchantId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `entryKey` | `string` |
+| `fee` | `int64` |
+| `paymentId` | `string` |
+| `refundId` | `string` |
+
+### POST `/ledger/staff-alone-actions`
+
+`POST /ledger/staff-alone-actions` counts an action a staff member takes alone toward the total of the day, Asia/Seoul, for every service, and answers `recorded` and `totalBefore`. It reads `staff`, `service`, `action`, `subject`, `amount` and `limit`, the `APPROVAL_ALONE_DAILY_LIMIT` of the caller, and records nothing once the total before is above it. Only remittance-service and payment-service call it, with `X-JayPay-Service`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `limit` | `int64` |
+| `service` | `string` |
+| `staff` | `string` |
+| `subject` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `recorded` | `boolean` |
+| `totalBefore` | `int64` |
 
 ### POST `/ledger/transfers/confirm`
 
+`POST /ledger/transfers/confirm` moves a bank transfer the bank confirmed to the bank. Only remittance-service calls it.
+
+`POST /ledger/transfers/confirm` takes `{"requestId":"<request id of the decrease>"}` and moves a bank transfer from the bank transfer clearing to the bank once, answering with the request. A decrease that did not credit the bank transfer clearing, or that the ledger does not hold, moves nothing. A transfer the bank refused stays in the clearing until its refund reverses it.
+
 Request body: `object`
 
 | Field | Type |
@@ -731,7 +1463,155 @@ Response body: `object`
 | --- | --- |
 | `requestId` | `string` |
 
+### POST `/money/approvals/{approvalId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/money/approvals/{approvalId}/approve-as-admin`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/money/approvals/{approvalId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/money/approvals/{approvalId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### POST `/money/create-member-money`
+
+`POST /money/create-member-money` creates a wallet.
+
+`POST /money/create-member-money` creates a wallet with the balance 0, or gives an identifier to the wallet that a top-up already created. A wallet keeps the first identifier it got.
 
 Request body: `object`
 
@@ -742,6 +1622,10 @@ Request body: `object`
 Response body: none
 
 ### POST `/money/decrease`
+
+`POST /money/decrease` lowers a wallet synchronously.
+
+`POST /money/decrease` checks the member and takes the amount from the balance. A balance lower than the amount answers with the status `2` and stays as it was. A decrease that also names `merchantId`, a member number, and `fee`, a whole number from 0 to the amount, is a payment to that merchant in the ledger. Another fee answers 400 with `{"error":"INVALID_FEE"}` and writes nothing. payment-service sends both. A decrease with `"bankTransfer":true` is money that leaves for a bank account, and waits in the bank transfer clearing until the bank confirms it. remittance-service sends it for a remittance to a bank account.
 
 Request body: `object`
 
@@ -763,7 +1647,32 @@ Response body: `object`
 | `moneyChangingResultStatus` | `int32` |
 | `moneyChangingType` | `int32` |
 
+### POST `/money/decrease/void`
+
+`POST /money/decrease/void` makes the request id of a decrease void before it was applied, and says whether it could. Only payment-service calls it.
+
+`POST /money/decrease/void` does the same for a decrease, decision [0091](decisions/0091-a-payment-in-review-is-closed-by-voiding-its-debit-first.md): it takes `requestId`, `targetMembershipId` and `amount`, stores the `VOIDED` row when no change holds the id, and answers `VOIDED`, `FAILED` for a decrease that was refused, or `APPLIED`. A decrease under a voided id, with or without a merchant, answers with the status `4` and moves no money, and a refund of it is refused with `DECREASE_NOT_APPLIED`. payment-service calls it when a person closes a payment in review, and the gateway does not route it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `requestId` | `string` |
+| `targetMembershipId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of VOIDED, FAILED, APPLIED, NOT_SETTLED` |
+| `requestId` | `string` |
+
 ### POST `/money/increase`
+
+`POST /money/increase` tops a wallet up synchronously.
+
+`POST /money/increase` checks the member and adds the amount to the balance. A member without a wallet gets one. A member that does not exist or is not valid answers with the status `2`.
 
 Request body: `object`
 
@@ -787,6 +1696,10 @@ Response body: `object`
 
 ### POST `/money/increase-eda`
 
+`POST /money/increase-eda` tops a wallet up through the saga and returns the wallet change.
+
+`POST /money/increase-eda` records the request as running, starts the saga with the request id as `rechargingRequestId`, and answers at once with the wallet change. A repeated request id sends nothing and answers with the current status. A member without a registered bank account, which banking-service answers with 404, fails at once with the status `2`. When banking-service does not answer, or answers with neither an account nor 404, the request answers 503 with `{"error":"REGISTERED_ACCOUNT_NOT_CONFIRMED"}`, records nothing under the request id and starts no saga. Sending the same request again looks the account up again and tops up once. While it waits for banking-service, up to the request timeout of 10 seconds, the request holds nothing in the database: it has read `wallet_change` for the request id on a connection it gave back, and has written no row. So top-ups that wait for a slow banking-service leave the three connections of the pool to the other requests, which `tests/connections.rs` checks with as many held lookups as the pool has connections. The transaction opens once the lookup answered, and its `INSERT ... ON CONFLICT (request_id) DO NOTHING` into `wallet_change` is what lets one of several copies of a request start the saga. A copy that finds the row answers with it and sends nothing, and a request id that is already stored answers before banking-service is asked. A request that stops during the lookup leaves no row, and the same request sent again starts from the beginning. The member check of `POST /money/increase` and `POST /money/decrease` still runs inside the transaction of the change, so those requests hold a connection while membership-service answers.
+
 Request body: `object`
 
 | Field | Type |
@@ -809,6 +1722,10 @@ Response body: `object`
 
 ### POST `/money/increase/void`
 
+`POST /money/increase/void` makes the request id of an increase void before it was applied, and says whether it could.
+
+`POST /money/increase/void` takes the body of an increase and makes sure that the increase with that `requestId` is never applied, decision [0055](decisions/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md). It stores a `wallet_change` row with the status `VOIDED` through the insert on the primary key with which an increase takes its id, so an increase and a void at once end with exactly one of them: the second waits for the first and reads its row. It writes no ledger entry and changes no balance. It answers 200 with `requestId` and `outcome`: `VOIDED`, `FAILED` for an increase that was refused, `APPLIED` for one that was applied, and `NOT_SETTLED` for a top-up of the saga that still runs. An increase under a voided id answers with the status `4` and moves no money, and a void with another member or amount than the stored change answers 409 with `REQUEST_ID_REUSED`. remittance-service calls it before a refund by hand, and the gateway does not route it.
+
 Request body: `object`
 
 | Field | Type |
@@ -825,6 +1742,8 @@ Response body: `object`
 | `requestId` | `string` |
 
 ### POST `/money/late-work/deadlines/{deadlineId}/run-again`
+
+`POST /money/late-work/deadlines/{deadlineId}/run-again` makes a failed deadline due at once with all its attempts and answers `{"deadlineId":…,"requestId":…,"outcome":"SCHEDULED"}`. It answers 409 `DEADLINE_NOT_FAILED` for a deadline that is not failed or does not exist, so a second call changes nothing, and 409 `DEADLINE_NAMES_NO_TOP_UP` for a deadline whose payload is no request id. `POST /money/late-work/messages/{messageId}/cancel` deletes a call of a top-up from `durably_outbox`, one of the kinds `check-membership`, `check-registered-bank-account`, `request-firm-banking` and `rollback-firm-banking`, and answers `{"messageId":…,"requestId":…,"outcome":"CANCELLED"}`. The later calls of the top-up go on, the saga is not moved, and its deadline ends the top-up: as failed in the checks, as failed with a rollback at the bank in the charge, with the next rollback or the review in a rollback. It answers 409 and changes nothing with `MESSAGE_NOT_WAITING` for an id that no message has, `MESSAGE_IS_NO_CALL` for `wallet-recharged`, which nothing else would tell, `MESSAGE_BEING_SENT` while a sender holds the message, because a charge in flight could reach the bank after its rollback, and `TOP_UP_HAS_NO_DEADLINE` when the saga runs without a deadline. Both read `reasonCode`, `reason` and an optional `reference` and the `X-JayPay-Staff` header and refuse as the actions of a review do, and write a row to `review_action` in the transaction of the action, with `RUN_DEADLINE_AGAIN` or `CANCEL_MESSAGE` as the action and the deadline, or the message and its kind, in the column `subject`. The admin console routes both for an operator or an admin. See decision [0061](decisions/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md).
 
 Request body: `object`
 
@@ -861,6 +1780,10 @@ Response body: `object`
 | `requestId` | `string` |
 
 ### POST `/money/member-money`
+
+`POST /money/member-money` returns the wallets of the given members.
+
+`POST /money/member-money` returns the wallets of a list of member ids. money-aggregation-service uses it to read balances.
 
 Request body: `object`
 
@@ -913,10 +1836,15 @@ Response body: `object`
 
 ### POST `/money/refund`
 
+`POST /money/refund` gives a decrease back to its member.
+
+`POST /money/refund` gives back a decrease that succeeded, whatever the state of the member is now. `refundedRequestId` is the request id of that decrease, and money-service adds its amount to the wallet of its member without asking membership-service, as the increase `1`. A repeated `requestId` answers with the first result. A refund that names no decrease that succeeded, or a decrease that another `requestId` already refunded, answers 409 with `{"error":"NOT_REFUNDABLE"}` and writes nothing. The answer says why in `reason`: `NO_DECREASE` when the id names no decrease, `DECREASE_NOT_APPLIED` when that decrease did not succeed, `ALREADY_REFUNDED` when another request refunded it, with that request id in `refundedBy`, `REFUNDED_IN_PART` when refunds of a payment took a part of it, and `NOT_WAITING_FOR_THE_BANK` when a refund ahead of the bank names a decrease that waits for no bank. The `wallet_change` row of a refund keeps the refunded id in the unique column `refunded_request_id`, so a decrease is refunded once. A refund that 0.4.0 refused as an increase for a member that was not valid, and stored under the same `requestId`, is applied when it comes back as a refund.
+
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `aheadOfBank` | `boolean` |
 | `refundedRequestId` | `string` |
 | `requestId` | `string` |
 
@@ -931,7 +1859,75 @@ Response body: `object`
 
 ## payment-service
 
+**Every answer with a payment**
+
+Every answer with a payment carries `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `requestedAt` and `approvedAt`, in that order. `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again. It also checks that a change without a reason is refused, that the merchant answers why it is switched off, and that staff reads who changed its terms and the merchant reads the same history without the names. It also issues an API key as the merchant on the customer site, opens a checkout session with the key through the gateway and is refused without one, approves it as the member, reads it as `PAID` with the key, lists the key on the admin console, where an operator revokes it with a reason and a viewer is refused, and is refused with the key once it is revoked.
+
+**API keys and checkout sessions**
+
+A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes all seven, see [gateway](services.md#gateway): the three of the keys on the customer site for the signed-in merchant, their list on the admin console for every staff role and the revocation for an operator, the two of the checkout screen on the customer site behind the customer token, and the two a key opens on the customer site without a token check, because the key is the proof. The header `X-JayPay-Customer-Site` that the gateway sets on those two changes nothing, because neither reads who is signed in.
+
+- `POST /merchants/{merchantId}/api-keys` creates a key for a corporate member and answers `keyId`, `key`, `prefix` and `createdAt`. The key is `jp_` and 64 hex digits, from 32 bytes of the operating system's random source, and this answer is the only place it is ever shown. The table `merchant_api_key` stores its SHA-256 hash, its first 11 characters as `prefix`, and the times it was created and revoked. A merchant holds any number of keys. A member that is not a corporate member answers 404 `MERCHANT_NOT_FOUND`, as `PUT /merchants/{merchantId}` does.
+- `GET /merchants/{merchantId}/api-keys` lists `keyId`, `prefix`, `scopes`, `createdAt` and `revokedAt` of each key, oldest first, and never the key or its hash.
+- A key carries `scopes`, one or more of `CHECKOUT`, which opens and reads checkout sessions, `READ`, which reads the merchant, its payments, payouts, reconciliation and refunds, and `REFUND`, which asks for a refund, and `WEBHOOK`, which manages the webhook endpoints and the deliveries of the merchant. `POST /merchants/{merchantId}/api-keys` takes an optional body `{"scopes": [...]}`, and without a body the key gets `CHECKOUT`, `READ` and `REFUND`, not `WEBHOOK`. An empty list, an unknown scope or a list that is not one answers 400 `INVALID_SCOPES`. A key without the scope of a request answers 403 `API_KEY_SCOPE_MISSING`. The migration `0015` gives every key issued before it all three, so a key keeps doing what it did, see decision [0073](decisions/0073-refunds-are-controlled-for-each-merchant-and-over-the-limit-of-a-day-wait-for-another-operator.md). The migration `0017` lets `scopes` name `WEBHOOK` and gives it to no key, see decision [0074](decisions/0074-a-merchant-is-told-about-its-refunds-by-a-signed-webhook-sent-at-least-once-from-the-outbox.md).
+- `DELETE /merchants/{merchantId}/api-keys/{keyId}` revokes a key and answers it with `revokedAt`. Sent again, it answers the same time. A key of another merchant or an unknown `keyId` answers 404 `API_KEY_NOT_FOUND`. The next request with a revoked key is refused, because each request reads the key.
+- Creating and revoking a key write a row to `merchant_api_key_change` in the same transaction, with the key id and `ISSUED` or `REVOKED`, never the key or its hash, and a trigger refuses every update and delete of the rows. A request of the customer site is recorded as `MEMBER`. Every other request sends `reasonCode`, `reason` and an optional `reference` as JSON and the staff member in `X-JayPay-Staff`, and is refused with 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` or 403 `STAFF_NOT_NAMED` without them. A key revoked again writes no row. `GET /merchants/{merchantId}/api-key-changes` lists the rows newest first, a page at a time, and reads the request as the reads below do, naming the staff member only to the admin console. Decision [0069](decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md).
+- The three answer 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member than the one signed in, and a request without the mark of the site passes, the rule of `GET /payment/history/{membershipId}`.
+- `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` take the key as `Authorization: Bearer <key>`, which needs the scope `CHECKOUT`. A request without one, with one that is malformed, unknown or revoked, or with more than one `Authorization` header answers 401 `INVALID_API_KEY`, the same for each. The key and its hash are in no log line, span or error body: the log names a key by its `keyId`.
+- `POST /checkout/sessions` takes `orderId`, 1 to 64 letters, digits, `-` or `_`, `amount`, a whole number of won from 1 to 10000000 as in `POST /payment/request`, `orderName`, 1 to 100 characters, and `returnUrl`, and stores a row of `checkout_session` that expires 15 minutes later. Its `sessionId` is `cs_` and 32 hex digits from 16 random bytes. `returnUrl` is at most 2048 printable ASCII characters and starts with `https://` and a host, or with `http://localhost` or `http://127.0.0.1`, each with or without a port, for development. Anything else, and a URL with a user name before the host or a backslash, answers 400 `INVALID_RETURN_URL`. The other fields answer 400 `INVALID_ORDER_ID`, `INVALID_AMOUNT` and `INVALID_ORDER_NAME`.
+- A merchant has one session for an `orderId`, through `INSERT ... ON CONFLICT (merchant_id, order_id) DO NOTHING`. The same `orderId` with the same `amount`, `orderName` and `returnUrl` answers the first session as it is now, whatever its status, and with any of them different 409 `ORDER_ID_REUSED`. A session that expired is answered as it is, with the status `EXPIRED`, or `PAID` when a payment took it before it expired, so the same order never opens a second session, and the merchant opens a new one under another `orderId`. Two merchants may use the same `orderId`.
+- A merchant that is switched off answers 400 `MERCHANT_SUSPENDED` and gets no session, as it gets no payment. The first session of a corporate member without a record stores the record, as its first payment does.
+- `GET /checkout/sessions/{sessionId}` answers the session of the merchant the key belongs to. A session of another merchant, an unknown id and a malformed id answer the same 404 `SESSION_NOT_FOUND`.
+- `GET /payment/checkout/{sessionId}` answers the same fields to whoever holds the id, for the checkout screen. It takes no key.
+- `POST /payment/checkout/{sessionId}/approve` takes `{"membershipId":"<the paying member>"}` and answers 403 `NOT_YOUR_MEMBERSHIP` the way `POST /payment/request` does. It then is that request: the payment has the `sessionId` as its `requestId`, the merchant and the amount of the session and the paying member, so the checks, the fee, the debit, the 503 `PAYMENT_NOT_CONFIRMED` and the sweep are those above, and a second approval by the same member answers the stored payment and takes nothing. A member who approves a session another member approved, or one whose id a payment of something else took, answers 409 `SESSION_ALREADY_APPROVED`. A session that expired before any approval answers 409 `SESSION_EXPIRED` and stores no payment.
+- A session stores no status. Each read takes it from the payment under its id: no payment is `OPEN`, or `EXPIRED` once the 15 minutes are over, a `REQUESTED` payment is `OPEN` even after them, `PAID` and `SETTLED` are `PAID`, and `FAILED` is `FAILED`. `paymentStatus` is the status of that payment itself, `REQUESTED`, `PAID`, `SETTLED` or `FAILED`, and null while the session has no `paymentId`, so it tells a payment that is paid out from one that is only paid while `status` keeps its four values for the SDK. So the status of a session and its payment cannot differ, and a payment the sweep finishes shows on the session at the next read. A payment under the id that went to another merchant or took another amount, which `POST /payment/request` accepts from a member who knows the id, reads `FAILED` without a `paymentId` and never `PAID`.
+- A `FAILED` session stays failed, as a failed `requestId` does: a balance below the amount ends it, and the merchant opens a session under another `orderId` for the next attempt.
+
+Every answer with a session carries `sessionId`, `merchantId`, `orderId`, `orderName`, `amount`, `returnUrl`, `status`, `paymentId`, which is null until a payment of the session exists, `createdAt`, `expiresAt` and `paymentStatus`, in that order.
+
+**The order of a payment**
+
+A merchant finds a payment, a refund and a line of its statement by the order id it gave. Decision [0092](decisions/0092-a-payment-stores-the-order-id-of-its-merchant-and-an-order-is-paid-once.md).
+
+- `payment.order_id`, payment migration `0037`, holds the `orderId` of the checkout session the payment took: the session whose `sessionId` is the `requestId`, of the same merchant and the same amount. A payment of `POST /payment/request` has no session and no order, so its `order_id` is null and every answer with an `orderId` shows null. The merchant console names it `No order id`.
+- The trigger `payment_takes_the_order_of_its_session`, payment migration `0038`, sets the column when the row is inserted, so the payment-service of the release before, which does not know the column, stores it too while it runs on this schema. The migration `0037` gives the payments stored before it the order of their session by the same rule.
+- The unique index `payment_of_order` on `(franchise_id, order_id)`, for the rows with an order, keeps one payment for an order of a merchant and answers the search by order. A merchant has one session for an `orderId` and a session has one payment, so the index refuses nothing that the sessions allow: an `orderId` sent again with the same order answers the first session and its payment, with another amount, name or return URL 409 `ORDER_ID_REUSED`, and a session that failed or expired stays so. Two merchants may use the same `orderId`.
+- The order shows wherever the merchant reads the payment: `orderId` of `GET /merchants/{merchantId}/payments` with its filter `orderId`, of every refund, of each line of the statement, and of `data.payment` in a webhook event. Each reads `payment.order_id`, so they cannot differ.
+
+**What a merchant reads**
+
+A merchant checks its own sales and payouts: the payments it received, the sum of a period, its payouts, why a paid payment is not paid out yet, and whether it is switched off. Decision [0064](decisions/0064-a-merchant-reads-its-own-payments-and-payouts-with-its-api-key-or-as-the-signed-in-member.md).
+
+- Who reads. `GET /merchants/{merchantId}/payments`, `.../payments/summary`, `.../statistics`, `.../payouts`, `.../changes`, `.../api-key-changes` and `GET /merchants/{merchantId}` read the request in this order. A request of the customer site, with `X-JayPay-Customer-Site`, reads only the merchant whose member number is `X-JayPay-Member-Id`, and any other answers 403 `NOT_YOUR_MEMBERSHIP`. A request of the admin console, with `X-JayPay-Staff`, reads any merchant, and its `Authorization` header, which holds the staff token, is not read as an API key. Any other request with an `Authorization` header must carry an API key that is not revoked, and answers 401 `INVALID_API_KEY` otherwise, as the checkout sessions do, and 403 `NOT_YOUR_MERCHANT` with the key of another merchant. A request with none of the three reads any merchant, as the other endpoints of the service trust the network. A `merchantId` that is not a member number answers 400 `INVALID_MERCHANT_ID`.
+- The gateway routes the reads, the statistics, the statement, the refunds, the refund controls, the webhook endpoints and deliveries and the API keys of a merchant on the customer site for the signed-in member, for the merchant console of the customer site, and the five lists on the admin console for every staff role. Hiding a route is not the check: each of them answers 403 `NOT_YOUR_MEMBERSHIP` to a member of the customer site that names another merchant, and 404 `PAYMENT_NOT_FOUND` for a payment of another merchant. The admin console routes no registration and no rotation of a webhook endpoint, so a signing secret leaves only to the merchant, and no creation of an API key, see decision [0078](decisions/0078-the-merchant-console-reads-its-statistics-from-the-query-of-its-summary.md). The gateway carries an API key only to the two endpoints of the checkout sessions, see [gateway](services.md#gateway).
+- `GET /merchants/{merchantId}/payments` lists the payments of the merchant newest first by `paymentId`, each with `paymentId`, `requestId`, `orderId`, `amount`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `unpaidReason`, `requestedAt`, `approvedAt`, `refundedAmount`, what its refunds took, refused ones left out, and `refundableAmount`, what is left of a `PAID` payment whose payout has not started and 0 otherwise. `orderId` is `payment.order_id`, the order of the checkout session the payment took, and null for a payment of `POST /payment/request`, see The order of a payment above. `unpaidReason` is the reason of `GET /settlement/unpaid-payments` for a `PAID` payment and null for any other status, so `PAID` and `SETTLED` tell paid from paid out. It filters by `status`, one of the four or 400 `PAYMENT_STATUS_UNKNOWN`, by `orderId`, or 400 `INVALID_ORDER_ID`, which the index `payment_of_order` answers, and by `from` and `to`.
+- `GET /merchants/{merchantId}/payments/summary` sums the `PAID` and `SETTLED` payments of a period: `count`, `sales`, the sum of the amounts, `fees`, `paidOut`, the payouts of the `SETTLED` ones, and `notPaidOut`, the payouts of the `PAID` ones, and `refunds`, the amounts refunded, with `merchantId`, `from` and `to`. `fees`, `paidOut` and `notPaidOut` are what is left after the refunds. Each payment stores its fee and its payout and the two add up to its amount, so `sales - refunds` is `paidOut + fees + notPaidOut`, and the sums are those of the same period of the list. A merchant without payments answers zeros. It also answers `grossFees`, the fees before the refunds, `payments`, every payment of the period whatever its status, `failed`, the `FAILED` ones, `waitingForPayout`, the `PAID` ones, `timedPayouts`, the `SETTLED` ones that hold both `approvedAt` and `settledAt`, and `secondsToPayout`, the sum of their whole seconds from approval to payout, so the average time to a payout is `secondsToPayout / timedPayouts`.
+- `GET /merchants/{merchantId}/statistics?from=...&to=...&unit=...&timeZone=...` answers the figures of the summary for each `DAY`, `WEEK` or `MONTH` of a period, as `buckets`, each with `start` and the figures, and `total`, the summary of the whole period. Both come from one SQL fragment of payment-service, the one the summary runs, so the buckets add up to `total` and `total` is the summary of the same `from` and `to`. A bucket starts at midnight in `timeZone`, an IANA name that PostgreSQL knows, `UTC` when it is not sent, a week on Monday, and a month on its first day, and `start` is that instant in UTC. The first and the last bucket can hold part of a day, a week or a month, as the period cuts them, and a bucket without payments is left out. `from` and `to` are required and at most 366 days apart, or 400 `STATISTICS_PERIOD_REQUIRED` or `STATISTICS_PERIOD_TOO_LONG`. Another `unit`, or one sent twice, answers 400 `STATISTICS_UNIT_UNKNOWN`, and a zone PostgreSQL does not know 400 `TIME_ZONE_UNKNOWN`. It answers the callers of the summary.
+- `GET /merchants/{merchantId}/payouts` lists the payout attempts of the merchant newest first by `payoutId`, each with `payoutId`, `requestId`, `amount`, `bankName`, `bankAccountNumber`, `payoutStatus`, `notPaidReason`, `PAYOUT_UNCONFIRMED`, `PAYOUT_PROCESSING`, `PAYOUT_NEEDS_REVIEW`, `PAYOUT_NOT_SENT` or `PAYOUT_REFUSED` and null once its money moved, `refusalCode`, the code the bank gave for a refusal and null otherwise, `requestedAt`, `answeredAt` and `payments`, the `paymentId` and `attempt` of each payment the payout covers. It filters by `from` and `to`.
+- A list takes `size`, 1 to 200 and 50 when it is not sent, and `before`, the `nextBefore` of the page before, and answers `nextBefore`, null on the last page, so a row that arrives while the merchant pages does not move the rows of the pages after it. Another `size` or `before`, or one sent twice, answers 400 `INVALID_PAGE`. `from` and `to` are RFC 3339 instants compared with `requestedAt`, `from` included and `to` not, and either may be left out. A period that ends before it starts or a time that does not parse answers 400 `INVALID_PERIOD`.
+- `GET /merchants/{merchantId}` answers `merchantStatus`, `SUSPENDED` while the merchant is switched off, and since when and why in `suspendedAt`, `suspensionReasonCode` and `suspensionReason`.
+- `GET /merchants/{merchantId}/changes` lists the changes of the fee rate and the status of the merchant newest first by `changeId`, each with `changeId`, `term`, `FEE_RATE` or `STATUS`, `valueBefore`, null for the first value, `valueAfter`, `reasonCode`, `reason`, `reference`, `changedBy`, `STAFF` or `SYSTEM`, `staff` and `changedAt`. `staff` names the staff member only to a request of the admin console, with `X-JayPay-Staff` and without `X-JayPay-Customer-Site`, and is null for the merchant. It reads the request as the other reads do, pages with `size` and `before`, and answers 404 `MERCHANT_NOT_FOUND` for a member without a record. The admin console shows it under the terms of the merchant. Decision [0066](decisions/0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md).
+- The migration `0006` adds the indexes `payment_of_merchant` on `(franchise_id, payment_id)` and `payout_of_merchant` on `(merchant_id, payout_id)`, which the lists and the summary read.
+
+**Reports of the settlement site**
+
+payment-service answers the reports of the settlement site from `settlement-clickhouse`, a ClickHouse that copies `payment`, `payout`, `ledger_entry` and `ledger_line` from PostgreSQL every minute, decision [0088](decisions/0088-the-reports-of-the-settlement-site-read-copies-that-a-clickhouse-of-their-own-makes-from-postgresql.md). PostgreSQL holds the truth: nothing that decides a payment, a payout or a refund reads a copy, and no report writes anything.
+
+- payment migration `0030` creates the role `clickhouse_payment`, which may `SELECT` the columns `payment_id`, `franchise_id`, `request_price`, `fee`, `payout`, `refunded_amount`, `refunded_fee`, `payment_status`, `requested_at`, `approved_at` and `settled_at` of `payment` and `payout_id`, `merchant_id`, `amount`, `payout_status`, `requested_at` and `answered_at` of `payout`, and nothing else. money migration `0020` creates `clickhouse_money`, which may `SELECT` `ledger_entry` and `ledger_line`. A migration leaves the role without a login, and `infra/docker/postgres/create-databases.sh` sets the login and the password `SETTLEMENT_COPY_PASSWORD` when PostgreSQL starts. The previous release runs on both migrations.
+- `infra/docker/settlement-clickhouse/config.d/settlement.xml` names PostgreSQL in two named collections and, at every start of the server, drops and creates the tables over PostgreSQL in the database `settlement_source`, the copies, the refreshable materialized views `copy_of_<table>` and the views of the reports in the database `settlement`. `users.d/settlement.xml` holds the one user, `settlement_site`, which is read-only, reads the database `settlement` and `system.view_refreshes`, and whose query ends after 10 seconds or 10000 rows. It reads no table of `settlement_source` and no named collection, and the users `default`, `otel` and `grafana` do not exist on this server.
+- `GET /settlement/reports/copies` answers `copiedEverySeconds`, 60, `behindAfterSeconds`, 180, and each copy with `copy`, `state`, `copiedAt`, `ageSeconds`, `lastTriedAt`, `nextTryAt`, `failure`, the message of its last refresh when that failed, and `tookMilliseconds`, how long its last copy that succeeded took, null before the first. A copy is `CURRENT`, `BEHIND` once it is older than 180 seconds, or `NEVER_COPIED`, and the age of a copy that was never made counts from the start of ClickHouse.
+- `GET /settlement/reports/sales`, `/settlement-times`, `/payables` and `/failed-payments` take `from` and `to`, days in UTC as `YYYY-MM-DD`, both included, the last 30 days when neither is sent and at most 366 days, or 400 `INVALID_RANGE`. `sales`, `payables` and `failed-payments` take `merchantId`, digits only, or 400 `INVALID_MERCHANT`, which `settlement-times` answers to any `merchantId`. Each answers `copiedAt`, `ageSeconds` and `state` of the oldest copy it read, `copies`, the copies it read as above, `from`, `to`, `truncated`, true when more than 1000 rows matched, and `rows`, newest day first. payment-service reads the state of the copies before the rows, so the rows are never older than `copiedAt`.
+- `sales` reads `payment` and `payout`. A row is a merchant and a day: `payments`, `sales`, `fees`, `refunded` and `feesGivenBack` of the `PAID` and `SETTLED` payments requested that day, and `payouts` and `paidOut` of the payouts `PAID`, `PAID_DESPITE_REFUSAL`, `CLOSED_AS_PAID` and `CLOSED_BUT_PAID` by the day of the answer of the bank, or of the request when it has none. `settlement-times` reads `payment`. A row is a day of settlement: `payments`, `totalSeconds`, `medianSeconds`, `p95Seconds` and `longestSeconds` from approval to settlement of the `SETTLED` payments. `payables` reads `ledger_entry` and `ledger_line`. A row is a day with an entry on `MERCHANT_PAYABLES`: `change`, and `balance`, what is owed at the end of that day counted from the first entry, of every merchant or of the one asked for. `failed-payments` reads `payment`. A row is a merchant and a day of request with a `FAILED` payment: `payments`, `failed` and `failedAmount`.
+- A report answers 503 `COPY_NOT_READY` while a copy it reads was never made, and 503 `READ_MODEL_NOT_ANSWERING` when ClickHouse does not answer within 15 seconds. A copy that is behind still answers, with `state` `BEHIND` and the failure in `copies`. Below the settlement manager `merchantId` is masked as in every other view. The values of a request reach ClickHouse as query parameters.
+- Every 15 seconds payment-service reads the state of the copies and serves `jaypay_settlement_read_model_answers`, 1 when ClickHouse answered that read and 0 when it did not, and `jaypay_settlement_copy_age_seconds`, labelled `copy`, the age of each copy at that read, and `jaypay_settlement_copy_duration_seconds`, labelled `copy`, the seconds the last copy that succeeded took. Neither is served while ClickHouse does not answer. In `infra/docker/prometheus/alerts.yml`, `SettlementReadModelNotAnswering` fires once an instance has had no answer for 5 minutes, `SettlementCopyBehind` once a copy has been older than 300 seconds for 5 minutes, and `SettlementCopySlow` once a copy has taken more than 20 seconds of the minute between two copies for 5 minutes, which says that the table has outgrown a whole copy every minute, see decision 0088.
+
+**Endpoints**
+
+- `POST` and `GET /merchants/{merchantId}/webhook-endpoints`, `POST .../{endpointId}/disable`, `POST .../{endpointId}/rotate-signing-secret` and `GET .../{endpointId}/changes` manage the webhook endpoints of a merchant.
+
 ### DELETE `/merchants/{merchantId}/api-keys/{keyId}`
+
+`DELETE /merchants/{merchantId}/api-keys/{keyId}` revokes a key.
 
 Request body: `object`
 
@@ -952,6 +1948,8 @@ Response body: `object`
 
 ### GET `/checkout/sessions/{sessionId}`
 
+`GET /checkout/sessions/{sessionId}` returns a session to its merchant.
+
 Request body: none
 
 Response body: `object`
@@ -965,11 +1963,16 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### GET `/merchants/{merchantId}`
+
+`GET /merchants/{merchantId}` returns the fee rate and the status of a merchant to staff and to the merchant itself.
+
+`GET /merchants/{merchantId}` returns `merchantId`, `feeRateBasisPoints` and `merchantStatus` of a merchant, or 404 `MERCHANT_NOT_FOUND` when the member has no record yet. A merchant that is switched off also answers `suspendedAt`, `suspensionReasonCode` and `suspensionReason`, from the last change of its status to `SUSPENDED`, and the three are null while it is `ACTIVE`. They never name the staff member.
 
 Request body: none
 
@@ -985,6 +1988,8 @@ Response body: `object`
 | `suspensionReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER, HISTORY_STARTED` |
 
 ### GET `/merchants/{merchantId}/api-key-changes`
+
+`GET /merchants/{merchantId}/api-key-changes` lists who created and revoked the keys of a merchant.
 
 Query parameters:
 
@@ -1014,6 +2019,8 @@ Response body: `object`
 
 ### GET `/merchants/{merchantId}/api-keys`
 
+`GET /merchants/{merchantId}/api-keys` lists the keys of a merchant without the keys themselves.
+
 Request body: none
 
 Response body: `list of object`
@@ -1024,8 +2031,11 @@ Response body: `list of object`
 | `[].keyId` | `int64` |
 | `[].prefix` | `string` |
 | `[].revokedAt` | `instant` |
+| `[].scopes` | `list of string` |
 
 ### GET `/merchants/{merchantId}/changes`
+
+`GET /merchants/{merchantId}/changes` lists the changes of the fee rate and the status of a merchant with their reasons, newest first, a page at a time.
 
 Query parameters:
 
@@ -1054,6 +2064,8 @@ Response body: `object`
 
 ### GET `/merchants/{merchantId}/payments`
 
+`GET /merchants/{merchantId}/payments` lists the payments a merchant received, newest first, a page at a time.
+
 Query parameters:
 
 | Name | Type | Required |
@@ -1081,11 +2093,15 @@ Response body: `object`
 | `payments[].paymentId` | `int64` |
 | `payments[].paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `payments[].payout` | `int64` |
+| `payments[].refundableAmount` | `int64` |
+| `payments[].refundedAmount` | `int64` |
 | `payments[].requestId` | `string` |
 | `payments[].requestedAt` | `instant` |
-| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `payments[].unpaidReason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 
 ### GET `/merchants/{merchantId}/payments/summary`
+
+`GET /merchants/{merchantId}/payments/summary` sums the sales, fees, payouts and payouts not made of a merchant in a period.
 
 Query parameters:
 
@@ -1101,15 +2117,25 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `count` | `int64` |
+| `failed` | `int64` |
 | `fees` | `int64` |
 | `from` | `instant` |
+| `grossFees` | `int64` |
 | `merchantId` | `string` |
 | `notPaidOut` | `int64` |
 | `paidOut` | `int64` |
+| `payments` | `int64` |
+| `receivable` | `int64` |
+| `refunds` | `int64` |
 | `sales` | `int64` |
+| `secondsToPayout` | `int64` |
+| `timedPayouts` | `int64` |
 | `to` | `instant` |
+| `waitingForPayout` | `int64` |
 
 ### GET `/merchants/{merchantId}/payouts`
+
+`GET /merchants/{merchantId}/payouts` lists the payouts of a merchant, newest first, a page at a time.
 
 Query parameters:
 
@@ -1144,6 +2170,8 @@ Response body: `object`
 
 ### GET `/merchants/{merchantId}/reconciliation`
 
+`GET /merchants/{merchantId}/reconciliation` tells a merchant whether its payments reconcile.
+
 Request body: none
 
 Response body: `object`
@@ -1155,7 +2183,266 @@ Response body: `object`
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
 
+### GET `/merchants/{merchantId}/refund-controls`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `merchantId` | `string` |
+| `refundsEnabled` | `boolean` |
+
+### GET `/merchants/{merchantId}/refund-controls/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER, SYSTEM` |
+| `changes[].dailyAmountLimit` | `int64` |
+| `changes[].dailyAmountLimitBefore` | `int64` |
+| `changes[].dailyCountLimit` | `int32` |
+| `changes[].dailyCountLimitBefore` | `int32` |
+| `changes[].merchantId` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].refundsEnabled` | `boolean` |
+| `changes[].refundsEnabledBefore` | `boolean` |
+| `changes[].staff` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].orderId` | `string` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### GET `/merchants/{merchantId}/statement`
+
+`GET /merchants/{merchantId}/statement` lists the sales and the refunds of a merchant in a period with their fees.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `from` | `instant` | yes |
+| `to` | `instant` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `fees` | `int64` |
+| `feesBack` | `int64` |
+| `from` | `instant` |
+| `lines` | `list of object` |
+| `lines[].amount` | `int64` |
+| `lines[].at` | `instant` |
+| `lines[].fee` | `int64` |
+| `lines[].feeBack` | `int64` |
+| `lines[].kind` | `one of SALE, REFUND` |
+| `lines[].net` | `int64` |
+| `lines[].orderId` | `string` |
+| `lines[].paymentId` | `int64` |
+| `lines[].refundId` | `int64` |
+| `merchantId` | `string` |
+| `net` | `int64` |
+| `refunds` | `int64` |
+| `sales` | `int64` |
+| `to` | `instant` |
+
+### GET `/merchants/{merchantId}/statistics`
+
+`GET /merchants/{merchantId}/statistics` answers the figures of the summary for each day, week or month of a period in a time zone, and their total.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `from` | `instant` | yes |
+| `timeZone` | `string` | no |
+| `to` | `instant` | yes |
+| `unit` | `one of DAY, WEEK, MONTH` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `buckets` | `array` |
+| `buckets[].count` | `int64` |
+| `buckets[].failed` | `int64` |
+| `buckets[].fees` | `int64` |
+| `buckets[].grossFees` | `int64` |
+| `buckets[].notPaidOut` | `int64` |
+| `buckets[].paidOut` | `int64` |
+| `buckets[].payments` | `int64` |
+| `buckets[].receivable` | `int64` |
+| `buckets[].refunds` | `int64` |
+| `buckets[].sales` | `int64` |
+| `buckets[].secondsToPayout` | `int64` |
+| `buckets[].start` | `instant` |
+| `buckets[].timedPayouts` | `int64` |
+| `buckets[].waitingForPayout` | `int64` |
+| `from` | `instant` |
+| `merchantId` | `string` |
+| `timeZone` | `string` |
+| `to` | `instant` |
+| `total` | `object` |
+| `total.count` | `int64` |
+| `total.failed` | `int64` |
+| `total.fees` | `int64` |
+| `total.grossFees` | `int64` |
+| `total.notPaidOut` | `int64` |
+| `total.paidOut` | `int64` |
+| `total.payments` | `int64` |
+| `total.receivable` | `int64` |
+| `total.refunds` | `int64` |
+| `total.sales` | `int64` |
+| `total.secondsToPayout` | `int64` |
+| `total.timedPayouts` | `int64` |
+| `total.waitingForPayout` | `int64` |
+| `unit` | `one of DAY, WEEK, MONTH` |
+
+### GET `/merchants/{merchantId}/webhook-deliveries`
+
+`GET /merchants/{merchantId}/webhook-deliveries` and `POST .../{deliveryId}/resend` list and resend the webhook deliveries of a merchant, and `GET /settlement/webhook-deliveries` and `POST /settlement/webhook-deliveries/{deliveryId}/resend` those of every merchant for staff.
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of PENDING, SUCCEEDED, FAILED` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deliveries` | `list of object` |
+| `deliveries[].attempts` | `int32` |
+| `deliveries[].createdAt` | `instant` |
+| `deliveries[].deliveredAt` | `instant` |
+| `deliveries[].deliveryId` | `int64` |
+| `deliveries[].deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `deliveries[].endpointId` | `int64` |
+| `deliveries[].eventId` | `string` |
+| `deliveries[].eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `deliveries[].failedAt` | `instant` |
+| `deliveries[].lastError` | `string` |
+| `deliveries[].lastStatusCode` | `int32` |
+| `deliveries[].lastTriedAt` | `instant` |
+| `deliveries[].merchantId` | `string` |
+| `deliveries[].nextAttemptAt` | `instant` |
+| `deliveries[].refundId` | `int64` |
+| `deliveries[].url` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/merchants/{merchantId}/webhook-endpoints`
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `endpoints` | `list of object` |
+| `endpoints[].createdAt` | `instant` |
+| `endpoints[].disabledAt` | `instant` |
+| `endpoints[].endpointId` | `int64` |
+| `endpoints[].endpointStatus` | `one of ENABLED, DISABLED` |
+| `endpoints[].merchantId` | `string` |
+| `endpoints[].previousSigningSecretValidUntil` | `instant` |
+| `endpoints[].url` | `string` |
+
+### GET `/merchants/{merchantId}/webhook-endpoints/{endpointId}/changes`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `changes` | `list of object` |
+| `changes[].change` | `one of CREATED, DISABLED, SIGNING_SECRET_ROTATED` |
+| `changes[].changeId` | `int64` |
+| `changes[].changedAt` | `instant` |
+| `changes[].changedBy` | `one of STAFF, MEMBER` |
+| `changes[].endpointId` | `int64` |
+| `changes[].member` | `string` |
+| `changes[].merchantId` | `string` |
+| `changes[].reason` | `string` |
+| `changes[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `changes[].reference` | `string` |
+| `changes[].staff` | `string` |
+| `changes[].url` | `string` |
+| `nextBefore` | `int64` |
+
 ### GET `/payment/checkout/{sessionId}`
+
+`GET /payment/checkout/{sessionId}` returns a session to the checkout screen.
 
 Request body: none
 
@@ -1170,11 +2457,16 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### GET `/payment/history/{membershipId}`
+
+`GET /payment/history/{membershipId}` returns the newest payments a member made.
+
+`GET /payment/history/{membershipId}` returns the newest 50 payments the member made, newest first by the time of the request. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
 
 Request body: none
 
@@ -1196,6 +2488,10 @@ Response body: `list of object`
 
 ### GET `/payment/normal-status`
 
+`GET /payment/normal-status` returns the paid payments that wait for settlement.
+
+`GET /payment/normal-status` returns the `PAID` payments that wait for settlement, without those of a merchant whose record is not `ACTIVE`, the same list the settlement reads, so no payout goes to a switched-off merchant. A payment whose merchant has no record is listed. Switched on again, the merchant's payments are listed again.
+
 Request body: none
 
 Response body: `list of object`
@@ -1216,6 +2512,8 @@ Response body: `list of object`
 
 ### GET `/payment/reviews`
 
+`GET /payment/reviews` lists the payments the sweep gave up on, the `REQUESTED` ones that used all their sweeps, oldest first, each with `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts` and `lastError`.
+
 Request body: none
 
 Response body: `list of object`
@@ -1233,7 +2531,130 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].state` | `one of REQUESTED` |
 
+### GET `/payments/{paymentId}/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].orderId` | `string` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### GET `/settlement/approvals`
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].action` | `string` |
+| `[].amount` | `int64` |
+| `[].approvalId` | `int64` |
+| `[].decisions` | `list of object` |
+| `[].decisions[].decidedAt` | `instant` |
+| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `[].decisions[].reason` | `string` |
+| `[].decisions[].reasonCode` | `string` |
+| `[].decisions[].reference` | `string` |
+| `[].decisions[].staff` | `string` |
+| `[].detail` | `object` |
+| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `[].outcome` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `string` |
+| `[].reference` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].requestedBy` | `string` |
+| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `[].subject` | `string` |
+| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### GET `/settlement/approvals/export`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` | no |
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`approvalId`, `action`, `subject`, `amount`, `needed`, `why`, `requestedBy`, `reasonCode`, `reason`, `reference`, `detail`, `status`, `outcome`, `requestedAt`, `decisions`
+
+### GET `/settlement/exports`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `exports` | `list of object` |
+| `exports[].exportId` | `int64` |
+| `exports[].exportedAt` | `instant` |
+| `exports[].fileName` | `string` |
+| `exports[].filter` | `string` |
+| `exports[].format` | `one of CSV` |
+| `exports[].groups` | `string` |
+| `exports[].list` | `string` |
+| `exports[].memberIds` | `one of WHOLE, MASKED` |
+| `exports[].outcome` | `one of EXPORTED, TOO_MANY_ROWS` |
+| `exports[].role` | `string` |
+| `exports[].rows` | `int64` |
+| `exports[].staff` | `string` |
+| `exports[].view` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/settlement/exports/export`
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`exportId`, `exportedAt`, `staff`, `role`, `groups`, `view`, `list`, `filter`, `format`, `memberIds`, `outcome`, `rows`, `fileName`
+
 ### GET `/settlement/merchant-reconciliation`
+
+`GET /settlement/merchant-reconciliation` lists the open mismatches between the payments of a merchant and the ledger.
 
 Request body: none
 
@@ -1243,15 +2664,24 @@ Response body: `object`
 | --- | --- |
 | `checkedAt` | `instant` |
 | `mismatches` | `list of object` |
-| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES, RECEIVABLE` |
 | `mismatches[].expected` | `int64` |
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
 | `mismatches[].holdsPayouts` | `boolean` |
+| `mismatches[].givenUp` | `int64` |
 | `mismatches[].inFlight` | `int64` |
 | `mismatches[].lastCheckedAt` | `instant` |
 | `mismatches[].merchantId` | `string` |
 | `mismatches[].mismatchId` | `int64` |
+
+### GET `/settlement/merchant-reconciliation/export`
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`mismatchId`, `merchantId`, `equation`, `expected`, `inFlight`, `found`, `givenUp`, `firstSeenAt`, `lastCheckedAt`, `holdsPayouts`
 
 ### GET `/settlement/merchant-reconciliation/schedule`
 
@@ -1282,7 +2712,15 @@ Response body: `list of object`
 | `[].reference` | `string` |
 | `[].staff` | `string` |
 
-### GET `/settlement/payout-stop`
+### GET `/settlement/merchant-reconciliation/schedule/changes/export`
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`changedAt`, `staff`, `everySecondsBefore`, `everySecondsAfter`, `reasonCode`, `reason`, `reference`
+
+### GET `/settlement/negative-balances`
 
 Request body: none
 
@@ -1290,12 +2728,77 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `merchants` | `list of object` |
+| `merchants[].balance` | `int64` |
+| `merchants[].merchantId` | `string` |
+| `merchants[].negativeSince` | `instant` |
+| `merchants[].overdue` | `boolean` |
+| `merchants[].owed` | `int64` |
+| `merchants[].receivable` | `int64` |
+
+### GET `/settlement/negative-balances/export`
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`merchantId`, `balance`, `owed`, `receivable`, `negativeSince`, `overdue`
+
+### GET `/settlement/payout-stop`
+
+`GET /settlement/payout-stop` returns the newest payout stop and whether it is in force.
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
 | `liftReason` | `string` |
+| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `liftReference` | `string` |
 | `liftedAt` | `instant` |
 | `liftedBy` | `string` |
+| `merchantId` | `string` |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+| `stoppedBy` | `string` |
+
+### GET `/settlement/payout-stop/merchants`
+
+`GET /settlement/payout-stop/merchants` lists the stops of one merchant in force.
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `[].liftReason` | `string` |
+| `[].liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `[].liftReference` | `string` |
+| `[].liftedAt` | `instant` |
+| `[].liftedBy` | `string` |
+| `[].merchantId` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `[].reference` | `string` |
+| `[].stopped` | `boolean` |
+| `[].stoppedAt` | `instant` |
+| `[].stoppedBy` | `string` |
+
+### GET `/settlement/payout-stop/merchants/export`
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`merchantId`, `stopped`, `cause`, `stoppedAt`, `stoppedBy`, `reasonCode`, `reason`, `reference`, `liftedAt`, `liftedBy`, `liftReasonCode`, `liftReason`, `liftReference`
 
 ### GET `/settlement/payouts`
 
@@ -1330,6 +2833,71 @@ Response body: `list of object`
 | `[].requestedAt` | `instant` |
 | `[].waitingSeconds` | `int64` |
 
+### GET `/settlement/payouts/export`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` | yes |
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`payoutId`, `requestId`, `paymentId`, `attempt`, `merchantId`, `amount`, `bankName`, `bankAccountLast4`, `payoutStatus`, `refusalCode`, `refusalMessage`, `paymentStatus`, `lastAttempt`, `requestedAt`, `answeredAt`, `acknowledgedAt`, `outcome`, `waitingSeconds`
+
+### GET `/settlement/refunds`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` | yes |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `nextBefore` | `int64` |
+| `refunds` | `list of object` |
+| `refunds[].afterPayout` | `boolean` |
+| `refunds[].amount` | `int64` |
+| `refunds[].approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `refunds[].concludedAt` | `instant` |
+| `refunds[].feeBack` | `int64` |
+| `refunds[].ledgerEntryKey` | `string` |
+| `refunds[].memo` | `string` |
+| `refunds[].merchantId` | `string` |
+| `refunds[].merchantShare` | `int64` |
+| `refunds[].orderId` | `string` |
+| `refunds[].payerId` | `string` |
+| `refunds[].paymentId` | `int64` |
+| `refunds[].reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `refunds[].reference` | `string` |
+| `refunds[].refundId` | `int64` |
+| `refunds[].refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refunds[].refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `refunds[].requestedAt` | `instant` |
+| `refunds[].requester` | `string` |
+| `refunds[].requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### GET `/settlement/refunds/export`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `status` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` | yes |
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`refundId`, `paymentId`, `merchantId`, `payerId`, `amount`, `feeBack`, `merchantShare`, `reason`, `memo`, `requesterKind`, `requester`, `reference`, `refundStatus`, `refusalReason`, `approvalReason`, `afterPayout`, `ledgerEntryKey`, `requestedAt`, `concludedAt`
+
 ### GET `/settlement/unpaid-payments`
 
 Request body: none
@@ -1344,11 +2912,70 @@ Response body: `list of object`
 | `[].paymentId` | `int64` |
 | `[].payoutId` | `int64` |
 | `[].payoutStatus` | `one of UNCONFIRMED, PROCESSING, PAID, NOT_SENT, REFUSED, PAID_DESPITE_REFUSAL, NEEDS_REVIEW, CLOSED_AS_PAID, CLOSED_AS_NOT_PAID, CLOSED_BUT_PAID` |
-| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_NOT_RECONCILED, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
+| `[].reason` | `one of MERCHANT_SWITCHED_OFF, MERCHANT_PAYOUTS_STOPPED, MERCHANT_NOT_RECONCILED, REFUND_IN_PROGRESS, MERCHANT_BALANCE_NEGATIVE, NO_BANK_ACCOUNT, BANK_ACCOUNT_NOT_VALID, LEDGER_REFUSED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_AMOUNT, PAYMENT_DEBIT_OF_ANOTHER_FEE, PAYOUT_UNCONFIRMED, PAYOUT_PROCESSING, PAYOUT_NEEDS_REVIEW, PAYOUT_NOT_SENT, PAYOUT_REFUSED, PAYOUT_CLOSED_BUT_PAID, PAYOUT_NOT_SETTLED, NOT_TRIED` |
 | `[].requestId` | `string` |
 | `[].waitingSeconds` | `int64` |
 
+### GET `/settlement/unpaid-payments/export`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `reason` | `one of the reasons of `GET /settlement/unpaid-payments`` | no |
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`paymentId`, `requestId`, `franchiseId`, `amount`, `reason`, `paidAt`, `waitingSeconds`, `payoutId`, `payoutStatus`
+
+### GET `/settlement/webhook-deliveries`
+
+Query parameters:
+
+| Name | Type | Required |
+| --- | --- | --- |
+| `before` | `int64` | no |
+| `size` | `int32` | no |
+| `status` | `one of PENDING, SUCCEEDED, FAILED` | no |
+
+Request body: none
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `deliveries` | `list of object` |
+| `deliveries[].attempts` | `int32` |
+| `deliveries[].createdAt` | `instant` |
+| `deliveries[].deliveredAt` | `instant` |
+| `deliveries[].deliveryId` | `int64` |
+| `deliveries[].deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `deliveries[].endpointId` | `int64` |
+| `deliveries[].eventId` | `string` |
+| `deliveries[].eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `deliveries[].failedAt` | `instant` |
+| `deliveries[].lastError` | `string` |
+| `deliveries[].lastStatusCode` | `int32` |
+| `deliveries[].lastTriedAt` | `instant` |
+| `deliveries[].merchantId` | `string` |
+| `deliveries[].nextAttemptAt` | `instant` |
+| `deliveries[].refundId` | `int64` |
+| `deliveries[].url` | `string` |
+| `nextBefore` | `int64` |
+
+### GET `/settlement/webhook-deliveries/export`
+
+Request body: none
+
+Response body: `text/csv`, UTF-8 with a byte order mark, one header line and one line for each row, with the columns
+
+`deliveryId`, `eventId`, `eventType`, `refundId`, `endpointId`, `merchantId`, `url`, `deliveryStatus`, `attempts`, `lastStatusCode`, `lastError`, `lastTriedAt`, `nextAttemptAt`, `deliveredAt`, `failedAt`, `createdAt`
+
 ### POST `/checkout/sessions`
+
+`POST /checkout/sessions` opens a checkout session for an order of the merchant the key belongs to.
 
 Request body: `object`
 
@@ -1370,11 +2997,90 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### POST `/merchants/{merchantId}/api-keys`
+
+`POST /merchants/{merchantId}/api-keys` creates an API key of a merchant and shows it once.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `scopes` | `list of string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `key` | `string` |
+| `keyId` | `int64` |
+| `prefix` | `string` |
+| `scopes` | `list of string` |
+
+### POST `/merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `attempts` | `int32` |
+| `createdAt` | `instant` |
+| `deliveredAt` | `instant` |
+| `deliveryId` | `int64` |
+| `deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `endpointId` | `int64` |
+| `eventId` | `string` |
+| `eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `failedAt` | `instant` |
+| `lastError` | `string` |
+| `lastStatusCode` | `int32` |
+| `lastTriedAt` | `instant` |
+| `merchantId` | `string` |
+| `nextAttemptAt` | `instant` |
+| `refundId` | `int64` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `url` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `signingSecret` | `string` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints/{endpointId}/disable`
 
 Request body: `object`
 
@@ -1389,11 +3095,39 @@ Response body: `object`
 | Field | Type |
 | --- | --- |
 | `createdAt` | `instant` |
-| `key` | `string` |
-| `keyId` | `int64` |
-| `prefix` | `string` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `url` | `string` |
+
+### POST `/merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `createdAt` | `instant` |
+| `disabledAt` | `instant` |
+| `endpointId` | `int64` |
+| `endpointStatus` | `one of ENABLED, DISABLED` |
+| `merchantId` | `string` |
+| `previousSigningSecretValidUntil` | `instant` |
+| `signingSecret` | `string` |
+| `url` | `string` |
 
 ### POST `/payment/checkout/{sessionId}/approve`
+
+`POST /payment/checkout/{sessionId}/approve` pays a session from the wallet of the member who approves it.
 
 Request body: `object`
 
@@ -1412,11 +3146,16 @@ Response body: `object`
 | `orderId` | `string` |
 | `orderName` | `string` |
 | `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 | `returnUrl` | `string` |
 | `sessionId` | `string` |
 | `status` | `one of OPEN, PAID, FAILED, EXPIRED` |
 
 ### POST `/payment/finish-settlement`
+
+`POST /payment/finish-settlement` marks one paid payment as settled whose last payout moved money at the bank, and refuses any other with 409 `PAYOUT_NOT_PAID`. Nothing in this release calls it.
+
+`POST /payment/finish-settlement` takes `{"paymentId":"<id>"}`. It settles a `PAID` payment only when the last payout attempt of the payment moved money at the bank, `PAID`, `PAID_DESPITE_REFUSAL`, `CLOSED_AS_PAID` or `CLOSED_BUT_PAID`, the condition under which the settlement run settles one, which also recorded the payout in the ledger before it sent it. It then confirms the payout with `POST /ledger/payouts/confirm` on money-service and runs one `UPDATE ... SET payment_status = 'SETTLED' WHERE payment_id = $1 AND payment_status = 'PAID'` that also requires a payout attempt of the payment in one of those four states, so no caller of the store marks a payment settled that no payout paid. When the call changes the row it publishes `MERCHANT_PAID_OUT` and `PAYMENT_SETTLED`, as a settlement run does. A `PAID` payment without such an attempt answers 409 with `{"error":"PAYOUT_NOT_PAID"}`, or with `{"error":"REFUND_IN_PROGRESS"}` when its payout has not started and a refund of it is open or it is refunded in full, and nothing changes: no call to money-service, no row and no payout. When money-service does not confirm the payout, the call answers 503 with `{"error":"PAYOUT_NOT_RECORDED"}` and the payment stays `PAID` until the next run or call confirms it. The call that changes the row answers `{"paymentId":<id>,"paymentStatus":"SETTLED","alreadySettled":false}`. A payment that is already settled answers the same with `"alreadySettled":true` and changes nothing. A `REQUESTED` or `FAILED` payment answers 409 with `{"error":"PAYMENT_NOT_PAID"}`, and an unknown id answers 404 with `{"error":"PAYMENT_NOT_FOUND"}`. So it only finishes a settlement whose money already moved, which the next run would finish too, and it sends nothing to the bank. It stays for a settlement-service of 0.7.0 that runs during a rollout or a rollback. No gateway routes it, the admin console has no button for it, and auth-service refuses it to every staff role.
 
 Request body: `object`
 
@@ -1433,6 +3172,28 @@ Response body: `object`
 | `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
 
 ### POST `/payment/request`
+
+`POST /payment/request` takes a payment from the paying member's wallet. It reads a JSON body and answers 415 to a form.
+
+`POST /payment/request` takes a JSON body with `requestId`, `requestMembershipId`, `franchiseId` and `requestPrice`.
+
+`requestPrice` is a whole number of won from 1 to 10000000, the same limit as money-service. Any other price answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
+
+The paying member must be a valid member, or the request answers 400 with `{"error":"INVALID_PAYER"}`. The merchant, `franchiseId`, must be a valid corporate member, or the request answers 400 with `{"error":"INVALID_MERCHANT"}`, and must not be switched off, or the request answers 400 with `{"error":"MERCHANT_SUSPENDED"}`. payment-service checks all three only on the first request with an id, the way remittance-service checks the sender and the receiver.
+
+The server sets the fee from the merchant's record in the `merchant` table, which holds the merchant's member id, its fee rate in basis points and its status, `ACTIVE` or `SUSPENDED`. The first payment to a corporate member that has no record stores one through `INSERT ... ON CONFLICT (merchant_id) DO NOTHING`, at 300 basis points, 3%, and `ACTIVE`, and in the same statement writes both terms to `merchant_term_change` with the reason code `ENROLLED` and no staff member. The rate of the merchant is stored on the payment, so a later change of the rate leaves the payments taken before it as they are. A fee rate in the body is ignored. Decision [0051](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0051-merchant-model-in-payment-service.md).
+
+The fee is `floor(requestPrice * basis points / 10000)` won, so any fraction of a won goes to the merchant. The payout is `requestPrice - fee`. Both are stored on the payment when it is taken, and a check constraint keeps `fee + payout = request_price`. The unit tests of `src/domain.rs` pin the rounding at the edges: 33 won at 3% has the fee 0, 34 won has the fee 1, and 10000000 won has the fee 300000.
+
+`requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id stores a `payment` row with the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before anything else. Then payment-service calls `POST /money/decrease` with the request id `payment-<paymentId>-decrease`, so money-service takes the price once however often the call is repeated.
+
+A debit that succeeds moves the payment to `PAID`, and a balance lower than the price moves it to `FAILED`. Both answer 200 with the payment. Each move is one `UPDATE ... WHERE payment_status = 'REQUESTED'`.
+
+A repeated request with the same id and the same payer, merchant and price answers with the stored payment. A payment that is still `REQUESTED` calls money-service again with the same debit id, even when the payer or the merchant changed since the first request, so a payment whose debit landed ends `PAID` and one whose debit was refused ends `FAILED`. A request that reuses an id for another payment answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
+
+When money-service gives no answer, the request answers 503 with `{"error":"PAYMENT_NOT_CONFIRMED"}` and the payment stays `REQUESTED` until the same request is sent again or the sweep finishes it.
+
+When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` and `/health/ready` on the management port answer 503 `DOWN` until it answers again, so Kubernetes takes the pod out of its Service. `/health/live` stays `UP`.
 
 Request body: `object`
 
@@ -1459,7 +3220,38 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/payment/reviews/{paymentId}/close`
+
+`POST /payment/reviews/{paymentId}/close` closes a payment of that list by the answer of money-service, decision [0091](decisions/0091-a-payment-in-review-is-closed-by-voiding-its-debit-first.md). It reads the same body as `retry`, writes a `CLOSE` row to `review_action` with the outcome `STARTED`, and asks money-service to void `payment-<paymentId>-decrease`. `VOIDED` and `FAILED` end the payment `FAILED`, and `APPLIED` finishes it `PAID`. It answers the payment with `debit`, what money-service answered, and writes a second `CLOSE` row with the outcome `DEBIT_VOIDED`, `DEBIT_FAILED` or `DEBIT_APPLIED` in the transaction that changes the payment, with the voided request id in `voided_request_id`. When money-service does not answer, or answers `NOT_SETTLED`, it writes the outcome `VOID_NOT_CONFIRMED`, answers 503 with `VOID_NOT_CONFIRMED` and the payment stays in review. A debit that answers with the status `4` of a voided id ends the payment `FAILED`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `approvedAt` | `instant` |
+| `debit` | `one of VOIDED, FAILED, APPLIED` |
+| `fee` | `int64` |
+| `feeRateBasisPoints` | `int32` |
+| `franchiseId` | `string` |
+| `paymentId` | `int64` |
+| `paymentStatus` | `one of REQUESTED, PAID, FAILED, SETTLED` |
+| `payout` | `int64` |
+| `requestId` | `string` |
+| `requestMembershipId` | `string` |
+| `requestPrice` | `int64` |
+| `requestedAt` | `instant` |
+
 ### POST `/payment/reviews/{paymentId}/retry`
+
+`POST /payment/reviews/{paymentId}/retry` sends the debit `payment-<paymentId>-decrease` once more, which debits once, and answers the payment as it is afterwards, `PAID`, `FAILED` or still `REQUESTED`. It reads `reasonCode`, `reason` and an optional `reference` and refuses as the review actions of remittance-service do, and writes a row to `review_action` before it sends the debit, so a retry that cannot be recorded sends nothing. A trigger refuses every update and delete of that table. No action closes such a payment without the answer of money-service, because nobody knows whether the payer was debited.
 
 Request body: `object`
 
@@ -1485,7 +3277,190 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/payments/{paymentId}/refunds`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `decimal` |
+| `expectedRefundableAmount` | `decimal` |
+| `memo` | `string` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `orderId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### POST `/settlement/approvals/{approvalId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/settlement/approvals/{approvalId}/approve-as-admin`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/settlement/approvals/{approvalId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/settlement/approvals/{approvalId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### POST `/settlement/merchant-reconciliation/{merchantId}/reconcile-again`
+
+`POST /settlement/merchant-reconciliation/{merchantId}/reconcile-again` reconciles the merchants once more with a reason.
 
 Request body: `object`
 
@@ -1502,11 +3477,12 @@ Response body: `object`
 | `checkedAt` | `instant` |
 | `merchantId` | `string` |
 | `mismatches` | `list of object` |
-| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES` |
+| `mismatches[].equation` | `one of SALES, PAYABLES, OPEN_PAYOUTS, CONFIRMED_PAYOUTS, SETTLED_PAYOUTS, FEES, RECEIVABLE` |
 | `mismatches[].expected` | `int64` |
 | `mismatches[].firstSeenAt` | `instant` |
 | `mismatches[].found` | `int64` |
 | `mismatches[].holdsPayouts` | `boolean` |
+| `mismatches[].givenUp` | `int64` |
 | `mismatches[].inFlight` | `int64` |
 | `mismatches[].lastCheckedAt` | `instant` |
 | `mismatches[].merchantId` | `string` |
@@ -1514,24 +3490,67 @@ Response body: `object`
 | `since` | `instant` |
 | `status` | `one of NOT_CHECKED, RECONCILED, NOT_RECONCILED` |
 
-### POST `/settlement/payout-stop/lift`
+### POST `/settlement/payout-stop`
+
+`POST /settlement/payout-stop` stops every payout or those of one merchant with a reason code and a reason.
 
 Request body: `object`
 
 | Field | Type |
 | --- | --- |
+| `merchantId` | `string` |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 
 Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
 | `liftReason` | `string` |
+| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `liftReference` | `string` |
 | `liftedAt` | `instant` |
 | `liftedBy` | `string` |
+| `merchantId` | `string` |
 | `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
 | `stopped` | `boolean` |
 | `stoppedAt` | `instant` |
+| `stoppedBy` | `string` |
+
+### POST `/settlement/payout-stop/lift`
+
+`POST /settlement/payout-stop/lift` lifts a payout stop in force with a reason code, a reason and a reference.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `cause` | `one of LEDGER_DOES_NOT_RECONCILE, STAFF` |
+| `liftReason` | `string` |
+| `liftReasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `liftReference` | `string` |
+| `liftedAt` | `instant` |
+| `liftedBy` | `string` |
+| `merchantId` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `stopped` | `boolean` |
+| `stoppedAt` | `instant` |
+| `stoppedBy` | `string` |
 
 ### POST `/settlement/payouts/{payoutId}/acknowledge`
 
@@ -1757,7 +3776,182 @@ Response body: `object`
 | `requestPrice` | `int64` |
 | `requestedAt` | `instant` |
 
+### POST `/settlement/refunds/{refundId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `orderId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/ask-again`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `orderId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/close`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `orderId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### POST `/settlement/refunds/{refundId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `afterPayout` | `boolean` |
+| `amount` | `int64` |
+| `approvalReason` | `one of DAILY_AMOUNT_LIMIT, DAILY_COUNT_LIMIT` |
+| `concludedAt` | `instant` |
+| `feeBack` | `int64` |
+| `ledgerEntryKey` | `string` |
+| `memo` | `string` |
+| `merchantId` | `string` |
+| `merchantShare` | `int64` |
+| `orderId` | `string` |
+| `payerId` | `string` |
+| `paymentId` | `int64` |
+| `reason` | `one of REQUESTED_BY_CUSTOMER, DUPLICATE, FRAUDULENT, MERCHANT_REQUEST` |
+| `reference` | `string` |
+| `refundId` | `int64` |
+| `refundStatus` | `one of REQUESTED, AWAITING_APPROVAL, SUCCEEDED, REFUSED, NO_WALLET_TO_RECEIVE` |
+| `refusalReason` | `one of PAYMENT_NOT_PAID, PAYOUT_STARTED, REFUND_WINDOW_EXPIRED, REFUND_LIMIT_REACHED, REFUND_OVER_THE_PAYMENT, REFUNDABLE_AMOUNT_CHANGED, PAYMENT_DEBIT_NOT_IN_LEDGER, PAYMENT_DEBIT_FOR_ANOTHER_MERCHANT, PAYMENT_DEBIT_OF_ANOTHER_PAYER, PAYMENT_REFUNDED_OTHERWISE, LEDGER_REFUSED, CLOSED_BY_STAFF, REFUNDS_DISABLED, REFUND_EVIDENCE_REQUIRED, REFUSED_BY_APPROVER` |
+| `requestedAt` | `instant` |
+| `requester` | `string` |
+| `requesterKind` | `one of MERCHANT_KEY, MEMBER, STAFF` |
+
+### POST `/settlement/webhook-deliveries/{deliveryId}/resend`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `attempts` | `int32` |
+| `createdAt` | `instant` |
+| `deliveredAt` | `instant` |
+| `deliveryId` | `int64` |
+| `deliveryStatus` | `one of PENDING, SUCCEEDED, FAILED` |
+| `endpointId` | `int64` |
+| `eventId` | `string` |
+| `eventType` | `one of refund.created, refund.awaiting_approval, refund.succeeded, refund.refused` |
+| `failedAt` | `instant` |
+| `lastError` | `string` |
+| `lastStatusCode` | `int32` |
+| `lastTriedAt` | `instant` |
+| `merchantId` | `string` |
+| `nextAttemptAt` | `instant` |
+| `refundId` | `int64` |
+| `url` | `string` |
+
 ### PUT `/merchants/{merchantId}`
+
+`PUT /merchants/{merchantId}` changes the fee rate and the status of a merchant with a reason.
+
+`PUT /merchants/{merchantId}` takes `{"feeRateBasisPoints":<0 to 1000>,"merchantStatus":"ACTIVE"|"SUSPENDED","reasonCode":...,"reason":...,"reference":...}`, a fee rate of at most 10%, stores both terms, creating the record when there is none, and answers with the record. Another fee rate answers 400 `INVALID_FEE_RATE`, another status 400 `INVALID_MERCHANT_STATUS`, both checked first as the Java version did, then the reason, the reason code and the staff member as the review actions do: 400 `REVIEW_REASON_REQUIRED`, 400 `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED` without `X-JayPay-Staff`. In the transaction of the change it writes one row to `merchant_term_change` for each term whose value changed, with the value before and after, the staff member, the reason code, the reason, the reference and the time, and a change whose row cannot be written changes nothing and answers 500. A request that changes no value writes no row. A trigger refuses every update and delete of that table. The migration `0008` adds the table and writes the terms of every merchant that exists as its first rows, with the reason code `HISTORY_STARTED`. Decision [0066](decisions/0066-every-change-of-the-terms-of-a-merchant-is-recorded-with-its-reason.md). A member that is not a corporate member, valid or not, 404 `MERCHANT_NOT_FOUND`. It asks membership-service, and answers 503 `MEMBERSHIP_NOT_CONFIRMED` when that gets no answer. The admin console calls it for an operator or an admin.
 
 Request body: `object`
 
@@ -1800,9 +3994,69 @@ Response body: `object`
 | `dueAt` | `instant` |
 | `everySeconds` | `int64` |
 
+### PUT `/merchants/{merchantId}/refund-controls`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+| `refundsEnabled` | `boolean` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `dailyAmountLimit` | `int64` |
+| `dailyCountLimit` | `int32` |
+| `merchantId` | `string` |
+| `refundsEnabled` | `boolean` |
+
 ## remittance-service
 
+**Every answer with a remittance**
+
+Every answer with a remittance carries `remittanceId`, `requestId`, `fromMembershipId`, `remittanceType`, `toMembershipId`, `toBankName`, `toBankAccountNumber`, `amount`, `remittanceStatus` and `requestedAt`, in that order. `make smoke` sends money between two members, repeats the remittance, reuses its id for another amount, sends more than the balance, a bad amount and a remittance to the sender, sends money to a bank account and repeats it, and checks that the two wallets always hold the same total.
+
+### GET `/remittance/approvals`
+
+`GET /remittance/approvals` and `POST /remittance/approvals/{approvalId}/approve`, `/approve-as-admin`, `/refuse` and `/cancel` list and decide the requests of remittance-service, see [Approval of an action on money](services.md#approval-of-an-action-on-money).
+
+Request body: none
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].action` | `string` |
+| `[].amount` | `int64` |
+| `[].approvalId` | `int64` |
+| `[].decisions` | `list of object` |
+| `[].decisions[].decidedAt` | `instant` |
+| `[].decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `[].decisions[].reason` | `string` |
+| `[].decisions[].reasonCode` | `string` |
+| `[].decisions[].reference` | `string` |
+| `[].decisions[].staff` | `string` |
+| `[].detail` | `object` |
+| `[].needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `[].outcome` | `string` |
+| `[].reason` | `string` |
+| `[].reasonCode` | `string` |
+| `[].reference` | `string` |
+| `[].requestedAt` | `instant` |
+| `[].requestedBy` | `string` |
+| `[].status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `[].subject` | `string` |
+| `[].why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### GET `/remittance/reviews`
+
+`GET /remittance/reviews` lists, oldest first, the remittances the sweep gave up on, the unfinished ones that used all their sweeps, with `reviewReason` `SWEEP_GAVE_UP`, the `TRANSFERRING` ones whose bank has said it still processes the transfer for longer than `REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS`, `BANK_STILL_PROCESSING`, the `TRANSFERRING` ones whose inquiry has not reached the bank for longer than the same setting, `BANK_NOT_REACHED`, the `COMPLETED` ones the bank refused although their money moved and that nobody confirmed, `BANK_ANSWER_MISMATCH`, and the `REFUNDED` ones the bank paid after a person closed them as not paid without the bank and that nobody acknowledged, `REFUNDED_BUT_PAID`, listed first. Each has `remittanceId`, `requestId`, `fromMembershipId`, `amount`, `state`, `requestedAt`, `ageSeconds`, `attempts`, `lastError`, which says what it waits for and, when the last action was a refund that was refused, why, `reviewReason`, and the last answer of the bank: `bankAnswer`, `bankAnsweredAt`, `bankProcessingSince`, `bankUnreachedSince`, `refusalCode`, `refusalMessage` and `bankAnswerMismatch`, null where the bank gave none.
 
 Request body: none
 
@@ -1820,15 +4074,21 @@ Response body: `list of object`
 | `[].bankUnreachedSince` | `instant` |
 | `[].fromMembershipId` | `string` |
 | `[].lastError` | `string` |
+| `[].refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE` |
+| `[].refundRefusedAt` | `instant` |
 | `[].refusalCode` | `string` |
 | `[].refusalMessage` | `string` |
 | `[].remittanceId` | `string` |
 | `[].requestId` | `string` |
 | `[].requestedAt` | `instant` |
-| `[].reviewReason` | `one of REFUNDED_BUT_PAID, SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
-| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING, REFUNDED` |
+| `[].reviewReason` | `one of REFUNDED_BUT_PAID, REFUND_REFUSED, SWEEP_GAVE_UP, BANK_STILL_PROCESSING, BANK_NOT_REACHED, BANK_ANSWER_MISMATCH` |
+| `[].state` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 
 ### GET `/remittance/{membershipId}`
+
+`GET /remittance/{membershipId}` returns the newest remittances a member sent or received.
+
+`GET /remittance/{membershipId}` returns the newest 50 remittances of the member, newest first by the time of the request: every one the member sent, and the ones the member received that are `COMPLETED`, because the others never reached the receiver's wallet. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
 
 Request body: none
 
@@ -1839,7 +4099,7 @@ Response body: `list of object`
 | `[].amount` | `int64` |
 | `[].fromMembershipId` | `string` |
 | `[].remittanceId` | `string` |
-| `[].remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `[].remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `[].remittanceType` | `int32` |
 | `[].requestId` | `string` |
 | `[].requestedAt` | `instant` |
@@ -1847,7 +4107,165 @@ Response body: `list of object`
 | `[].toBankName` | `string` |
 | `[].toMembershipId` | `string` |
 
+### POST `/remittance/approvals/{approvalId}/approve`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/approvals/{approvalId}/approve-as-admin`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/approvals/{approvalId}/cancel`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
+### POST `/remittance/approvals/{approvalId}/refuse`
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `action` | `string` |
+| `amount` | `int64` |
+| `approvalId` | `int64` |
+| `decisions` | `list of object` |
+| `decisions[].decidedAt` | `instant` |
+| `decisions[].decision` | `one of REQUESTED, APPROVED, APPROVED_AS_ADMIN, REFUSED, CANCELLED, EXPIRED, OVERTAKEN, CARRIED_OUT` |
+| `decisions[].reason` | `string` |
+| `decisions[].reasonCode` | `string` |
+| `decisions[].reference` | `string` |
+| `decisions[].staff` | `string` |
+| `detail` | `object` |
+| `needed` | `one of ALONE, SECOND_PERSON, SECOND_PERSON_AND_ADMIN` |
+| `outcome` | `string` |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestedAt` | `instant` |
+| `requestedBy` | `string` |
+| `status` | `one of WAITING, APPROVED, CARRIED_OUT, REFUSED, CANCELLED, EXPIRED, OVERTAKEN` |
+| `subject` | `string` |
+| `why` | `one of AMOUNT, ALONE_LIMIT_REACHED, ALONE_BOOK_UNANSWERED` |
+
 ### POST `/remittance/request`
+
+`POST /remittance/request` sends money to a member or to a bank account. It reads a JSON body and answers 415 to a form.
+
+`POST /remittance/request` takes a JSON body with `requestId`, `fromMembershipId`, `remittanceType` and `amount`. `remittanceType` `0` sends to the member `toMembershipId`, and `1` sends to the bank account `toBankName` and `toBankAccountNumber`.
+
+`amount` is a whole number of won from 1 to 10000000, the same limit as money-service. Any other amount answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
+
+The sender must be a valid member, or the request answers 400 with `{"error":"INVALID_SENDER"}`. A receiving member must be a valid member other than the sender, or the request answers 400 with `{"error":"INVALID_RECEIVER"}`. A bank account needs a name and a number of 1 to 64 characters that banking-service accepts, or the request answers 400 with `{"error":"INVALID_BANK_ACCOUNT"}`. Another `remittanceType` answers 400 with `{"error":"INVALID_REMITTANCE_TYPE"}`.
+
+`requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id checks the sender and the receiver, then stores a `remittance` row with a new UUID as `remittanceId` and the status `REQUESTED` through `INSERT ... ON CONFLICT (request_id) DO NOTHING`, and commits it before any money moves.
+
+A repeated request with the same id and the same sender, receiver and amount answers with the stored remittance, or carries an unfinished one on from where it stopped. A request that reuses an id for another remittance answers 409 with `{"error":"REQUEST_ID_REUSED"}`.
+
+When PostgreSQL does not answer, the request answers 500 with the default error body, and `/health` and `/health/ready` on the management port answer 503 `DOWN` until it answers again, so Kubernetes takes the pod out of its Service. `/health/live` stays `UP`.
 
 Request body: `object`
 
@@ -1868,7 +4286,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `fromMembershipId` | `string` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
@@ -1877,6 +4295,8 @@ Response body: `object`
 | `toMembershipId` | `string` |
 
 ### POST `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`
+
+`POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` records that a person claimed back the money of a remittance listed as `REFUNDED_BUT_PAID`, with the evidence in `reference`, which it requires. It changes no money and no status, and the remittance leaves the list. Every other action answers 409 `ACTION_DOES_NOT_FIT` for such a remittance, and this action does for every other one.
 
 Request body: `object`
 
@@ -1893,7 +4313,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `fromMembershipId` | `string` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
@@ -1921,7 +4341,7 @@ Response body: `object`
 | `fromMembershipId` | `string` |
 | `outcome` | `one of ACCEPTED, BANK_SAID_PAID, BANK_SAID_NOT_PAID, BANK_VOIDED, CLOSED_WITHOUT_THE_BANK, NO_TRANSFER` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
@@ -1930,6 +4350,8 @@ Response body: `object`
 | `toMembershipId` | `string` |
 
 ### POST `/remittance/reviews/{remittanceId}/close-as-paid`
+
+`POST /remittance/reviews/{remittanceId}/close-as-paid` and `POST /remittance/reviews/{remittanceId}/close-as-not-paid` close a remittance listed as `BANK_STILL_PROCESSING` or `BANK_NOT_REACHED` with the evidence from the bank in `reference`, which they require, decision [0071](decisions/0071-a-person-closes-a-remittance-the-bank-does-not-settle-with-evidence.md). Every other remittance answers 409 `ACTION_DOES_NOT_FIT`. Both write a row with the outcome `STARTED`, then ask the bank once more and store the answer. When the bank settled the transfer its answer decides instead of the person: `APPLIED` and `REFUSED_BUT_MOVED` confirm the transfer in the ledger and complete the remittance, `REFUSED`, `NEVER_RECEIVED` and `VOIDED` refund the sender, the outcome is `BANK_SAID_PAID` or `BANK_SAID_NOT_PAID`, and the answer carries `decidedBy` `BANK` and the stored `bankAnswer`. Otherwise the answer carries `decidedBy` `STAFF`. Closing as paid confirms the transfer in the ledger and completes the remittance. It answers 409 `TRANSFER_NEVER_SENT` when banking-service has no transfer, `NO_TRANSFER`, which the sweep then sends under the same request id, and 503 `LEDGER_NOT_CONFIRMED` when money-service does not confirm it. Closing as not paid voids `remittance-<remittanceId>-transfer` at banking-service, decision [0055](decisions/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md), which asks the bank to cancel a transfer it sent. When the void answers that the transfer is void, the outcome is `BANK_VOIDED`, and when it answers applied, the remittance completes with the outcome `BANK_SAID_PAID`. When the bank does not answer the cancel, it calls `POST /banking/firmbanking/close-as-not-paid`, and the outcome is `CLOSED_WITHOUT_THE_BANK`. Both of the first and the last turn the remittance to `REFUNDING` and refund the sender, and the answer carries the outcome in `outcome`. It answers 503 `VOID_NOT_CONFIRMED` and refunds nothing when banking-service does not answer. The sweep keeps asking the bank about a remittance closed without the bank, and an `APPLIED` answer marks it `paid_after_refund`, migration `0007`, which lists it with the reason `REFUNDED_BUT_PAID`.
 
 Request body: `object`
 
@@ -1949,7 +4371,39 @@ Response body: `object`
 | `fromMembershipId` | `string` |
 | `outcome` | `one of ACCEPTED, BANK_SAID_PAID, BANK_SAID_NOT_PAID, BANK_VOIDED, CLOSED_WITHOUT_THE_BANK, NO_TRANSFER` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
+| `remittanceType` | `int32` |
+| `requestId` | `string` |
+| `requestedAt` | `instant` |
+| `toBankAccountNumber` | `string` |
+| `toBankName` | `string` |
+| `toMembershipId` | `string` |
+
+### POST `/remittance/reviews/{remittanceId}/close-refused-refund`
+
+`POST /remittance/reviews/{remittanceId}/close-refused-refund` closes a remittance listed as `REFUND_REFUSED`, with the evidence of what was done for the sender in `reference`, which it requires. It asks money-service for the refund once more first. When the ledger takes it, the remittance is `REFUNDED` with the outcome `LEDGER_REFUNDED`, when it answers `ALREADY_REFUNDED` the same with that outcome, and both answer `decidedBy` `LEDGER`. When it still refuses, the remittance ends as `REFUND_CLOSED` with `decidedBy` `STAFF`. When it does not answer, the action answers 503 `REFUND_NOT_CONFIRMED` and changes nothing. It moves no money and waits for no approval. `retry` on such a remittance asks the ledger once more, and every other action answers 409 `ACTION_DOES_NOT_FIT`.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `bankAnswer` | `one of APPLIED, REFUSED, REFUSED_BUT_MOVED, NEVER_RECEIVED, VOIDED, STILL_PROCESSING, BEING_SENT, BANK_DID_NOT_ANSWER, NO_TRANSFER, BANKING_DID_NOT_ANSWER` |
+| `decidedBy` | `one of STAFF, LEDGER` |
+| `fromMembershipId` | `string` |
+| `outcome` | `one of REFUND_CLOSED, LEDGER_REFUNDED, ALREADY_REFUNDED` |
+| `refundRefusal` | `one of NO_DECREASE, DECREASE_NOT_APPLIED, ALREADY_REFUNDED, REFUNDED_IN_PART, NOT_WAITING_FOR_THE_BANK, NOT_REFUNDABLE` |
+| `refundedBy` | `string` |
+| `remittanceId` | `string` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
@@ -1959,6 +4413,8 @@ Response body: `object`
 
 ### POST `/remittance/reviews/{remittanceId}/confirm-bank-mismatch`
 
+`POST /remittance/reviews/{remittanceId}/confirm-bank-mismatch` records that a person checked a remittance the bank refused although its money moved, with the evidence from the bank in `reference`, which it requires and answers 400 `REVIEW_REFERENCE_REQUIRED` without. It changes no money and no status, and the remittance leaves the list. Retry and refund answer 409 `ACTION_DOES_NOT_FIT` for such a remittance, and this action does for every other one.
+
 Request body: `object`
 
 | Field | Type |
@@ -1974,7 +4430,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `fromMembershipId` | `string` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
@@ -1984,6 +4440,8 @@ Response body: `object`
 
 ### POST `/remittance/reviews/{remittanceId}/refund`
 
+`POST /remittance/reviews/{remittanceId}/refund` first voids what could still arrive, decision [0055](decisions/0055-a-refund-by-hand-voids-the-credit-or-the-transfer-first.md): `remittance-<remittanceId>-increase` at money-service for a `DEBITED` remittance to a member, `remittance-<remittanceId>-transfer` at banking-service for a `TRANSFERRING` one. A `DEBITED` remittance to a bank account has sent no transfer and a `REFUNDING` one has nothing left to arrive, so neither voids. Once the id is void it turns the remittance to `REFUNDING` and refunds the sender through money-service with the request id `remittance-<remittanceId>-refund`, so a repeat refunds once. A remittance that is still `REQUESTED` answers 409 with `{"error":"DEBIT_NOT_CONFIRMED"}`, because nobody knows whether the sender was debited. When the credit or the transfer was applied it answers 409 with `{"error":"REMITTANCE_ARRIVED"}`, refunds nothing and carries the remittance on, which completes it when the call answers. For a `TRANSFERRING` remittance it asks the bank first and stores the answer. After `APPLIED` or `REFUSED_BUT_MOVED` it answers 409 `REMITTANCE_ARRIVED` and completes the remittance. After `REFUSED`, `NEVER_RECEIVED` or `NO_TRANSFER` it voids and refunds. It answers 409 with `{"error":"BANK_ANSWER_UNKNOWN"}` only while the bank says it still processes the transfer, the transfer is being sent, or the bank or banking-service cannot be reached, and the sweep asks again. When the void gets no answer it answers 503 with `{"error":"VOID_NOT_CONFIRMED"}`, changes nothing, and the refund can be sent again. A try that reaches money-service or banking-service after the void is answered as refused, so the remittance goes to `REFUNDING` and is refunded under the same refund id.
+
 Request body: `object`
 
 | Field | Type |
@@ -1999,7 +4457,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `fromMembershipId` | `string` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |
@@ -2009,6 +4467,8 @@ Response body: `object`
 
 ### POST `/remittance/reviews/{remittanceId}/retry`
 
+`POST /remittance/reviews/{remittanceId}/retry` carries the remittance on once more through the code of the sweep and answers the remittance as it is afterwards. It changes no direction: a remittance that still gets no answer stays in the list.
+
 Request body: `object`
 
 | Field | Type |
@@ -2024,7 +4484,7 @@ Response body: `object`
 | `amount` | `int64` |
 | `fromMembershipId` | `string` |
 | `remittanceId` | `string` |
-| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED` |
+| `remittanceStatus` | `one of REQUESTED, DEBITED, TRANSFERRING, COMPLETED, FAILED, REFUNDING, REFUNDED, REFUND_CLOSED` |
 | `remittanceType` | `int32` |
 | `requestId` | `string` |
 | `requestedAt` | `instant` |

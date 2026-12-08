@@ -228,7 +228,6 @@ async fn reports_a_payout_without_an_answer_only_once_the_bank_answers() {
         reports(&service),
         [
             format!("started {one}"),
-            format!("started {one}"),
             format!("paid out {one} PAID"),
             format!("settled {one}")
         ]
@@ -245,10 +244,7 @@ async fn does_not_report_a_settlement_that_another_run_finished() {
 
     service.settle().await;
 
-    assert_eq!(
-        reports(&service),
-        [format!("started {one}"), format!("paid out {one} PAID")]
-    );
+    assert_eq!(reports(&service), [format!("started {one}")]);
     assert_eq!(service.status_of(one).await, "SETTLED");
     assert_eq!(service.jaypay.confirmed_payouts(), ids(&[one]));
 }
@@ -417,8 +413,6 @@ async fn a_payout_the_ledger_did_not_confirm_stays_paid_and_the_next_run_confirm
         [
             format!("started {one}"),
             format!("paid out {one} PAID"),
-            format!("started {one}"),
-            format!("paid out {one} PAID"),
             format!("settled {one}")
         ]
     );
@@ -502,7 +496,6 @@ async fn a_refused_payout_lands_once_on_the_account_the_merchant_registers_next(
         [
             format!("started {one}"),
             format!("paid out {one} REFUSED"),
-            format!("started {one}"),
             format!("paid out {one} PAID"),
             format!("settled {one}")
         ]
@@ -624,7 +617,7 @@ async fn a_ledger_that_does_not_reconcile_pays_nothing_and_stops_the_payouts() {
             &[(
                 "ERROR",
                 &format!(
-                    "Settlement pays nothing out until an admin lifts the payout stop, because {reason}"
+                    "Settlement pays nothing out until a settlement manager lifts the payout stop, because {reason}"
                 ),
             )],
         );
@@ -711,12 +704,15 @@ async fn nobody_lifts_payouts_that_are_not_stopped() {
 
     let stop = service.payout_stop().await;
     let (refused, answer) = service
-        .lift(Some("ops-admin"), r#"{"reason":"nothing to lift"}"#)
+        .lift(
+            Some("ops-admin"),
+            r#"{"reasonCode":"OTHER","reason":"nothing to lift"}"#,
+        )
         .await;
 
     assert_eq!(
         stop,
-        serde_json::json!({"stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null})
+        serde_json::json!({"stopped": false, "reason": null, "stoppedAt": null, "liftedBy": null, "liftReason": null, "liftedAt": null, "cause": null, "merchantId": null, "stoppedBy": null, "reasonCode": null, "reference": null, "liftReasonCode": null, "liftReference": null})
     );
     assert_eq!(refused, StatusCode::CONFLICT);
     assert_eq!(error(&answer), "PAYOUTS_NOT_STOPPED");
@@ -750,20 +746,26 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
         "jaypay_settlement_payouts_stopped 1"
     );
 
-    let long_reason = format!(r#"{{"reason":"{}"}}"#, "x".repeat(1001));
+    let long_reason = format!(
+        r#"{{"reasonCode":"OTHER","reason":"{}"}}"#,
+        "x".repeat(1001)
+    );
     for body in [
-        r#"{"reason":" "}"#,
+        r#"{"reasonCode":"OTHER","reason":" "}"#,
         "{}",
-        r#"{"reason":null}"#,
+        r#"{"reasonCode":"OTHER","reason":null}"#,
         long_reason.as_str(),
     ] {
         let (refused, answer) = service.lift(Some("ops-admin"), body).await;
         assert_eq!(refused, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(error(&answer), "LIFT_REASON_REQUIRED", "{body}");
+        assert_eq!(error(&answer), "REVIEW_REASON_REQUIRED", "{body}");
     }
     for staff in [None, Some(" ")] {
         let (refused, answer) = service
-            .lift(staff, r#"{"reason":"wallet corrected"}"#)
+            .lift(
+                staff,
+                r#"{"reasonCode":"OTHER","reason":"wallet corrected"}"#,
+            )
             .await;
         assert_eq!(refused, StatusCode::FORBIDDEN, "{staff:?}");
         assert_eq!(error(&answer), "STAFF_NOT_NAMED");
@@ -774,7 +776,7 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
 
     let ((lifted, answer), output) = logged(service.lift(
         Some("ops-admin"),
-        r#"{"reason":"wallet 7 was corrected to the ledger"}"#,
+        r#"{"reasonCode":"SYSTEM_FAULT","reason":"wallet 7 was corrected to the ledger","reference":"CASE-7"}"#,
     ))
     .await;
 
@@ -783,6 +785,8 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
     assert_eq!(answer["reason"], reason);
     assert_eq!(answer["liftedBy"], "ops-admin");
     assert_eq!(answer["liftReason"], "wallet 7 was corrected to the ledger");
+    assert_eq!(answer["liftReasonCode"], "SYSTEM_FAULT");
+    assert_eq!(answer["liftReference"], "CASE-7");
     assert!(answer["liftedAt"].is_string(), "{answer}");
     assert!(answer["stoppedAt"].is_string(), "{answer}");
     assert_eq!(service.payout_stop().await, answer);
@@ -797,7 +801,10 @@ async fn a_stop_holds_the_payouts_after_the_ledger_reconciles_until_an_admin_lif
     assert_eq!(service.status_of(one).await, "SETTLED");
     assert_eq!(service.jaypay.sent(), ["100-1:9700 SUCCEEDED"]);
     let (again, answer) = service
-        .lift(Some("ops-admin"), r#"{"reason":"again"}"#)
+        .lift(
+            Some("ops-admin"),
+            r#"{"reasonCode":"OTHER","reason":"again"}"#,
+        )
         .await;
     assert_eq!(again, StatusCode::CONFLICT);
     assert_eq!(error(&answer), "PAYOUTS_NOT_STOPPED");
@@ -847,7 +854,7 @@ async fn a_lift_reason_of_a_thousand_characters_is_kept_whole() {
     let (lifted, answer) = service
         .lift(
             Some("  ops-admin  "),
-            &format!(r#"{{"reason":"  {reason}  "}}"#),
+            &format!(r#"{{"reasonCode":"OTHER","reason":"  {reason}  "}}"#),
         )
         .await;
 
@@ -1169,7 +1176,7 @@ async fn a_run_whose_account_lookup_is_unreadable_stops_there_and_the_next_run_p
 }
 
 #[tokio::test]
-async fn a_lift_reason_sent_as_a_number_is_kept_as_its_text_the_way_the_java_service_read_it() {
+async fn a_lift_reason_sent_as_a_number_is_refused() {
     let service = Payment::start().await;
     service.paid(&merchant_with(&service, FIRST), 9700).await;
     service.jaypay.reconciliation_answers(
@@ -1178,10 +1185,12 @@ async fn a_lift_reason_sent_as_a_number_is_kept_as_its_text_the_way_the_java_ser
     );
     service.settle().await;
 
-    let (lifted, answer) = service.lift(Some("ops-admin"), r#"{"reason":7}"#).await;
+    let (lifted, answer) = service
+        .lift(Some("ops-admin"), r#"{"reasonCode":"OTHER","reason":7}"#)
+        .await;
 
-    assert_eq!(lifted, StatusCode::OK, "{answer}");
-    assert_eq!(answer["liftReason"], "7");
+    assert_eq!(lifted, StatusCode::BAD_REQUEST, "{answer}");
+    assert_eq!(answer["error"], "REVIEW_REASON_REQUIRED");
 }
 
 fn report() {

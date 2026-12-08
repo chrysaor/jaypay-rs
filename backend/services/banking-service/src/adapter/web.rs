@@ -9,27 +9,30 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    body::{self, BodyRefused, Sent, Whole},
     customer::may_act_for,
     error::{JsonBody, default_error},
-    instant,
-    jackson::{BodyRefused, Fields, Unreadable},
-    java,
+    instant, java,
     paging::Page,
-    staff::{self, Requester},
+    service_identity,
+    staff::{self, ReasonSent, Requester},
 };
 use serde::{Deserialize, Serialize};
 use tracing::Instrument;
 
 use crate::{
-    adapter::{membership::MembershipService, persistence::PgBanking},
+    adapter::{membership::MembershipService, persistence::PgBanking, statements::PgStatements},
     application::{
-        Bank, BankingService, Inquired, Recharge, RegisterFailed, StoreFailed, TransferFailed,
+        ActFailed, Bank, BankingService, Inquired, Recharge, RegisterFailed,
+        StatementReconciliation, Statements, StoreFailed, TransferFailed,
     },
     domain::{
-        AccountChange, BankDecision, BankTransfer, ChangedBy, ClosedBy, CompanyAccount,
-        ExternalBankingInfo, LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
-        RegisteredBankAccount, Registration, Settlement, StaffReason, TransferStatus, masked,
-        well_formed_request_id,
+        AccountChange, BalanceOfADay, BankDecision, BankTransfer, ChangedBy, ClosedBy,
+        CompanyAccount, Difference, DifferenceAction, DifferenceChange, ExternalBankingInfo,
+        LONGEST_REQUEST_ID, RECHARGE_PREFIX, REFUND_SUFFIX, RecordedTransfer,
+        RegisteredBankAccount, Registration, RevisionChanges, Settlement, StaffReason,
+        StatementLine, StatementRevision, StatementRun, TransferStatus, day_named, day_text,
+        masked, revision_changes, well_formed_request_id,
     },
 };
 
@@ -215,28 +218,45 @@ async fn account<B: Bank + 'static>(
     }
 }
 
-fn registration(headers: &HeaderMap, body: &[u8]) -> Result<(Registration, Fields), BodyRefused> {
-    let fields = Fields::json(headers, body)?;
-    let read = || -> Result<Registration, Unreadable> {
-        Ok(Registration {
-            membership_id: fields.text("membershipId")?,
-            bank_name: fields.text("bankName")?,
-            bank_account_number: fields.text("bankAccountNumber")?,
-            valid: fields.flag("valid")?,
-        })
-    };
-    let registration = read().map_err(|Unreadable| BodyRefused::Unreadable)?;
-    Ok((registration, fields))
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RegistrationSent {
+    #[serde(default)]
+    membership_id: Option<String>,
+    #[serde(default)]
+    bank_name: Option<String>,
+    #[serde(default)]
+    bank_account_number: Option<String>,
+    #[serde(default)]
+    valid: Option<bool>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
-fn changed_by(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+fn registration(
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<(Registration, ReasonSent), BodyRefused> {
+    let sent: RegistrationSent = body::read(headers, body)?;
+    Ok((
+        Registration {
+            membership_id: sent.membership_id,
+            bank_name: sent.bank_name,
+            bank_account_number: sent.bank_account_number,
+            valid: sent.valid.unwrap_or(false),
+        },
+        sent.reason,
+    ))
+}
+
+fn changed_by(sent: ReasonSent, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
     match staff::requester(headers) {
         Requester::CustomerSite => Ok(ChangedBy::Member),
         Requester::Network => staff::service_named(headers)
-            .map(ChangedBy::inside)
+            .map(|service| ChangedBy::inside(service, service_identity::proof(headers).as_str()))
             .ok_or_else(|| Box::new(staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN))),
         Requester::AdminConsole => {
-            let reason = staff::staff_reason(fields, headers)?;
+            let reason = staff::staff_reason(sent, headers)?;
             Ok(ChangedBy::Staff(StaffReason {
                 code: reason.code.to_owned(),
                 note: reason.note,
@@ -279,6 +299,7 @@ struct ChangeView<'a> {
     reason: Option<&'a str>,
     reference: Option<&'a str>,
     service: Option<&'a str>,
+    service_proof: Option<&'a str>,
     changed_at: String,
 }
 
@@ -294,6 +315,7 @@ impl<'a> ChangeView<'a> {
             reason: change.reason.as_deref(),
             reference: change.reference.as_deref(),
             service: change.service.as_deref(),
+            service_proof: change.service_proof.as_deref(),
             changed_at: instant::text(change.changed_at),
         }
     }
@@ -348,14 +370,14 @@ async fn register<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, fields) = match registration(&headers, &body) {
+    let (registration, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
     if let Err(refused) = may_act_for(&headers, registration.membership_id.as_deref()) {
         return refused.into_response();
     }
-    let by = match changed_by(&fields, &headers) {
+    let by = match changed_by(reason, &headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -378,11 +400,11 @@ async fn register_unchecked<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, fields) = match registration(&headers, &body) {
+    let (registration, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
-    let by = match changed_by(&fields, &headers) {
+    let by = match changed_by(reason, &headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -399,14 +421,12 @@ async fn info<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let InfoSent {
+        bank_name,
+        bank_account_number,
+    } = match body::read(&headers, &body) {
+        Ok(sent) => sent,
         Err(refused) => return refused.answer(path),
-    };
-    let (Ok(bank_name), Ok(bank_account_number)) =
-        (fields.text("bankName"), fields.text("bankAccountNumber"))
-    else {
-        return default_error(StatusCode::BAD_REQUEST, path);
     };
     Json(InfoResponse::from(
         banking.banking_info(bank_name, bank_account_number),
@@ -455,30 +475,47 @@ fn request_id(sent: Option<String>) -> Result<String, Rejection> {
         })
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct InfoSent {
+    #[serde(default)]
+    bank_name: Option<String>,
+    #[serde(default)]
+    bank_account_number: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct TransferRequest {
+    #[serde(default)]
     request_id: Option<String>,
+    #[serde(default)]
     to_bank_name: Option<String>,
+    #[serde(default)]
     to_bank_account_number: Option<String>,
-    money_amount: Option<jaypay_common::jackson::Decimal>,
+    #[serde(default)]
+    money_amount: Option<Whole>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Named {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 impl TransferRequest {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            request_id: fields.text("requestId")?,
-            to_bank_name: fields.text("toBankName")?,
-            to_bank_account_number: fields.text("toBankAccountNumber")?,
-            money_amount: fields.decimal("moneyAmount")?,
-        })
-    }
-
     fn check(self, company: &CompanyAccount) -> Result<BankTransfer, Rejection> {
         let request_id = request_id(self.request_id)?;
         let to_bank_name = present(self.to_bank_name, "receiving")?;
         let to_bank_account_number = present(self.to_bank_account_number, "receiving")?;
         let amount = self
             .money_amount
-            .and_then(|amount| amount.whole_number_up_to(crate::AMOUNT_MAX.unsigned_abs()))
+            .and_then(|amount| amount.up_to(crate::AMOUNT_MAX.unsigned_abs()))
             .and_then(|amount| i64::try_from(amount).ok())
             .ok_or_else(invalid_amount)?;
         Ok(company.send(
@@ -497,13 +534,10 @@ async fn firm_banking<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let request: TransferRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
-    };
-    let Ok(request) = TransferRequest::read(&fields) else {
-        return invalid_request();
     };
     let transfer = match request.check(banking.company()) {
         Ok(transfer) => transfer,
@@ -555,7 +589,8 @@ enum Voids {
 
 fn closed_by(
     voids: Voids,
-    fields: &Fields,
+    sent: Sent<String>,
+    reason: ReasonSent,
     headers: &HeaderMap,
 ) -> Result<ClosedBy, Box<Response>> {
     let Some(service) = staff::service_named(headers) else {
@@ -563,15 +598,22 @@ fn closed_by(
             staff::SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         ));
     };
-    let staff = match (staff::staff_named(headers), voids) {
-        (None, Voids::WithTheBank) => None,
-        (None, Voids::ByAPerson) => {
+    let was_sent = sent.was_sent();
+    let named = sent
+        .read()
+        .ok()
+        .flatten()
+        .map(|staff| staff.trim().to_owned())
+        .filter(|staff| !staff.is_empty() && staff.chars().count() <= staff::LONGEST_STAFF);
+    let staff = match (named, voids) {
+        (None, Voids::WithTheBank) if !was_sent => None,
+        (None, _) => {
             return Err(Box::new(
                 staff::STAFF_NOT_NAMED.answer(StatusCode::FORBIDDEN),
             ));
         }
-        (Some(_), _) => {
-            let reason = staff::staff_reason(fields, headers)?;
+        (Some(named), _) => {
+            let reason = staff::reason_of(reason, Some(&named))?;
             Some(StaffReason {
                 code: reason.code.to_owned(),
                 note: reason.note,
@@ -582,6 +624,7 @@ fn closed_by(
     };
     Ok(ClosedBy {
         service: service.to_owned(),
+        proof: service_identity::proof(headers).as_str(),
         staff,
     })
 }
@@ -594,19 +637,16 @@ async fn voided<B: Bank + 'static>(
     body: &Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(headers, body) {
-        Ok(fields) => fields,
+    let named: Named = match body::read(headers, body) {
+        Ok(named) => named,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
     };
-    let Ok(sent) = fields.text("requestId") else {
-        return invalid_request();
-    };
-    let request_id = match request_id(sent) {
+    let request_id = match request_id(named.request_id) {
         Ok(request_id) => request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    let by = match closed_by(voids, &fields, headers) {
+    let by = match closed_by(voids, named.staff, named.reason, headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -650,15 +690,12 @@ async fn inquire<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let named: Named = match body::read(&headers, &body) {
+        Ok(named) => named,
         Err(BodyRefused::Unreadable) => return invalid_request(),
         Err(refused) => return refused.answer(path),
     };
-    let Ok(sent) = fields.text("requestId") else {
-        return invalid_request();
-    };
-    let request_id = match request_id(sent) {
+    let request_id = match request_id(named.request_id) {
         Ok(request_id) => request_id,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
@@ -797,4 +834,629 @@ fn transfer_failed(failed: TransferFailed, path: &str) -> Response {
 
 fn store_failed(path: &str) -> Response {
     default_error(StatusCode::INTERNAL_SERVER_ERROR, path)
+}
+
+pub type Reconciliation<T> = StatementReconciliation<PgStatements, T>;
+
+type Reconciler<T> = State<Arc<Reconciliation<T>>>;
+
+pub fn statement_routes<T: Statements + 'static>(reconciliation: Arc<Reconciliation<T>>) -> Router {
+    Router::new()
+        .route(
+            "/banking/statement-reconciliation/runs",
+            get(statement_runs::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/balance",
+            get(statement_balance::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/statements/{day}",
+            get(statement_revisions::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences",
+            get(statement_differences::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences/{differenceId}/changes",
+            get(difference_changes::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences/{differenceId}/investigate",
+            post(investigate::<T>),
+        )
+        .route(
+            "/banking/statement-reconciliation/differences/{differenceId}/resolve",
+            post(resolve::<T>),
+        )
+        .with_state(reconciliation)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunView {
+    run_id: i64,
+    day: String,
+    outcome: &'static str,
+    attempts: i32,
+    matched: i32,
+    differences: i32,
+    first_tried_at: String,
+    last_tried_at: String,
+    reconciled_at: Option<String>,
+    revision: Option<i32>,
+    rechecks: i32,
+    last_rechecked_at: Option<String>,
+}
+
+impl From<&StatementRun> for RunView {
+    fn from(run: &StatementRun) -> Self {
+        Self {
+            run_id: run.id,
+            day: day_text(run.day),
+            outcome: run.outcome.name(),
+            attempts: run.attempts,
+            matched: run.matched,
+            differences: run.differences,
+            first_tried_at: instant::text(run.first_tried_at),
+            last_tried_at: instant::text(run.last_tried_at),
+            reconciled_at: run.reconciled_at.map(instant::text),
+            revision: run.revision,
+            rechecks: run.rechecks,
+            last_rechecked_at: run.last_rechecked_at.map(instant::text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RunList {
+    runs: Vec<RunView>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceView<'a> {
+    difference_id: i64,
+    request_id: &'a str,
+    kind: &'static str,
+    state: &'static str,
+    day: String,
+    our_status: Option<&'a str>,
+    our_amount: Option<i64>,
+    bank_amount: Option<i64>,
+    bank_lines: i32,
+    revision: i32,
+    follows_difference_id: Option<i64>,
+    found_at: String,
+    resolution: Option<&'a str>,
+    resolved_at: Option<String>,
+}
+
+impl<'a> From<&'a Difference> for DifferenceView<'a> {
+    fn from(difference: &'a Difference) -> Self {
+        Self {
+            difference_id: difference.id,
+            request_id: &difference.request_id,
+            kind: difference.kind.name(),
+            state: difference.state.name(),
+            day: day_text(difference.day),
+            our_status: difference.our_status.as_deref(),
+            our_amount: difference.our_amount,
+            bank_amount: difference.bank_amount,
+            bank_lines: difference.bank_lines,
+            revision: difference.revision,
+            follows_difference_id: difference.follows,
+            found_at: instant::text(difference.found_at),
+            resolution: difference.resolution.as_deref(),
+            resolved_at: difference.resolved_at.map(instant::text),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceList<'a> {
+    differences: Vec<DifferenceView<'a>>,
+    next_before: Option<i64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceChangeView<'a> {
+    change_id: i64,
+    difference_id: i64,
+    action: &'a str,
+    state_before: Option<&'a str>,
+    state_after: &'a str,
+    changed_by: &'a str,
+    staff: Option<&'a str>,
+    reason_code: &'a str,
+    reason: &'a str,
+    reference: Option<&'a str>,
+    service: Option<&'a str>,
+    revision: Option<i32>,
+    changed_at: String,
+}
+
+impl<'a> DifferenceChangeView<'a> {
+    fn of(change: &'a DifferenceChange, names_staff: bool) -> Self {
+        Self {
+            change_id: change.id,
+            difference_id: change.difference_id,
+            action: &change.action,
+            state_before: change.state_before.as_deref(),
+            state_after: &change.state_after,
+            changed_by: &change.changed_by,
+            staff: change.staff.as_deref().filter(|_| names_staff),
+            reason_code: &change.reason_code,
+            reason: &change.reason,
+            reference: change.reference.as_deref(),
+            service: change.service.as_deref(),
+            revision: change.revision,
+            changed_at: instant::text(change.changed_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DifferenceChangeList<'a> {
+    changes: Vec<DifferenceChangeView<'a>>,
+    next_before: Option<i64>,
+}
+
+const UNRESOLVED: &str = "unresolved";
+const EVERY_STATE: &str = "all";
+
+fn difference_not_found() -> Response {
+    Rejection::new(
+        "DIFFERENCE_NOT_FOUND",
+        "No difference between the statement of the bank and the transfers has this id.",
+    )
+    .answer(StatusCode::NOT_FOUND)
+}
+
+fn difference_id(sent: &str) -> Option<i64> {
+    sent.parse().ok().filter(|id| *id > 0)
+}
+
+async fn statement_runs<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    match reconciliation.runs(page.before, page.one_more()).await {
+        Ok(found) => {
+            let listed = page.cut(found, |run| run.id);
+            Json(RunList {
+                runs: listed.items.iter().map(RunView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BalanceView {
+    state: &'static str,
+    day: Option<String>,
+    outcome: Option<&'static str>,
+    revision: Option<i32>,
+    cut_off: Option<String>,
+    closing_balance: Option<i64>,
+    statement_differences: Option<i64>,
+    booked_after_the_cut_off: Option<i64>,
+    before_the_first_statement: Option<i64>,
+    moved_remittances: Option<i64>,
+    moved_payouts: Option<i64>,
+    moved_other: Option<i64>,
+}
+
+impl BalanceView {
+    fn of(state: &'static str, day: Option<time::Date>) -> Self {
+        Self {
+            state,
+            day: day.map(day_text),
+            outcome: None,
+            revision: None,
+            cut_off: None,
+            closing_balance: None,
+            statement_differences: None,
+            booked_after_the_cut_off: None,
+            before_the_first_statement: None,
+            moved_remittances: None,
+            moved_payouts: None,
+            moved_other: None,
+        }
+    }
+}
+
+impl From<BalanceOfADay> for BalanceView {
+    fn from(balance: BalanceOfADay) -> Self {
+        match balance {
+            BalanceOfADay::NothingYet => Self::of("NOTHING_YET", None),
+            BalanceOfADay::NotDueYet(day) => Self::of("NOT_DUE_YET", Some(day)),
+            BalanceOfADay::NotReconciled(day, outcome) => Self {
+                outcome: outcome.map(|outcome| outcome.name()),
+                ..Self::of("NOT_RECONCILED", Some(day))
+            },
+            BalanceOfADay::Reconciled(day, balance) => Self {
+                outcome: None,
+                revision: Some(balance.revision),
+                cut_off: Some(instant::text(balance.cut_off)),
+                closing_balance: Some(balance.closing_balance),
+                statement_differences: Some(balance.statement_differences),
+                booked_after_the_cut_off: Some(balance.booked_after_the_cut_off),
+                before_the_first_statement: Some(balance.before_the_first_statement),
+                moved_remittances: Some(balance.moved_remittances),
+                moved_payouts: Some(balance.moved_payouts),
+                moved_other: Some(balance.moved_other),
+                ..Self::of("RECONCILED", Some(day))
+            },
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LineView<'a> {
+    transaction_number: i64,
+    request_id: &'a str,
+    amount: i64,
+    booked_at: String,
+}
+
+impl<'a> From<&'a StatementLine> for LineView<'a> {
+    fn from(line: &'a StatementLine) -> Self {
+        Self {
+            transaction_number: line.transaction_number,
+            request_id: &line.request_id,
+            amount: line.amount,
+            booked_at: instant::text(line.booked_at),
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct Moved {
+    before: i64,
+    after: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AmountChangeView {
+    transaction_number: i64,
+    request_id: String,
+    before: i64,
+    after: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionChangesView {
+    opening_balance: Option<Moved>,
+    closing_balance: Option<Moved>,
+    lines_added: Vec<OwnedLineView>,
+    lines_removed: Vec<OwnedLineView>,
+    amounts_changed: Vec<AmountChangeView>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OwnedLineView {
+    transaction_number: i64,
+    request_id: String,
+    amount: i64,
+    booked_at: String,
+}
+
+impl From<StatementLine> for OwnedLineView {
+    fn from(line: StatementLine) -> Self {
+        Self {
+            transaction_number: line.transaction_number,
+            request_id: line.request_id,
+            amount: line.amount,
+            booked_at: instant::text(line.booked_at),
+        }
+    }
+}
+
+impl From<RevisionChanges> for RevisionChangesView {
+    fn from(changes: RevisionChanges) -> Self {
+        let moved = |pair: Option<(i64, i64)>| pair.map(|(before, after)| Moved { before, after });
+        Self {
+            opening_balance: moved(changes.opening_balance),
+            closing_balance: moved(changes.closing_balance),
+            lines_added: changes
+                .lines_added
+                .into_iter()
+                .map(OwnedLineView::from)
+                .collect(),
+            lines_removed: changes
+                .lines_removed
+                .into_iter()
+                .map(OwnedLineView::from)
+                .collect(),
+            amounts_changed: changes
+                .amounts_changed
+                .into_iter()
+                .map(|change| AmountChangeView {
+                    transaction_number: change.transaction_number,
+                    request_id: change.request_id,
+                    before: change.before,
+                    after: change.after,
+                })
+                .collect(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct RevisionView<'a> {
+    revision: i32,
+    received_at: String,
+    in_force: bool,
+    opening_balance: i64,
+    closing_balance: i64,
+    lines: Vec<LineView<'a>>,
+    changes: Option<RevisionChangesView>,
+}
+
+#[derive(Serialize)]
+struct RevisionList<'a> {
+    day: String,
+    revisions: Vec<RevisionView<'a>>,
+}
+
+fn revision_views(revisions: &[StatementRevision]) -> Vec<RevisionView<'_>> {
+    revisions
+        .iter()
+        .enumerate()
+        .map(|(at, kept)| RevisionView {
+            revision: kept.revision,
+            received_at: instant::text(kept.received_at),
+            in_force: kept.in_force,
+            opening_balance: kept.statement.opening_balance,
+            closing_balance: kept.statement.closing_balance,
+            lines: kept.statement.lines.iter().map(LineView::from).collect(),
+            changes: revisions
+                .get(at + 1)
+                .map(|previous| revision_changes(&previous.statement, &kept.statement).into()),
+        })
+        .collect()
+}
+
+async fn statement_revisions<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Path(sent): Path<String>,
+) -> Response {
+    let Some(day) = day_named(&sent) else {
+        return Rejection::new("INVALID_DAY", "Send the day as YYYY-MM-DD.")
+            .answer(StatusCode::BAD_REQUEST);
+    };
+    match reconciliation.revisions(day).await {
+        Ok(revisions) if revisions.is_empty() => Rejection::new(
+            "STATEMENT_NOT_FOUND",
+            "No statement of the bank is kept for this day.",
+        )
+        .answer(StatusCode::NOT_FOUND),
+        Ok(revisions) => Json(RevisionList {
+            day: day_text(day),
+            revisions: revision_views(&revisions),
+        })
+        .into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn statement_balance<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let afters: Vec<&str> = pairs
+        .iter()
+        .filter(|(key, _)| key == "after")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    let after = match afters.as_slice() {
+        [] => None,
+        [sent] => match day_named(sent) {
+            Some(day) => Some(day),
+            None => {
+                return Rejection::new("INVALID_DAY", "Send after as a day, YYYY-MM-DD.")
+                    .answer(StatusCode::BAD_REQUEST);
+            }
+        },
+        _ => {
+            return Rejection::new("INVALID_DAY", "Send after once, as a day, YYYY-MM-DD.")
+                .answer(StatusCode::BAD_REQUEST);
+        }
+    };
+    match reconciliation.balance_after(after).await {
+        Ok(balance) => Json(BalanceView::from(balance)).into_response(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn statement_differences<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let states: Vec<&str> = pairs
+        .iter()
+        .filter(|(key, _)| key == "state")
+        .map(|(_, value)| value.as_str())
+        .collect();
+    let unresolved_only = match states.as_slice() {
+        [] | [UNRESOLVED] => true,
+        [EVERY_STATE] => false,
+        _ => {
+            return Rejection::new(
+                "INVALID_STATE",
+                "Send state as unresolved, the default, or all.",
+            )
+            .answer(StatusCode::BAD_REQUEST);
+        }
+    };
+    match reconciliation
+        .differences(unresolved_only, page.before, page.one_more())
+        .await
+    {
+        Ok(found) => {
+            let listed = page.cut(found, |difference| difference.id);
+            Json(DifferenceList {
+                differences: listed.items.iter().map(DifferenceView::from).collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn difference_changes<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let Some(id) = difference_id(&sent) else {
+        return difference_not_found();
+    };
+    let page = match Page::asked(&pairs) {
+        Ok(page) => page,
+        Err(refused) => return *refused,
+    };
+    let names_staff = staff::names_staff(&headers);
+    match reconciliation
+        .difference_changes(id, page.before, page.one_more())
+        .await
+    {
+        Ok(Some(found)) => {
+            let listed = page.cut(found, |change| change.id);
+            Json(DifferenceChangeList {
+                changes: listed
+                    .items
+                    .iter()
+                    .map(|change| DifferenceChangeView::of(change, names_staff))
+                    .collect(),
+                next_before: listed.next_before,
+            })
+            .into_response()
+        }
+        Ok(None) => difference_not_found(),
+        Err(StoreFailed) => store_failed(uri.path()),
+    }
+}
+
+async fn investigate<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    act_on_difference(
+        &reconciliation,
+        DifferenceAction::Investigate,
+        &uri,
+        &headers,
+        &sent,
+        &body,
+    )
+    .await
+}
+
+async fn resolve<T: Statements + 'static>(
+    State(reconciliation): Reconciler<T>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(sent): Path<String>,
+    body: Bytes,
+) -> Response {
+    act_on_difference(
+        &reconciliation,
+        DifferenceAction::Resolve,
+        &uri,
+        &headers,
+        &sent,
+        &body,
+    )
+    .await
+}
+
+async fn act_on_difference<T: Statements + 'static>(
+    reconciliation: &Reconciliation<T>,
+    action: DifferenceAction,
+    uri: &Uri,
+    headers: &HeaderMap,
+    sent: &str,
+    body: &Bytes,
+) -> Response {
+    let path = uri.path();
+    let Some(id) = difference_id(sent) else {
+        return difference_not_found();
+    };
+    let sent: ReasonSent = match body::read(headers, body) {
+        Ok(sent) => sent,
+        Err(BodyRefused::Unreadable) => {
+            return Rejection::new(
+                "INVALID_REQUEST",
+                "Send a JSON body with reasonCode, reason and, to resolve, reference.",
+            )
+            .answer(StatusCode::BAD_REQUEST);
+        }
+        Err(refused) => return refused.answer(path),
+    };
+    let reason = match staff::staff_reason(sent, headers) {
+        Ok(reason) => reason,
+        Err(refused) => return *refused,
+    };
+    if action == DifferenceAction::Resolve && reason.reference.is_none() {
+        return Rejection::new(
+            "EVIDENCE_REQUIRED",
+            "Send in reference where the evidence of this resolution is kept, 1 to 200 characters.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    }
+    let by = StaffReason {
+        code: reason.code.to_owned(),
+        note: reason.note,
+        reference: reason.reference,
+        staff: reason.staff,
+    };
+    match reconciliation.act(id, action, &by).await {
+        Ok(difference) => Json(DifferenceView::from(&difference)).into_response(),
+        Err(ActFailed::NotFound) => difference_not_found(),
+        Err(ActFailed::NotAllowed(state)) => Rejection::new(
+            "DIFFERENCE_STATE_CONFLICT",
+            format!(
+                "The difference is {}, and {} is not allowed from it.",
+                state.name(),
+                action.name()
+            ),
+        )
+        .answer(StatusCode::CONFLICT),
+        Err(ActFailed::StoreFailed) => store_failed(path),
+    }
 }

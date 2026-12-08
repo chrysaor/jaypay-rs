@@ -1,5 +1,13 @@
 mod support;
 
+use jaypay_common::metrics::Gauge;
+use payment_service::{
+    adapter::{
+        metrics::{MerchantReconciliationGauges, UnpaidGauges},
+        persistence::PgStore,
+    },
+    application::MerchantReconciliations,
+};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::Payment;
@@ -152,6 +160,15 @@ fn series(metrics: &str, name: &str) -> Option<String> {
         .map(str::to_owned)
 }
 
+type ReviewAction = (
+    Option<i64>,
+    i64,
+    String,
+    String,
+    String,
+    String,
+    Option<String>,
+);
 #[tokio::test]
 async fn payables_the_ledger_holds_apart_from_the_paid_payments_hold_only_that_merchant() {
     let merchants = Merchants::paid().await;
@@ -403,6 +420,44 @@ async fn payments_in_flight_raise_no_mismatch() {
 }
 
 #[tokio::test]
+async fn a_payment_the_sweep_gave_up_on_is_not_in_flight_and_its_amount_is_shown_on_its_own() {
+    let merchants = Merchants::paid().await;
+    sqlx::query(
+        "INSERT INTO payment (request_id, request_membership_id, franchise_id, request_price, \
+         fee_rate_basis_points, fee, payout, payment_status, requested_at, sweep_attempts) \
+         VALUES ('given-up', 7, $1, 3000, 300, 90, 2910, 'REQUESTED', now(), 3)",
+    )
+    .bind(merchants.off.parse::<i64>().unwrap())
+    .execute(merchants.service.database.pool())
+    .await
+    .unwrap();
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [2910 - 9700, 9700, 0]);
+    merchants
+        .service
+        .jaypay
+        .with(|ledger| ledger.fee_revenue_shift = 90);
+
+    let listed = merchants.reconciled().await;
+
+    let payables = listed["mismatches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|mismatch| mismatch["equation"] == "PAYABLES")
+        .unwrap_or_else(|| panic!("{listed}"));
+    assert_eq!(payables["merchantId"], merchants.off.as_str(), "{listed}");
+    assert_eq!(payables["inFlight"], 0, "{listed}");
+    assert_eq!(payables["givenUp"], 2910, "{listed}");
+    assert_eq!(
+        merchants.status_of(&merchants.off).await["status"],
+        "NOT_RECONCILED"
+    );
+}
+
+#[tokio::test]
 async fn reads_the_ledger_only_up_to_the_last_payment_it_read() {
     let merchants = Merchants::paid().await;
 
@@ -499,8 +554,9 @@ async fn an_operator_reconciles_a_merchant_again_and_the_action_is_recorded() {
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["status"], "RECONCILED", "{body}");
     assert_eq!(body["mismatches"], json!([]), "{body}");
-    let actions: Vec<(Option<i64>, i64, String, String, String, String)> = sqlx::query_as(
-        "SELECT payment_id, merchant_id, action, status_before, reason_code, staff FROM review_action",
+    let actions: Vec<ReviewAction> = sqlx::query_as(
+        "SELECT payment_id, merchant_id, action, status_before, reason_code, staff, outcome \
+             FROM review_action",
     )
     .fetch_all(merchants.service.database.pool())
     .await
@@ -513,7 +569,8 @@ async fn an_operator_reconciles_a_merchant_again_and_the_action_is_recorded() {
             "RECONCILE_AGAIN".to_owned(),
             "NOT_RECONCILED".to_owned(),
             "CONFIRMED_WITH_THE_OTHER_SIDE".to_owned(),
-            STAFF.to_owned()
+            STAFF.to_owned(),
+            Some("RECONCILED".to_owned())
         )]
     );
 }
@@ -530,6 +587,69 @@ async fn reconciling_again_answers_503_while_the_ledger_does_not_answer() {
 
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{body}");
     assert_eq!(body["error"], "LEDGER_NOT_READ", "{body}");
+    let actions: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT action, staff, outcome FROM review_action")
+            .fetch_all(merchants.service.database.pool())
+            .await
+            .unwrap();
+    assert_eq!(
+        actions,
+        [(
+            "RECONCILE_AGAIN".to_owned(),
+            STAFF.to_owned(),
+            Some("LEDGER_NOT_READ".to_owned())
+        )]
+    );
+    merchants.service.settle().await;
+    assert_eq!(
+        merchants.service.status_of(merchants.off_payment).await,
+        "PAID"
+    );
+}
+
+#[tokio::test]
+async fn a_run_after_the_clock_of_the_database_went_back_still_writes_what_it_finds() {
+    let merchants = Merchants::paid().await;
+    merchants.reconciled().await;
+    sqlx::query(
+        "UPDATE merchant_reconciliation_run \
+         SET snapshot_at = now() + interval '1 hour', checked_at = now() + interval '1 hour'",
+    )
+    .execute(merchants.service.database.pool())
+    .await
+    .unwrap();
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [-1, 0, 0]);
+
+    let listed = merchants.reconciled().await;
+
+    assert_eq!(listed["mismatches"][0]["equation"], "PAYABLES", "{listed}");
+}
+
+#[tokio::test]
+async fn a_run_that_read_an_older_snapshot_and_commits_later_leaves_the_newer_run_as_it_is() {
+    let merchants = Merchants::paid().await;
+    let store = PgStore::new(
+        merchants.service.database.clone(),
+        Gauge::default(),
+        UnpaidGauges::default(),
+        MerchantReconciliationGauges::default(),
+    );
+    let older = store.payment_books(3).await.unwrap();
+    merchants
+        .service
+        .jaypay
+        .shifts_the_ledger_of(&merchants.off, [-1, 0, 0]);
+    let newer = merchants.reconciled().await;
+    assert_eq!(newer["mismatches"][0]["equation"], "PAYABLES", "{newer}");
+
+    assert!(!store.note_reconciliation(&older, &[]).await.unwrap());
+
+    let listed = merchants.mismatches().await;
+    assert_eq!(listed["mismatches"], newer["mismatches"], "{listed}");
+    assert_eq!(listed["checkedAt"], newer["checkedAt"], "{listed}");
     merchants.service.settle().await;
     assert_eq!(
         merchants.service.status_of(merchants.off_payment).await,

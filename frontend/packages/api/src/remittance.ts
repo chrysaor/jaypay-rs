@@ -9,7 +9,7 @@ export const remittanceSchema = z.object({
   toBankName: z.string().nullish(),
   toBankAccountNumber: z.string().nullish(),
   amount: z.number(),
-  remittanceStatus: z.enum(['REQUESTED', 'DEBITED', 'TRANSFERRING', 'COMPLETED', 'FAILED', 'REFUNDING', 'REFUNDED']),
+  remittanceStatus: z.enum(['REQUESTED', 'DEBITED', 'TRANSFERRING', 'COMPLETED', 'FAILED', 'REFUNDING', 'REFUNDED', 'REFUND_CLOSED']),
   requestedAt: z.union([z.string(), z.number()]),
 })
 

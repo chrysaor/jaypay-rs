@@ -375,6 +375,13 @@ select {
   color: var(--ok);
 }
 
+.ways {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 16px 0 0;
+}
+
 .auth {
   min-height: 100vh;
   display: grid;
@@ -418,4 +425,99 @@ select {
   .content {
     padding: 20px 16px;
   }
+}
+
+.notice-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.subnav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-bottom: 20px;
+}
+
+.subnav a {
+  padding: 6px 12px;
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.subnav a.active {
+  background: var(--surface);
+  font-weight: 600;
+}
+
+.inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+}
+
+.inline-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.table {
+  width: 100%;
+  border-collapse: collapse;
+  margin-top: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.table th,
+.table td {
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+}
+
+.chart {
+  width: 100%;
+  height: 200px;
+  margin-top: 12px;
+}
+
+.chart-bar {
+  fill: var(--brand);
+}
+
+.chart-bar-negative {
+  fill: var(--danger);
+}
+
+.pager {
+  display: flex;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.list li {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.secret {
+  display: block;
+  padding: 8px;
+  margin: 8px 0;
+  background: var(--canvas);
+  word-break: break-all;
+}
+
+.check {
+  display: flex;
+  gap: 8px;
+  align-items: center;
 }

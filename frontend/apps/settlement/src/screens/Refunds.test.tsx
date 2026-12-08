@@ -1,0 +1,80 @@
+import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, test } from 'vitest'
+import { renderApp, signedInAs } from '../test/render'
+
+const requestedRoute = 'GET /api/payment/settlement/refunds?status=REQUESTED'
+const awaitingRoute = 'GET /api/payment/settlement/refunds?status=AWAITING_APPROVAL'
+const negativeRoute = 'GET /api/payment/settlement/negative-balances'
+const approveRoute = 'POST /api/payment/settlement/refunds/31/approve'
+
+const refund = {
+  refundId: 31,
+  paymentId: 42,
+  merchantId: '1009001',
+  payerId: '1002001',
+  amount: 3000,
+  feeBack: 90,
+  merchantShare: 2910,
+  reason: 'CUSTOMER_REQUEST',
+  memo: null,
+  requesterKind: 'MERCHANT',
+  requester: 'key-1',
+  reference: null,
+  refundStatus: 'REQUESTED',
+  refusalReason: null,
+  approvalReason: null,
+  afterPayout: false,
+  requestedAt: '2026-12-07T01:00:00.000Z',
+  concludedAt: null,
+}
+
+const negative = {
+  merchantId: '1009001',
+  balance: -500,
+  owed: 2500,
+  receivable: 3000,
+  negativeSince: '2026-12-06T01:00:00.000Z',
+  overdue: false,
+}
+
+describe('refunds of the settlement site', () => {
+  test('a settlement operator sees the refunds waiting for the ledger and the merchants that owe, with member ids masked and no action', async () => {
+    fakeRoutes({
+      ...signedInAs('settlement-operator'),
+      [requestedRoute]: { body: { refunds: [{ ...refund, merchantId: '10••••01', payerId: '10••••01' }], nextBefore: null } },
+      [negativeRoute]: { body: { merchants: [{ ...negative, merchantId: '10••••01' }] } },
+    })
+    renderApp('/refunds')
+
+    const row = within(await screen.findByRole('row', { name: /#31 of payment #42/ }))
+    expect(row.getByText('₩3,000')).toBeInTheDocument()
+    expect(row.getAllByText('10••••01')).toHaveLength(2)
+    const owing = within(await screen.findByRole('region', { name: 'Negative balances' }))
+    expect(owing.getByText('-₩500')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Ask the ledger again' })).not.toBeInTheDocument()
+  })
+
+  test('a settlement manager approves a refund over the limit of a day with a reason', async () => {
+    const awaiting = { ...refund, refundStatus: 'AWAITING_APPROVAL', approvalReason: 'DAILY_AMOUNT_LIMIT' }
+    const received = fakeRoutes({
+      ...signedInAs('settlement-manager'),
+      [awaitingRoute]: { body: { refunds: [awaiting], nextBefore: null } },
+      [negativeRoute]: { body: { merchants: [] } },
+      [approveRoute]: { body: { ...awaiting, refundStatus: 'SUCCEEDED' } },
+    })
+    renderApp('/refunds?status=AWAITING_APPROVAL')
+    const user = userEvent.setup()
+
+    const approve = await screen.findByRole('button', { name: 'Approve the refund' })
+    expect(approve).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for refund 31'), 'The merchant confirmed it')
+    await user.click(approve)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('Refund 31 is SUCCEEDED.')
+    const sent = received.find((request) => `${request.method} ${request.url}` === approveRoute)
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'SYSTEM_FAULT', reason: 'The merchant confirmed it' })
+    expect(screen.getByText('No merchant owes more than it is owed.')).toBeInTheDocument()
+  })
+})

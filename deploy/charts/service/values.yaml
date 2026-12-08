@@ -8,6 +8,8 @@ secretName: jaypay
 env: {}
 secretEnv: {}
 authority: ""
+gatewayAccount: ""
+serviceTokenSeconds: 600
 resources:
   requests:
     cpu: 100m

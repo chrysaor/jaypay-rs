@@ -1,0 +1,101 @@
+{{- $site := .Values.shopSite }}
+{{- if $site.enabled }}
+{{- $parent := dict "name" .Release.Name "sectionName" "shop" }}
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-server
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - {{- toYaml $parent | nindent 6 }}
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: {{ $site.serverPath }}
+      backendRefs:
+        {{- include "gateway.backendRef" $site.server | nindent 8 }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: shop-site
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  parentRefs:
+    - {{- toYaml $parent | nindent 6 }}
+  rules:
+    - filters:
+        {{- include "gateway.siteHeaders" "" | nindent 8 }}
+      backendRefs:
+        {{- include "gateway.backendRef" $site.site | nindent 8 }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: shop-site
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: shop-site
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: {{ .Values.connectTimeout }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: BackendTrafficPolicy
+metadata:
+  name: shop-server
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: HTTPRoute
+      name: shop-server
+  mergeType: StrategicMerge
+  timeout:
+    tcp:
+      connectTimeout: {{ .Values.connectTimeout }}
+  {{- if not .Values.standalone }}
+  rateLimit:
+    type: Global
+    global:
+      rules:
+        - clientSelectors:
+            - sourceCIDR:
+                type: Distinct
+                value: 0.0.0.0/0
+          limit:
+            requests: {{ $site.limit.requests }}
+            unit: {{ $site.limit.unit }}
+          shared: true
+  {{- end }}
+---
+apiVersion: gateway.envoyproxy.io/v1alpha1
+kind: ClientTrafficPolicy
+metadata:
+  name: shop
+  labels:
+    {{- include "gateway.labels" . | nindent 4 }}
+spec:
+  targetRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: {{ .Release.Name }}
+      sectionName: shop
+  headers:
+    earlyRequestHeaders:
+      remove:
+        - {{ .Values.staff.nameHeader }}
+        - {{ .Values.staff.rolesHeader }}
+        - {{ .Values.staff.groupsHeader }}
+        - {{ .Values.serviceHeader }}
+{{- end }}

@@ -2,16 +2,28 @@ use jaypay_common::database::Database;
 use sqlx::FromRow;
 use tracing::error;
 
+use time::{Date, OffsetDateTime};
+
 use crate::{
-    application::{Bank, BankAnswer},
-    domain::{BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode},
+    application::{Bank, BankAnswer, StatementAnswer, Statements},
+    domain::{
+        BankDecision, BankLookup, BankTransfer, ExternalBankingInfo, Refusal, RefusalCode,
+        Statement, StatementLine,
+    },
 };
 
 pub const REFUSED_ACCOUNT_SUFFIX: &str = "-refused";
 pub const PROCESSING_ACCOUNT_SUFFIX: &str = "-processing";
 pub const UNCANCELLABLE_ACCOUNT_SUFFIX: &str = "-uncancellable";
+pub const REFUSED_BUT_MOVED_ACCOUNT_SUFFIX: &str = "-refused-moved";
+pub const PAYS_LATE_ACCOUNT_SUFFIX: &str = "-pays-late";
 pub const REFUSAL_MESSAGE: &str = "The bank refused the transfer";
+pub const BUSINESS_DAY_ZONE: &str = "Asia/Seoul";
 pub const CANCELLED_MESSAGE: &str = "The bank cancelled the transfer before it moved any money";
+
+pub fn refused_as_account_suffix(code: RefusalCode) -> String {
+    format!("-refused-{}", code.name().to_lowercase().replace('_', "-"))
+}
 
 const ACCEPTED: &str = "ACCEPTED";
 const REFUSED: &str = "REFUSED";
@@ -28,11 +40,12 @@ struct Received {
     refusal_message: Option<String>,
     cancelled: bool,
     answers_cancel: bool,
+    pays_late: bool,
 }
 
 macro_rules! received {
     () => {
-        "bank_decision, money_moved, refusal_code, refusal_message, cancelled, answers_cancel"
+        "bank_decision, money_moved, refusal_code, refusal_message, cancelled, answers_cancel, pays_late"
     };
 }
 
@@ -50,6 +63,7 @@ impl Received {
             refusal_message: refusal.map(|refusal| refusal.message.clone()),
             cancelled: false,
             answers_cancel,
+            pays_late: false,
         }
     }
 
@@ -89,6 +103,10 @@ impl Received {
                 message: CANCELLED_MESSAGE.to_owned(),
             }),
             BankLookup::Received {
+                decision: BankDecision::Refused(_),
+                money_moved: true,
+            } => BankAnswer::NoAnswer,
+            BankLookup::Received {
                 decision: BankDecision::Refused(refusal),
                 ..
             } => BankAnswer::Refused(refusal),
@@ -126,8 +144,39 @@ impl PretendBank {
         .any(|number| number.ends_with(suffix))
     }
 
+    fn refusal_named(transfer: &BankTransfer) -> Option<RefusalCode> {
+        RefusalCode::ALL
+            .into_iter()
+            .find(|code| Self::ends_in(transfer, &refused_as_account_suffix(*code)))
+    }
+
+    fn received_for(transfer: &BankTransfer) -> Received {
+        let pays_late = Self::ends_in(transfer, PAYS_LATE_ACCOUNT_SUFFIX);
+        let mut received = Received::of(
+            &Self::decides(transfer),
+            !Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX) && !pays_late,
+        );
+        received.pays_late = pays_late;
+        if Self::ends_in(transfer, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX) {
+            received.bank_decision = REFUSED.to_owned();
+            received.money_moved = true;
+            received.refusal_code = Some(RefusalCode::Other.name().to_owned());
+            received.refusal_message = Some(REFUSAL_MESSAGE.to_owned());
+        }
+        received
+    }
+
     pub fn decides(transfer: &BankTransfer) -> BankAnswer {
-        if Self::ends_in(transfer, REFUSED_ACCOUNT_SUFFIX) {
+        if let Some(code) = Self::refusal_named(transfer) {
+            BankAnswer::Refused(Refusal {
+                code,
+                message: REFUSAL_MESSAGE.to_owned(),
+            })
+        } else if Self::ends_in(transfer, REFUSED_BUT_MOVED_ACCOUNT_SUFFIX)
+            || Self::ends_in(transfer, PAYS_LATE_ACCOUNT_SUFFIX)
+        {
+            BankAnswer::NoAnswer
+        } else if Self::ends_in(transfer, REFUSED_ACCOUNT_SUFFIX) {
             BankAnswer::Refused(Refusal {
                 code: RefusalCode::Other,
                 message: REFUSAL_MESSAGE.to_owned(),
@@ -156,14 +205,12 @@ impl Bank for PretendBank {
     }
 
     async fn send(&self, transfer: &BankTransfer) -> BankAnswer {
-        let decided = Received::of(
-            &Self::decides(transfer),
-            !Self::ends_in(transfer, UNCANCELLABLE_ACCOUNT_SUFFIX),
-        );
+        let decided = Self::received_for(transfer);
         let received = sqlx::query_as::<_, Received>(concat!(
             "INSERT INTO pretend_bank_received_transfer \
-             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel) \
-             VALUES ($1, $2, $3, $4, $5, $6) \
+             (request_id, bank_decision, money_moved, refusal_code, refusal_message, answers_cancel, pays_late, \
+              amount, from_account, to_account) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) \
              ON CONFLICT (request_id) DO UPDATE SET request_id = EXCLUDED.request_id \
              RETURNING ",
             received!()
@@ -174,6 +221,10 @@ impl Bank for PretendBank {
         .bind(&decided.refusal_code)
         .bind(&decided.refusal_message)
         .bind(decided.answers_cancel)
+        .bind(decided.pays_late)
+        .bind(transfer.amount)
+        .bind(&transfer.from_bank_account_number)
+        .bind(&transfer.to_bank_account_number)
         .fetch_one(self.database.pool())
         .await;
         match received {
@@ -213,8 +264,20 @@ impl Bank for PretendBank {
             error!(request_id, error = %failure, "The pretend bank did not cancel a transfer");
             return None;
         }
+        let paid = sqlx::query(
+            "UPDATE pretend_bank_received_transfer SET money_moved = true \
+             WHERE request_id = $1 AND pays_late AND bank_decision = $2 AND NOT cancelled",
+        )
+        .bind(request_id)
+        .bind(ACCEPTED)
+        .execute(self.database.pool())
+        .await;
+        if let Err(failure) = paid {
+            error!(request_id, error = %failure, "The pretend bank did not pay a transfer late");
+            return None;
+        }
         match self.received(request_id).await {
-            Ok(Some(received)) if received.ignores_a_cancel() => None,
+            Ok(Some(received)) if received.pays_late || received.ignores_a_cancel() => None,
             Ok(Some(received)) => Some(received.lookup()),
             Ok(None) => None,
             Err(failure) => {
@@ -222,5 +285,131 @@ impl Bank for PretendBank {
                 None
             }
         }
+    }
+}
+
+#[derive(FromRow)]
+struct Booked {
+    transaction_number: i64,
+    request_id: String,
+    amount: i64,
+    booked_at: OffsetDateTime,
+}
+
+macro_rules! of_the_account {
+    () => {
+        "FROM (SELECT received.transaction_number, received.request_id, received.received_at, \
+                 received.to_account, received.from_account, \
+                 CASE WHEN correction.transaction_number IS NULL THEN received.amount \
+                      ELSE correction.amount END AS amount \
+               FROM pretend_bank_received_transfer received \
+               LEFT JOIN pretend_bank_booking_correction correction \
+                 ON correction.transaction_number = received.transaction_number \
+               WHERE received.money_moved AND NOT received.cancelled) booked \
+         WHERE amount IS NOT NULL AND (to_account = $1 OR from_account = $1)"
+    };
+}
+
+macro_rules! signed {
+    () => {
+        "CASE WHEN to_account = $1 THEN amount ELSE -amount END"
+    };
+}
+
+impl PretendBank {
+    pub async fn correct_booking(&self, request_id: &str, amount: Option<i64>) {
+        let corrected = sqlx::query(
+            "INSERT INTO pretend_bank_booking_correction (transaction_number, amount) \
+             SELECT transaction_number, $2 FROM pretend_bank_received_transfer WHERE request_id = $1 \
+             ON CONFLICT (transaction_number) DO UPDATE SET amount = EXCLUDED.amount, corrected_at = now()",
+        )
+        .bind(request_id)
+        .bind(amount)
+        .execute(self.database.pool())
+        .await;
+        if let Err(failure) = corrected {
+            error!(request_id, error = %failure, "The pretend bank did not correct its booking");
+        }
+    }
+}
+
+impl PretendBank {
+    async fn issued(&self, account: &str, day: Date) -> Result<bool, sqlx::Error> {
+        sqlx::query_scalar(
+            "SELECT now() >= (($2::date + 1)::timestamp AT TIME ZONE $3) \
+             AND NOT EXISTS (SELECT 1 FROM pretend_bank_statement_hold \
+                 WHERE account = $1 AND day = $2 AND (until IS NULL OR until > now()))",
+        )
+        .bind(account)
+        .bind(day)
+        .bind(BUSINESS_DAY_ZONE)
+        .fetch_one(self.database.pool())
+        .await
+    }
+
+    async fn statement_of(&self, account: &str, day: Date) -> Result<Statement, sqlx::Error> {
+        let mut transaction = self.database.begin().await?;
+        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *transaction)
+            .await?;
+        let opening_balance: i64 = sqlx::query_scalar(concat!(
+            "SELECT coalesce(sum(",
+            signed!(),
+            "), 0)::bigint ",
+            of_the_account!(),
+            " AND received_at < ($2::date::timestamp AT TIME ZONE $3)"
+        ))
+        .bind(account)
+        .bind(day)
+        .bind(BUSINESS_DAY_ZONE)
+        .fetch_one(&mut *transaction)
+        .await?;
+        let booked = sqlx::query_as::<_, Booked>(concat!(
+            "SELECT transaction_number, request_id, ",
+            signed!(),
+            " AS amount, received_at AS booked_at ",
+            of_the_account!(),
+            " AND received_at >= ($2::date::timestamp AT TIME ZONE $3) \
+              AND received_at < (($2::date + 1)::timestamp AT TIME ZONE $3) \
+             ORDER BY received_at, transaction_number"
+        ))
+        .bind(account)
+        .bind(day)
+        .bind(BUSINESS_DAY_ZONE)
+        .fetch_all(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+        let lines: Vec<StatementLine> = booked
+            .into_iter()
+            .map(|line| StatementLine {
+                transaction_number: line.transaction_number,
+                request_id: line.request_id,
+                amount: line.amount,
+                booked_at: line.booked_at,
+            })
+            .collect();
+        let closing_balance = opening_balance + lines.iter().map(|line| line.amount).sum::<i64>();
+        Ok(Statement {
+            opening_balance,
+            closing_balance,
+            lines,
+        })
+    }
+}
+
+impl Statements for PretendBank {
+    async fn statement(&self, account: &str, day: Date) -> StatementAnswer {
+        let answer = match self.issued(account, day).await {
+            Ok(true) => self
+                .statement_of(account, day)
+                .await
+                .map(StatementAnswer::Issued),
+            Ok(false) => Ok(StatementAnswer::NotIssued),
+            Err(failure) => Err(failure),
+        };
+        answer.unwrap_or_else(|failure| {
+            error!(day = %day, error = %failure, "The pretend bank did not read its statement");
+            StatementAnswer::NoAnswer
+        })
     }
 }

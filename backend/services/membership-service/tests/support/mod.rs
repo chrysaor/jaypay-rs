@@ -35,7 +35,7 @@ use uuid::Uuid;
 const ATTEMPT: Duration = Duration::from_secs(2);
 pub const POSTGRES: &str = "postgres";
 pub const POSTGRES_TAG: &str =
-    "18.4-alpine3.24@sha256:9a8afca54e7861fd90fab5fdf4c42477a6b1cb7d293595148e674e0a3181de15";
+    "18.7-alpine3.24@sha256:0115267ab5a509022df9319c77be365cef335adb71556c75f60f5360ee247e71";
 const SERVER_LISTENS: &str = "listening on IPv4 address";
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(1);
 pub const TEST_PORTS: RangeInclusive<u16> = 61000..=65535;
@@ -366,6 +366,7 @@ pub struct Membership {
     pub keycloak: Keycloak,
     pub vault: Vault,
     pub postgres: Postgres,
+    pub memberships: Arc<Memberships>,
     client: reqwest::Client,
 }
 
@@ -411,7 +412,7 @@ impl Membership {
             .unwrap(),
         );
         let app = App::with_database(
-            membership_service::router(memberships),
+            membership_service::router(memberships.clone()),
             metrics,
             database.clone(),
         );
@@ -422,6 +423,7 @@ impl Membership {
             keycloak,
             vault,
             postgres,
+            memberships,
             client: named_client(),
         }
     }
@@ -492,6 +494,34 @@ impl Membership {
                 .body(body.to_owned()),
         )
         .await
+    }
+
+    pub async fn get_as_staff(&self, path: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .get(format!("{}{path}", self.service))
+                .header("x-jaypay-staff", STAFF),
+        )
+        .await
+    }
+
+    pub async fn post_as_staff(&self, path: &str, body: &str) -> (StatusCode, Value) {
+        self.send(
+            self.client
+                .post(format!("{}{path}", self.service))
+                .header("content-type", "application/json")
+                .header("x-jaypay-staff", STAFF)
+                .body(body.to_owned()),
+        )
+        .await
+    }
+
+    pub async fn account_state(&self, membership_id: i64) -> Option<String> {
+        sqlx::query_scalar("SELECT account_state FROM membership WHERE membership_id = $1")
+            .bind(membership_id)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
     }
 
     pub async fn sign_up(&self, name: &str, email: &str, address: &str, corp: bool) -> Value {

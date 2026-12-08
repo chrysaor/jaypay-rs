@@ -1,9 +1,9 @@
-use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent};
+use jaypay_common::flow::{FlowEvents, FlowOutcome, FlowStepEvent, Repeat};
 use time::OffsetDateTime;
 
 use crate::{
-    application::FlowSteps,
-    domain::{NewPayment, Payment, PaymentStatus, PayoutStatus, Refusal},
+    application::{FlowSteps, Repeatable, RepeatedRequests},
+    domain::{NewPayment, Payment, PaymentStatus, PayoutStatus, Refund, RefundStatus, Refusal},
 };
 
 pub struct Flow {
@@ -52,7 +52,27 @@ impl Flow {
             reason,
             occurred_at: OffsetDateTime::now_utc(),
             membership_id: Some(payment.request.merchant.as_str().to_owned()),
-            amount: Some(payment.charge.payout),
+            amount: Some(payment.payout_due()),
+        });
+    }
+
+    fn refund(
+        &self,
+        refund: &Refund,
+        step: &'static str,
+        outcome: FlowOutcome,
+        reason: Option<&'static str>,
+    ) {
+        self.events.publish(FlowStepEvent {
+            flow_type: "REFUND",
+            flow_id: refund.flow_id(),
+            step,
+            service: self.service,
+            outcome,
+            reason,
+            occurred_at: OffsetDateTime::now_utc(),
+            membership_id: Some(refund.payer.as_str().to_owned()),
+            amount: Some(refund.split.amount),
         });
     }
 }
@@ -144,5 +164,40 @@ impl FlowSteps for Flow {
 
     fn settled(&self, payment: &Payment) {
         self.settlement(payment, "PAYMENT_SETTLED", FlowOutcome::Succeeded, None);
+    }
+
+    fn refund_asked(&self, refund: &Refund) {
+        self.refund(refund, "REFUND_REQUESTED", FlowOutcome::Succeeded, None);
+    }
+
+    fn refund_concluded(&self, refund: &Refund) {
+        match refund.status {
+            RefundStatus::Succeeded => {
+                self.refund(refund, "PAYER_REFUNDED", FlowOutcome::Succeeded, None)
+            }
+            RefundStatus::Refused => self.refund(
+                refund,
+                "PAYER_REFUNDED",
+                FlowOutcome::Failed,
+                refund.refusal.map(|refusal| refusal.as_str()),
+            ),
+            RefundStatus::NoWalletToReceive => self.refund(
+                refund,
+                "PAYER_REFUNDED",
+                FlowOutcome::InProgress,
+                Some("The payer has no wallet to receive the refund, so it waits for staff"),
+            ),
+            RefundStatus::Requested | RefundStatus::AwaitingApproval => {}
+        }
+    }
+}
+
+impl RepeatedRequests for Flow {
+    fn same_request(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::SameRequest);
+    }
+
+    fn other_content(&self, request: Repeatable) {
+        self.events.repeated(request.name(), Repeat::OtherContent);
     }
 }
