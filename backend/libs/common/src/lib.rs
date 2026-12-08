@@ -6,6 +6,7 @@ pub mod consumer;
 pub mod customer;
 pub mod database;
 pub mod error;
+pub mod event;
 pub mod flow;
 pub mod http_client;
 pub mod instant;

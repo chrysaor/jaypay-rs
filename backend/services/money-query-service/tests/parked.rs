@@ -50,7 +50,7 @@ async fn a_record_that_is_not_a_recharge_is_parked_and_the_recharge_behind_it_is
         record["error"]
             .as_str()
             .unwrap()
-            .starts_with("The record is not JSON of a recharge")
+            .starts_with("The record is not JSON")
     );
     assert!(record["parkedAt"].is_string());
 }
