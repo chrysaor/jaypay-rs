@@ -21,6 +21,7 @@ jobs:
     outputs:
       backend: ${{ steps.filter.outputs.backend }}
       frontend: ${{ steps.filter.outputs.frontend }}
+      selftest: ${{ steps.outside.outputs.selftest_outside == 'true' || steps.filter.outputs.selftest_inside == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -41,8 +42,28 @@ jobs:
               - 'Makefile'
               - 'scripts/verify/verify.sh'
               - 'scripts/verify/coverage.py'
+            selftest_inside:
+              - 'backend/Cargo.toml'
+              - 'backend/services/event-flow-service/src/adapter/web.rs'
+              - 'backend/services/money-query-service/**'
+              - 'backend/services/money-service/src/application.rs'
+              - 'backend/services/payment-service/src/adapter/flow.rs'
+              - 'backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql'
+              - 'backend/services/remittance-service/src/adapter/banking.rs'
+              - 'backend/**/migrations/**'
+              - 'frontend/apps/partner/src/keycloak.ts'
+              - 'frontend/package-lock.json'
+      - id: outside
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          predicate-quantifier: every
+          filters: |
+            selftest_outside:
+              - '!backend/**'
+              - '!frontend/**'
 
   checks:
+    needs: changes
     runs-on: ubuntu-latest
     env:
       CHANGELOG_BASE: ${{ github.event_name == 'pull_request' && github.base_ref == 'develop' && github.event.pull_request.user.login != 'dependabot[bot]' && 'origin/develop' || '' }}
@@ -52,12 +73,26 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: make verify STEPS="changelog migrations docs english env scripts terraform actionlint charts dependencies"
-      - run: make verify-selftest
+      - if: github.event_name != 'pull_request' || needs.changes.outputs.selftest == 'true'
+        run: make verify-selftest
 
-  backend:
+  backend-tests:
     needs: changes
     if: needs.changes.outputs.backend == 'true'
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: payment
+            packages: payment-service
+          - part: transfers
+            packages: remittance-service banking-service event-flow-service
+          - part: rest
+            exclude: payment-service remittance-service banking-service event-flow-service
+    env:
+      VERIFY_BACKEND_PACKAGES: ${{ matrix.packages }}
+      VERIFY_BACKEND_EXCLUDE: ${{ matrix.exclude }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -65,6 +100,19 @@ jobs:
       - run: rustup toolchain install
         working-directory: backend
       - run: make verify STEPS=backend
+
+  backend:
+    needs: [changes, backend-tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          TESTS: ${{ needs.backend-tests.result }}
+        run: |
+          echo "changes $CHANGES, backend-tests $TESTS"
+          test "$CHANGES" = success
+          test "$TESTS" = success || test "$TESTS" = skipped
 
   frontend:
     needs: changes

@@ -176,10 +176,19 @@ docker_host() {
 }
 
 step_backend() {
+  local scope=(--workspace) package
+  if [ -n "${VERIFY_BACKEND_PACKAGES:-}" ]; then
+    scope=()
+    for package in $VERIFY_BACKEND_PACKAGES; do scope+=(-p "$package"); done
+  fi
+  for package in ${VERIFY_BACKEND_EXCLUDE:-}; do scope+=(--exclude "$package"); done
   docker_host
   bash scripts/verify/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
-  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked --workspace)
+  if [ -z "${VERIFY_BACKEND_PACKAGES:-}" ]; then
+    (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings) || return
+  fi
+  (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}")
 }
 
 steps=("$@")
