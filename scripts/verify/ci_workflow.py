@@ -1,0 +1,75 @@
+import glob
+import os
+import re
+import sys
+
+
+def backend_parts(workflow):
+    packages, excluded = [], []
+    for line in workflow.splitlines():
+        found = re.match(r"\s*(?:- )?(packages|exclude): (.+)$", line)
+        if found:
+            (packages if found.group(1) == "packages" else excluded).extend(found.group(2).split())
+    return packages, excluded
+
+
+def workspace_packages(root):
+    names = set()
+    for manifest in glob.glob(os.path.join(root, "backend", "*", "*", "Cargo.toml")):
+        with open(manifest, encoding="utf-8") as file:
+            found = re.search(r'^name = "([^"]+)"', file.read(), re.M)
+        if found:
+            names.add(found.group(1))
+    return names
+
+
+def selftest_paths(selftest):
+    paths = set(re.findall(r"\$(?:dir|clean)/((?:backend|frontend)/[A-Za-z0-9_./-]+)", selftest))
+    return {path for path in paths if "planted" not in path}
+
+
+def filtered_paths(workflow):
+    listed = re.search(r"^ {12}selftest_inside:\n((?: {14}- .+\n)+)", workflow, re.M)
+    if not listed:
+        return None
+    return {line.split("- ", 1)[1].strip().strip("'\"") for line in listed.group(1).splitlines()}
+
+
+def problems(root):
+    with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as file:
+        workflow = file.read()
+    with open(os.path.join(root, "scripts", "verify", "verify-selftest.sh"), encoding="utf-8") as file:
+        selftest = file.read()
+    found = []
+    packages, excluded = backend_parts(workflow)
+    known = workspace_packages(root)
+    if not packages or not excluded:
+        found.append("ci.yml names no parts of the backend tests")
+    for package in sorted(set(packages) - set(excluded)):
+        found.append(f"{package} is tested in a part of its own and again in the part that excludes the others")
+    for package in sorted(set(excluded) - set(packages)):
+        found.append(f"{package} is excluded from the last part and tested in no part")
+    for package in sorted(set(packages)):
+        if packages.count(package) > 1:
+            found.append(f"{package} is tested in two parts")
+    for package in sorted(set(packages) - known):
+        found.append(f"{package} is no package of the workspace")
+    filtered = filtered_paths(workflow)
+    if filtered is None:
+        found.append("ci.yml has no filter selftest_inside")
+    else:
+        for path in sorted(selftest_paths(selftest)):
+            if path not in filtered and f"{path}/**" not in filtered:
+                found.append(f"verify-selftest.sh reads {path}, which the filter selftest_inside does not name")
+    return found
+
+
+def main():
+    found = problems(sys.argv[1] if len(sys.argv) > 1 else ".")
+    for problem in found:
+        print(f"ci-workflow: {problem}")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

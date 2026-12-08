@@ -156,6 +156,7 @@ hand_over() {
   require_secrets
   cluster get namespace kube-system >/dev/null || fail "the context $context reaches no cluster"
   render_application_sets
+  python3 scripts/cluster/enforcement.py "$root" "$context"
   storage_class
   namespaces_and_secrets
   log "installing Argo CD on $context"
