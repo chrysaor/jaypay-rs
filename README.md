@@ -131,6 +131,7 @@ JayPay is a study project and is not safe to run with real money or real users. 
 | [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
 | [docs/alerts.md](docs/alerts.md) | Every alert: its severity, what it means and what to do, and how Alertmanager delivers it to Slack and Discord |
 | [docs/flow-states.md](docs/flow-states.md) | Every state of every money flow: which row holds it, what moves it on, which alert and page show it, and what is missing |
+| [docs/cluster-state.md](docs/cluster-state.md) | Every volume of the cluster: what is in it, what is lost with it, whether it can be built again and what protects it |
 | [docs/decisions/](docs/decisions/README.md), [docs/retrospectives/](docs/retrospectives/README.md) | Why things are the way they are, and what went wrong |
 | [infra/docker/README.md](infra/docker/README.md) | The Compose stack: addresses, staff accounts, environment keys |
 | [deploy/README.md](deploy/README.md) | The Helm charts, the gateway, the network policy, the local cluster and GitOps |

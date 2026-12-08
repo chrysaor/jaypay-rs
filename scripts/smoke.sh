@@ -8,7 +8,7 @@ web=${SMOKE_WEB_URL:-http://localhost:8090}
 admin=${SMOKE_ADMIN_URL:-http://localhost:8091}
 partner=${SMOKE_PARTNER_URL:-http://localhost:8094}
 settlement=${SMOKE_SETTLEMENT_URL:-http://localhost:8097}
-shop=${SMOKE_SHOP_URL:-http://localhost:8098}
+shop=${SMOKE_SHOP_URL-http://localhost:8098}
 developers=${SMOKE_DEVELOPERS_URL:-http://localhost:8099}
 keycloak=${SMOKE_KEYCLOAK_URL:-http://localhost:8092}
 banking=${SMOKE_BANKING_URL:-http://banking-service:8080}
@@ -228,7 +228,8 @@ every_namespace() {
   done
 }
 
-sites=("web $web" "admin $admin" "partner $partner" "settlement $settlement" "shop $shop" "developers $developers")
+sites=("web $web" "admin $admin" "partner $partner" "settlement $settlement" "developers $developers")
+[ -z "$shop" ] || sites+=("shop $shop")
 
 replace_site_containers() {
   local site app url old scale=() services=()
@@ -978,10 +979,14 @@ for site in "${sites[@]}"; do
   site_headers_hold "$app" "$url"
 done
 log "each site forbids framing and other origins, keeps its page fresh, caches its assets and answers 404 for an asset it does not have"
-request "the products of the demo shop" GET "$shop/api/products" "$(hex 16)"
-expect "a member lookup through the demo shop" 404 GET "$shop/api/membership/memberships/$membership_id" "$(hex 16)"
 expect "a member lookup through the developer site" 404 GET "$developers/api/membership/memberships/$membership_id" "$(hex 16)"
-log "the demo shop answers from its own server, and neither it nor the developer site reaches a JayPay service"
+if [ -n "$shop" ]; then
+  request "the products of the demo shop" GET "$shop/api/products" "$(hex 16)"
+  expect "a member lookup through the demo shop" 404 GET "$shop/api/membership/memberships/$membership_id" "$(hex 16)"
+  log "the demo shop answers from its own server, and neither it nor the developer site reaches a JayPay service"
+else
+  log "this environment runs no demo shop, and the developer site reaches no JayPay service"
+fi
 as_member "$membership_id" request "member lookup of the member itself" GET "$own_url" "$(hex 16)"
 [ "$(json_field membershipId)" = "$membership_id" ] || fail "member lookup of the member itself answered $(response)"
 
