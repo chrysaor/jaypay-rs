@@ -5,10 +5,28 @@ import { region, renderApp, signedInAs } from '../test/render'
 
 const aggregationRoute = 'POST /api/money-aggregation/money/aggregation/get-money-sum-by-address'
 const queryRoute = 'GET /api/money-query/money/query/get-money-sum-by-address/Seoul'
+const waitingRoute = 'GET /api/money-query/money/query/recharges-waiting-for-address'
+const nothingWaits = { [waitingRoute]: { body: { count: 0, recharges: [] } } }
+const oneWaits = {
+  count: 1,
+  recharges: [
+    {
+      messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11',
+      rechargingRequestId: 'recharge-7',
+      membershipId: '42',
+      amount: 3000,
+      rechargedAt: '2026-12-08T01:00:00.000Z',
+      reason: 'MEMBER_WITHOUT_ADDRESS',
+      waitingSince: '2026-12-08T01:00:15.000Z',
+      tries: 4,
+      triedAt: '2026-12-08T01:08:00.000Z',
+    },
+  ],
+}
 
 describe('regional money', () => {
   test('shows the live aggregation and the query model total for a region', async () => {
-    const requests = fakeRoutes({ ...signedInAs(), [aggregationRoute]: { body: 150000 }, [queryRoute]: { body: 149000 } })
+    const requests = fakeRoutes({ ...signedInAs(), ...nothingWaits, [aggregationRoute]: { body: 150000 }, [queryRoute]: { body: 149000 } })
     const user = renderApp('/money')
 
     await user.type(await screen.findByLabelText('Region'), 'Seoul')
@@ -22,7 +40,7 @@ describe('regional money', () => {
   })
 
   test('a region link opens with its totals', async () => {
-    fakeRoutes({ ...signedInAs(), [aggregationRoute]: { body: 0 }, [queryRoute]: { body: 0 } })
+    fakeRoutes({ ...signedInAs(), ...nothingWaits, [aggregationRoute]: { body: 0 }, [queryRoute]: { body: 0 } })
     renderApp('/money?region=Seoul')
 
     expect(await (await region('Live aggregation')).findByText('₩0')).toBeInTheDocument()
@@ -30,10 +48,48 @@ describe('regional money', () => {
   })
 
   test('one failing source does not hide the other', async () => {
-    fakeRoutes({ ...signedInAs(), [aggregationRoute]: { status: 502 }, [queryRoute]: { body: 149000 } })
+    fakeRoutes({ ...signedInAs(), ...nothingWaits, [aggregationRoute]: { status: 502 }, [queryRoute]: { body: 149000 } })
     renderApp('/money?region=Seoul')
 
     expect(await (await region('Live aggregation')).findByRole('alert')).toHaveTextContent('HTTP 502')
     expect(await (await region('Query model')).findByText('₩149,000')).toBeInTheDocument()
+  })
+
+  test('says that every top-up is in the query model when none waits', async () => {
+    fakeRoutes({ ...signedInAs(), ...nothingWaits })
+    renderApp('/money')
+
+    expect(await screen.findByText('Every top-up is in the query model.')).toBeInTheDocument()
+  })
+
+  test('lists the top-ups that wait for an address and says the query model is incomplete', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [waitingRoute]: { body: oneWaits } })
+    renderApp('/money')
+
+    expect(await screen.findByRole('status')).toHaveTextContent('1 top-ups wait, so the query model is incomplete.')
+    expect(screen.getByText('recharge-7')).toBeInTheDocument()
+    expect(screen.getByText('The member has no address')).toBeInTheDocument()
+    expect(screen.getByText('₩3,000')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Close without counting' })).not.toBeInTheDocument()
+  })
+
+  test('an operator closes a waiting top-up with a reason and its evidence', async () => {
+    const closeRoute = 'POST /api/money-query/money/query/recharges-waiting-for-address/0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11/close'
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [waitingRoute]: { body: oneWaits },
+      [closeRoute]: { body: { messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', closedBy: 'kim' } },
+    })
+    const user = renderApp('/money')
+
+    const close = await screen.findByRole('button', { name: 'Close without counting' })
+    expect(close).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for top-up recharge-7'), 'The member left')
+    await user.type(screen.getByLabelText('Evidence for top-up recharge-7'), 'TICKET-7')
+    await user.click(close)
+
+    await screen.findByRole('status')
+    const sent = requests.find((r) => r.url.endsWith('/close'))
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'The member left', reference: 'TICKET-7' })
   })
 })
