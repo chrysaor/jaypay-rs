@@ -1,9 +1,11 @@
 variable "name" {
-  type = string
+  description = "The identifier of the Aurora cluster and the name of its subnet group. The names of its instance, its security group and its last snapshot start with it."
+  type        = string
 }
 
 variable "engine_version" {
-  type = string
+  description = "The major and the minor version of PostgreSQL, such as 18.4."
+  type        = string
 
   validation {
     condition     = can(regex("^[0-9]+\\.[0-9]+$", var.engine_version))
@@ -12,11 +14,13 @@ variable "engine_version" {
 }
 
 variable "network" {
-  type = string
+  description = "The id of the VPC that holds the security group of the database."
+  type        = string
 }
 
 variable "subnets" {
-  type = list(string)
+  description = "The ids of the subnets of the database, in at least two availability zones."
+  type        = list(string)
 
   validation {
     condition     = length(var.subnets) >= 2
@@ -25,15 +29,18 @@ variable "subnets" {
 }
 
 variable "clients" {
-  type = map(string)
+  description = "The ids of the security groups that reach the database on port 5432. The key of each names the client in the description of its rule."
+  type        = map(string)
 }
 
 variable "administrator" {
-  type    = string
-  default = "jaypay"
+  description = "The user name of the administrator of the database."
+  type        = string
+  default     = "jaypay"
 }
 
 variable "capacity" {
+  description = "The lowest and the highest capacity in ACU, and the seconds without a connection after which the instance pauses when the lowest capacity is 0."
   type = object({
     min                 = optional(number, 0)
     max                 = optional(number, 2)
@@ -53,11 +60,13 @@ variable "capacity" {
 }
 
 variable "kept_after_destroy" {
-  type    = bool
-  default = true
+  description = "Whether the cluster is protected against deletion and leaves a last snapshot. With false, `terraform destroy` removes it and leaves no snapshot."
+  type        = bool
+  default     = true
 }
 
 variable "backup_days" {
-  type    = number
-  default = 7
+  description = "The number of days the backups are kept."
+  type        = number
+  default     = 7
 }

@@ -1,9 +1,11 @@
 variable "name" {
-  type = string
+  description = "The name of the EKS cluster and of its node group. The names of its roles and of its log group hold it."
+  type        = string
 }
 
 variable "kubernetes_version" {
-  type = string
+  description = "The Kubernetes minor version of the cluster, such as 1.36."
+  type        = string
 
   validation {
     condition     = can(regex("^1\\.[0-9]+$", var.kubernetes_version))
@@ -12,7 +14,8 @@ variable "kubernetes_version" {
 }
 
 variable "subnets" {
-  type = list(string)
+  description = "The ids of the subnets of the cluster and its nodes, in at least two availability zones."
+  type        = list(string)
 
   validation {
     condition     = length(var.subnets) >= 2
@@ -21,7 +24,8 @@ variable "subnets" {
 }
 
 variable "api_access" {
-  type = set(string)
+  description = "The address blocks that reach the API of the cluster from outside the network. `0.0.0.0/0` is refused."
+  type        = set(string)
 
   validation {
     condition     = length(var.api_access) > 0 && alltrue([for block in var.api_access : can(cidrhost(block, 0)) && block != "0.0.0.0/0"])
@@ -30,11 +34,13 @@ variable "api_access" {
 }
 
 variable "administrators" {
-  type    = set(string)
-  default = []
+  description = "The ARNs of the IAM principals that are administrators of the cluster through an access entry, besides the principal that applies."
+  type        = set(string)
+  default     = []
 }
 
 variable "nodes" {
+  description = "The instance types, the AMI type, the fixed number and the disk size in GiB of the on-demand nodes of the one node group."
   type = object({
     instance_types = list(string)
     ami_type       = string
@@ -49,6 +55,7 @@ variable "nodes" {
 }
 
 variable "log_retention_days" {
-  type    = number
-  default = 7
+  description = "The number of days the log group keeps the logs of the control plane."
+  type        = number
+  default     = 7
 }

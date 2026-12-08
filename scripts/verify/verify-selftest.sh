@@ -342,6 +342,18 @@ dir=$(copy_repo terraform-module)
 perl -pi -e 's/status = "Enabled"/status = "Suspended"/' "$dir/infra/terraform/modules/state-bucket/main.tf"
 expect_later terraform fail "$dir" "versioning is not enabled"
 
+dir=$(copy_repo terraform-description)
+perl -0pi -e 's/(variable "cluster" \{\n)  description = "[^"]*"\n  type        = string/$1  type = string/' "$dir/infra/terraform/modules/network/variables.tf"
+expect_later terraform fail "$dir" "infra/terraform/modules/network: the variable cluster has no description"
+
+dir=$(copy_repo terraform-output-description)
+perl -0pi -e 's/(output "role" \{\n)  description = "[^"]*"\n  value       = /$1  value = /' "$dir/infra/terraform/modules/secrets/outputs.tf"
+expect_later terraform fail "$dir" "infra/terraform/modules/secrets: the output role has no description"
+
+dir=$(copy_repo terraform-readme)
+perl -pi -e 's/The id of the VPC\./The identifier of the VPC./' "$dir/infra/terraform/modules/network/outputs.tf"
+expect_later terraform fail "$dir" "modules/network/README.md is out of date"
+
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
 expect actionlint fail "$dir" broken.yml
