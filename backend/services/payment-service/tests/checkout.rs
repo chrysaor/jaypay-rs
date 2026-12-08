@@ -545,7 +545,7 @@ async fn opens_one_session_for_an_order_of_a_merchant() {
     let (status, again) = open_with(
         &service,
         Some(&credential),
-        order(&order_id, "3000.0", RETURN_URL),
+        order(&order_id, "3000", RETURN_URL),
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{again}");

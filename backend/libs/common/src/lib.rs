@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod approval_book;
+pub mod body;
 pub mod config;
 pub mod consumer;
 pub mod customer;
@@ -8,7 +9,6 @@ pub mod error;
 pub mod flow;
 pub mod http_client;
 pub mod instant;
-pub mod jackson;
 pub mod java;
 pub mod metrics;
 pub mod observability;

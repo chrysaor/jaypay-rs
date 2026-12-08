@@ -68,13 +68,12 @@ pub struct Adjusted {
 }
 
 impl Adjustment {
-    pub fn read(lines: &str, incident: Option<String>) -> Option<Self> {
+    pub fn read(lines: Vec<AdjustmentLine>, incident: Option<String>) -> Option<Self> {
         let incident = incident
             .map(|incident| incident.trim().to_owned())
             .filter(|incident| {
                 !incident.is_empty() && incident.chars().count() <= LONGEST_INCIDENT
             })?;
-        let lines: Vec<AdjustmentLine> = serde_json::from_str(lines).ok()?;
         Self::checked(lines, incident)
     }
 

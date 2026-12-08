@@ -423,25 +423,9 @@ fn replays(side: &str) -> Vec<Ask> {
     ]
 }
 
-fn amounts() -> [&'static str; 18] {
+fn amounts() -> [&'static str; 12] {
     [
-        "100",
-        "\"100\"",
-        "\" 1e2 \"",
-        "1.0",
-        "1e2",
-        "\"\"",
-        "\"null\"",
-        "null",
-        "0",
-        "-1",
-        "10000000",
-        "10000001",
-        "1.5",
-        "1e30",
-        "true",
-        "[1]",
-        "{}",
+        "100", "null", "0", "-1", "10000000", "10000001", "1.5", "1e30", "true", "[1]", "{}",
         "\"0x10\"",
     ]
 }
@@ -477,8 +461,6 @@ fn edges() -> Vec<Ask> {
             r#"{{"requestId":"{}","targetMembershipId":"1","amount":1}}"#,
             "a".repeat(65)
         ),
-        r#"{"requestId":12,"targetMembershipId":1,"amount":"1"}"#.to_owned(),
-        r#"{"requestId":"{id}","targetMembershipId":true,"amount":1}"#.to_owned(),
         r#"{"requestId":"{id}","targetMembershipId":{},"amount":1}"#.to_owned(),
         r#"{"requestId":["x"],"targetMembershipId":"1","amount":1}"#.to_owned(),
         r#"{"requestId":"{id}","targetMembershipId":"1","amount":1,"unknown":[1]}"#.to_owned(),
@@ -488,22 +470,20 @@ fn edges() -> Vec<Ask> {
         asks.push(post("/money/decrease", body));
     }
     for fee in [
-        "-1", "11", "1.5", "\"ten\"", "null", "\"\"", "true", "0", "-0", "10", "\"5\"", "{}",
+        "-1", "11", "1.5", "\"ten\"", "null", "true", "0", "10", "{}",
     ] {
         asks.push(post(
             "/money/decrease",
             payment("{id}", "3", "12", "10", fee),
         ));
     }
-    for merchant in [r#""m""#, r#""""#, "null", "12", "true", "{}"] {
+    for merchant in [r#""m""#, r#""""#, "null", "{}"] {
         asks.push(post(
             "/money/decrease",
             format!(r#"{{"requestId":"{{id}}","targetMembershipId":"3","amount":10,"merchantId":{merchant},"fee":1}}"#),
         ));
     }
-    for flag in [
-        "true", "\"true\"", "1", "0", "\"yes\"", "null", "false", "\"\"", "1.0",
-    ] {
+    for flag in ["true", "\"yes\"", "null", "false", "1.0"] {
         asks.push(post(
             "/money/decrease",
             format!(r#"{{"requestId":"{{id}}","targetMembershipId":"3","amount":10,"bankTransfer":{flag}}}"#),
@@ -523,7 +503,6 @@ fn edges() -> Vec<Ask> {
         r#"{"membershipId":"x"}"#,
         r#"{}"#,
         r#"{"membershipId":null}"#,
-        r#"{"membershipId":77}"#,
         r#"{"membershipId":"-5"}"#,
         r#"{"membershipId":"+8"}"#,
         r#"{"membershipId":"99999999999999999999"}"#,
@@ -548,9 +527,8 @@ fn edges() -> Vec<Ask> {
         r#"{"targetMembershipIds":[]}"#,
         r#"{"targetMembershipIds":"1"}"#,
         r#"{"targetMembershipIds":[null]}"#,
-        r#"{"targetMembershipIds":[1,"1","+1","01"]}"#,
+        r#"{"targetMembershipIds":["1","+1","01"]}"#,
         r#"{"targetMembershipIds":[{}]}"#,
-        r#"{"targetMembershipIds":[true]}"#,
         r#"["1"]"#,
         r#"[1,2]"#,
         r#"[]"#,
@@ -607,7 +585,6 @@ fn edges() -> Vec<Ask> {
         r#"{"debitRequestId":"d-1","merchantId":"12","amount":10}"#.to_owned(),
         r#"{"paymentId":"1","merchantId":"12","amount":10}"#.to_owned(),
         r#"{"paymentId":"1","debitRequestId":"d-1","amount":10}"#.to_owned(),
-        r#"{"paymentId":1,"debitRequestId":"d-1","merchantId":12,"amount":10}"#.to_owned(),
     ] {
         asks.push(post("/ledger/payouts", body));
     }
@@ -615,7 +592,6 @@ fn edges() -> Vec<Ask> {
         r#"{"paymentId":"{payment}"}"#,
         r#"{"paymentId":"p-1"}"#,
         r#"{}"#,
-        r#"{"paymentId":12}"#,
         r#"{"paymentId":"1234567890123456789"}"#,
         r#"{"paymentId":[1]}"#,
     ] {
@@ -625,7 +601,6 @@ fn edges() -> Vec<Ask> {
         r#"{"requestId":"{id}"}"#,
         r#"{"requestId":"has space"}"#,
         r#"{}"#,
-        r#"{"requestId":12}"#,
         r#"{"requestId":{}}"#,
     ] {
         asks.push(post("/ledger/transfers/confirm", body));

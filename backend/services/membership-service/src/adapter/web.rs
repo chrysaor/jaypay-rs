@@ -9,16 +9,15 @@ use axum::{
     routing::{get, post},
 };
 use jaypay_common::{
+    body,
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
-    instant,
-    jackson::{Fields, Unreadable},
-    java,
+    instant, java,
     paging::Page,
     service_identity,
-    staff::{self, Requester},
+    staff::{self, ReasonSent, Requester},
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     Memberships,
@@ -150,14 +149,12 @@ async fn register(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let mut request: SignUpRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
         Err(refused) => return refused.answer(path),
     };
-    let Ok(request) = SignUpRequest::read(&fields) else {
-        return default_error(StatusCode::BAD_REQUEST, path);
-    };
-    if request.corp && headers.contains_key(SITE_HEADER) {
+    let reason = std::mem::take(&mut request.reason);
+    if request.corp == Some(true) && headers.contains_key(SITE_HEADER) {
         return CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN);
     }
     let sign_up = match request.check() {
@@ -166,7 +163,7 @@ async fn register(
     };
     let by = match staff::requester(&headers) {
         Requester::CustomerSite => ChangedBy::Member,
-        Requester::AdminConsole => match staff_changed(&fields, &headers) {
+        Requester::AdminConsole => match staff_changed(reason, &headers) {
             Ok(by) => by,
             Err(refused) => return *refused,
         },
@@ -192,13 +189,11 @@ async fn modify(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let mut request: EditRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
         Err(refused) => return refused.answer(path),
     };
-    let Ok(request) = EditRequest::read(&fields) else {
-        return default_error(StatusCode::BAD_REQUEST, path);
-    };
+    let reason = std::mem::take(&mut request.reason);
     let edit = match request.check() {
         Ok(edit) => edit,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
@@ -209,7 +204,7 @@ async fn modify(
         }
         ChangedBy::Member
     } else {
-        match staff_changed(&fields, &headers) {
+        match staff_changed(reason, &headers) {
             Ok(by) => by,
             Err(refused) => return *refused,
         }
@@ -275,11 +270,11 @@ async fn check_account_again(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let fields = match Fields::json(&headers, &body) {
-        Ok(fields) => fields,
+    let reason: ReasonSent = match body::read(&headers, &body) {
+        Ok(reason) => reason,
         Err(refused) => return refused.answer(path),
     };
-    let by = match staff_changed(&fields, &headers) {
+    let by = match staff_changed(reason, &headers) {
         Ok(by) => by,
         Err(refused) => return *refused,
     };
@@ -302,8 +297,8 @@ async fn check_account_again(
     }
 }
 
-fn staff_changed(fields: &Fields, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
-    let reason = staff::staff_reason(fields, headers)?;
+fn staff_changed(sent: ReasonSent, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
+    let reason = staff::staff_reason(sent, headers)?;
     Ok(ChangedBy::Staff(StaffReason {
         code: reason.code.to_owned(),
         note: reason.note,
@@ -581,57 +576,54 @@ fn accounts_failed(failed: AccountsFailed) -> Response {
     }
 }
 
+#[derive(Deserialize)]
 struct SignUpRequest {
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     email: Option<String>,
+    #[serde(default)]
     password: Option<String>,
+    #[serde(default)]
     address: Option<String>,
-    corp: bool,
+    #[serde(default)]
+    corp: Option<bool>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 impl SignUpRequest {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            name: fields.text("name")?,
-            email: fields.text("email")?,
-            password: fields.text("password")?,
-            address: fields.text("address")?,
-            corp: fields.flag("corp")?,
-        })
-    }
-
     fn check(self) -> Result<SignUp, Rejection> {
         Ok(SignUp {
             name: name(self.name)?,
             email: email(self.email)?,
             password: required(self.password, "PASSWORD_REQUIRED", "Send a password.")?,
             address: address(self.address)?,
-            corp: self.corp,
+            corp: self.corp.unwrap_or(false),
         })
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct EditRequest {
+    #[serde(default)]
     membership_id: Option<String>,
+    #[serde(default)]
     name: Option<String>,
+    #[serde(default)]
     email: Option<String>,
+    #[serde(default)]
     address: Option<String>,
-    valid: bool,
-    corp: bool,
+    #[serde(default)]
+    valid: Option<bool>,
+    #[serde(default)]
+    corp: Option<bool>,
+    #[serde(flatten)]
+    reason: ReasonSent,
 }
 
 impl EditRequest {
-    fn read(fields: &Fields) -> Result<Self, Unreadable> {
-        Ok(Self {
-            membership_id: fields.text("membershipId")?,
-            name: fields.text("name")?,
-            email: fields.text("email")?,
-            address: fields.text("address")?,
-            valid: fields.flag("valid")?,
-            corp: fields.flag("corp")?,
-        })
-    }
-
     fn check(self) -> Result<Edit, Rejection> {
         let edit = Edit {
             membership_id: required(
@@ -642,9 +634,9 @@ impl EditRequest {
             name: name(self.name)?,
             email: email(self.email)?,
             address: address(self.address)?,
-            corp: self.corp,
+            corp: self.corp.unwrap_or(false),
         };
-        if !self.valid {
+        if self.valid != Some(true) {
             return Err(Rejection::new(
                 "MEMBERSHIP_MUST_STAY_VALID",
                 "A membership cannot be made invalid, so nothing changed.",

@@ -215,21 +215,31 @@ async fn the_event_registration_stores_the_account_without_asking_about_the_memb
 }
 
 #[tokio::test]
-async fn reads_the_fields_of_a_registration_the_way_jackson_does() {
+async fn reads_a_field_of_a_registration_only_in_its_own_json_type() {
     let banking = Banking::start().await;
     banking.members.answer("12", Reply::member(true));
+    let path = "/banking/account/register";
+
+    for refused in [
+        r#"{"membershipId":12,"bankName":"KB","bankAccountNumber":"1","valid":true}"#,
+        r#"{"membershipId":"12","bankName":true,"bankAccountNumber":"1","valid":true}"#,
+        r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":1.50,"valid":true}"#,
+        r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":"1","valid":"TRUE"}"#,
+        r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":"1","valid":1}"#,
+    ] {
+        let (status, answer) = banking.post_json(path, refused).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}: {answer}");
+        assert_default_error(&answer, 400, "Bad Request", path);
+    }
 
     let (status, answer) = banking
         .post_json(
-            "/banking/account/register",
-            r#"{"membershipId":12,"bankName":true,"bankAccountNumber":1.50,"valid":"TRUE","unknown":[1]}"#,
+            path,
+            r#"{"membershipId":"12","bankName":"KB","bankAccountNumber":"1","valid":true,"unknown":[1]}"#,
         )
         .await;
-
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert_eq!(answer["membershipId"], "12");
-    assert_eq!(answer["bankName"], "true");
-    assert_eq!(answer["bankAccountNumber"], "1.50");
     assert_eq!(answer["linkedStatusIsValid"], true);
 }
 

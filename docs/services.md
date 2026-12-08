@@ -27,6 +27,8 @@ No transaction is open while a service calls another service or the bank, and a 
 | payment-service | The row of `payment`, then the advisory lock of the merchant, for its payouts or for its refund limit, then the row of `merchant`, then the row of `refund`. An action on a payout locks that payout only. The sweeps take their rows with `SKIP LOCKED`. |
 | every service with approvals | One row of `approval_request`. |
 
+Every service reads a request body into a struct of its own through `backend/libs/common/src/body.rs`, each field in its JSON type only: text as a string, an amount as an integer, a flag as `true` or `false`. A body that does not fit answers 400 and a content type that is not JSON 415, and a field the struct does not name is ignored, decision [0099](decisions/0099-a-request-body-is-read-into-a-struct-in-its-own-json-types.md).
+
 money-service, remittance-service and payment-service hand each flow step to a queue of 1024 steps and never wait for Kafka on the request thread, in a saga step or in a settlement run. One task sends the steps in order and connects to the broker on the first one, so the service starts and answers while Kafka does not answer. A send that gets no answer within 2 seconds is dropped with a `WARN` line, and the next step connects again. A step that finds the queue full is dropped with a `WARN` line too, so a flow can miss steps in the admin console while Kafka is down, and the top-up, the remittance or the payment itself is not held back.
 
 ## Log levels
