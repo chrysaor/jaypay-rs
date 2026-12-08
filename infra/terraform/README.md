@@ -4,7 +4,7 @@
 infra/terraform/
   modules/
     state-bucket/   the S3 bucket that holds the Terraform state of every environment
-    network/        a VPC over two availability zones with public and private subnets and one NAT gateway
+    network/        a VPC over two availability zones with public and private subnets and a NAT gateway in each zone
     cluster/        an EKS cluster with one managed node group
     database/       an Aurora PostgreSQL Serverless v2 cluster that pauses without a connection
     secrets/        the secrets of the environments in Secrets Manager, and the role with which External Secrets Operator reads them
@@ -42,7 +42,7 @@ For each environment the module also creates an IAM policy that allows listing, 
 `modules/network` creates a VPC, `10.0.0.0/16` unless `cidr` says otherwise, over the availability zones in `zones`:
 
 - a public and a private subnet in each zone, each a sixteenth of the network, the public ones from the lower half and the private ones from the upper half
-- one internet gateway, and one NAT gateway in the first zone through which every private subnet leaves. When that zone fails, the private subnets reach nothing outside. One gateway is the price of a first run, not of production
+- one internet gateway, and in each zone a NAT gateway with its address in the public subnet and a route table for the private subnet, so a private subnet leaves through the gateway of its own zone. A zone that fails takes only its own way out
 - no subnet gives an instance a public address
 - the default security group without a rule
 - a flow log of all traffic in a log group of the module, kept for `log_retention_days`, 7, and encrypted with a KMS key that only CloudWatch Logs uses for that group
@@ -122,7 +122,7 @@ Only after the owner confirmed the AWS profile and the budget, in the directory 
 3. Before the end, delete the namespaces of the stack and wait until their volumes are gone. A volume or a load balancer that Kubernetes created is unknown to Terraform, stays after `destroy`, costs money, and a load balancer keeps the network from being deleted.
 4. `terraform destroy`.
 
-While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for the NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateway, for the logs of the control plane and the flow log of the network, and for the storage and the secret of the database. Each of the four KMS keys costs a monthly fee while it exists.
+While it runs, the environment costs by the hour for the control plane of the cluster, for each node with its disk, for each NAT gateway with its address and for the capacity of the database while it is not paused, and by the amount for the traffic through the NAT gateways, for the logs of the control plane and the flow log of the network, and for the storage and the secret of the database. Each of the four KMS keys costs a monthly fee while it exists.
 
 `terraform destroy` removes everything the modules created, and that includes what a console does not show next to the cluster:
 

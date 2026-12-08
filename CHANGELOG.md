@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- The Terraform module `network` creates a NAT gateway in each zone, and a private subnet leaves through the gateway of its own zone. An environment costs one more gateway and one more address by the hour ([#411](https://github.com/chrysaor/jaypay-rs/issues/411))
+
 ### Security
 
 - Keycloak runs the new build of the image 26.8.2 in Compose and in every environment. It fixes three findings of `sqlite-libs`, whose exceptions leave `image-exceptions.json` ([#401](https://github.com/chrysaor/jaypay-rs/issues/401))
