@@ -19,7 +19,7 @@ use tracing::{Instrument, error, field::Empty, info, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
-    database::{self, Database},
+    database::{self, Busy, Database},
     error::{Refusal, default_error},
     metrics::Metrics,
     observability,
@@ -189,10 +189,12 @@ async fn observe(
     let started = Instant::now();
     let (response, busy) =
         database::telling_busy(database, next.run(request).instrument(span.clone())).await;
-    let response = if busy && response.status().is_server_error() {
-        database_busy()
-    } else {
-        response
+    let response = match busy {
+        Some(busy) if response.status().is_server_error() => try_again(match busy {
+            Busy::Pool => DATABASE_BUSY,
+            Busy::Record => RECORD_BUSY,
+        }),
+        _ => response,
     };
     let status = response.status();
     span.record("http.response.status_code", status.as_u16());
@@ -216,8 +218,13 @@ const DATABASE_BUSY: Refusal = Refusal {
     message: "Every database connection of the service was in use. Send the request again.",
 };
 
-fn database_busy() -> Response {
-    let mut response = DATABASE_BUSY.answer(StatusCode::SERVICE_UNAVAILABLE);
+const RECORD_BUSY: Refusal = Refusal {
+    error: "RECORD_BUSY",
+    message: "Another request was changing the same record. Send the request again.",
+};
+
+fn try_again(refusal: Refusal) -> Response {
+    let mut response = refusal.answer(StatusCode::SERVICE_UNAVAILABLE);
     response
         .headers_mut()
         .insert(RETRY_AFTER, HeaderValue::from_static("1"));

@@ -81,6 +81,7 @@ async fn a_request_that_gets_no_connection_in_time_is_told_to_try_again() {
     let pool = Pool {
         size: 2,
         wait: WAIT,
+        ..Pool::default()
     };
     let (_container, database) = connected(&metrics, pool).await;
     let service = serve(database.clone(), metrics.clone()).await;
@@ -124,6 +125,7 @@ async fn a_database_that_does_not_answer_is_a_server_error_and_not_a_full_pool()
     let pool = Pool {
         size: 2,
         wait: WAIT,
+        ..Pool::default()
     };
     let (container, database) = connected(&metrics, pool).await;
     let service = serve(database, metrics.clone()).await;
@@ -141,6 +143,7 @@ async fn a_transaction_waits_for_a_connection_no_longer_than_any_other_caller() 
     let pool = Pool {
         size: 1,
         wait: WAIT,
+        ..Pool::default()
     };
     let (_container, database) = connected(&metrics, pool).await;
     let _held = database.begin().await.unwrap();

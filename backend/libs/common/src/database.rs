@@ -33,6 +33,12 @@ use crate::{
 pub const POOL_SIZE: u32 = 10;
 pub const POOL_WAIT: Duration = Duration::from_secs(3);
 const POOL_WAIT_MS: u32 = 3000;
+pub const LOCK_WAIT: Duration = Duration::from_secs(1);
+const LOCK_WAIT_MS: u32 = 1000;
+pub const IDLE_TRANSACTION: Duration = Duration::from_secs(10);
+const IDLE_TRANSACTION_MS: u32 = 10_000;
+const LOCK_NOT_GIVEN: &str = "55P03";
+const DEADLOCK: &str = "40P01";
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
 pub const START_WAIT: Duration = Duration::from_secs(120);
 const START_RETRY: Duration = Duration::from_secs(1);
@@ -42,10 +48,18 @@ pub const ID_BLOCK: i64 = 50;
 const FIRST_ID: i64 = 1;
 
 static TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
+static LOCK_TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
+static DEADLOCKS: LazyLock<Counter> = LazyLock::new(Counter::default);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Busy {
+    Pool,
+    Record,
+}
 
 struct Asked {
     database: Option<Database>,
-    busy: Cell<bool>,
+    busy: Cell<Option<Busy>>,
 }
 
 tokio::task_local! {
@@ -53,13 +67,25 @@ tokio::task_local! {
 }
 
 pub fn noted(failure: &sqlx::Error) {
-    if matches!(failure, sqlx::Error::PoolTimedOut) {
-        TIMEOUTS.inc();
-        let _ = ASKED.try_with(|asked| {
-            if asked.database.as_ref().is_some_and(Database::full) {
-                asked.busy.set(true);
-            }
-        });
+    match failure {
+        sqlx::Error::PoolTimedOut => {
+            TIMEOUTS.inc();
+            let _ = ASKED.try_with(|asked| {
+                if asked.database.as_ref().is_some_and(Database::full) {
+                    asked.busy.set(Some(Busy::Pool));
+                }
+            });
+        }
+        sqlx::Error::Database(refused) => {
+            let counter = match refused.code().as_deref() {
+                Some(LOCK_NOT_GIVEN) => &LOCK_TIMEOUTS,
+                Some(DEADLOCK) => &DEADLOCKS,
+                _ => return,
+            };
+            counter.inc();
+            let _ = ASKED.try_with(|asked| asked.busy.set(Some(Busy::Record)));
+        }
+        _ => {}
     }
 }
 
@@ -67,13 +93,21 @@ pub(crate) fn timeouts() -> Counter {
     TIMEOUTS.clone()
 }
 
+pub(crate) fn lock_timeouts() -> Counter {
+    LOCK_TIMEOUTS.clone()
+}
+
+pub(crate) fn deadlocks() -> Counter {
+    DEADLOCKS.clone()
+}
+
 pub(crate) async fn telling_busy<F: Future>(
     database: Option<Database>,
     work: F,
-) -> (F::Output, bool) {
+) -> (F::Output, Option<Busy>) {
     let asked = Asked {
         database,
-        busy: Cell::new(false),
+        busy: Cell::new(None),
     };
     ASKED
         .scope(asked, async {
@@ -87,6 +121,8 @@ pub(crate) async fn telling_busy<F: Future>(
 pub struct Pool {
     pub size: u32,
     pub wait: Duration,
+    pub lock_wait: Duration,
+    pub idle_transaction: Duration,
 }
 
 impl Default for Pool {
@@ -94,6 +130,8 @@ impl Default for Pool {
         Self {
             size: POOL_SIZE,
             wait: POOL_WAIT,
+            lock_wait: LOCK_WAIT,
+            idle_transaction: IDLE_TRANSACTION,
         }
     }
 }
@@ -105,6 +143,14 @@ impl Pool {
             wait: Duration::from_millis(u64::from(config::count_or(
                 "DATABASE_POOL_WAIT_MS",
                 POOL_WAIT_MS,
+            )?)),
+            lock_wait: Duration::from_millis(u64::from(config::count_or(
+                "DATABASE_LOCK_WAIT_MS",
+                LOCK_WAIT_MS,
+            )?)),
+            idle_transaction: Duration::from_millis(u64::from(config::count_or(
+                "DATABASE_IDLE_TRANSACTION_MS",
+                IDLE_TRANSACTION_MS,
             )?)),
         })
     }
@@ -163,6 +209,13 @@ impl Database {
             options = options.password(password);
         }
         answering(&options, wait).await?;
+        let options = options.options([
+            ("lock_timeout", sized.lock_wait.as_millis()),
+            (
+                "idle_in_transaction_session_timeout",
+                sized.idle_transaction.as_millis(),
+            ),
+        ]);
         let pool = PgPoolOptions::new()
             .max_connections(sized.size)
             .acquire_timeout(sized.wait)
@@ -180,7 +233,13 @@ impl Database {
 
     pub async fn migrate(&self, mut migrator: Migrator) -> Result<(), MigrateError> {
         migrator.set_ignore_missing(true);
-        migrator.run(&self.pool).await
+        let mut connection = self.pool.acquire().await?;
+        sqlx::query("SET lock_timeout = 0")
+            .execute(&mut *connection)
+            .await?;
+        let migrated = migrator.run(&mut *connection).await;
+        connection.close().await?;
+        migrated
     }
 
     pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, sqlx::Error> {
