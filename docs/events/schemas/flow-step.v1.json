@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "flow-step.v1.json",
+  "title": "flow.step, version 1",
+  "description": "A step of a flow happened in a service",
+  "type": "object",
+  "required": [
+    "flowType",
+    "flowId",
+    "step",
+    "service",
+    "outcome",
+    "occurredAt"
+  ],
+  "properties": {
+    "flowType": {
+      "type": "string",
+      "enum": [
+        "RECHARGE",
+        "REMITTANCE",
+        "PAYMENT",
+        "SETTLEMENT",
+        "REFUND"
+      ],
+      "description": "The kind of flow"
+    },
+    "flowId": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The id of the flow"
+    },
+    "step": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The step, one of the steps of its kind of flow"
+    },
+    "service": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The service that says so"
+    },
+    "outcome": {
+      "type": "string",
+      "enum": [
+        "IN_PROGRESS",
+        "SUCCEEDED",
+        "FAILED"
+      ],
+      "description": "How the step ended"
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "Why a step failed"
+    },
+    "occurredAt": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\\.[0-9]{1,9})?Z$",
+      "description": "When it happened, in UTC"
+    },
+    "membershipId": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The member the flow is for"
+    },
+    "amount": {
+      "type": [
+        "integer",
+        "null"
+      ],
+      "description": "The amount in won"
+    }
+  }
+}

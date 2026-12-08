@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- `docs/events/asyncapi.json` describes every Kafka topic, with a JSON Schema file for each record in `docs/events/schemas/`. `make verify` fails when a service writes or reads a topic the document does not name, when a producer writes a record its schema refuses, and when the events table of `docs/events.md` differs from the document ([#416](https://github.com/chrysaor/jaypay-rs/issues/416))
+
 ### Changed
 
 - money-query-service and event-flow-service read a Kafka record in an envelope with `id`, `type`, `version`, `occurredAt`, `flowId`, `subject` and `payload`, and still read the shape without it, which the producers keep writing in this release. A record with a version the reader does not know is parked with that cause. `docs/events.md` lists the events and what a producer may change ([#413](https://github.com/chrysaor/jaypay-rs/issues/413))

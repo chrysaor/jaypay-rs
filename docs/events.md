@@ -28,14 +28,25 @@ Every event has the same seven fields around its payload, decision [0108](decisi
 }
 ```
 
-The code is `backend/libs/common/src/event.rs`.
+The code is `backend/libs/common/src/event.rs`, and the schema is [`docs/events/schemas/envelope.json`](events/schemas/envelope.json).
+
+## The document and the schemas
+
+[`docs/events/asyncapi.json`](events/asyncapi.json) is an AsyncAPI 3.0 document of every topic: its address, the services that write and read it, and its message. The shape of each payload is a JSON Schema file in [`docs/events/schemas/`](events/schemas/), named `<type>.v<version>.json`. A client of another team can be generated from these files.
+
+The gate holds them to the code, decision [0109](decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md):
+
+- `scripts/verify/events.py`, in the `docs` step, fails when a service writes or reads a topic the document does not name, when the document names one the code does not use, when a schema file is missing or named by nothing, and when the table below differs from the document.
+- A test builds a record from the type each producer writes with and validates it against the schema: `tests/event_schemas.rs` of money-service and of the shared library. A producer that writes what the schema refuses fails the build.
+
+After a change of the document, `make events` writes the table below again.
 
 ## The events
 
 | Type | Topic | Written by | Read by | `subject` | Newest version | Payload |
 | --- | --- | --- | --- | --- | --- | --- |
-| `wallet.recharged` | `jaypay.wallet.recharged` | money-service | money-query-service | The member | 1 | `rechargingRequestId`, `membershipId`, `amount`, `rechargedAt` |
-| `flow.step` | `jaypay.flow.events` | money-service, remittance-service, payment-service | event-flow-service | The flow id | 1 | `flowType`, `flowId`, `step`, `service`, `outcome`, `reason`, `occurredAt`, `membershipId`, `amount` |
+| `wallet.recharged` | `jaypay.wallet.recharged` | money-service | money-query-service | The member | 1 | `rechargingRequestId`, `membershipId`, `amount`, `rechargedAt`, `messageId` |
+| `flow.step` | `jaypay.flow.events` | money-service, payment-service, remittance-service | event-flow-service | The flow id | 1 | `flowType`, `flowId`, `step`, `service`, `outcome`, `reason`, `occurredAt`, `membershipId`, `amount` |
 
 ## Where the move to the envelope stands
 
@@ -62,4 +73,4 @@ A record with a version after the newest the reader knows, with another type, wi
 
 ## The tests that hold the shapes
 
-For each topic a test builds the record from the type the producer writes with and hands it to the function the reader reads with: `tests/shapes.rs` of money-query-service and of event-flow-service. Each covers the shape of today, the envelope, a field that was added, and a version after the newest. A producer that drops or renames a field fails them.
+Beside the schema tests above, for each topic a test builds the record from the type the producer writes with and hands it to the function the reader reads with: `tests/shapes.rs` of money-query-service and of event-flow-service. Each covers the shape of today, the envelope, a field that was added, and a version after the newest. A producer that drops or renames a field fails them.
