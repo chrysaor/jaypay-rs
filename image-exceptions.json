@@ -555,18 +555,6 @@
         {
           "id": "CVE-2026-102554",
           "package": "com.google.guava:guava"
-        },
-        {
-          "id": "CVE-2026-119373",
-          "package": "sqlite-libs"
-        },
-        {
-          "id": "CVE-2026-119379",
-          "package": "sqlite-libs"
-        },
-        {
-          "id": "CVE-2026-119586",
-          "package": "sqlite-libs"
         }
       ]
     },
