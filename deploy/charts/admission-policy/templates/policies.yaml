@@ -1,0 +1,42 @@
+{{- $every := list "containers" "initContainers" "ephemeralContainers" }}
+{{- $kept := list "containers" "initContainers" }}
+{{- $pinned := "c.image.matches('@sha256:[0-9a-f]{64}$')" }}
+{{- if .Values.unpinnedImages }}
+{{- $prefixes := list }}
+{{- range .Values.unpinnedImages }}
+{{- $prefixes = append $prefixes (printf "'%s'" .) }}
+{{- end }}
+{{- $pinned = printf "(%s || [%s].exists(prefix, c.image.startsWith(prefix)))" $pinned (join ", " $prefixes) }}
+{{- end }}
+{{- $nonRoot := "(has(c.securityContext) && has(c.securityContext.runAsNonRoot) ? c.securityContext.runAsNonRoot : variables.podRunsAsNonRoot) && !(has(c.securityContext) && has(c.securityContext.runAsUser) ? c.securityContext.runAsUser == 0 : variables.podRunsAsRoot)" }}
+{{- $noEscalation := "has(c.securityContext) && has(c.securityContext.allowPrivilegeEscalation) && !c.securityContext.allowPrivilegeEscalation" }}
+{{- $memoryLimit := "has(c.resources) && has(c.resources.limits) && 'memory' in c.resources.limits" }}
+{{- $rule := dict "root" . "rule" "pinned-image" }}
+{{ include "admission-policy.policy" $rule }}
+  validations:
+    - expression: {{ include "admission-policy.every" (dict "groups" $every "check" $pinned) | quote }}
+      message: every container, init container and ephemeral container must run an image pinned by digest, as name@sha256:digest
+---
+{{ include "admission-policy.binding" $rule }}
+{{- $rule = dict "root" . "rule" "non-root" }}
+---
+{{ include "admission-policy.policy" $rule }}
+    - name: podRunsAsNonRoot
+      expression: has(object.spec.securityContext) && has(object.spec.securityContext.runAsNonRoot) && object.spec.securityContext.runAsNonRoot
+    - name: podRunsAsRoot
+      expression: has(object.spec.securityContext) && has(object.spec.securityContext.runAsUser) && object.spec.securityContext.runAsUser == 0
+  validations:
+    - expression: {{ include "admission-policy.every" (dict "groups" $every "check" $nonRoot) | quote }}
+      message: "every container, init container and ephemeral container must set runAsNonRoot: true, itself or through the pod, and must not set runAsUser: 0"
+    - expression: {{ include "admission-policy.every" (dict "groups" $every "check" $noEscalation) | quote }}
+      message: "every container, init container and ephemeral container must set allowPrivilegeEscalation: false"
+---
+{{ include "admission-policy.binding" $rule }}
+{{- $rule = dict "root" . "rule" "memory-limit" }}
+---
+{{ include "admission-policy.policy" $rule }}
+  validations:
+    - expression: {{ include "admission-policy.every" (dict "groups" $kept "check" $memoryLimit) | quote }}
+      message: every container and init container must set resources.limits.memory
+---
+{{ include "admission-policy.binding" $rule }}

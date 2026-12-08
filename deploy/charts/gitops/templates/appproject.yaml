@@ -17,4 +17,10 @@ spec:
   destinations:
     - server: https://kubernetes.default.svc
       namespace: {{ .Values.namespace }}
-  clusterResourceWhitelist: []
+  clusterResourceWhitelist:
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicy
+      name: jaypay-{{ .Values.namespace }}-*
+    - group: admissionregistration.k8s.io
+      kind: ValidatingAdmissionPolicyBinding
+      name: jaypay-{{ .Values.namespace }}-*
