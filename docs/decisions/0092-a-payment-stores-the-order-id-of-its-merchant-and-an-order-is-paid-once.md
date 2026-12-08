@@ -41,7 +41,7 @@ The agent that built #290 chose the following within what the owner set.
 
 ## What we gave up
 
-- An order whose payment failed, or whose session expired, cannot be tried again under the same order number. The merchant opens a session under another one, as decision [0044](0044-a-merchant-takes-a-payment-through-a-checkout-session.md) and #328 left it, so one order of the shop can have two order numbers here. Toss Payments refuses only an order number that was approved or cancelled.
+- An order whose payment failed, or whose session expired, cannot be tried again under the same order number. The merchant opens a session under another one, as decision [0044](archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) and #328 left it, so one order of the shop can have two order numbers here. Toss Payments refuses only an order number that was approved or cancelled.
 - `POST /payment/request` takes no order number, so a merchant paid that way finds the payment only by its payment id or its request id.
 - The rule that gives a payment its order is in a trigger and not in the code of the service.
 - The order number of a merchant has the form of #201, 1 to 64 letters, digits, `-` or `_`, and no merchant sets whether a second payment of an order is allowed, as PayPal lets an account do.
@@ -59,5 +59,5 @@ The agent that built #290 chose the following within what the owner set.
 - [#328](https://github.com/chrysaor/jaypay-rs/issues/328)
 - [#281](https://github.com/chrysaor/jaypay-rs/issues/281)
 - [#201](https://github.com/chrysaor/jaypay-rs/issues/201)
-- [0044](0044-a-merchant-takes-a-payment-through-a-checkout-session.md)
+- [0044](archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md)
 - [0064](0064-a-merchant-reads-its-own-payments-and-payouts-with-its-api-key-or-as-the-signed-in-member.md)

@@ -46,5 +46,5 @@ For the signed-in member, two sites of the gateway could carry the reads: the cu
 
 - [#281](https://github.com/chrysaor/jaypay-rs/issues/281)
 - [#282](https://github.com/chrysaor/jaypay-rs/issues/282)
-- [0044](0044-a-merchant-takes-a-payment-through-a-checkout-session.md)
+- [0044](archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md)
 - [0058](0058-a-paid-payment-that-is-not-paid-out-is-listed-with-its-reason-and-a-payout-is-only-asked-again.md)

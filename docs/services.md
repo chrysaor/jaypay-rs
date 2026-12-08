@@ -19,7 +19,7 @@ Members of the customer site: sign up, look-up, edits and the customer tokens.
 
 The other services call `GET /memberships/{membershipId}` to check that a member exists and is valid. money-query-service uses the same call to read the member's address. money-aggregation-service calls `GET /memberships/address/{addressName}` to list the members at one address.
 
-- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service reads again once a second for up to 120 seconds and then fails to start, see decisions [0029](decisions/0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) and [0039](decisions/0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md).
+- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service reads again once a second for up to 120 seconds and then fails to start, see decisions [0029](decisions/archive/0001-0050/0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) and [0039](decisions/archive/0001-0050/0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md).
 - The service issues and checks no tokens. Customers sign in at Keycloak, and the gateway checks the token.
 - **Responsibility**: the record of each member: sign-up, look-up, edits, and the account at Keycloak that goes with it.
 - **Owns**: the tables of the row Database. No other service writes them.
@@ -162,7 +162,7 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
-money-query-service calls `GET /memberships/{membershipId}` on membership-service to read the address of the member of each top-up. When membership-service fails or does not answer, it asks again every 2 seconds for 15 seconds, and the records behind wait. After that time it leaves the top-up out of the region total and logs one `ERROR` with the recharge id, the member and the amount. A top-up of a member that does not exist or has no address is left out with a `WARN`. The code is in `backend/services/money-query-service`, see decision [0014](decisions/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md).
+money-query-service calls `GET /memberships/{membershipId}` on membership-service to read the address of the member of each top-up. When membership-service fails or does not answer, it asks again every 2 seconds for 15 seconds, and the records behind wait. After that time it leaves the top-up out of the region total and logs one `ERROR` with the recharge id, the member and the amount. A top-up of a member that does not exist or has no address is left out with a `WARN`. The code is in `backend/services/money-query-service`, see decision [0014](decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md).
 
 - **Responsibility**: the total that saga top-ups added per address, kept as a read model.
 - **Owns**: the tables of the row Database.

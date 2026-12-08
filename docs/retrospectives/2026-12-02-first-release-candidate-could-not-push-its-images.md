@@ -17,7 +17,7 @@ The deletion broke the tests because seven services have tests that run the Java
 
 ## Fix
 
-The Rust images are published as `ghcr.io/chrysaor/jaypay-rs-<name>`, see [decision 0018](../decisions/0018-rust-images-are-published-as-jaypay-rs.md). The packages of the Java version were restored within the time GitHub keeps a deleted package.
+The Rust images are published as `ghcr.io/chrysaor/jaypay-rs-<name>`, see [decision 0018](../decisions/archive/0001-0050/0018-rust-images-are-published-as-jaypay-rs.md). The packages of the Java version were restored within the time GitHub keeps a deleted package.
 
 ## What changed so it is caught next time
 
