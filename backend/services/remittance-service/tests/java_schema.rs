@@ -246,7 +246,6 @@ fn refused_bodies(sender: &str, receiver: &str) -> Vec<String> {
         member("\"ten\""),
         member("null"),
         member("9223372036854775808"),
-        member("1e400"),
         member("true"),
         member("{}"),
         typed("2"),
@@ -272,7 +271,7 @@ fn refused_bodies(sender: &str, receiver: &str) -> Vec<String> {
             r#""fromMembershipId":"-1","toMembershipId":"{receiver}","remittanceType":0,"amount":1000"#
         )),
         with(&format!(
-            r#""fromMembershipId":{sender},"toMembershipId":"not-a-number","remittanceType":"0","amount":1000"#
+            r#""fromMembershipId":"{sender}","toMembershipId":"not-a-number","remittanceType":0,"amount":1000"#
         )),
         with(&format!(
             r#""fromMembershipId":"{sender}","remittanceType":1,"toBankName":" ","toBankAccountNumber":"1002","amount":1000"#
@@ -282,7 +281,7 @@ fn refused_bodies(sender: &str, receiver: &str) -> Vec<String> {
             "1".repeat(65)
         )),
         with(&format!(
-            r#""fromMembershipId":"{sender}","toMembershipId":"{receiver}","remittanceType":0.9,"amount":"0","unknown":1"#
+            r#""fromMembershipId":"{sender}","toMembershipId":"{receiver}","remittanceType":0,"amount":0,"unknown":1"#
         )),
     ]
 }

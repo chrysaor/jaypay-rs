@@ -1,5 +1,6 @@
 pub mod approval;
 pub mod approval_book;
+pub mod body;
 pub mod config;
 pub mod consumer;
 pub mod customer;
