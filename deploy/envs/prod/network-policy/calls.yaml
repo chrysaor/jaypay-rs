@@ -2,6 +2,7 @@ gateway:
   banking-service: [http]
   event-flow-service: [http]
   frontend-admin: [http]
+  frontend-developers: [http]
   frontend-partner: [http]
   frontend-settlement: [http]
   frontend-web: [http]

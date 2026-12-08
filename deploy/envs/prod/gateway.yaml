@@ -1,5 +1,7 @@
 gatewayClassName: envoy-gateway
 staff:
   issuer: http://localhost:8091/realms/staff
+shopSite:
+  enabled: false
 customerSite:
   issuer: http://localhost:8090/realms/customer

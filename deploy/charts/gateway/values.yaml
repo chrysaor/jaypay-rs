@@ -12,6 +12,8 @@ listeners:
   admin: 8091
   partner: 8094
   settlement: 8097
+  shop: 8098
+  developers: 8099
 nodePorts: {}
 backendPort: 8080
 connectTimeout: 5s
@@ -108,6 +110,8 @@ adminConsole:
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/reconciliation" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/changes" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-key-changes" }
+    - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/api-keys" }
+    - { role: operator, service: payment, method: DELETE, path: "/merchants/[0-9]+/api-keys/[0-9]+" }
     - { role: viewer, service: payment, method: GET, path: "/payments/[0-9]+/refunds" }
     - { role: operator, service: payment, method: POST, path: "/payments/[0-9]+/refunds" }
     - { role: viewer, service: payment, method: GET, path: "/merchants/[0-9]+/refunds" }
@@ -176,14 +180,28 @@ customerSite:
     - { service: payment, method: GET, path: "/merchants/[0-9]+/api-keys" }
     - { service: payment, method: POST, path: "/merchants/[0-9]+/api-keys" }
     - { service: payment, method: DELETE, path: "/merchants/[0-9]+/api-keys/[0-9]+" }
+    - { service: payment, method: GET, path: "/payment/checkout/cs_[0-9a-f]{32}" }
+    - { service: payment, method: POST, path: "/payment/checkout/cs_[0-9a-f]{32}/approve" }
+  merchantRoutes:
+    - { service: payment, method: POST, path: /checkout/sessions }
+    - { service: payment, method: GET, path: "/checkout/sessions/cs_[0-9a-f]{32}" }
   limits:
     all: { requests: 300, unit: Minute }
     signIn: { requests: 30, unit: Minute }
+  merchantLimit: { requests: 120, unit: Minute }
 partnerSite:
   site: frontend-partner
   identity:
     backend: keycloak
     paths: [/realms/partner/, /resources/]
+shopSite:
+  enabled: true
+  site: frontend-shop
+  server: shop-server
+  serverPath: /api/
+  limit: { requests: 60, unit: Minute }
+developersSite:
+  site: frontend-developers
 settlementSite:
   site: frontend-settlement
   audience: jaypay-settlement-site

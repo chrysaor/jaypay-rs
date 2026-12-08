@@ -33,6 +33,13 @@ remove_e2e_accounts() {
 curl -fsS -o /dev/null --max-time 10 "${E2E_WEB_URL:-http://localhost:8090}/" ||
   { echo "e2e: FAILED: the web site does not answer, run make up first" >&2; exit 1; }
 
+if [ -z "${E2E_SHOP_URL:-}" ]; then
+  python3 "$root/scripts/shop_key.py" issue &&
+    (cd "$root/infra/docker" && docker compose up -d --wait shop-server) &&
+    python3 "$root/scripts/shop_key.py" retire ||
+    { echo "e2e: FAILED: the demo shop got no API key, see make shop-key" >&2; exit 1; }
+fi
+
 work=$(mktemp -d)
 trap remove_e2e_accounts EXIT
 cd "$root/frontend"

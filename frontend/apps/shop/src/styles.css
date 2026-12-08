@@ -1,0 +1,270 @@
+:root {
+  --ink: #2b211c;
+  --ink-soft: #5f4f45;
+  --muted: #8a7a6e;
+  --line: #e4d9cc;
+  --surface: #fffdf9;
+  --canvas: #f6efe6;
+  --brand: #5b3a29;
+  --brand-dark: #432a1d;
+  --accent: #e0a458;
+  --good: #2f6f4e;
+  --good-soft: #e8f3ec;
+  --danger: #a8322a;
+  --danger-soft: #fbeceb;
+  font-family: Georgia, 'Iowan Old Style', 'Times New Roman', serif;
+  color: var(--ink);
+  background: var(--canvas);
+  line-height: 1.5;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+}
+
+h1 {
+  margin: 0 0 16px;
+  font-size: 28px;
+}
+
+h2 {
+  margin: 0 0 6px;
+  font-size: 18px;
+}
+
+a {
+  color: var(--brand);
+}
+
+code {
+  font-family: ui-monospace, 'SF Mono', Menlo, monospace;
+  font-size: 13px;
+  color: var(--ink-soft);
+}
+
+button {
+  font: inherit;
+  cursor: pointer;
+  border: 1px solid var(--brand);
+  background: var(--surface);
+  color: var(--brand);
+  border-radius: 6px;
+  padding: 8px 14px;
+}
+
+button:disabled {
+  cursor: not-allowed;
+  opacity: 0.5;
+}
+
+button.primary {
+  width: 100%;
+  background: var(--brand);
+  color: var(--surface);
+  font-weight: 700;
+  padding: 12px 14px;
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--brand-dark);
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.hint {
+  font-size: 13px;
+  margin: 8px 0 0;
+}
+
+.topbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 16px 32px;
+  background: var(--surface);
+  border-bottom: 3px solid var(--accent);
+}
+
+.brand {
+  font-size: 20px;
+  font-weight: 700;
+  color: var(--brand);
+  text-decoration: none;
+}
+
+.topbar nav {
+  display: flex;
+  gap: 20px;
+}
+
+.topbar nav a {
+  text-decoration: none;
+  padding-bottom: 2px;
+}
+
+.topbar nav a.active {
+  border-bottom: 2px solid var(--brand);
+}
+
+.content {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 32px 24px;
+}
+
+.footer {
+  text-align: center;
+  color: var(--muted);
+  font-size: 13px;
+  padding: 24px;
+}
+
+.shop {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 32px;
+  align-items: start;
+}
+
+.products {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 16px;
+}
+
+.product,
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 20px;
+}
+
+.product p {
+  margin: 0 0 10px;
+}
+
+.price {
+  font-size: 18px;
+  font-weight: 700;
+}
+
+.panel {
+  max-width: 720px;
+}
+
+.basket {
+  position: sticky;
+  top: 24px;
+}
+
+.lines {
+  list-style: none;
+  margin: 0 0 12px;
+  padding: 0;
+}
+
+.lines li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.line-price {
+  min-width: 80px;
+  text-align: right;
+}
+
+.stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.stepper button {
+  padding: 2px 10px;
+}
+
+.total {
+  display: flex;
+  justify-content: space-between;
+  font-size: 18px;
+  margin: 12px 0 16px;
+}
+
+.notice {
+  border-radius: 6px;
+  padding: 10px 12px;
+  margin: 0 0 12px;
+}
+
+.notice-error {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.notice-success {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.orders {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.orders th,
+.orders td {
+  text-align: left;
+  padding: 10px 8px;
+  border-bottom: 1px solid var(--line);
+  vertical-align: top;
+}
+
+.orders tbody th {
+  font-weight: 400;
+  word-break: break-all;
+}
+
+.status {
+  display: inline-block;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 13px;
+  background: var(--line);
+  color: var(--ink-soft);
+}
+
+.status-paid {
+  background: var(--good-soft);
+  color: var(--good);
+}
+
+.status-failed,
+.status-expired {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+@media (max-width: 800px) {
+  .shop {
+    grid-template-columns: 1fr;
+  }
+
+  .basket {
+    position: static;
+  }
+}

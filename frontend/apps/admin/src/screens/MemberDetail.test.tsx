@@ -17,6 +17,22 @@ const membershipChangesRoute = 'GET /api/membership/memberships/1/changes'
 const accountChangesRoute = 'GET /api/banking/banking/account/1/changes'
 const keyChangesRoute = 'GET /api/payment/merchants/1/api-key-changes'
 
+const keysRoute = 'GET /api/payment/merchants/1/api-keys'
+const revokeKeyRoute = 'DELETE /api/payment/merchants/1/api-keys/4'
+
+const liveKey = { keyId: 4, prefix: 'jp_4a1b2c3d', scopes: ['CHECKOUT', 'READ'], createdAt: '2026-12-01T09:00:00.000Z', revokedAt: null }
+const revokedKey = {
+  keyId: 3,
+  prefix: 'jp_9f8e7d6c',
+  scopes: ['CHECKOUT', 'READ', 'REFUND'],
+  createdAt: '2026-11-20T09:00:00.000Z',
+  revokedAt: '2026-11-30T09:00:00.000Z',
+}
+
+function merchantWithKeys(role: 'OPERATOR' | 'VIEWER', keys: object[]) {
+  return { ...signedInAs(role), [findRoute]: { body: { ...member, corp: true } }, [keysRoute]: { body: keys } }
+}
+
 function merchantChange(overrides: object) {
   return {
     changeId: 1,
@@ -433,5 +449,93 @@ describe('member detail', () => {
     expect(form.getByLabelText('Active')).toBeDisabled()
     expect(form.getByLabelText('Corporate account')).toBeDisabled()
     expect(form.queryByRole('button', { name: 'Save changes' })).not.toBeInTheDocument()
+  })
+
+  test('lists the API keys of a merchant by prefix, with their scopes and the time each was created and revoked', async () => {
+    fakeRoutes(merchantWithKeys('VIEWER', [revokedKey, liveKey]))
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    const rows = (await card.findAllByRole('row')).slice(1).map((row) => within(row).getAllByRole('cell').map((cell) => cell.textContent))
+    expect(rows).toEqual([
+      ['jp_9f8e7d6c...', 'CHECKOUT, READ, REFUND', expect.stringContaining('Nov 20, 2026'), expect.stringContaining('Nov 30, 2026'), ''],
+      ['jp_4a1b2c3d...', 'CHECKOUT, READ', expect.stringContaining('Dec 1, 2026'), 'Active', ''],
+    ])
+  })
+
+  test('a viewer sees the API keys without a way to revoke one', async () => {
+    fakeRoutes(merchantWithKeys('VIEWER', [liveKey]))
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    await card.findByText('jp_4a1b2c3d...')
+    expect(card.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  test('no staff role creates a key, because a key goes out only to the merchant', async () => {
+    fakeRoutes(merchantWithKeys('OPERATOR', []))
+    renderApp('/members/1')
+
+    const card = await region('API keys')
+    expect(await card.findByText('No API key yet.')).toBeInTheDocument()
+    expect(card.queryByRole('button')).not.toBeInTheDocument()
+  })
+
+  test('an operator revokes a key only after confirming, with the reason the record keeps', async () => {
+    const routes: Record<string, { body: unknown }> = {
+      ...merchantWithKeys('OPERATOR', [revokedKey, liveKey]),
+      [revokeKeyRoute]: { body: { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' } },
+    }
+    const requests = fakeRoutes(routes)
+    const user = renderApp('/members/1')
+    const revocations = () => requests.filter((request) => request.method === 'DELETE')
+
+    const card = await region('API keys')
+    expect(await card.findAllByRole('button', { name: /^Revoke/ })).toHaveLength(1)
+    await user.click(card.getByRole('button', { name: 'Revoke jp_4a1b2c3d...' }))
+    expect(card.getByText('Revoke jp_4a1b2c3d...? Requests with this key are refused at once.')).toBeInTheDocument()
+    await user.click(card.getByRole('button', { name: 'Keep the key' }))
+    expect(revocations()).toHaveLength(0)
+
+    await user.click(card.getByRole('button', { name: 'Revoke jp_4a1b2c3d...' }))
+    const form = within(card.getByRole('form', { name: 'Revoke jp_4a1b2c3d...' }))
+    await user.selectOptions(form.getByLabelText('Reason code'), 'OTHER')
+    await user.type(form.getByLabelText('Reason'), 'The merchant reported the key as leaked')
+    await user.type(form.getByLabelText('Reference'), 'CASE-7')
+    routes[keysRoute] = { body: [revokedKey, { ...liveKey, revokedAt: '2026-12-06T09:30:00.000Z' }] }
+    await user.click(form.getByRole('button', { name: 'Revoke the key' }))
+
+    await waitFor(() => {
+      expect(card.queryByRole('button', { name: /^Revoke/ })).not.toBeInTheDocument()
+    })
+    expect(revocations().map((request) => request.url)).toEqual(['/api/payment/merchants/1/api-keys/4'])
+    expect(jsonBody(revocations()[0])).toEqual({
+      reasonCode: 'OTHER',
+      reason: 'The merchant reported the key as leaked',
+      reference: 'CASE-7',
+    })
+    expect(card.queryByText('Active')).not.toBeInTheDocument()
+  })
+
+  test('a key that could not be revoked shows the server error and stays in the form', async () => {
+    fakeRoutes({ ...merchantWithKeys('OPERATOR', [liveKey]), [revokeKeyRoute]: { status: 500 } })
+    const user = renderApp('/members/1')
+
+    const card = await region('API keys')
+    await user.click(await card.findByRole('button', { name: 'Revoke jp_4a1b2c3d...' }))
+    await user.type(card.getByLabelText('Reason'), 'Checked')
+    await user.click(card.getByRole('button', { name: 'Revoke the key' }))
+
+    expect(await card.findByRole('alert')).toHaveTextContent('HTTP 500')
+    expect(card.getByRole('button', { name: 'Revoke the key' })).toBeEnabled()
+  })
+
+  test('a member that is not corporate has no API keys card', async () => {
+    const requests = fakeRoutes({ ...signedInAs('OPERATOR'), [findRoute]: { body: member } })
+    renderApp('/members/1')
+
+    await region('Profile')
+    expect(screen.queryByRole('region', { name: 'API keys' })).not.toBeInTheDocument()
+    expect(requests.filter((request) => request.url.includes('api-keys'))).toEqual([])
   })
 })

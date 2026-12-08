@@ -515,11 +515,11 @@ The statuses move only this way: `REQUESTED` to `PAID` or `FAILED`, and `PAID` t
 - `GET /payment/history/{membershipId}` returns the newest 50 payments the member made, newest first by the time of the request. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
 - `POST /payment/finish-settlement` takes `{"paymentId":"<id>"}`. It settles a `PAID` payment only when the last payout attempt of the payment moved money at the bank, `PAID`, `PAID_DESPITE_REFUSAL`, `CLOSED_AS_PAID` or `CLOSED_BUT_PAID`, the condition under which the settlement run settles one, which also recorded the payout in the ledger before it sent it. It then confirms the payout with `POST /ledger/payouts/confirm` on money-service and runs one `UPDATE ... SET payment_status = 'SETTLED' WHERE payment_id = $1 AND payment_status = 'PAID'` that also requires a payout attempt of the payment in one of those four states, so no caller of the store marks a payment settled that no payout paid. When the call changes the row it publishes `MERCHANT_PAID_OUT` and `PAYMENT_SETTLED`, as a settlement run does. A `PAID` payment without such an attempt answers 409 with `{"error":"PAYOUT_NOT_PAID"}`, or with `{"error":"REFUND_IN_PROGRESS"}` when its payout has not started and a refund of it is open or it is refunded in full, and nothing changes: no call to money-service, no row and no payout. When money-service does not confirm the payout, the call answers 503 with `{"error":"PAYOUT_NOT_RECORDED"}` and the payment stays `PAID` until the next run or call confirms it. The call that changes the row answers `{"paymentId":<id>,"paymentStatus":"SETTLED","alreadySettled":false}`. A payment that is already settled answers the same with `"alreadySettled":true` and changes nothing. A `REQUESTED` or `FAILED` payment answers 409 with `{"error":"PAYMENT_NOT_PAID"}`, and an unknown id answers 404 with `{"error":"PAYMENT_NOT_FOUND"}`. So it only finishes a settlement whose money already moved, which the next run would finish too, and it sends nothing to the bank. It stays for a settlement-service of 0.7.0 that runs during a rollout or a rollback. No gateway routes it, the admin console has no button for it, and auth-service refuses it to every staff role.
 
-Every answer with a payment carries `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `requestedAt` and `approvedAt`, in that order. `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again. It also checks that a change without a reason is refused, that the merchant answers why it is switched off, and that staff reads who changed its terms and the merchant reads the same history without the names.
+Every answer with a payment carries `paymentId`, `requestId`, `requestMembershipId`, `franchiseId`, `requestPrice`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `requestedAt` and `approvedAt`, in that order. `make smoke` pays a merchant, repeats the payment, pays above the balance, checks that no staff role may settle a payment by hand, checks that the settlement job settles the payment once the bank holds its payout, and checks that a merchant an operator switched off keeps its paid payment out of the settlement list and is refused a new payment, and is paid at the fee rate the operator set once it is switched on again. It also checks that a change without a reason is refused, that the merchant answers why it is switched off, and that staff reads who changed its terms and the merchant reads the same history without the names. It also issues an API key as the merchant on the customer site, opens a checkout session with the key through the gateway and is refused without one, approves it as the member, reads it as `PAID` with the key, lists the key on the admin console, where an operator revokes it with a reason and a viewer is refused, and is refused with the key once it is revoked.
 
 ### API keys and checkout sessions
 
-A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes none of these endpoints yet, and no screen calls them.
+A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes all seven, see [gateway](#gateway): the three of the keys on the customer site for the signed-in merchant, their list on the admin console for every staff role and the revocation for an operator, the two of the checkout screen on the customer site behind the customer token, and the two a key opens on the customer site without a token check, because the key is the proof. The header `X-JayPay-Customer-Site` that the gateway sets on those two changes nothing, because neither reads who is signed in.
 
 - `POST /merchants/{merchantId}/api-keys` creates a key for a corporate member and answers `keyId`, `key`, `prefix` and `createdAt`. The key is `jp_` and 64 hex digits, from 32 bytes of the operating system's random source, and this answer is the only place it is ever shown. The table `merchant_api_key` stores its SHA-256 hash, its first 11 characters as `prefix`, and the times it was created and revoked. A merchant holds any number of keys. A member that is not a corporate member answers 404 `MERCHANT_NOT_FOUND`, as `PUT /merchants/{merchantId}` does.
 - `GET /merchants/{merchantId}/api-keys` lists `keyId`, `prefix`, `scopes`, `createdAt` and `revokedAt` of each key, oldest first, and never the key or its hash.
@@ -553,7 +553,7 @@ A merchant finds a payment, a refund and a line of its statement by the order id
 A merchant checks its own sales and payouts: the payments it received, the sum of a period, its payouts, why a paid payment is not paid out yet, and whether it is switched off. Decision [0064](decisions/0064-a-merchant-reads-its-own-payments-and-payouts-with-its-api-key-or-as-the-signed-in-member.md).
 
 - Who reads. `GET /merchants/{merchantId}/payments`, `.../payments/summary`, `.../statistics`, `.../payouts`, `.../changes`, `.../api-key-changes` and `GET /merchants/{merchantId}` read the request in this order. A request of the customer site, with `X-JayPay-Customer-Site`, reads only the merchant whose member number is `X-JayPay-Member-Id`, and any other answers 403 `NOT_YOUR_MEMBERSHIP`. A request of the admin console, with `X-JayPay-Staff`, reads any merchant, and its `Authorization` header, which holds the staff token, is not read as an API key. Any other request with an `Authorization` header must carry an API key that is not revoked, and answers 401 `INVALID_API_KEY` otherwise, as the checkout sessions do, and 403 `NOT_YOUR_MERCHANT` with the key of another merchant. A request with none of the three reads any merchant, as the other endpoints of the service trust the network. A `merchantId` that is not a member number answers 400 `INVALID_MERCHANT_ID`.
-- The gateway routes the reads, the statistics, the statement, the refunds, the refund controls, the webhook endpoints and deliveries and the API keys of a merchant on the customer site for the signed-in member, for the merchant console of the customer site, and the five lists on the admin console for every staff role. Hiding a route is not the check: each of them answers 403 `NOT_YOUR_MEMBERSHIP` to a member of the customer site that names another merchant, and 404 `PAYMENT_NOT_FOUND` for a payment of another merchant. The admin console routes no registration and no rotation of a webhook endpoint, so a signing secret leaves only to the merchant. It routes no endpoint that takes an API key yet, see decision [0078](decisions/0078-the-merchant-console-reads-its-statistics-from-the-query-of-its-summary.md).
+- The gateway routes the reads, the statistics, the statement, the refunds, the refund controls, the webhook endpoints and deliveries and the API keys of a merchant on the customer site for the signed-in member, for the merchant console of the customer site, and the five lists on the admin console for every staff role. Hiding a route is not the check: each of them answers 403 `NOT_YOUR_MEMBERSHIP` to a member of the customer site that names another merchant, and 404 `PAYMENT_NOT_FOUND` for a payment of another merchant. The admin console routes no registration and no rotation of a webhook endpoint, so a signing secret leaves only to the merchant, and no creation of an API key, see decision [0078](decisions/0078-the-merchant-console-reads-its-statistics-from-the-query-of-its-summary.md). The gateway carries an API key only to the two endpoints of the checkout sessions, see [gateway](#gateway).
 - `GET /merchants/{merchantId}/payments` lists the payments of the merchant newest first by `paymentId`, each with `paymentId`, `requestId`, `orderId`, `amount`, `feeRateBasisPoints`, `fee`, `payout`, `paymentStatus`, `unpaidReason`, `requestedAt`, `approvedAt`, `refundedAmount`, what its refunds took, refused ones left out, and `refundableAmount`, what is left of a `PAID` payment whose payout has not started and 0 otherwise. `orderId` is `payment.order_id`, the order of the checkout session the payment took, and null for a payment of `POST /payment/request`, see The order of a payment above. `unpaidReason` is the reason of `GET /settlement/unpaid-payments` for a `PAID` payment and null for any other status, so `PAID` and `SETTLED` tell paid from paid out. It filters by `status`, one of the four or 400 `PAYMENT_STATUS_UNKNOWN`, by `orderId`, or 400 `INVALID_ORDER_ID`, which the index `payment_of_order` answers, and by `from` and `to`.
 - `GET /merchants/{merchantId}/payments/summary` sums the `PAID` and `SETTLED` payments of a period: `count`, `sales`, the sum of the amounts, `fees`, `paidOut`, the payouts of the `SETTLED` ones, and `notPaidOut`, the payouts of the `PAID` ones, and `refunds`, the amounts refunded, with `merchantId`, `from` and `to`. `fees`, `paidOut` and `notPaidOut` are what is left after the refunds. Each payment stores its fee and its payout and the two add up to its amount, so `sales - refunds` is `paidOut + fees + notPaidOut`, and the sums are those of the same period of the list. A merchant without payments answers zeros. It also answers `grossFees`, the fees before the refunds, `payments`, every payment of the period whatever its status, `failed`, the `FAILED` ones, `waitingForPayout`, the `PAID` ones, `timedPayouts`, the `SETTLED` ones that hold both `approvedAt` and `settledAt`, and `secondsToPayout`, the sum of their whole seconds from approval to payout, so the average time to a payout is `secondsToPayout / timedPayouts`.
 - `GET /merchants/{merchantId}/statistics?from=...&to=...&unit=...&timeZone=...` answers the figures of the summary for each `DAY`, `WEEK` or `MONTH` of a period, as `buckets`, each with `start` and the figures, and `total`, the summary of the whole period. Both come from one SQL fragment of payment-service, the one the summary runs, so the buckets add up to `total` and `total` is the summary of the same `from` and `to`. A bucket starts at midnight in `timeZone`, an IANA name that PostgreSQL knows, `UTC` when it is not sent, a week on Monday, and a month on its first day, and `start` is that instant in UTC. The first and the last bucket can hold part of a day, a week or a month, as the period cuts them, and a bucket without payments is left out. `from` and `to` are required and at most 366 days apart, or 400 `STATISTICS_PERIOD_REQUIRED` or `STATISTICS_PERIOD_TOO_LONG`. Another `unit`, or one sent twice, answers 400 `STATISTICS_UNIT_UNKNOWN`, and a zone PostgreSQL does not know 400 `TIME_ZONE_UNKNOWN`. It answers the callers of the summary.
@@ -791,7 +791,9 @@ The service logs, traces and serves `http_server_requests_seconds`, `http_client
 - The gauge keeps its last value while the `payment` database does not answer, and an instance learns of a stop or a lift that another instance stored only at its next settlement run.
 - A payment that money-service did not confirm within its sweeps waits for an operator or a repeated request. The admin console does not show it. An operator finds it in the error log, or in the `payment` table by the status `REQUESTED` and `sweep_attempts` at five.
 - A process that dies between the count of a sweep and the debit call that sweep would have sent uses one of the five sweeps of that one payment without a call. The count comes first so that no call goes out uncounted. A payment whose process died there five times is listed for review with five attempts although fewer calls were sent.
-- The gateway routes the API keys only on the customer site and no endpoint of the checkout sessions, and payment-service itself does not check who creates, lists or revokes a key beyond the mark of the customer site, as it does not check who changes a merchant. The routes, the checkout screen, the SDK and the shop are the next steps of [#201](https://github.com/chrysaor/jaypay-rs/issues/201).
+- payment-service itself does not check who creates, lists or revokes a key beyond the mark of the customer site, as it does not check who changes a merchant. The gateway does: the signed-in merchant on the customer site, and on the admin console every staff role for the list and an operator for the revocation. The admin console routes no creation of a key, so a key goes out only to the merchant.
+- The gateway routes only the two endpoints of the checkout sessions for an API key. The reads of a merchant, the refunds and the webhook endpoints answer a key at the service, and no route of the gateway carries a key to them yet.
+- `GET /payment/checkout/{sessionId}` does not say whether the merchant is switched off, so the checkout screen learns it only when the member pays.
 - A member whose balance is below the amount of a session cannot try the same session again. The merchant opens another one under another `orderId`, so one order of the shop can have two order ids at JayPay.
 - A payment of `POST /payment/request` carries no order id, and the request takes none. The answers with a payment that the Java version 0.9.0 gave, `POST /payment/request`, `GET /payment/history/{membershipId}` and `GET /payment/normal-status`, keep their fields and carry no `orderId`, so the member who paid does not see it. The consoles of staff do not show or search the order id, and no endpoint answers one payment by its order id other than the filter of `GET /merchants/{merchantId}/payments`.
 - A session whose payment money-service never confirmed stays `OPEN` after its 15 minutes, with a `paymentId`, until the same member approves it again or an operator finishes the payment.
@@ -1114,6 +1116,7 @@ The site has these pages:
 - `/merchant/refunds` shows the refund controls, asks for a refund with an `Idempotency-Key` it keeps while the member retries the same refund, and lists the refunds with their order id and their state, `AWAITING_APPROVAL` included.
 - `/merchant/webhooks` registers, switches off and rotates the secret of an endpoint, with a reason, shows the signing secret once with the warning that it cannot be shown again, and lists the deliveries with a button to send one again.
 - `/merchant/api-keys` issues a key with the scopes chosen and shows it once, revokes a key, and lists the changes of the keys.
+- `/checkout/:sessionId` is where a shop sends a member to pay an order, see [API keys and checkout sessions](#api-keys-and-checkout-sessions). A visitor who is not signed in signs in first and comes back to it. It reads the session from `GET /payment/checkout/{sessionId}`, shows the name of the merchant from `GET /memberships/{id}/name`, the name of the order, the amount and the balance of the member, and the button sends `POST /payment/checkout/{sessionId}/approve` once however often it is clicked. A balance below the amount keeps the button off and points to the wallet, because a refused payment ends the session. A paid session shows the receipt and a link to the `returnUrl` of the session with the query parameter `sessionId` added, next to the query the shop sent, and opens that address by itself after 5 seconds. The shop does not trust the parameter and reads the session from its server. A failed session says that the wallet held too little and that the shop has to take the order again, with a link to the shop and one to the wallet. A session that expired, one that does not exist, one that was paid before the page opened, which is not paid again and not left by itself, and a merchant that is switched off each have a message of their own. Before it pays, the page links to the same address as `Cancel and return to the shop`. The page links and goes only to an address that parses as `https://` with a host, or as `http://` on `localhost` or `127.0.0.1`, without a user name, and shows no link for anything else, such as `javascript:`.
 
 The sign-in code is `frontend/packages/api/src/oidc.ts`, which the admin console uses too. The tokens live in memory only. The site reads the member id from the claim `membership_id` of the access token, sends the token with every `/api` request, and refreshes the tokens 30 seconds before the access token expires. After a reload a member who was signed in goes through Keycloak again without a click, and Keycloak's session cookie signs the tab in without the form while the session lasts. A failed refresh or a 401 ends the session in the tab and shows the sign-in button.
 
@@ -1149,7 +1152,7 @@ The console has these pages:
 - `/callback` finishes a Keycloak sign-in. It refuses a `state` that this tab did not start, trades the code and the PKCE verifier for tokens, and opens the page the visitor asked for.
 - `/signed-out` is where Keycloak returns after sign-out.
 - `/members` lists the members from `GET /memberships`, newest first, 20 to a page, with the id, the name, personal or corporate, and active or inactive. The search field takes a name or a member id, and the search and the page stay in the address. A click on a row opens the member.
-- `/members/:membershipId` shows the profile, which an operator or admin may edit, the wallet balance from `POST /money/member-money`, the bank account from `GET /banking/account/{id}`, for a corporate member the merchant record from `GET /merchants/{id}`, whose fee rate and status an operator or admin may change, and the history: the top-ups, the remittances sent and received and the payments from `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, the newest 50 of them, newest first, each with its time, amount, status, the other member and its request id. A list that does not answer shows an error, and the others are still listed. Every staff role sees all of it, and only the profile edit and the merchant form change data.
+- `/members/:membershipId` shows the profile, which an operator or admin may edit, the wallet balance from `POST /money/member-money`, the bank account from `GET /banking/account/{id}`, for a corporate member the merchant record from `GET /merchants/{id}`, whose fee rate and status an operator or admin may change, and the history: the top-ups, the remittances sent and received and the payments from `GET /money/top-ups/{id}`, `GET /remittance/{id}` and `GET /payment/history/{id}`, the newest 50 of them, newest first, each with its time, amount, status, the other member and its request id. A list that does not answer shows an error, and the others are still listed. For a corporate member it also lists the API keys from `GET /merchants/{id}/api-keys` by their prefix, with their scopes and the time each was created and revoked. An operator or admin revokes one after confirming, with a reason code, a reason and an optional reference, which the history of the keys then shows. The page creates no key: a key is shown once, to the merchant that issues it in its console. Every staff role sees all of it, and only the profile edit, the merchant form and the revocation of a key change data.
 - `/money` shows the sum of balances at an address from money-aggregation-service and the total from money-query-service.
 - `/event-flow` lists the 50 newest flows, newest first, filtered by type and status, with a column that names each type, 20 to a page, and refreshes the list every 5 seconds. The search field takes a part of a flow id or a whole member id. The console searches and pages the rows that `GET /flows` returned, so a flow older than those 50 is not found. The search and the page stay in the address beside the filters and the chosen flow, a change of a filter or of the search opens the first page, and a refresh keeps the page that is open. Selecting a flow shows its steps in order with the service, the outcome, the time since the previous step and the reason of a failure. The timeline refreshes every 2 seconds while the flow is in progress and stops once it succeeded or failed. On a screen narrower than 1500 pixels the timeline shows above the list. Members appear by id only. Every staff role may open it.
 - `/settlement` lists the payments awaiting payout from `GET /payment/normal-status` with their fee and payout, 20 to a page, under the count, the total and the payout of the whole queue. The search field takes a payment id, a member id or a merchant id, and the console searches and pages the rows the service returned. The search and the page stay in the address. No staff role changes a payment here.
@@ -1231,16 +1234,62 @@ Each list has an export menu, `src/ExportMenu.tsx`. It downloads every row the f
 
 Every action takes a reason code, a reason and, when there is one, a reference, and payment-service records them with the staff member as it did for the admin console. Below the settlement manager the member id of a merchant shows as its first two and last two digits around `••••`, such as `10••••42`, and as `••••` when it has four digits or fewer. payment-service masks it in its answers by the role in `X-JayPay-Staff-Roles`, in `merchantId`, `franchiseId`, `requestMembershipId` and `membershipId`, and the site masks it again.
 
-## gateway
+## frontend-shop
 
-Envoy Gateway, the one entry of the four sites. It holds the route tables, checks the customer token on the customer API, checks the staff token and the role each route of the admin console needs, checks the staff token, the role and the groups each route of the settlement site needs, limits the request rate of the customer API in the cluster, and forwards. Decision [0040](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0040-gateway-api-with-envoy-gateway.md).
+The demo shop, Third Shelf Coffee Goods, a React app that nginx serves as static files. It stands for the site of a company outside JayPay that takes JayPay payments. The browser reaches it and [shop-server](#shop-server) through the [gateway](#gateway), on a listener that reaches no JayPay service.
 
 | | |
 | --- | --- |
-| Host port | `8090`, `8091`, `8094`, `8097` |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Other stores | The basket in the memory of the page |
+| Configuration | none |
+
+### What it does
+
+The page uses `@jaypay/checkout` and nothing else of JayPay: not the client of `@jaypay/api`, no sign-in and no API key. It calls only `/api/` of its own origin, which the gateway forwards to shop-server.
+
+- `/` lists the products and keeps a basket. Pay with JayPay sends the product ids and quantities to `POST /api/orders`, never a price, and goes to the checkout address the server answered, `/checkout/<sessionId>` of the customer site.
+- `/orders/return` is where JayPay sends the member back. The page asks `POST /api/orders/{orderId}/confirm` and shows what the server answered. The address alone completes nothing, because anyone can type it.
+- `/orders` lists the orders the server remembers.
+
+[frontend/README.md](../frontend/README.md#demo-shop) has the screens in detail.
+
+## frontend-developers
+
+The developer site, a React app that nginx serves as static files: the documentation a merchant reads to take JayPay payments on its own site. The browser reaches it through the [gateway](#gateway), on a listener that reaches no service at all.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Other stores | none |
+| Configuration | none |
+
+### What it does
+
+It explains the four steps of a payment, the API keys, the two endpoints of the checkout sessions, the webhooks and how to verify one, the error codes and the SDK. It has no sign-in, calls no API and holds no key. For the keys, payments, refunds and webhooks of a merchant it links to the merchant console of the customer site, `/merchant`, which is the only place that shows a key. Decision [0093](decisions/0093-the-developer-site-only-explains-and-keys-and-payments-stay-in-the-merchant-console.md).
+
+`src/reference.test.ts` of the app fails when a field, a status, an error code, a scope or an event on its pages differs from `docs/api-contract.md` or from the source of payment-service. [frontend/README.md](../frontend/README.md#developer-site) has the pages.
+
+## gateway
+
+Envoy Gateway, the one entry of the six sites. It holds the route tables, checks the customer token on the customer API, checks the staff token and the role each route of the admin console needs, checks the staff token, the role and the groups each route of the settlement site needs, limits the request rate of the customer API in the cluster, and forwards. Decision [0040](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0040-gateway-api-with-envoy-gateway.md).
+
+| | |
+| --- | --- |
+| Host port | `8090`, `8091`, `8094`, `8097`, `8098`, `8099` |
 | Memory limit | `384m` |
 | Database | none |
-| Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `frontend-settlement`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
+| Calls | `frontend-web`, `frontend-admin`, `frontend-partner`, `frontend-settlement`, `frontend-shop`, `frontend-developers`, `shop-server`, `membership-service`, `banking-service`, `money-service`, `remittance-service`, `payment-service`, `money-aggregation-service`, `money-query-service`, `event-flow-service`, and Keycloak |
 | Called by | the browser, and in the cluster Prometheus, which scrapes the rate limit counters of every proxy on port 19001 |
 | Kafka | none |
 | Other stores | Its own certificates in the volume `gateway-state`, written by `gateway-certificates` before it starts |
@@ -1255,10 +1304,12 @@ On the listener `web`, port 8090:
 - A method and path of the table below go to the service, without the `/api/<service>` prefix. A member id is digits only.
 - Before it routes a request, the gateway removes the headers `X-JayPay-Member-Id`, `X-JayPay-Staff-Roles`, `X-JayPay-Staff-Groups`, `X-JayPay-Service` and `X-JayPay-Staff` that the client sent and sets `X-JayPay-Customer-Site`, on every request of this listener. The client can neither send the member id, a service name or a staff member nor drop the mark.
 - The gateway writes the roles and the groups of the token into `X-JayPay-Staff-Roles` and `X-JayPay-Staff-Groups` as a JSON list in Base64, because Envoy encodes a claim that is a list this way. payment-service reads that form, and a list separated by commas, which the tests and a service on the network send.
-- Every route of the table except the sign-up needs an access token of the realm `customer` for the client `jaypay-customer-site`, signed with a key of the realm. The gateway answers 401 `UNAUTHENTICATED` without one and refuses an ID token. It writes the claim `membership_id` of the token into the header `X-JayPay-Member-Id`. A service answers 403 `NOT_YOUR_MEMBERSHIP` to a request with `X-JayPay-Customer-Site` that names another member or carries no member id, so a token without the claim opens nothing. Decisions [0044](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0044-customers-sign-in-through-keycloak.md) and [0045](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0045-customer-requests-marked-by-the-gateway.md).
+- Every route of the table except the sign-up and the two of a merchant's server needs an access token of the realm `customer` for the client `jaypay-customer-site`, signed with a key of the realm. The gateway answers 401 `UNAUTHENTICATED` without one and refuses an ID token. It writes the claim `membership_id` of the token into the header `X-JayPay-Member-Id`. A service answers 403 `NOT_YOUR_MEMBERSHIP` to a request with `X-JayPay-Customer-Site` that names another member or carries no member id, so a token without the claim opens nothing. Decisions [0044](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0044-customers-sign-in-through-keycloak.md) and [0045](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0045-customer-requests-marked-by-the-gateway.md).
 - `/realms/customer/` and `/resources/` go to Keycloak, which serves the sign-in page, the tokens and the theme. The master and the staff realm have no route on this listener. The client `admin-cli` of the realm gives no token for a password.
 - Everything else goes to frontend-web.
-- In the cluster, one client address may send 300 requests a minute to these routes together, and 30 a minute to the route marked sign-in, which is the sign-up, with or without a query string. The Keycloak route counts 300 a minute of its own. The gateway answers 429 above a limit. The counts live in Valkey, so the limit holds across proxies. A request passes uncounted when the rate limit service or Valkey does not answer, and Prometheus then raises the alert `GatewayRateLimitFailedOpen` until 10 minutes after the last such request. The Compose stack has no rate limit. Decisions [0042](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0042-rate-limits-of-the-customer-api.md) and [0053](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0053-rate-limit-fails-open-in-sight.md).
+- The two routes of `customerSite.merchantRoutes` are for the server of a merchant, not for a screen: `POST /api/payment/checkout/sessions` and `GET /api/payment/checkout/sessions/{sessionId}` on the origin of the customer site. The gateway checks no token on them and passes the header `Authorization: Bearer <key>` to payment-service, which answers 401 `INVALID_API_KEY` itself, so the gateway does not replace a 401 on them. A customer token in that header is no key and gets the same 401. In the cluster one client address may send 120 requests a minute to the two together, counted apart from the limits below.
+- A session id in a path is `cs_` and 32 hex digits. Any other id has no route and gets the 404 of the site.
+- In the cluster, one client address may send 300 requests a minute to the other routes of the table together, and 30 a minute to the route marked sign-in, which is the sign-up, with or without a query string. The Keycloak route counts 300 a minute of its own. The gateway answers 429 above a limit. The counts live in Valkey, so the limit holds across proxies. A request passes uncounted when the rate limit service or Valkey does not answer, and Prometheus then raises the alert `GatewayRateLimitFailedOpen` until 10 minutes after the last such request. The Compose stack has no rate limit. Decisions [0042](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0042-rate-limits-of-the-customer-api.md) and [0053](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0053-rate-limit-fails-open-in-sight.md).
 
 | Method and path | Limit |
 | --- | --- |
@@ -1275,6 +1326,10 @@ On the listener `web`, port 8090:
 | `GET /api/remittance/remittance/{id}` | |
 | `POST /api/payment/payment/request` | |
 | `GET /api/payment/payment/history/{id}` | |
+| `GET /api/payment/payment/checkout/{sessionId}` | |
+| `POST /api/payment/payment/checkout/{sessionId}/approve` | |
+| `POST /api/payment/checkout/sessions`, without a token, with an API key | merchant |
+| `GET /api/payment/checkout/sessions/{sessionId}`, without a token, with an API key | merchant |
 
 On the listener `admin`, port 8091:
 
@@ -1300,6 +1355,8 @@ On the listener `admin`, port 8091:
 | `GET /api/payment/payment/normal-status` | viewer |
 | `GET /api/payment/merchants/{id}` | viewer |
 | `PUT /api/payment/merchants/{id}` | operator |
+| `GET /api/payment/merchants/{id}/api-keys` | viewer |
+| `DELETE /api/payment/merchants/{id}/api-keys/{keyId}` | operator |
 | `GET /api/event-flow/flows` | viewer |
 | `GET /api/event-flow/flows/{type}/{id}` | viewer |
 
@@ -1341,6 +1398,16 @@ On the listener `settlement`, port 8097:
 | `GET /api/payment/settlement/merchant-reconciliation/schedule/changes/export` | reconciliation-schedule | settlement-viewer |
 | `GET /api/payment/settlement/payout-stop/merchants/export` | payout-stop | settlement-viewer |
 | `GET /api/payment/settlement/exports`, `GET /api/payment/settlement/exports/export` | exports | settlement-manager |
+
+On the listener `shop`, port 8098, which prod does not have:
+
+- `/api/` goes to shop-server, with the path as it is. At most 60 requests a minute from one address are taken in the cluster, because every new order opens a checkout session at JayPay and nobody signs in to the shop.
+- Everything else goes to frontend-shop.
+- No JayPay service and no realm of Keycloak is reachable, and the gateway checks no token here. It removes the headers `X-JayPay-Staff`, `X-JayPay-Staff-Roles`, `X-JayPay-Staff-Groups` and `X-JayPay-Service` that the client sent.
+
+On the listener `developers`, port 8099:
+
+- Everything goes to frontend-developers. No service and no realm is reachable.
 
 | View | Groups |
 | --- | --- |
@@ -1447,3 +1514,36 @@ kubectl --namespace <namespace> port-forward service/money-service 18080:8080 &
 TRAFFIC_WEB_URL=https://<customer site> TRAFFIC_ADMIN_URL=https://<admin console> TRAFFIC_SETTLEMENT_URL=https://<settlement site> TRAFFIC_MONEY_URL=http://localhost:18080 make traffic
 ```
 
+## shop-server
+
+The server of the demo shop. It stands for the server of a company outside JayPay: it holds the API key of a merchant, opens a checkout session for each order and completes an order only after it read the paid session from JayPay. It runs in Compose and in the environments local and dev, not in prod, and neither does [frontend-shop](#frontend-shop): the owner decided on 2026-12-07 that production runs no demo shop.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | none |
+| Calls | none |
+| Called by | `gateway` |
+| Kafka | none |
+| Other stores | The newest 500 orders in its memory |
+| Configuration | `JAYPAY_API_URL`, `JAYPAY_SITE_URL`, `SHOP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `SERVICE_IDENTITY`, `RUST_LOG`. Secrets: `JAYPAY_API_KEY` from `SHOP_JAYPAY_API_KEY`. |
+
+shop-server calls no service. It asks `POST /checkout/sessions` and `GET /checkout/sessions/{sessionId}` at the listener of the customer site, `/api/payment/` on port 8090 of the gateway, with `Authorization: Bearer <key>`, which is the only way in that a company outside JayPay has. So it is no caller in `backend/libs/common/callers.json`, no NetworkPolicy lets it reach a service, and in a cluster it runs with `SERVICE_IDENTITY: declared`, because it holds no service token and checks none: its callers are browsers.
+
+[backend/services/shop-server/README.md](../backend/services/shop-server/README.md) has its endpoints, how it decides that an order is paid, and its limits. Decision [0094](decisions/0094-the-demo-shop-runs-as-a-company-outside-jaypay-and-gets-its-key-after-the-stack-started.md).
+
+### The API key
+
+The key of a stack exists only after a merchant of that stack created it, so shop-server starts without one. Without `JAYPAY_API_KEY`, or with an empty one, it warns in its log, serves the products and the orders, and answers every new order 502 `CHECKOUT_NOT_OPENED` without asking JayPay.
+
+In Compose `make shop-key` gives it a key, with `scripts/shop_key.py`:
+
+1. It signs up the member `third-shelf@example.com`, or signs in when the member exists, and makes it a corporate account as the staff operator.
+2. As that merchant it creates a key with the scope `CHECKOUT` through the customer site, as the merchant console does, and writes it to `SHOP_JAYPAY_API_KEY` in `infra/docker/.env`. It prints the first characters and the id of the key, never the key.
+3. It starts shop-server again with the new key.
+4. It revokes every other key of the merchant that is still valid, after it checked that the key in `.env` is one of the valid keys. A key that the shop no longer uses does not stay valid.
+
+Running it again replaces the key the same way: the new key works before the old one is revoked. `make e2e` runs the same steps first, unless `E2E_SHOP_URL` names a shop that already holds a key, and then drives the round trip in a browser: `frontend/e2e/shop-checkout.spec.ts` orders on the shop, signs the member in on the checkout screen, opens the return address before paying and sees the order unpaid, approves, sees the shop complete the order, and finds the payment in the event flow of the admin console. `scripts/init-env.py` keeps the value over a `make up`. After `make seed` or any other removal of the database of payment-service the key in `.env` names a key that no longer exists, JayPay answers 401 `INVALID_API_KEY`, and `make shop-key` creates a new one.
+
+In a cluster nothing creates the key. A merchant of the environment creates one in the merchant console, the Secret `jaypay` takes it under `SHOP_JAYPAY_API_KEY`, and the pods of shop-server are restarted. `make k8s-up` copies `infra/docker/.env` into the Secret, so the local cluster starts with the key of the Compose stack, which its own payment-service does not know.
