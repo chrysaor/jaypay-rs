@@ -14,6 +14,7 @@ export const sessionSchema = z.object({
   returnUrl: z.string(),
   status: z.enum(['OPEN', 'PAID', 'FAILED', 'EXPIRED']),
   paymentId: z.number().nullish(),
+  paymentStatus: z.string().nullish(),
   createdAt: z.string(),
   expiresAt: z.string(),
 })

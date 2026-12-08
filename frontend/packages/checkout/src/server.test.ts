@@ -107,16 +107,45 @@ describe('findSession', () => {
 })
 
 describe('a field the package does not know', () => {
-  const paymentStatuses = [null, 'REQUESTED', 'PAID', 'SETTLED', 'FAILED', 'A_STATUS_OF_A_LATER_RELEASE']
-
   test('does not break createSession or findSession, whatever it holds', async () => {
     const created = await createSession(jaypay, order)
-    for (const paymentStatus of paymentStatuses) {
-      server.answers(200, JSON.stringify({ ...created, paymentStatus, refunds: [{ refundId: 1 }], links: { self: '/x' } }))
-
+    for (const settlement of [null, 'text', 7, { settledAt: '2026-12-07T01:00:00Z' }]) {
+      server.answers(200, JSON.stringify({ ...created, settlement, refunds: [{ refundId: 1 }], links: { self: '/x' } }))
       expect(await createSession(jaypay, order)).toEqual(created)
+
+      server.answers(200, JSON.stringify({ ...created, settlement, refunds: [{ refundId: 1 }], links: { self: '/x' } }))
       expect(await findSession(jaypay, created.sessionId)).toEqual(created)
     }
+  })
+})
+
+describe('the status of the payment', () => {
+  const paymentStatuses = [null, 'REQUESTED', 'PAID', 'SETTLED', 'FAILED', 'A_STATUS_OF_A_LATER_RELEASE']
+
+  test('is handed on by createSession and findSession, also one a later release adds', async () => {
+    const created = await createSession(jaypay, order)
+    for (const paymentStatus of paymentStatuses) {
+      server.answers(200, JSON.stringify({ ...created, paymentStatus }))
+      expect((await createSession(jaypay, order)).paymentStatus).toBe(paymentStatus)
+
+      server.answers(200, JSON.stringify({ ...created, paymentStatus }))
+      expect((await findSession(jaypay, created.sessionId)).paymentStatus).toBe(paymentStatus)
+    }
+  })
+
+  test('is not there when an older JayPay leaves it out', async () => {
+    const created = await createSession(jaypay, order)
+    const older = Object.fromEntries(Object.entries(created).filter(([name]) => name !== 'paymentStatus'))
+    server.answers(200, JSON.stringify(older))
+
+    expect(await findSession(jaypay, created.sessionId)).toStrictEqual(older)
+  })
+
+  test('is refused when it is not text', async () => {
+    const created = await createSession(jaypay, order)
+    server.answers(200, JSON.stringify({ ...created, paymentStatus: 7 }))
+
+    expect(await refusal(findSession(jaypay, created.sessionId))).toMatchObject({ code: 'INVALID_RESPONSE' })
   })
 
   test('does not change whether the order is paid', async () => {

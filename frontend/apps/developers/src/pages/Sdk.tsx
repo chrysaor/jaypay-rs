@@ -46,7 +46,7 @@ export function Sdk() {
         </tbody>
       </table>
       <p className="note">
-        The package is not published to a registry yet. It lives in the JayPay repository under <code>frontend/packages/checkout</code>, and a server in
+        The package has its own version, listed in its README, and is not published to a registry. It lives in the JayPay repository under <code>frontend/packages/checkout</code>, and a server in
         another language calls the two endpoints itself.
       </p>
 
@@ -76,6 +76,10 @@ export function Sdk() {
         </li>
         <li>It goes only to an https checkout address, or to one of this machine.</li>
         <li>It ignores a field of a session it does not know, so a later release of JayPay breaks no shop.</li>
+        <li>
+          A session carries <code>paymentStatus</code>, which turns <code>SETTLED</code> once JayPay paid the merchant out, while <code>status</code> stays{' '}
+          <code>PAID</code>. <code>paidFor</code> does not read it.
+        </li>
       </ul>
     </article>
   )
