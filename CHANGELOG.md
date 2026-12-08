@@ -7,6 +7,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Changed
 
 - The Terraform module `network` creates a NAT gateway in each zone, and a private subnet leaves through the gateway of its own zone. An environment costs one more gateway and one more address by the hour ([#411](https://github.com/chrysaor/jaypay-rs/issues/411))
+- TLS to PostgreSQL, to the API of the cluster and to the webhook address of a merchant runs on `aws-lc-rs` instead of `ring`, with `rustls` 0.23.48, which adds the key exchange X25519MLKEM768. Each service image is about 1 MB larger ([#402](https://github.com/chrysaor/jaypay-rs/issues/402))
+- `docs/decisions/` shows the recent decision records, and `0001` to `0050` are in `docs/decisions/archive/0001-0050/` with their own index. Once the folder holds more than 100 records, the 50 oldest move the same way ([#405](https://github.com/chrysaor/jaypay-rs/issues/405))
 
 ### Security
 

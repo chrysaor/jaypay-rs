@@ -138,7 +138,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 ### money-query-service
 
 - Only saga top-ups reach the read model. `POST /money/increase` writes no record, so the total can differ from the sum that money-aggregation-service returns.
-- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/0015-the-stack-runs-every-service-from-the-rust-images.md).
+- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md).
 
 ### event-flow-service
 

@@ -14,7 +14,7 @@ money-service gave its deadline worker `max_attempts: u32::MAX`, so a deadline o
 
 What the decisions and the source say:
 
-- Decision [0012](0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md), released with 0.10.0, says that a deadline that fails runs again after 1 second, doubling up to 30 seconds, without a limit, and that no sweep is left. The setting came with the commit of that decision.
+- Decision [0012](archive/0001-0050/0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md), released with 0.10.0, says that a deadline that fails runs again after 1 second, doubling up to 30 seconds, without a limit, and that no sweep is left. The setting came with the commit of that decision.
 - The handler of a deadline writes only through the transaction it receives, which rolls back with every run that fails, so a run that is repeated changes nothing twice.
 - `durably_deadline::overdue` measured the time since `due_at`, and each retry moves `due_at` into the future. A deadline that failed every 30 seconds was therefore never due for 5 minutes, and `DeadlineOverdue` did not fire for it. Only a `WARN` for each attempt showed it.
 - The calls of a top-up share one key in `durably_outbox`, the request id, so a call that cannot be sent holds back every later call of its top-up, the rollback at the bank included.
@@ -25,7 +25,7 @@ What the decisions and the source say:
 Whether a deadline of a top-up may fail:
 
 - No limit, as 0012 set it. An alert and a list show a deadline that keeps failing, and no state says that the automatic recovery ended.
-- A number of attempts. After them the deadline is marked failed, the top-up is in a state with a name, and a person runs the deadline again with a reason that is recorded, as decisions [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) and [0051](0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) do for a remittance and a payment.
+- A number of attempts. After them the deadline is marked failed, the top-up is in a state with a name, and a person runs the deadline again with a reason that is recorded, as decisions [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) and [0051](0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) do for a remittance and a payment.
 
 How a top-up whose deadline failed reaches the review list:
 
@@ -68,6 +68,6 @@ This record replaces the part of decision 0012 that says a deadline is retried w
 
 - [#262](https://github.com/chrysaor/jaypay-rs/issues/262)
 - [#272](https://github.com/chrysaor/jaypay-rs/issues/272)
-- [0012](0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md)
-- [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
+- [0012](archive/0001-0050/0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md)
+- [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
 - [0059](0059-a-worker-outlives-a-panic-and-counts-it.md)

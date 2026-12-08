@@ -2,6 +2,10 @@
 
 One file for each decision that shaped the Rust version of JayPay: the situation, the options, the choice, what it cost, and the release it was made for. The code shows what was built. These records say why. The decisions of the Java version up to 0.9.0 are in [its records](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md), and a record here links one of them by its full URL.
 
+## Archive
+
+This folder holds the recent records. Once it holds more than 100, the PR that adds the next one moves the 50 oldest to `archive/NNNN-MMMM/`, named after the first and the last number it holds, with a `README.md` that carries their rows of the index. A moved record keeps its number, its name and its text, and every link to it in the repository changes to the new path in the same PR.
+
 ## When to write one
 
 Add a record in the PR that makes the decision when any of these is true:
@@ -32,58 +36,10 @@ Keep it to one page. Leave out secrets, account values and request examples that
 
 ## Index
 
+This table holds the recent records. The older ones are in [archive/0001-0050](archive/0001-0050/README.md).
+
 | # | Decision | Release | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| [0001](0001-management-contract-and-metrics-of-the-java-images.md) | A Rust service serves the management port, the health paths and the HTTP metrics of the Java images | 0.10.0 | superseded by 0020 | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
-| [0002](0002-one-dockerfile-for-every-rust-service.md) | One Dockerfile builds every Rust service as a static binary on distroless, without BuildKit | 0.10.0 | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1) |
-| [0003](0003-logs-on-stdout-traces-over-otlp.md) | A Rust service writes its logs to stdout as JSON lines and sends its traces over OTLP | 0.10.0 | accepted | [#1](https://github.com/chrysaor/jaypay-rs/issues/1), [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358) |
-| [0004](0004-collector-reads-the-stdout-of-rust-services.md) | The Collector reads the stdout of the Rust services from the container log files | 0.10.0 | accepted | [#9](https://github.com/chrysaor/jaypay-rs/issues/9), [chrysaor/JayPay#358](https://github.com/chrysaor/JayPay/issues/358) |
-| [0005](0005-postgres-through-sqlx-with-migrations-applied-at-start.md) | A Rust service reaches PostgreSQL through sqlx and applies its embedded migrations when it starts | 0.10.0 | accepted | [#10](https://github.com/chrysaor/jaypay-rs/issues/10) |
-| [0006](0006-kafka-consumer-on-rskafka-with-offsets-in-postgres.md) | A Rust service reads Kafka through rskafka and keeps its offsets in its own PostgreSQL database | 0.10.0 | accepted | [#15](https://github.com/chrysaor/jaypay-rs/issues/15) |
-| [0007](0007-payment-service-leaves-a-flyway-baseline-at-version-4.md) | payment-service leaves a Flyway baseline at version 4 for the Java image | 0.10.0 | accepted | [#40](https://github.com/chrysaor/jaypay-rs/issues/40) |
-| [0008](0008-durably-crates-start-in-jaypay-rs.md) | The durably crates for an outbox, an inbox, deadlines and sagas start in the backend workspace of jaypay-rs | 0.10.0 | accepted | [#2](https://github.com/chrysaor/jaypay-rs/issues/2) |
-| [0009](0009-membership-service-seals-emails-with-aes-gcm.md) | membership-service seals emails with the aes-gcm crate | 0.10.0 | accepted | [#49](https://github.com/chrysaor/jaypay-rs/issues/49) |
-| [0010](0010-saga-steps-call-other-services-over-http.md) | The steps of a saga call other services over HTTP instead of sending commands over Kafka | 0.10.0 | accepted | [#51](https://github.com/chrysaor/jaypay-rs/issues/51) |
-| [0011](0011-money-service-leaves-a-flyway-baseline-at-version-3.md) | money-service leaves a Flyway baseline at version 3 for the Java image | 0.10.0 | accepted | [#53](https://github.com/chrysaor/jaypay-rs/issues/53) |
-| [0012](0012-money-service-runs-the-top-up-saga-on-the-durably-crates.md) | money-service runs the top-up saga on the durably crates, in tables of a new migration that keep the sagas that ended | 0.10.0 | superseded by 0061 for the attempts of a deadline | [#53](https://github.com/chrysaor/jaypay-rs/issues/53) |
-| [0013](0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md) | A credited top-up goes to the Kafka topic `jaypay.wallet.recharged` through the outbox, at least once | 0.10.0 | accepted | [#53](https://github.com/chrysaor/jaypay-rs/issues/53) |
-| [0014](0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) | money-query-service counts the region totals in PostgreSQL from zero, once per message through `durably_inbox` | 0.10.0 | accepted | [#55](https://github.com/chrysaor/jaypay-rs/issues/55) |
-| [0015](0015-the-stack-runs-every-service-from-the-rust-images.md) | The stack runs every service from the Rust images, without Axon Server or DynamoDB Local | 0.10.0 | accepted | [#59](https://github.com/chrysaor/jaypay-rs/issues/59) |
-| [0016](0016-the-local-cluster-runs-on-kind.md) | The local cluster runs on kind instead of minikube | 0.10.0 | accepted | [#57](https://github.com/chrysaor/jaypay-rs/issues/57) |
-| [0017](0017-durably-crates-under-mit-or-apache-2.md) | The durably crates are licensed under MIT or Apache-2.0, with both texts in each crate | 0.10.0 | accepted | [#74](https://github.com/chrysaor/jaypay-rs/issues/74) |
-| [0018](0018-rust-images-are-published-as-jaypay-rs.md) | The Rust images are published as jaypay-rs-<name>, and the Java images keep jaypay-<name> | 0.10.0 | accepted | [#79](https://github.com/chrysaor/jaypay-rs/issues/79) |
-| [0019](0019-a-service-runs-only-the-image-this-repository-builds.md) | A service runs only the image this repository builds | 0.11.0 | accepted | [#66](https://github.com/chrysaor/jaypay-rs/issues/66) |
-| [0020](0020-the-management-port-answers-health-and-metrics.md) | The management port answers /health and /metrics, and the pool gauges are db_pool_connections | 0.11.0 | accepted | [#90](https://github.com/chrysaor/jaypay-rs/issues/90) |
-| [0021](0021-cargo-deny-checks-the-rust-dependencies.md) | cargo-deny checks the Rust dependencies in make verify | 0.11.0 | accepted | [#98](https://github.com/chrysaor/jaypay-rs/issues/98) |
-| [0022](0022-ended-sagas-and-handled-messages-are-kept-30-days.md) | Ended sagas and handled messages are kept 30 days | 0.11.0 | accepted | [#68](https://github.com/chrysaor/jaypay-rs/issues/68) |
-| [0023](0023-0-11-0-drops-what-only-the-java-version-read.md) | 0.11.0 drops what only the Java version read | 0.11.0 | accepted | [#67](https://github.com/chrysaor/jaypay-rs/issues/67) |
-| [0024](0024-the-collector-keeps-its-place-in-a-volume-in-compose.md) | The Collector keeps its place in a volume in Compose | 0.11.0 | accepted | [#72](https://github.com/chrysaor/jaypay-rs/issues/72) |
-| [0025](0025-a-service-waits-30-seconds-for-its-database-at-the-start.md) | A service waits 30 seconds for its database at the start | 0.12.0 | superseded by 0039 | [#106](https://github.com/chrysaor/jaypay-rs/issues/106) |
-| [0026](0026-readiness-follows-postgresql-and-liveness-does-not.md) | Readiness follows PostgreSQL and liveness does not | 0.12.0 | accepted | [#73](https://github.com/chrysaor/jaypay-rs/issues/73) |
-| [0027](0027-terraform-state-lives-in-s3-and-the-environments-in-their-own-repository.md) | Terraform state lives in S3, and the environments in their own repository | 0.12.0 | accepted | [#82](https://github.com/chrysaor/jaypay-rs/issues/82) |
-| [0028](0028-the-staff-makes-a-member-corporate.md) | The staff makes a member corporate | 0.12.0 | accepted | [#125](https://github.com/chrysaor/jaypay-rs/issues/125) |
-| [0029](0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) | membership-service waits 30 seconds for the key in Vault | 0.12.0 | superseded by 0039 | [#126](https://github.com/chrysaor/jaypay-rs/issues/126) |
-| [0030](0030-time-replaces-chrono-in-our-code-and-rskafka-keeps-it.md) | time replaces chrono in our code, and rskafka keeps it | 0.12.0 | accepted | [#101](https://github.com/chrysaor/jaypay-rs/issues/101) |
-| [0031](0031-a-traffic-generator-runs-in-every-environment-but-production.md) | A traffic generator runs in every environment but production | 0.12.0 | accepted | [#117](https://github.com/chrysaor/jaypay-rs/issues/117) |
-| [0032](0032-the-collector-collects-the-logs-of-the-dependency-components.md) | The Collector collects the logs of the dependency components | 0.12.0 | accepted | [#141](https://github.com/chrysaor/jaypay-rs/issues/141) |
-| [0033](0033-every-environment-logs-at-info.md) | Every environment logs at INFO, and one service is lowered through its values | 0.12.0 | accepted | [#143](https://github.com/chrysaor/jaypay-rs/issues/143) |
-| [0034](0034-state-is-event-sourced-on-a-store-of-our-own.md) | State is event sourced, on an event store of our own in PostgreSQL | 0.13.0 | accepted | [#157](https://github.com/chrysaor/jaypay-rs/issues/157) |
-| [0035](0035-a-wallet-records-an-event-for-each-reason-its-balance-changes.md) | A wallet records an event for each reason its balance changes | 0.13.0 | accepted | [#158](https://github.com/chrysaor/jaypay-rs/issues/158) |
-| [0036](0036-the-databases-on-aws-run-on-aurora-serverless-v2-and-everything-runs-postgresql-18.md) | The databases on AWS run on Aurora Serverless v2, and everything runs PostgreSQL 18 | 0.13.0 | accepted | [#165](https://github.com/chrysaor/jaypay-rs/issues/165) |
-| [0037](0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) | A service connects to a database outside the cluster over verified TLS | 0.13.0 | accepted | [#171](https://github.com/chrysaor/jaypay-rs/issues/171) |
-| [0038](0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md) | GitHub Actions applies Terraform with short-lived credentials, after an approval | 0.13.0 | accepted | [#173](https://github.com/chrysaor/jaypay-rs/issues/173) |
-| [0039](0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md) | A service waits 120 seconds for its database and for Vault at the start | 0.14.0 | accepted | [#183](https://github.com/chrysaor/jaypay-rs/issues/183) |
-| [0040](0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md) | External Secrets Operator fills the Secrets of a cluster on AWS from Secrets Manager | 0.14.0 | accepted | [#166](https://github.com/chrysaor/jaypay-rs/issues/166) |
-| [0041](0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md) | Terraform owns the load balancer and the DNS records of the sites | 0.14.0 | accepted | [#188](https://github.com/chrysaor/jaypay-rs/issues/188) |
-| [0042](0042-a-terraform-repository-holds-the-environments-and-a-copy-of-the-modules.md) | A Terraform repository holds the environments and a copy of the modules | 0.14.0 | superseded by 0047 for the copy | [#193](https://github.com/chrysaor/jaypay-rs/issues/193) |
-| [0043](0043-the-environments-are-local-dev-staging-and-prod.md) | The environments are local, dev, staging and prod, and the one on AWS is dev | 0.14.0 | accepted | [#199](https://github.com/chrysaor/jaypay-rs/issues/199) |
-| [0044](0044-a-merchant-takes-a-payment-through-a-checkout-session.md) | A merchant takes a payment through a checkout session, an API key and a redirect to JayPay | 0.14.0 | accepted | [#201](https://github.com/chrysaor/jaypay-rs/issues/201) |
-| [0045](0045-a-release-candidate-publishes-its-charts-by-version.md) | A release candidate publishes its charts by version | 0.14.0 | accepted | [#194](https://github.com/chrysaor/jaypay-rs/issues/194) |
-| [0046](0046-which-trivy-alerts-on-the-terraform-modules-are-fixed-and-which-stay.md) | Which Trivy alerts on the Terraform modules are fixed and which stay | 0.13.0 | accepted | [#217](https://github.com/chrysaor/jaypay-rs/issues/217) |
-| [0047](0047-the-terraform-repository-reads-the-modules-by-version.md) | The Terraform repository reads the modules by version, not from a copy | 0.14.0 | accepted | [#223](https://github.com/chrysaor/jaypay-rs/issues/223) |
-| [0048](0048-a-recharge-with-an-unconfirmed-rollback-is-asked-again-and-held-in-suspense.md) | A recharge with an unconfirmed rollback is asked again at the bank and held in suspense | 0.14.0 | accepted | [#207](https://github.com/chrysaor/jaypay-rs/issues/207) |
-| [0049](0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) | An operator settles a recharge that needs review, with a reason and an audit row | 0.14.0 | accepted | [#208](https://github.com/chrysaor/jaypay-rs/issues/208) |
-| [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) | A remittance the sweep gave up on is refunded by hand, with a coded reason and a kept audit row | 0.14.0 | accepted | [#208](https://github.com/chrysaor/jaypay-rs/issues/208) |
 | [0051](0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) | A payment the sweep gave up on is only tried again by hand | 0.14.0 | accepted | [#208](https://github.com/chrysaor/jaypay-rs/issues/208) |
 | [0052](0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md) | An action on a recharge in review carries a reason code, and its audit row is kept | 0.14.0 | accepted | [#208](https://github.com/chrysaor/jaypay-rs/issues/208) |
 | [0053](0053-a-lease-on-the-row-lets-one-request-send-a-transfer.md) | A lease on the row lets one request send a transfer to the bank | 0.14.0 | accepted | [#244](https://github.com/chrysaor/jaypay-rs/issues/244) |
@@ -132,4 +88,5 @@ Keep it to one page. Leave out secrets, account values and request examples that
 | [0098](0098-a-pool-of-ten-connections-per-service-and-a-wait-of-three-seconds.md) | A pool of ten connections per service, and a wait of three seconds for one | 0.15.0 | accepted | [#349](https://github.com/chrysaor/jaypay-rs/issues/349) |
 | [0099](0099-a-request-body-is-read-into-a-struct-in-its-own-json-types.md) | A request body is read into a struct, each field in its own JSON type | 0.15.0 | accepted | [#350](https://github.com/chrysaor/jaypay-rs/issues/350) |
 | [0100](0100-a-wait-of-one-second-for-a-lock-and-ten-for-an-idle-transaction.md) | A wait of one second for a lock, and ten for a transaction that stays idle | 0.15.0 | accepted | [#348](https://github.com/chrysaor/jaypay-rs/issues/348) |
+| [0101](0101-tls-runs-on-aws-lc-rs-instead-of-ring.md) | TLS runs on aws-lc-rs instead of ring | 0.16.0 (unreleased) | accepted | [#402](https://github.com/chrysaor/jaypay-rs/issues/402) |
 | [0102](0102-a-nat-gateway-in-each-zone.md) | A NAT gateway in each zone | 0.16.0 (unreleased) | accepted | [#411](https://github.com/chrysaor/jaypay-rs/issues/411) |
