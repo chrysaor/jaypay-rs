@@ -1,4 +1,5 @@
 use jaypay_common::consumer::{Handler, Refused};
+use jaypay_common::event;
 use jaypay_common::instant::parse;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -40,15 +41,20 @@ impl FlowStepRecord {
     }
 }
 
+pub const KIND: &str = "flow.step";
+pub const NEWEST_VERSION: u32 = 1;
+
 pub const NOT_A_FLOW_STEP: &str = "The record has no known flow, step of that flow, service, outcome or time, or a value longer than its column";
 pub const REFUSED_BY_THE_DATABASE: &str = "PostgreSQL refuses a value of the record";
 
 pub fn reported(value: Option<&[u8]>) -> Result<ReportedStep, String> {
-    let record = match serde_json::from_slice::<FlowStepRecord>(value.unwrap_or_default()) {
+    let read = event::read(value, KIND, NEWEST_VERSION)
+        .and_then(|event| event.payload::<FlowStepRecord>());
+    let record = match read {
         Ok(record) => record,
         Err(failure) => {
-            warn!(error = %failure, "A flow record is not JSON of a flow step");
-            return Err(format!("The record is not JSON of a flow step: {failure}"));
+            warn!(error = %failure, "A flow record cannot be read");
+            return Err(failure);
         }
     };
     let (flow_id, flow_type, step, service) = (

@@ -64,7 +64,7 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_event`, `durably_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request` and `approval_decision` |
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
-| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up, the events `flow.step` and `wallet.recharged` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `RECHARGE_DEADLINE_ATTEMPTS`, the attempts of a deadline of a top-up before it is marked failed, 10 when it is not set, `APPROVAL_SECOND_PERSON_ABOVE`, `APPROVAL_ADMIN_ABOVE` and `APPROVAL_ALONE_DAILY_LIMIT`, the amounts of the approval of decision [0077](decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), required and without a default, `APPROVAL_WAITS_AT_MOST_SECONDS`, after which a request that waits expires, 604800 when it is not set, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -158,7 +158,7 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `durably_inbox`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | `membership-service` |
 | Called by | `gateway` |
-| Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service` |
+| Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service`, the event `wallet.recharged` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -182,7 +182,7 @@ Read model of the flows that move money: it collects the step records of each sa
 | Database | PostgreSQL `event_flow`, tables `flow_step`, `flow`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | none |
 | Called by | `gateway` |
-| Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service` |
+| Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service`, the event `flow.step` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 

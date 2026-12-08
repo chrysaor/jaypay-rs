@@ -1,4 +1,5 @@
 use jaypay_common::consumer::{Handler, Refused};
+use jaypay_common::event;
 use jaypay_common::instant::parse;
 use serde::Deserialize;
 use std::sync::Arc;
@@ -11,6 +12,8 @@ use crate::{
 };
 
 pub const TOPIC: &str = "jaypay.wallet.recharged";
+pub const KIND: &str = "wallet.recharged";
+pub const NEWEST_VERSION: u32 = 1;
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -39,11 +42,19 @@ pub const NOT_A_RECHARGE: &str =
 pub const REFUSED_BY_THE_DATABASE: &str = "PostgreSQL refuses a value of the record";
 
 pub fn recharge(value: Option<&[u8]>) -> Result<Recharge, String> {
-    let record = match serde_json::from_slice::<WalletRechargedRecord>(value.unwrap_or_default()) {
+    let read = event::read(value, KIND, NEWEST_VERSION).and_then(|event| {
+        let id = event.id.clone();
+        let mut record: WalletRechargedRecord = event.payload()?;
+        if id.is_some() {
+            record.message_id = id;
+        }
+        Ok(record)
+    });
+    let record = match read {
         Ok(record) => record,
         Err(failure) => {
-            warn!(error = %failure, "A wallet recharged record is not JSON of a recharge");
-            return Err(format!("The record is not JSON of a recharge: {failure}"));
+            warn!(error = %failure, "A wallet recharged record cannot be read");
+            return Err(failure);
         }
     };
     let (message_id, recharging_request_id) = (
