@@ -30,22 +30,34 @@ resource "aws_kms_key" "storage" {
   deletion_window_in_days = 7
 }
 
+resource "aws_rds_cluster_parameter_group" "this" {
+  name        = var.name
+  family      = "aurora-postgresql${split(".", var.engine_version)[0]}"
+  description = "The settings of the database ${var.name}"
+
+  parameter {
+    name  = "jit"
+    value = "0"
+  }
+}
+
 resource "aws_rds_cluster" "this" {
-  cluster_identifier          = var.name
-  engine                      = "aurora-postgresql"
-  engine_mode                 = "provisioned"
-  engine_version              = var.engine_version
-  master_username             = var.administrator
-  manage_master_user_password = true
-  storage_encrypted           = true
-  kms_key_id                  = aws_kms_key.storage.arn
-  db_subnet_group_name        = aws_db_subnet_group.this.name
-  vpc_security_group_ids      = [aws_security_group.this.id]
-  backup_retention_period     = var.backup_days
-  copy_tags_to_snapshot       = true
-  deletion_protection         = var.kept_after_destroy
-  skip_final_snapshot         = !var.kept_after_destroy
-  final_snapshot_identifier   = var.kept_after_destroy ? "${var.name}-final" : null
+  cluster_identifier              = var.name
+  engine                          = "aurora-postgresql"
+  engine_mode                     = "provisioned"
+  engine_version                  = var.engine_version
+  master_username                 = var.administrator
+  manage_master_user_password     = true
+  storage_encrypted               = true
+  kms_key_id                      = aws_kms_key.storage.arn
+  db_subnet_group_name            = aws_db_subnet_group.this.name
+  db_cluster_parameter_group_name = aws_rds_cluster_parameter_group.this.name
+  vpc_security_group_ids          = [aws_security_group.this.id]
+  backup_retention_period         = var.backup_days
+  copy_tags_to_snapshot           = true
+  deletion_protection             = var.kept_after_destroy
+  skip_final_snapshot             = !var.kept_after_destroy
+  final_snapshot_identifier       = var.kept_after_destroy ? "${var.name}-final" : null
 
   serverlessv2_scaling_configuration {
     min_capacity             = var.capacity.min

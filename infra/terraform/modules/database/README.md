@@ -9,7 +9,7 @@ An Aurora PostgreSQL cluster with one Serverless v2 instance, see decision [0036
 - the version in `engine_version`, the one the tests and the Compose stack run
 - capacity from 0 to 2 ACU unless `capacity` says otherwise. At a minimum of 0 the instance pauses after `pause_after_seconds`, 300, without a connection, and the first connection after that waits until it runs again
 - in the given subnets, without a public address, and reachable on port 5432 only from the security groups in `clients`, which are the nodes of the cluster
-- storage encrypted with a KMS key of the module, which rotates every year and goes 7 days after a destroy, the backups of `backup_days`, 7, Performance Insights for 7 days under the same key, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret
+- storage encrypted with a KMS key of the module, which rotates every year and goes 7 days after a destroy, the backups of `backup_days`, 7, Performance Insights for 7 days under the same key, a cluster parameter group of the major version that turns `jit` off, and a password of the administrator that AWS creates, keeps in Secrets Manager and rotates. The output `administrator_secret` is the ARN of that secret
 - `kept_after_destroy`, true unless the environment says otherwise, protects the cluster against deletion and takes a last snapshot. The environment of a trial sets it to false, so that `terraform destroy` removes the cluster and leaves nothing
 
 ## What it does not create
