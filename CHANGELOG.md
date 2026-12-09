@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
 ### Added
 
 - `docs/events/asyncapi.json` describes every Kafka topic, with a JSON Schema file for each record in `docs/events/schemas/`. `make verify` fails when a service writes or reads a topic the document does not name, when a producer writes a record its schema refuses, and when the events table of `docs/events.md` differs from the document ([#416](https://github.com/chrysaor/jaypay-rs/issues/416))
