@@ -570,6 +570,7 @@ class Traffic:
             op.answer = named_answer(status, reply)
         else:
             self.unexpected("the top-up", status, reply)
+        return op
 
     def remit(self, sender, amount, fault, to_member=None, to_bank=None):
         op = self.record(Op("remittance", f"traffic-{secrets.token_hex(8)}", sender.membership_id, amount, to_member=to_member.membership_id if to_member else None, to_bank=to_bank, fault=fault))
@@ -590,6 +591,7 @@ class Traffic:
             op.answer = named_answer(status, reply)
         else:
             self.unexpected("the remittance", status, reply)
+        return op
 
     def pay(self, payer, merchant, price, fault):
         op = self.record(Op("payment", f"traffic-{secrets.token_hex(8)}", payer.membership_id, price, merchant=merchant.membership_id, fault=fault))

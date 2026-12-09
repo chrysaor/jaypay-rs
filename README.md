@@ -145,6 +145,7 @@ JayPay is not safe to run with real money or real users. Among its limits:
 | [docs/observability.md](docs/observability.md) | Logs, traces and metrics: what a service writes, how the stack collects it and how to raise a log level |
 | [docs/runbooks/](docs/runbooks/README.md) | What an operator does: settlement, the payout stop, the reconciliation of each merchant, the refund controls and the approval by amount |
 | [docs/traffic.md](docs/traffic.md) | The traffic generator, and `make traffic` with its check of the money |
+| [docs/load.md](docs/load.md) | `make load`, and how many top-ups, payments and remittances a second the stack completes |
 | [docs/events.md](docs/events.md) | The envelope of an event, the events, and what a producer may change |
 | [docs/limitations.md](docs/limitations.md) | What JayPay does not do or protect |
 | [docs/change-records.md](docs/change-records.md) | Every route that changes data, whether it records who made the change, and why not when it does not |
