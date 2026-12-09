@@ -60,7 +60,7 @@ Below 160 a second the 95th percentile stays at 0.5 seconds whatever the rate. T
 
 ### Payment
 
-Measured with `jit = off` in PostgreSQL, because with the default configuration PostgreSQL is killed before payment-service reaches its limit, see below.
+Measured with `jit = off` set by hand in PostgreSQL, because with JIT, the default of that day, PostgreSQL was killed before payment-service reached its limit, see below. The stack runs without JIT since [#448](https://github.com/chrysaor/jaypay-rs/issues/448), and the run of the default configuration is below the table.
 
 | Started a second | Completed a second | p50 | p95 | p99 | Failed | Unfinished | Follows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -72,9 +72,18 @@ Measured with `jit = off` in PostgreSQL, because with the default configuration 
 
 The stack follows 80 payments a second. At 160, payment-service reached 99.99 % of its memory limit of 64 MiB and started again, and the 736 requests that failed got no answer while it was away. At 80 a second it already used 85 % of the limit. See [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
 
+With the default configuration after [#448](https://github.com/chrysaor/jaypay-rs/issues/448), which starts PostgreSQL with `jit=off`, a run to 80 a second on 2026-12-09 killed no process of PostgreSQL:
+
+| Started a second | Completed a second | p50 | p95 | p99 | Failed | Unfinished | Follows |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 10 | 0.012 s | 0.024 s | 0.036 s | 0 | 0 | yes |
+| 20 | 20 | 0.01 s | 0.02 s | 0.031 s | 0 | 0 | yes |
+| 40 | 40 | 0.008 s | 0.017 s | 0.04 s | 0 | 0 | yes |
+| 80 | 79.98 | 0.007 s | 0.017 s | 0.031 s | 0 | 0 | yes |
+
 ### Remittance between two members
 
-Measured with `jit = off` in PostgreSQL.
+Measured with `jit = off` set by hand in PostgreSQL, which is the configuration of the stack since [#448](https://github.com/chrysaor/jaypay-rs/issues/448).
 
 | Started a second | Completed a second | p50 | p95 | p99 | Failed | Unfinished | Follows |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -92,10 +101,12 @@ The stack follows 160 remittances a second. At 320, remittance-service reached 9
 
 | Found | When | Issue |
 | --- | --- | --- |
-| PostgreSQL is killed at its limit of 512 MiB and recovers for about 7 seconds. Backends that used JIT keep about 20 MiB each: 311 MiB of anonymous memory with `jit = on`, 166 MiB with `jit = off`, under the same load | 20 to 80 payments a second, three times | [#448](https://github.com/chrysaor/jaypay-rs/issues/448) |
+| With JIT, PostgreSQL was killed at its limit of 512 MiB and recovered for about 7 seconds. Backends that used JIT kept about 20 MiB each: 311 MiB of anonymous memory with `jit = on`, 166 MiB with `jit = off`, under the same load | 20 to 80 payments a second, three times | [#448](https://github.com/chrysaor/jaypay-rs/issues/448), fixed: PostgreSQL runs with `jit=off` |
 | payment-service and remittance-service reach 64 MiB and start again | 160 payments, 320 remittances a second | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | The senders of the outbox are the limit of top-ups | 320 top-ups a second | [#450](https://github.com/chrysaor/jaypay-rs/issues/450) |
 | Settlement skips its run, because `GET /ledger/merchants` times out | 160 payments a second | [#451](https://github.com/chrysaor/jaypay-rs/issues/451) |
+
+A restart of the connections of PostgreSQL is short, and a sign-up is refused a little longer. With one backend killed by hand while a sign-up ran every second, PostgreSQL took connections again after 1.8 seconds, and three sign-ups in 4 seconds were answered 503 `ACCOUNTS_NOT_AVAILABLE`. The two after the recovery failed because the pool of Keycloak handed out connections that the restart had closed, and Keycloak answered 500 for each until they were gone. A pool that checks a connection before it hands it out would make that shorter. The services of this repository do that, they ping an idle connection first.
 
 After every run the ledger and the wallets agreed: difference 0, no unbalanced entry, no wallet that differs.
 

@@ -18,6 +18,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - money-query-service and event-flow-service read Kafka as a consumer group, with the client `rdkafka`: the broker gives each partition to one replica, so a second replica shares the work instead of repeating it, and the broker holds the offsets. A partition without an offset in the group starts at the offset that the release before stored in `kafka_consumer_offset`, which is kept for one release and no longer written. A handler that panics gets the record again and the record is parked at the eighth try. The build image installs `bash`, `g++` and `make` to build the client ([#69](https://github.com/chrysaor/jaypay-rs/issues/69))
 - The services use the crate `outlast` 0.2.1, the new name of `durably`. A migration in money-service, money-query-service and payment-service renames the tables `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_saga` and `durably_event` to `outlast_*` and leaves a view under each old name, so 0.16.0 still runs on the schema. A query or a dashboard of an operator that names a table should use the new name before a later release drops the views ([#395](https://github.com/chrysaor/jaypay-rs/issues/395))
 
+### Fixed
+
+- PostgreSQL is no longer killed at its memory limit under load. It runs with `jit=off` in Compose, in the charts and in the Aurora module, because a backend that compiled one query kept about 20 MiB for as long as a pool kept the connection. 80 payments a second now run without a killed process, where 20 to 80 killed PostgreSQL three times ([#448](https://github.com/chrysaor/jaypay-rs/issues/448))
+
 ## [0.16.0] - 2026-12-09
 
 ### Added

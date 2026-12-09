@@ -100,6 +100,25 @@ run "performance_insights_keeps_a_week_under_the_key_of_the_module" {
   }
 }
 
+run "the_cluster_runs_without_jit_in_a_parameter_group_of_its_major_version" {
+  command = plan
+
+  assert {
+    condition     = aws_rds_cluster_parameter_group.this.family == "aurora-postgresql18"
+    error_message = "the parameter group is not of the major version of the engine"
+  }
+
+  assert {
+    condition     = [for parameter in aws_rds_cluster_parameter_group.this.parameter : parameter.value if parameter.name == "jit"] == ["0"]
+    error_message = "the cluster compiles queries, and a backend that compiled one keeps its memory"
+  }
+
+  assert {
+    condition     = aws_rds_cluster.this.db_cluster_parameter_group_name == "jaypay-dev"
+    error_message = "the cluster does not use the parameter group of the module"
+  }
+}
+
 run "the_backups_of_a_week_are_kept" {
   command = plan
 

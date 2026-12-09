@@ -37,24 +37,24 @@ class MaxConnections(unittest.TestCase):
 
 class Problems(unittest.TestCase):
     def test_seven_services_and_keycloak_fit_in_200(self):
-        manifests = [postgres(["-c", "max_connections=200"]), keycloak()] + [service(f"s{n}") for n in range(7)]
+        manifests = [postgres(["-c", "max_connections=200", "-c", "jit=off"]), keycloak()] + [service(f"s{n}") for n in range(7)]
 
         self.assertEqual(database_connections.problems(manifests), [])
 
     def test_a_rollout_runs_the_old_and_the_new_pod_of_a_service_together(self):
-        manifests = [postgres(["-c", "max_connections=150"]), keycloak()] + [service(f"s{n}") for n in range(7)]
+        manifests = [postgres(["-c", "max_connections=150", "-c", "jit=off"]), keycloak()] + [service(f"s{n}") for n in range(7)]
 
         self.assertEqual(database_connections.problems(manifests), [
             "postgres: max_connections is 150, and 8 workloads can hold 150 connections while a rollout runs "
             "the old and the new pod of a service together, which leaves none of the 3 that PostgreSQL keeps for a superuser"])
 
     def test_the_default_of_postgresql_is_too_small_for_the_stack(self):
-        manifests = [postgres(), keycloak()] + [service(f"s{n}") for n in range(7)]
+        manifests = [postgres(["-c", "jit=off"]), keycloak()] + [service(f"s{n}") for n in range(7)]
 
         self.assertEqual(len(database_connections.problems(manifests)), 1)
 
     def test_a_service_counts_with_the_pool_size_it_sets_and_with_its_replicas(self):
-        manifests = [postgres(["-c", "max_connections=100"]),
+        manifests = [postgres(["-c", "max_connections=100", "-c", "jit=off"]),
                      service("small", {"DATABASE_URL": "postgres://jaypay@postgres:5432/small", "DATABASE_POOL_SIZE": "4"}),
                      service("wide", replicas=3)]
 
@@ -62,7 +62,7 @@ class Problems(unittest.TestCase):
         self.assertEqual(database_connections.problems(manifests), [])
 
     def test_a_service_without_a_database_and_a_database_elsewhere_do_not_count(self):
-        manifests = [postgres(["-c", "max_connections=20"]), service("plain", {"KAFKA": "kafka:9092"}),
+        manifests = [postgres(["-c", "max_connections=20", "-c", "jit=off"]), service("plain", {"KAFKA": "kafka:9092"}),
                      service("away", {"DATABASE_URL": "postgres://jaypay@aurora.example:5432/away"})]
 
         self.assertEqual(database_connections.held(manifests), {})
@@ -80,13 +80,32 @@ class Problems(unittest.TestCase):
 
 class Compose(unittest.TestCase):
     def test_compose_counts_like_the_cluster(self):
-        services = {"postgres": {"command": ["-c", "max_connections=150"]},
+        services = {"postgres": {"command": ["-c", "max_connections=150", "-c", "jit=off"]},
                     "keycloak": {"environment": {"KC_DB_POOL_MAX_SIZE": "10"}}}
         services.update({f"s{n}": {"environment": {"DATABASE_URL": f"postgres://jaypay@postgres:5432/s{n}"}}
                          for n in range(7)})
 
         self.assertEqual(len(database_connections.compose_problems(services)), 1)
-        services["postgres"]["command"] = ["-c", "max_connections=200"]
+        services["postgres"]["command"] = ["-c", "max_connections=200", "-c", "jit=off"]
+        self.assertEqual(database_connections.compose_problems(services), [])
+
+
+class Jit(unittest.TestCase):
+    def test_a_database_of_the_cluster_that_compiles_queries_is_a_problem(self):
+        self.assertEqual(database_connections.problems([postgres(["-c", "max_connections=200"]), service("s")]),
+                         ["postgres: runs with JIT, and a backend that compiled one query keeps its memory, add -c jit=off"])
+        self.assertEqual(database_connections.problems([postgres(["-c", "max_connections=200", "-c", "jit=on"]), service("s")]),
+                         ["postgres: runs with JIT, and a backend that compiled one query keeps its memory, add -c jit=off"])
+
+    def test_a_database_without_jit_is_no_problem(self):
+        self.assertEqual(database_connections.problems([postgres(["-c", "max_connections=200", "-c", "jit=off"]), service("s")]), [])
+
+    def test_compose_is_checked_like_the_cluster(self):
+        services = {"postgres": {"command": ["-c", "max_connections=200"]},
+                    "s": {"environment": {"DATABASE_URL": "postgres://jaypay@postgres:5432/s"}}}
+
+        self.assertEqual(len(database_connections.compose_problems(services)), 1)
+        services["postgres"]["command"] += ["-c", "jit=off"]
         self.assertEqual(database_connections.compose_problems(services), [])
 
 

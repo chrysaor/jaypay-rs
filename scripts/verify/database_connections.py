@@ -8,6 +8,7 @@ DEFAULT_POOL = 10
 RESERVED = 3
 SURGE = 0.25
 SETTING = re.compile(r"^max_connections=(\d+)$")
+WITHOUT_JIT = "jit=off"
 ON_POSTGRES = re.compile(rf"^postgres://[^/]*@{POSTGRES}[:/]")
 
 
@@ -51,10 +52,16 @@ def too_many(maximum, pools):
             f"keeps for a superuser"]
 
 
+def compiled(args):
+    if WITHOUT_JIT in args:
+        return []
+    return [f"{POSTGRES}: runs with JIT, and a backend that compiled one query keeps its memory, add -c {WITHOUT_JIT}"]
+
+
 def problems(manifests):
     args = next((container.get("args", []) for kind, name, _, container in workloads(manifests)
                  if kind == "StatefulSet" and name == POSTGRES), None)
-    return [] if args is None else too_many(max_connections(args), held(manifests))
+    return [] if args is None else too_many(max_connections(args), held(manifests)) + compiled(args)
 
 
 def compose_problems(services):
@@ -66,7 +73,8 @@ def compose_problems(services):
         pool = pool_of(env)
         if pool:
             pools[name] = pool * pods_of("Deployment" if "DATABASE_URL" in env else "StatefulSet", 1)
-    return too_many(max_connections(service_command(services[POSTGRES])), pools)
+    command = service_command(services[POSTGRES])
+    return too_many(max_connections(command), pools) + compiled(command)
 
 
 def service_command(service):
