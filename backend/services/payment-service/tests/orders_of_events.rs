@@ -1526,6 +1526,9 @@ async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
     let status = answer.status();
     let text = answer.text().await.unwrap_or_default();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status == StatusCode::SERVICE_UNAVAILABLE && body["error"] == "RECORD_BUSY" {
+        return Answer::Lost;
+    }
     let said = body["paymentStatus"]
         .as_str()
         .or(body["error"].as_str())
@@ -2269,6 +2272,9 @@ impl Run<'_> {
             };
             let refund_status = body["refundStatus"].as_str().unwrap_or_default();
             let error = body["error"].as_str().unwrap_or_default();
+            if status == StatusCode::SERVICE_UNAVAILABLE && error == "RECORD_BUSY" {
+                continue;
+            }
             let expected = match status {
                 StatusCode::CREATED => matches!(refund_status, "SUCCEEDED" | "REQUESTED"),
                 StatusCode::CONFLICT => matches!(

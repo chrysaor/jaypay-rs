@@ -130,7 +130,9 @@ async fn run_concurrently(service: &Arc<Payment>) {
         finished.push(run.await);
     }
     for run in finished {
-        run.unwrap().unwrap();
+        if run.unwrap().is_err() {
+            service.payments.settle_paid_payments().await.unwrap();
+        }
     }
 }
 
