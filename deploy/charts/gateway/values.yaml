@@ -69,6 +69,8 @@ adminConsole:
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/ask-again" }
     - { role: operator, service: money, method: POST, path: "/money/reviews/[^/]+/resolve" }
     - { role: operator, service: money, method: POST, path: /ledger/adjustments }
+    - { role: viewer, service: money, method: GET, path: /ledger/clearing/direct-top-ups }
+    - { role: operator, service: money, method: POST, path: "/ledger/clearing/direct-top-ups/[^/]+/settle" }
     - { role: viewer, service: money, method: GET, path: /money/approvals }
     - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/approve" }
     - { role: admin, service: money, method: POST, path: "/money/approvals/[0-9]+/approve-as-admin" }

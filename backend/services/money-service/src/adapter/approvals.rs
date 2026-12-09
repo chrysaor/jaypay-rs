@@ -22,6 +22,8 @@ use crate::{
 pub const SERVICE: &str = "money-service";
 pub const LEDGER_ADJUSTMENT: &str = "LEDGER_ADJUSTMENT";
 pub const RESOLVE_REVIEW: &str = "RESOLVE_RECHARGE_REVIEW";
+pub const SETTLE_DIRECT_TOP_UP: &str = "SETTLE_DIRECT_TOP_UP";
+const MOST_OPEN_ITEMS: i64 = 200;
 const LONGEST_INCIDENT: usize = 200;
 const MOST_LINES: usize = 20;
 
@@ -130,6 +132,16 @@ pub async fn adjust(
     approval_id: Option<i64>,
 ) -> Result<Adjusted, sqlx::Error> {
     let key = format!("adjustment:{}", Uuid::new_v4());
+    adjust_under(connection, key, adjustment, by, approval_id).await
+}
+
+async fn adjust_under(
+    connection: &mut PgConnection,
+    key: String,
+    adjustment: &Adjustment,
+    by: &StaffReason,
+    approval_id: Option<i64>,
+) -> Result<Adjusted, sqlx::Error> {
     let entry = ledger_lines(&adjustment.lines)
         .and_then(|lines| Entry::adjustment(&key, lines))
         .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
@@ -168,6 +180,140 @@ pub async fn adjust(
         approval_id,
         lines: adjustment.lines.clone(),
     })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ClearingOutcome {
+    ReceivedByTheBank,
+    WrittenOff,
+}
+
+impl ClearingOutcome {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::ReceivedByTheBank => "RECEIVED_BY_THE_BANK",
+            Self::WrittenOff => "WRITTEN_OFF",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Self> {
+        [Self::ReceivedByTheBank, Self::WrittenOff]
+            .into_iter()
+            .find(|outcome| outcome.name() == name)
+    }
+
+    fn against(self) -> AccountType {
+        match self {
+            Self::ReceivedByTheBank => AccountType::Bank,
+            Self::WrittenOff => AccountType::Adjustments,
+        }
+    }
+}
+
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenDirectTopUp {
+    pub request_id: String,
+    pub membership_id: Option<String>,
+    pub amount: i64,
+    pub opened_at: String,
+    pub age_seconds: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SettledDirectTopUp {
+    pub request_id: String,
+    pub outcome: &'static str,
+    pub amount: i64,
+    pub adjustment_id: i64,
+    pub entry_key: String,
+    pub approval_id: Option<i64>,
+}
+
+pub async fn open_direct_top_ups(
+    pool: &PgPool,
+    older_than_seconds: i64,
+) -> Result<Vec<OpenDirectTopUp>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT item.account_owner AS request_id, change.membership_id::text AS membership_id, \
+                item.amount, \
+                to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
+                floor(extract(epoch FROM now() - item.opened_at))::bigint AS age_seconds \
+         FROM ( \
+             SELECT line.account_owner, sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
+             FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+             WHERE line.account_type = 'DIRECT_TOP_UP_CLEARING' \
+             GROUP BY line.account_owner HAVING sum(line.amount) <> 0 \
+         ) item \
+         LEFT JOIN wallet_change change ON change.request_id = item.account_owner \
+         WHERE item.opened_at <= now() - make_interval(secs => $1) \
+         ORDER BY item.opened_at, item.account_owner LIMIT $2",
+    )
+    .bind(older_than_seconds as f64)
+    .bind(MOST_OPEN_ITEMS)
+    .fetch_all(pool)
+    .await
+}
+
+pub async fn open_amount_of_direct_top_up(
+    connection: &mut PgConnection,
+    request_id: &str,
+) -> Result<Option<i64>, sqlx::Error> {
+    let open: Option<i64> = sqlx::query_scalar(
+        "SELECT sum(amount)::bigint FROM ledger_line \
+         WHERE account_type = 'DIRECT_TOP_UP_CLEARING' AND account_owner = $1",
+    )
+    .bind(request_id)
+    .fetch_one(connection)
+    .await?;
+    Ok(open.filter(|amount| *amount > 0))
+}
+
+pub async fn settle_direct_top_up(
+    connection: &mut PgConnection,
+    request_id: &str,
+    outcome: ClearingOutcome,
+    by: &StaffReason,
+    approval_id: Option<i64>,
+) -> Result<Option<SettledDirectTopUp>, sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+        .bind(format!("direct-top-up:{request_id}"))
+        .execute(&mut *connection)
+        .await?;
+    let Some(amount) = open_amount_of_direct_top_up(connection, request_id).await? else {
+        return Ok(None);
+    };
+    let incident: String = format!("Direct top-up {request_id} settled as {}", outcome.name())
+        .chars()
+        .take(LONGEST_INCIDENT)
+        .collect();
+    let adjustment = Adjustment {
+        lines: vec![
+            AdjustmentLine {
+                account_type: outcome.against().name().to_owned(),
+                account_owner: String::new(),
+                amount,
+            },
+            AdjustmentLine {
+                account_type: AccountType::DirectTopUpClearing.name().to_owned(),
+                account_owner: request_id.to_owned(),
+                amount: -amount,
+            },
+        ],
+        incident,
+        amount,
+    };
+    let key = format!("direct-top-up-settlement:{request_id}");
+    let adjusted = adjust_under(connection, key, &adjustment, by, approval_id).await?;
+    Ok(Some(SettledDirectTopUp {
+        request_id: request_id.to_owned(),
+        outcome: outcome.name(),
+        amount,
+        adjustment_id: adjusted.adjustment_id,
+        entry_key: adjusted.entry_key,
+        approval_id,
+    }))
 }
 
 #[derive(Clone)]
@@ -307,6 +453,46 @@ impl MoneyCarry {
         }
     }
 
+    async fn settle_approved(&self, request: &ApprovalRequest) -> CarriedOut {
+        let (Some(request_id), Some(outcome)) = (
+            request.detail["requestId"].as_str(),
+            request.detail["outcome"]
+                .as_str()
+                .and_then(ClearingOutcome::named),
+        ) else {
+            return CarriedOut::Overtaken("SETTLEMENT_UNREADABLE".to_owned());
+        };
+        let written = async {
+            let mut transaction = self.pool.begin().await?;
+            let earlier: Option<i64> = sqlx::query_scalar(
+                "SELECT adjustment_id FROM ledger_adjustment WHERE approval_id = $1",
+            )
+            .bind(request.id)
+            .fetch_optional(&mut *transaction)
+            .await?;
+            let settled = earlier.is_some()
+                || settle_direct_top_up(
+                    &mut transaction,
+                    request_id,
+                    outcome,
+                    &request.requester(),
+                    Some(request.id),
+                )
+                .await?
+                .is_some();
+            if settled {
+                carried_out_in(&mut transaction, request.id, outcome.name()).await?;
+                transaction.commit().await?;
+            }
+            Ok::<_, sqlx::Error>(settled)
+        };
+        match written.await {
+            Ok(true) => CarriedOut::Done(outcome.name().to_owned()),
+            Ok(false) => CarriedOut::Overtaken("CLEARING_ITEM_NOT_OPEN".to_owned()),
+            Err(error) => CarriedOut::NotYet(error.to_string()),
+        }
+    }
+
     async fn resolve_approved(&self, request: &ApprovalRequest) -> CarriedOut {
         let (Some(request_id), Some(resolution), Some(reason)) = (
             request.detail["requestId"].as_str(),
@@ -341,6 +527,7 @@ impl CarryOut for MoneyCarry {
         match request.action.as_str() {
             LEDGER_ADJUSTMENT => self.adjust_approved(request).await,
             RESOLVE_REVIEW => self.resolve_approved(request).await,
+            SETTLE_DIRECT_TOP_UP => self.settle_approved(request).await,
             other => CarriedOut::Overtaken(format!("UNKNOWN_ACTION {other}")),
         }
     }
@@ -354,6 +541,14 @@ impl CarryOut for MoneyCarry {
                     .await
                     .ok()
                     .map(|change| change.is_some())
+            }
+            SETTLE_DIRECT_TOP_UP => {
+                let request_id = request.detail["requestId"].as_str()?;
+                let mut connection = self.pool.acquire().await.ok()?;
+                open_amount_of_direct_top_up(&mut connection, request_id)
+                    .await
+                    .ok()
+                    .map(|open| open.is_some())
             }
             _ => Some(true),
         }
