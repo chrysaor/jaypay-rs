@@ -19,7 +19,15 @@ async fn a_remittance_that_waits_too_long_for_a_lock_is_told_to_try_again() {
         .unwrap();
     let started = Instant::now();
 
-    let (status, answer) = service.post(&body).await;
+    let (status, answer) = service
+        .send_once(
+            service
+                .client()
+                .post(format!("{}/remittance/request", service.service))
+                .header("content-type", "application/json")
+                .body(body.clone()),
+        )
+        .await;
     let took = started.elapsed();
     drop(held);
     let (later, _) = service.post(&body).await;
