@@ -727,6 +727,8 @@ struct ChargeResponse<'a> {
     to_bank_account_number: Option<&'a str>,
     money_amount: i64,
     status: u8,
+    #[serde(flatten)]
+    answer: BankAnswerDetail<'a>,
 }
 
 #[derive(Deserialize)]
@@ -791,6 +793,7 @@ async fn charge<B: Bank + 'static>(
             to_bank_account_number: charge.transfer.to_bank_account_number.as_deref(),
             money_amount: charge.transfer.amount,
             status: charge.status.code(),
+            answer: BankAnswerDetail::from(Some(&charge.settlement)),
         })
         .into_response(),
         Err(failed) => transfer_failed(failed, uri.path()),

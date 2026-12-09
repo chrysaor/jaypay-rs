@@ -85,6 +85,11 @@ export function Wallet() {
                 : `The top-up of ${formatWon(asked.amount)} failed and its return is still being checked.`}
             </p>
           ) : null}
+          {asked && status === 'CHARGE_REFUSED_BUT_MOVED' ? (
+            <p className="notice notice-error" role="alert">
+              {`Your bank refused the top-up of ${formatWon(asked.amount)} but may have taken the money. We are checking it, and nothing was added yet.`}
+            </p>
+          ) : null}
           <ErrorNotice error={charge.error ?? topUps.error} />
         </Card>
       </div>

@@ -223,6 +223,11 @@ impl Stack {
         }
     }
 
+    async fn the_top_up_gives_up(&self) {
+        self.the_deadline_passes().await;
+        self.the_deadline_passes().await;
+    }
+
     async fn failure_of_the_last_send(&self) -> String {
         let failure: String = sqlx::query_scalar(
             "SELECT last_error FROM outlast_outbox WHERE last_error IS NOT NULL",
@@ -415,7 +420,7 @@ async fn a_charge_and_then_its_rollback_whose_answers_the_network_loses_are_sent
 
     stack.network.add(Toxic::AnswersAreLost).await;
     let charge = stack.send_next().await;
-    stack.the_deadline_passes().await;
+    stack.the_top_up_gives_up().await;
     let while_the_charge_is_lost = (
         stack.status().await,
         stack.times_the_bank_was_asked_to_charge(),
@@ -423,6 +428,7 @@ async fn a_charge_and_then_its_rollback_whose_answers_the_network_loses_are_sent
     );
     stack.network.remove(Toxic::AnswersAreLost).await;
     let charge_again = stack.send_the_failed_again().await;
+    let inquiry = stack.send_next().await;
     stack.network.add(Toxic::AnswersAreLost).await;
     let rollback = stack.send_next().await;
     let while_the_rollback_is_lost = (
@@ -438,13 +444,14 @@ async fn a_charge_and_then_its_rollback_whose_answers_the_network_loses_are_sent
         matches!(charge_again, Sent::Delivered(_)),
         "{charge_again:?}"
     );
+    assert!(matches!(inquiry, Sent::Delivered(_)), "{inquiry:?}");
     assert!(failed_for_the_first_time(&rollback), "{rollback:?}");
     assert_eq!(while_the_rollback_is_lost, (1, false));
     stack.ended_refunded_once().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_charge_whose_answer_the_network_delivers_after_the_deadline_is_refunded_once_and_credits_nothing()
+async fn a_charge_whose_answer_the_network_delivers_after_the_top_up_gave_up_is_refunded_once_and_credits_nothing()
  {
     let stack = Stack::start_with(LONGER_THAN_THE_TEST).await;
     stack.recharge().await;
@@ -453,7 +460,7 @@ async fn a_charge_whose_answer_the_network_delivers_after_the_deadline_is_refund
     stack.network.add(Toxic::AnswersAreLate).await;
     let (sent, at_the_deadline) = tokio::join!(stack.send_next(), async {
         stack.until_the_bank_was_charged().await;
-        stack.the_deadline_passes().await;
+        stack.the_top_up_gives_up().await;
         let seen = (
             stack.status().await,
             stack.times_the_bank_was_asked_to_refund(),

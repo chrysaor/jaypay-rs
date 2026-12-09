@@ -65,6 +65,8 @@ impl ChangeType {
     }
 }
 
+pub const CHARGE_REFUSED_BUT_MOVED: &str = "CHARGE_REFUSED_BUT_MOVED";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeStatus {
     Pending,
@@ -72,6 +74,7 @@ pub enum ChangeStatus {
     Failed,
     RollbackUnconfirmed,
     Voided,
+    ChargeRefusedButMoved,
 }
 
 impl ChangeStatus {
@@ -82,6 +85,7 @@ impl ChangeStatus {
             Self::Failed => 2,
             Self::RollbackUnconfirmed => 3,
             Self::Voided => 4,
+            Self::ChargeRefusedButMoved => 5,
         }
     }
 
@@ -92,6 +96,7 @@ impl ChangeStatus {
             Self::Failed => "FAILED",
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
             Self::Voided => "VOIDED",
+            Self::ChargeRefusedButMoved => CHARGE_REFUSED_BUT_MOVED,
         }
     }
 
@@ -102,6 +107,7 @@ impl ChangeStatus {
             Self::Failed,
             Self::RollbackUnconfirmed,
             Self::Voided,
+            Self::ChargeRefusedButMoved,
         ]
         .into_iter()
         .find(|status| status.name() == name)
@@ -158,7 +164,9 @@ impl Voiding {
             ChangeStatus::Voided => Self::Voided,
             ChangeStatus::Failed => Self::Failed,
             ChangeStatus::Succeeded => Self::Applied,
-            ChangeStatus::Pending | ChangeStatus::RollbackUnconfirmed => Self::NotSettled,
+            ChangeStatus::Pending
+            | ChangeStatus::RollbackUnconfirmed
+            | ChangeStatus::ChargeRefusedButMoved => Self::NotSettled,
         }
     }
 
@@ -1017,18 +1025,21 @@ pub struct Review {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewState {
     RollbackUnconfirmed,
+    ChargeRefusedButMoved,
     DeadlineFailed,
 }
 
 impl ReviewState {
-    pub const ALL: [ReviewState; 2] = [
+    pub const ALL: [ReviewState; 3] = [
         ReviewState::RollbackUnconfirmed,
+        ReviewState::ChargeRefusedButMoved,
         ReviewState::DeadlineFailed,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::ChargeRefusedButMoved => CHARGE_REFUSED_BUT_MOVED,
             Self::DeadlineFailed => "DEADLINE_FAILED",
         }
     }

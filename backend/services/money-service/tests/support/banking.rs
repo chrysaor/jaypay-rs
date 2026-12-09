@@ -28,6 +28,17 @@ pub enum Charge {
     Rejected,
     Unanswered,
     Silent,
+    RefusedButMoved,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Inquiry {
+    #[default]
+    StillProcessing,
+    Applied,
+    Refused,
+    RefusedButMoved,
+    Unanswered,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -49,6 +60,8 @@ struct World {
     account_check_unanswered: bool,
     account_check_silent: bool,
     charge: Charge,
+    inquiry: Inquiry,
+    inquiries: Vec<String>,
     refunds: VecDeque<Refund>,
     refund: Refund,
     account_lookups: usize,
@@ -88,6 +101,7 @@ impl Banking {
                 .route("/banking/account/{membershipId}", get(account))
                 .route("/banking/info", post(info))
                 .route("/banking/firmbanking/recharge", post(charge))
+                .route("/banking/firmbanking/inquire", post(inquire))
                 .route("/banking/firmbanking/recharge/rollback", post(roll_back))
                 .with_state(self.clone()),
         )
@@ -124,6 +138,21 @@ impl Banking {
 
     pub fn charge(&self, charge: Charge) {
         self.with(|world| world.charge = charge);
+    }
+
+    pub fn inquiry(&self, inquiry: Inquiry) {
+        self.with(|world| world.inquiry = inquiry);
+    }
+
+    pub fn inquiries_of(&self, id: &str) -> usize {
+        let asked = format!("recharge-{id}");
+        self.with(|world| {
+            world
+                .inquiries
+                .iter()
+                .filter(|inquired| **inquired == asked)
+                .count()
+        })
     }
 
     pub fn hold_charges(&self) {
@@ -289,6 +318,20 @@ async fn charge(State(banking): State<Banking>, Json(request): Json<Value>) -> R
             sleep(LONGER_THAN_A_REQUEST).await;
             0
         }
+        Charge::RefusedButMoved => {
+            return Json(json!({
+                "rechargeRequestId": id,
+                "toBankName": "jaypay",
+                "toBankAccountNumber": "0000",
+                "moneyAmount": request["moneyAmount"],
+                "status": 0,
+                "bankDecision": "REFUSED",
+                "moneyMoved": true,
+                "refusalCode": "BANK_ERROR",
+                "refusalMessage": "refused",
+            }))
+            .into_response();
+        }
     };
     Json(json!({
         "rechargeRequestId": id,
@@ -296,6 +339,28 @@ async fn charge(State(banking): State<Banking>, Json(request): Json<Value>) -> R
         "toBankAccountNumber": "0000",
         "moneyAmount": request["moneyAmount"],
         "status": status,
+    }))
+    .into_response()
+}
+
+async fn inquire(State(banking): State<Banking>, Json(request): Json<Value>) -> Response {
+    let id = request["requestId"].as_str().unwrap_or_default().to_owned();
+    let inquiry = banking.with(|world| {
+        world.inquiries.push(id.clone());
+        world.inquiry
+    });
+    let (outcome, decision, moved) = match inquiry {
+        Inquiry::Unanswered => return unavailable(),
+        Inquiry::StillProcessing => ("STILL_PROCESSING", Value::Null, Value::Null),
+        Inquiry::Applied => ("APPLIED", json!("ACCEPTED"), json!(true)),
+        Inquiry::Refused => ("REFUSED", json!("REFUSED"), json!(false)),
+        Inquiry::RefusedButMoved => ("REFUSED_BUT_MOVED", json!("REFUSED"), json!(true)),
+    };
+    Json(json!({
+        "requestId": id,
+        "outcome": outcome,
+        "bankDecision": decision,
+        "moneyMoved": moved,
     }))
     .into_response()
 }

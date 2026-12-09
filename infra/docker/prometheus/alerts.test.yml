@@ -493,7 +493,7 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: 1 top-ups are still unknown after the bank was asked for the last time, so a person has to settle them
+              summary: 1 top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved
       - eval_time: 18m
         alertname: RechargeNeedsReview
         exp_alerts: []

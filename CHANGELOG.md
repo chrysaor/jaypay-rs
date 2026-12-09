@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- A top-up asks the bank about a charge the bank has not confirmed at its deadline, before it sends the rollback: a charge that landed is added to the balance, and a charge the bank refused although the money moved is held in `RECHARGE_SUSPENSE`, shown as `CHARGE_REFUSED_BUT_MOVED` and listed on the Reviews page until a person resolves it as charged or refunded or sends it back through the bank. The answer of `POST /banking/firmbanking/recharge` carries `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage`, and money-service no longer adds such a charge to the balance on its own ([#424](https://github.com/chrysaor/jaypay-rs/issues/424))
 - A payout the bank paid twice, because a person closed it as not paid and the bank paid it after a new attempt, is a claim on its merchant in the ledger: payment-service books the second transfer once in `PAID_AHEAD_OF_BANK`, so the `BANK` account agrees with the bank again. Acknowledging such a payout, or a remittance listed as `REFUNDED_BUT_PAID`, marks its claim `RECOVERED` and moves the amount back to `BANK`, with the staff member, the reason and the evidence, and answers 503 `BANK_CLAIM_NOT_RECOVERED` while money-service does not answer ([#426](https://github.com/chrysaor/jaypay-rs/issues/426))
 
 ### Changed
