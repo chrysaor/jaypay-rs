@@ -365,9 +365,10 @@ impl Store for PgMoney {
     async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         let rows = sqlx::query_as::<_, ReviewRow>(
             "SELECT request_id, membership_id::text AS membership_id, amount, \
-             'ROLLBACK_UNCONFIRMED' AS state, review_needed_at, review_attempts, review_error, \
+             status AS state, review_needed_at, review_attempts, review_error, \
              NULL::uuid AS deadline_id FROM wallet_change \
-             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL \
+             WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NOT NULL \
              UNION ALL \
              SELECT change.request_id, change.membership_id::text, change.amount, \
              'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
@@ -860,7 +861,8 @@ impl Books for PgConnection {
     ) -> Result<(), StoreFailed> {
         sqlx::query(
             "UPDATE wallet_change SET review_needed_at = now(), review_attempts = $2, review_error = $3 \
-             WHERE request_id = $1 AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NULL",
+             WHERE request_id = $1 AND status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NULL",
         )
         .bind(request_id)
         .bind(i32::try_from(attempts).unwrap_or(i32::MAX))
@@ -874,7 +876,8 @@ impl Books for PgConnection {
     async fn in_review(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $1 \
-             AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL)",
+             AND status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NOT NULL)",
         )
         .bind(request_id)
         .fetch_one(&mut *self)

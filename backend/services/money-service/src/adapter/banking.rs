@@ -18,7 +18,18 @@ pub enum ChargeAnswer {
     Succeeded,
     Refused,
     Unconfirmed,
+    RefusedButMoved,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeInquiry {
+    Applied,
+    RefusedButMoved,
+    NotSettled,
+}
+
+const RECHARGE_PREFIX: &str = "recharge-";
+const REFUSED: &str = "REFUSED";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RefundAnswer {
@@ -75,8 +86,28 @@ struct ChargeRequest<'a> {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Charge {
     status: Option<u8>,
+    #[serde(default)]
+    bank_decision: Option<String>,
+    #[serde(default)]
+    money_moved: Option<bool>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct InquiryRequest<'a> {
+    request_id: &'a str,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Inquired {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    outcome: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -135,11 +166,49 @@ impl BankingService {
             .ask::<_, Charge>("/banking/firmbanking/recharge", &request)
             .await?
         {
-            Answer::Body(Charge { status: Some(0) }) => Ok(ChargeAnswer::Succeeded),
-            Answer::Body(Charge { status: Some(1) }) | Answer::Refused => Ok(ChargeAnswer::Refused),
-            Answer::Body(Charge { status: Some(2) }) => Ok(ChargeAnswer::Unconfirmed),
-            Answer::Body(Charge { status }) => Err(NotAnswered(format!(
+            Answer::Body(Charge {
+                status: Some(0),
+                bank_decision: Some(decision),
+                money_moved: Some(true),
+            }) if decision == REFUSED => Ok(ChargeAnswer::RefusedButMoved),
+            Answer::Body(Charge {
+                status: Some(0), ..
+            }) => Ok(ChargeAnswer::Succeeded),
+            Answer::Body(Charge {
+                status: Some(1), ..
+            })
+            | Answer::Refused => Ok(ChargeAnswer::Refused),
+            Answer::Body(Charge {
+                status: Some(2), ..
+            }) => Ok(ChargeAnswer::Unconfirmed),
+            Answer::Body(Charge { status, .. }) => Err(NotAnswered(format!(
                 "banking-service answered the charge {recharge_request_id} with the status {status:?}"
+            ))),
+        }
+    }
+
+    pub async fn inquire_charge(
+        &self,
+        recharge_request_id: &str,
+    ) -> Result<ChargeInquiry, NotAnswered> {
+        let request_id = format!("{RECHARGE_PREFIX}{recharge_request_id}");
+        let request = InquiryRequest {
+            request_id: &request_id,
+        };
+        match self
+            .ask::<_, Inquired>("/banking/firmbanking/inquire", &request)
+            .await?
+        {
+            Answer::Body(Inquired {
+                request_id: Some(answered),
+                outcome: Some(outcome),
+            }) if answered == request_id => Ok(match outcome.as_str() {
+                "APPLIED" => ChargeInquiry::Applied,
+                "REFUSED_BUT_MOVED" => ChargeInquiry::RefusedButMoved,
+                _ => ChargeInquiry::NotSettled,
+            }),
+            _ => Err(NotAnswered(format!(
+                "banking-service did not answer the inquiry about the charge {recharge_request_id}"
             ))),
         }
     }

@@ -112,6 +112,7 @@ function Actions({ review }: { review: Review }) {
 
 const states: Record<string, string> = {
   ROLLBACK_UNCONFIRMED: 'Refund not confirmed',
+  CHARGE_REFUSED_BUT_MOVED: 'Charge refused, money moved',
   DEADLINE_FAILED: 'Deadline failed',
 }
 
@@ -137,7 +138,9 @@ export function Reviews() {
       </div>
       <p className="summary">
         Top-ups that a person has to finish. Refund not confirmed: the bank never said whether it refunded the charge,
-        and the amount waits in the ledger until someone settles it here. Deadline failed: the deadline that ends the
+        and the amount waits in the ledger until someone settles it here. Charge refused, money moved: the bank refused
+        the charge although it took the money, so nothing was added to the wallet and nothing was sent back until someone
+        settles it here. Deadline failed: the deadline that ends the
         top-up stopped after its attempts, and the top-up stays as it is until the deadline is run again under Late
         deadlines below. Every action is recorded with its reason code, reason and reference, and the record is never
         changed.

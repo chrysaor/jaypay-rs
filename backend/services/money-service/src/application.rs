@@ -1438,6 +1438,27 @@ pub async fn hold_in_suspense<B: Books>(
     Ok(())
 }
 
+pub async fn hold_refused_charge<B: Books>(
+    books: &mut B,
+    request_id: &str,
+) -> Result<Option<WalletChange>, StoreFailed> {
+    match books.find_for_update(request_id).await? {
+        Some(change) if change.status == ChangeStatus::Pending => {
+            books
+                .record(&Entry::recharge_held(request_id, change.amount))
+                .await?;
+            let held = books
+                .settle(request_id, ChangeStatus::ChargeRefusedButMoved)
+                .await?;
+            books
+                .need_review(request_id, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED)
+                .await?;
+            Ok(Some(held))
+        }
+        _ => Ok(None),
+    }
+}
+
 pub async fn release_from_suspense<B: Books>(
     books: &mut B,
     request_id: &str,

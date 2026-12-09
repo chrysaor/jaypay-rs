@@ -16,13 +16,13 @@ use uuid::Uuid;
 
 use crate::{
     adapter::{
-        banking::{BankingService, ChargeAnswer, RefundAnswer},
+        banking::{BankingService, ChargeAnswer, ChargeInquiry, RefundAnswer},
         flow::Flow,
         membership::MembershipService,
     },
     application::{
         Members, Recharging, StoreFailed, fail_recharging, finish_recharging, hold_in_suspense,
-        need_review, release_from_suspense,
+        hold_refused_charge as hold_refused_charge_in_suspense, need_review, release_from_suspense,
     },
     domain::{RechargeFailure, RefundAsked, RegisteredAccount, WalletChange},
 };
@@ -31,6 +31,7 @@ pub const CHECK_MEMBERSHIP: &str = "check-membership";
 pub const CHECK_ACCOUNT: &str = "check-registered-bank-account";
 pub const CHARGE: &str = "request-firm-banking";
 pub const ROLL_BACK: &str = "rollback-firm-banking";
+pub const ASK_ABOUT_CHARGE: &str = "inquire-firm-banking";
 pub const WALLET_RECHARGED: &str = "wallet-recharged";
 pub const TOPIC: &str = "jaypay.wallet.recharged";
 
@@ -84,6 +85,7 @@ pub enum RechargeState {
     CheckingMembership(RechargeOrder),
     CheckingAccount(RechargeOrder),
     Charging(RechargeOrder),
+    AskingAboutCharge(RechargeOrder),
     RollingBack { order: RechargeOrder, sent: u32 },
     Asking { order: RechargeOrder, asked: u32 },
     Recharged,
@@ -108,6 +110,10 @@ pub enum RechargeMessage {
         recharge_id: String,
         answer: ChargeAnswer,
     },
+    ChargeInquired {
+        recharge_id: String,
+        answer: ChargeInquiry,
+    },
     RolledBack {
         recharge_id: String,
         answer: RefundAnswer,
@@ -121,6 +127,7 @@ impl RechargeMessage {
             Self::MembershipChecked { recharge_id, .. }
             | Self::AccountChecked { recharge_id, .. }
             | Self::Charged { recharge_id, .. }
+            | Self::ChargeInquired { recharge_id, .. }
             | Self::RolledBack { recharge_id, .. } => recharge_id,
         }
     }
@@ -136,6 +143,9 @@ pub enum RechargeEffect {
         recharge_id: String,
     },
     HoldInSuspense {
+        recharge_id: String,
+    },
+    HoldRefusedCharge {
         recharge_id: String,
     },
     ReleaseFromSuspense {
@@ -207,6 +217,14 @@ impl Recharge {
         Ok(())
     }
 
+    fn give_up_charging(&self, order: RechargeOrder) -> RechargeStep {
+        let failed = RechargeEffect::Fail {
+            recharge_id: order.recharge_id.clone(),
+            failure: RechargeFailure::DeadlinePassed,
+        };
+        self.roll_back(order, 0).effect(failed)
+    }
+
     fn roll_back(&self, order: RechargeOrder, sent: u32) -> RechargeStep {
         let retry_after = self.timing.rollback_retry_after * (1 << sent.min(16));
         Step::to(RechargeState::RollingBack {
@@ -238,6 +256,18 @@ impl Recharge {
         self.wait_to_ask(order.clone(), asked + 1)
             .send(ROLL_BACK, &order)
     }
+}
+
+fn credit(order: RechargeOrder) -> RechargeStep {
+    Step::end(RechargeState::Recharged).effect(RechargeEffect::Credit {
+        recharge_id: order.recharge_id,
+    })
+}
+
+fn hold_refused_charge(order: RechargeOrder) -> RechargeStep {
+    Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::HoldRefusedCharge {
+        recharge_id: order.recharge_id,
+    })
 }
 
 fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
@@ -313,11 +343,21 @@ impl Saga for Recharge {
                 fail(&order, RechargeFailure::BankAccountNotConfirmed)
             }
             (S::Charging(order), M::Charged { answer, .. }) => match answer {
-                ChargeAnswer::Succeeded => Step::end(S::Recharged).effect(RechargeEffect::Credit {
-                    recharge_id: order.recharge_id,
-                }),
+                ChargeAnswer::Succeeded => credit(order),
                 ChargeAnswer::Refused => fail(&order, RechargeFailure::ChargeRefused),
                 ChargeAnswer::Unconfirmed => Step::to(S::Charging(order)),
+                ChargeAnswer::RefusedButMoved => hold_refused_charge(order),
+            },
+            (S::AskingAboutCharge(order), M::Charged { answer, .. }) => match answer {
+                ChargeAnswer::Succeeded => credit(order),
+                ChargeAnswer::Refused => fail(&order, RechargeFailure::ChargeRefused),
+                ChargeAnswer::Unconfirmed => Step::to(S::AskingAboutCharge(order)),
+                ChargeAnswer::RefusedButMoved => hold_refused_charge(order),
+            },
+            (S::AskingAboutCharge(order), M::ChargeInquired { answer, .. }) => match answer {
+                ChargeInquiry::Applied => credit(order),
+                ChargeInquiry::RefusedButMoved => hold_refused_charge(order),
+                ChargeInquiry::NotSettled => self.give_up_charging(order),
             },
             (
                 S::RollingBack { .. },
@@ -363,13 +403,10 @@ impl Saga for Recharge {
             S::CheckingMembership(order) | S::CheckingAccount(order) => {
                 fail(&order, RechargeFailure::DeadlinePassed)
             }
-            S::Charging(order) => {
-                let failed = RechargeEffect::Fail {
-                    recharge_id: order.recharge_id.clone(),
-                    failure: RechargeFailure::DeadlinePassed,
-                };
-                self.roll_back(order, 0).effect(failed)
-            }
+            S::Charging(order) => Step::to(S::AskingAboutCharge(order.clone()))
+                .send(ASK_ABOUT_CHARGE, &order)
+                .deadline(self.timing.rollback_retry_after),
+            S::AskingAboutCharge(order) => self.give_up_charging(order),
             S::RollingBack { order, sent } if sent < self.timing.rollback_attempts => {
                 self.roll_back(order, sent)
             }
@@ -427,6 +464,18 @@ impl Saga for Recharge {
                 hold_in_suspense(connection, &recharge_id)
                     .await
                     .map_err(store)?;
+            }
+            RechargeEffect::HoldRefusedCharge { recharge_id } => {
+                if hold_refused_charge_in_suspense(connection, &recharge_id)
+                    .await
+                    .map_err(store)?
+                    .is_some()
+                {
+                    error!(
+                        recharge_id,
+                        "The bank refused the charge of a recharge although the money moved, so its amount is held in suspense and a person has to settle it"
+                    );
+                }
             }
             RechargeEffect::ReleaseFromSuspense { recharge_id } => {
                 if release_from_suspense(connection, &recharge_id)
@@ -527,6 +576,13 @@ impl Calls {
                     answer,
                 }
             }
+            ASK_ABOUT_CHARGE => {
+                let answer = self.banking.inquire_charge(&order.recharge_id).await?;
+                RechargeMessage::ChargeInquired {
+                    recharge_id,
+                    answer,
+                }
+            }
             ROLL_BACK => {
                 let answer = self.banking.roll_back(&order.recharge_id).await?;
                 self.flow.rolled_back(order, answer);
@@ -542,9 +598,15 @@ impl Calls {
 
 impl Transport for Calls {
     fn kinds(&self) -> Vec<String> {
-        [CHECK_MEMBERSHIP, CHECK_ACCOUNT, CHARGE, ROLL_BACK]
-            .map(str::to_owned)
-            .to_vec()
+        [
+            CHECK_MEMBERSHIP,
+            CHECK_ACCOUNT,
+            CHARGE,
+            ASK_ABOUT_CHARGE,
+            ROLL_BACK,
+        ]
+        .map(str::to_owned)
+        .to_vec()
     }
 
     async fn send(&self, message: &Message) -> Result<(), BoxError> {

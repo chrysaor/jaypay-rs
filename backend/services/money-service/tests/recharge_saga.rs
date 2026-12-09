@@ -471,7 +471,7 @@ fn reads_a_state_and_a_command_with_a_field_this_release_does_not_know() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recharge_whose_charge_the_bank_confirms_after_the_deadline_is_rolled_back_without_telling_that_the_wallet_was_increased()
+async fn a_recharge_whose_charge_the_bank_confirms_after_the_inquiry_went_unanswered_is_rolled_back_without_telling_that_the_wallet_was_increased()
  {
     let stack = Stack::start_with(LONG_ENOUGH_TO_HOLD_A_CHARGE).await;
     stack.banking.hold_charges();
@@ -480,6 +480,7 @@ async fn a_recharge_whose_charge_the_bank_confirms_after_the_deadline_is_rolled_
 
     let (sent, status) = tokio::join!(stack.process.steps.run_once(), async {
         stack.until("the charge", |bank| bank.charges() == 1).await;
+        stack.pass_time().await;
         stack.pass_time().await;
         let status = stack.status().await;
         stack.banking.release_charges();
@@ -668,7 +669,7 @@ async fn a_repeat_of_a_recharge_the_account_check_refused_stays_failed_after_the
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_recharge_whose_charge_cannot_be_delivered_fails_at_the_deadline_and_its_rollback_waits_for_the_charge()
+async fn a_charge_delivered_while_the_bank_is_asked_about_it_is_added_to_the_balance_and_not_rolled_back()
  {
     let stack = Stack::start().await;
     stack.banking.charge(Charge::Unanswered);
@@ -676,11 +677,33 @@ async fn a_recharge_whose_charge_cannot_be_delivered_fails_at_the_deadline_and_i
     stack.settle().await;
 
     stack.pass_time().await;
+    stack.banking.charge(Charge::Confirmed);
+    stack.retry_failed_sends().await;
+
+    assert_eq!(stack.status().await.as_deref(), Some("SUCCEEDED"));
+    assert_eq!(stack.banking.charges(), 1);
+    assert_eq!(stack.banking.rollbacks(), 0);
+    assert_eq!(stack.balance().await, 700);
+    assert!(stack.saga_ended().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_recharge_whose_charge_cannot_be_delivered_fails_once_the_inquiry_went_unanswered_too_and_its_rollback_waits_for_the_charge()
+ {
+    let stack = Stack::start().await;
+    stack.banking.charge(Charge::Unanswered);
+    stack.recharge().await;
+    stack.settle().await;
+
+    stack.pass_time().await;
+    let asked_at_the_deadline = stack.status().await;
+    stack.pass_time().await;
     let status = stack.status().await;
     let while_unanswered = (stack.banking.charges(), stack.banking.rollbacks());
     stack.banking.charge(Charge::Confirmed);
     stack.retry_failed_sends().await;
 
+    assert_eq!(asked_at_the_deadline.as_deref(), Some("PENDING"));
     assert_eq!(status.as_deref(), Some("FAILED"));
     assert_eq!(while_unanswered, (0, 0));
     assert_eq!(stack.banking.charges(), 1);

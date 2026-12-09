@@ -202,6 +202,7 @@ impl Bank {
                 .route("/banking/account/{membershipId}", get(account))
                 .route("/banking/info", post(info))
                 .route("/banking/firmbanking/recharge", post(charge))
+                .route("/banking/firmbanking/inquire", post(inquire))
                 .route("/banking/firmbanking/recharge/rollback", post(roll_back))
                 .with_state(self.clone()),
         )
@@ -318,6 +319,23 @@ async fn charge(State(bank): State<Bank>, Json(request): Json<Value>) -> Respons
         "status": status,
     }))
     .into_response()
+}
+
+async fn inquire(State(bank): State<Bank>, Json(request): Json<Value>) -> Response {
+    let asked = request["requestId"].as_str().unwrap_or_default().to_owned();
+    let id = asked.trim_start_matches("recharge-").to_owned();
+    let charged = bank.with(|books| {
+        books
+            .transfers
+            .get(&id)
+            .and_then(|transfer| transfer.charged)
+    });
+    let outcome = match charged {
+        Some(true) => "APPLIED",
+        Some(false) => "REFUSED",
+        None => "STILL_PROCESSING",
+    };
+    Json(json!({ "requestId": asked, "outcome": outcome })).into_response()
 }
 
 async fn roll_back(State(bank): State<Bank>, Json(request): Json<Value>) -> Response {

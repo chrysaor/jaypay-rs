@@ -38,6 +38,15 @@ describe('reviews', () => {
     expect(row.getByText('The bank has not confirmed the refund')).toBeInTheDocument()
   })
 
+  test('names a top-up whose charge the bank refused although the money moved', async () => {
+    const refused = { ...review, state: 'CHARGE_REFUSED_BUT_MOVED', attempts: 0, lastError: 'CHARGE_REFUSED_BUT_MOVED' }
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [refused] } })
+    renderApp('/reviews')
+
+    const row = within(await screen.findByRole('row', { name: /r-1/ }))
+    expect(row.getByText('Charge refused, money moved')).toBeInTheDocument()
+  })
+
   test('says when nothing needs review', async () => {
     fakeRoutes({ ...signedInAs(), ...remittances, [listRoute]: { body: [] } })
     renderApp('/reviews')

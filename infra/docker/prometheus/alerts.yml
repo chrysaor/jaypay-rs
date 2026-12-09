@@ -178,7 +178,7 @@ groups:
           service: money-service
         expr: max by (namespace) (jaypay_recharges_needing_review) > 0
         annotations:
-          summary: '{{ $value }} top-ups are still unknown after the bank was asked for the last time, so a person has to settle them'
+          summary: '{{ $value }} top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved'
       - alert: OutboxMessageWaits
         labels:
           severity: warning

@@ -191,7 +191,8 @@ impl GaveUpGauges {
         .await?;
         let needing_review = sqlx::query_scalar(
             "SELECT count(*) FROM wallet_change \
-             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL",
+             WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NOT NULL",
         )
         .fetch_one(pool)
         .await?;

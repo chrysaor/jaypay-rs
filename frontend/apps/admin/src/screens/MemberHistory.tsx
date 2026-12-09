@@ -21,6 +21,7 @@ const topUpOutcomes: Record<TopUp['status'], Outcome> = {
   SUCCEEDED: { label: 'Succeeded', tone: 'ok' },
   FAILED: { label: 'Failed', tone: 'danger' },
   ROLLBACK_UNCONFIRMED: { label: 'Rollback unconfirmed', tone: 'danger' },
+  CHARGE_REFUSED_BUT_MOVED: { label: 'Charge refused but moved', tone: 'danger' },
 }
 
 const remittanceOutcomes: Record<Remittance['remittanceStatus'], Outcome> = {
