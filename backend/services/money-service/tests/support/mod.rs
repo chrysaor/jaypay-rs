@@ -22,9 +22,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use durably::deadline::DeadlineWorker;
-use durably::outbox::{Backoff, Dispatcher, DispatcherConfig};
-use durably::saga::Timeouts;
 use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,
@@ -43,6 +40,9 @@ use money_service::{
         recharge::{Calls, Recharge, RechargeTiming},
     },
 };
+use outlast::deadline::DeadlineWorker;
+use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig};
+use outlast::saga::Timeouts;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
@@ -414,7 +414,7 @@ impl Money {
 
     pub async fn new_steps_are_due(&self) {
         self.execute(
-            "UPDATE durably_outbox SET available_at = now() - interval '1 minute' \
+            "UPDATE outlast_outbox SET available_at = now() - interval '1 minute' \
              WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
         )
         .await;

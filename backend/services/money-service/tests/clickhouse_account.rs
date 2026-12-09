@@ -62,7 +62,7 @@ async fn the_account_of_clickhouse_reads_the_ledger_and_nothing_else_and_writes_
         "SELECT * FROM ledger_adjustment",
         "SELECT * FROM bank_claim",
         "SELECT * FROM approval_request",
-        "SELECT * FROM durably_outbox",
+        "SELECT * FROM outlast_outbox",
         "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ('mine', now())",
         "INSERT INTO ledger_line (amount, account_owner, account_type, entry_key) VALUES (1, '1', 'BANK', 'one')",
         "UPDATE ledger_line SET amount = 1",

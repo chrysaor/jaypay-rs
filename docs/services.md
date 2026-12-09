@@ -61,7 +61,7 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_event`, `durably_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request` and `approval_decision` |
+| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_event`, `outlast_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request` and `approval_decision` |
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up, the events `flow.step` and `wallet.recharged` of [events.md](events.md) |
@@ -107,7 +107,7 @@ Takes payments from member wallets to merchants and pays each merchant its payou
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m`. The process held 3 MiB after the smoke test |
-| Database | PostgreSQL `payment`, tables `payment`, `merchant`, `merchant_term_change`, `payout`, `payout_payment`, `payout_stop`, `merchant_api_key`, `merchant_api_key_change`, `checkout_session`, `review_action`, `merchant_reconciliation_mismatch`, `merchant_reconciliation_run`, `merchant_reconciliation_schedule`, `merchant_reconciliation_schedule_change`, `refund`, `merchant_refund_control`, `merchant_refund_control_change`, `refund_approval`, `durably_outbox`, `webhook_endpoint`, `webhook_endpoint_change`, `webhook_event`, `webhook_delivery`, `webhook_delivery_action`, `approval_request` and `approval_decision` |
+| Database | PostgreSQL `payment`, tables `payment`, `merchant`, `merchant_term_change`, `payout`, `payout_payment`, `payout_stop`, `merchant_api_key`, `merchant_api_key_change`, `checkout_session`, `review_action`, `merchant_reconciliation_mismatch`, `merchant_reconciliation_run`, `merchant_reconciliation_schedule`, `merchant_reconciliation_schedule_change`, `refund`, `merchant_refund_control`, `merchant_refund_control_change`, `refund_approval`, `outlast_outbox`, `webhook_endpoint`, `webhook_endpoint_change`, `webhook_event`, `webhook_delivery`, `webhook_delivery_action`, `approval_request` and `approval_decision` |
 | Calls | `banking-service`, `membership-service`, `money-service` |
 | Called by | `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a payment, of its settlement and of a refund |
@@ -155,7 +155,7 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `durably_inbox`, `kafka_parked_record` and `kafka_consumer_offset` |
+| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `outlast_inbox`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | `membership-service` |
 | Called by | `gateway` |
 | Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service`, the event `wallet.recharged` of [events.md](events.md) |

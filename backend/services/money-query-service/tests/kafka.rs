@@ -1,9 +1,9 @@
 mod support;
 
-use durably::outbox::{Message, Transport};
 use jaypay_common::instant::text_in_millis;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::recharge::{TOPIC, WALLET_RECHARGED, WalletRecharged, WalletRecharges};
+use outlast::outbox::{Message, Transport};
 use std::time::Duration;
 use support::{Kafka, MoneyQuery, Postgres, member};
 use time::OffsetDateTime;

@@ -2,12 +2,12 @@ mod support;
 
 use std::time::Duration;
 
-use durably::deadline::Outcome;
-use durably::outbox::Outcome as Sent;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::metrics::GaveUpGauges;
 use money_service::adapter::recharge::{RechargeOrder, RechargeState};
 use money_service::{KEEP_ENDED_RECHARGES, forget_ended_recharges};
+use outlast::deadline::Outcome;
+use outlast::outbox::Outcome as Sent;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -75,7 +75,7 @@ impl Stack {
         loop {
             self.money.new_steps_are_due().await;
             let next: Option<String> =
-                sqlx::query_scalar("SELECT kind FROM durably_outbox ORDER BY id LIMIT 1")
+                sqlx::query_scalar("SELECT kind FROM outlast_outbox ORDER BY id LIMIT 1")
                     .fetch_optional(self.money.database.pool())
                     .await
                     .unwrap();
@@ -91,7 +91,7 @@ impl Stack {
 
     async fn pass_time(&self) {
         self.money
-            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
             .await;
         while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
             assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
@@ -101,7 +101,7 @@ impl Stack {
 
     async fn retry_failed_sends(&self) {
         self.money
-            .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
             .await;
         self.settle().await;
     }
@@ -124,7 +124,7 @@ impl Stack {
 
     async fn saga_ended(&self) -> bool {
         sqlx::query_scalar(
-            "SELECT ended_at IS NOT NULL FROM durably_saga WHERE kind = 'recharge' AND id = $1",
+            "SELECT ended_at IS NOT NULL FROM outlast_saga WHERE kind = 'recharge' AND id = $1",
         )
         .bind(&self.id)
         .fetch_one(self.money.database.pool())
@@ -135,7 +135,7 @@ impl Stack {
     async fn seconds_until_the_deadline(&self) -> f64 {
         sqlx::query_scalar(
             "SELECT extract(epoch FROM d.due_at - now())::float8 \
-             FROM durably_saga s JOIN durably_deadline d ON d.id = s.deadline_id \
+             FROM outlast_saga s JOIN outlast_deadline d ON d.id = s.deadline_id \
              WHERE s.kind = 'recharge' AND s.id = $1",
         )
         .bind(&self.id)
@@ -146,7 +146,7 @@ impl Stack {
 
     async fn wallet_recharged(&self) -> Vec<Value> {
         sqlx::query_scalar(
-            "SELECT payload FROM durably_outbox WHERE kind = 'wallet-recharged' \
+            "SELECT payload FROM outlast_outbox WHERE kind = 'wallet-recharged' \
              AND payload ->> 'rechargingRequestId' = $1",
         )
         .bind(&self.id)
@@ -225,7 +225,7 @@ async fn a_recharge_the_bank_confirms_credits_the_wallet_once() {
     assert_eq!(stack.banking.charges(), 1);
     assert_eq!(stack.membership_checks(), 1);
     let events: Vec<(String, serde_json::Value)> = sqlx::query_as(
-        "SELECT event_type, payload FROM durably_event \
+        "SELECT event_type, payload FROM outlast_event \
          WHERE stream_kind = 'wallet' AND stream_id = $1 ORDER BY version",
     )
     .bind(&stack.member)
@@ -1009,7 +1009,7 @@ async fn a_recharge_whose_deadline_several_processes_run_at_once_is_rolled_back_
     let other = stack.money.process().await;
     stack
         .money
-        .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute'")
+        .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute'")
         .await;
 
     let (first, second) = tokio::join!(
@@ -1139,7 +1139,7 @@ async fn a_charge_two_processes_send_at_once_credits_the_wallet_once_and_tells_i
             .await;
         stack
             .money
-            .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET lease_until = now() - interval '1 minute'")
             .await;
         let (second, ()) = tokio::join!(other.steps.run_once(), async {
             stack
@@ -1189,7 +1189,7 @@ async fn a_charge_whose_process_dies_before_the_answer_is_taken_over_by_another_
     .await;
     stack
         .money
-        .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+        .execute("UPDATE outlast_outbox SET lease_until = now() - interval '1 minute'")
         .await;
     stack.banking.release_charges();
     let other = stack.money.process().await;
@@ -1204,15 +1204,18 @@ async fn a_charge_whose_process_dies_before_the_answer_is_taken_over_by_another_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
+async fn the_recharge_tables_are_the_ones_the_outlast_crates_create() {
     let tables = [
-        durably::outbox::MIGRATIONS[0],
-        durably::inbox::MIGRATIONS[0],
-        durably::deadline::MIGRATIONS[0],
-        durably::saga::MIGRATIONS[0],
+        outlast::outbox::MIGRATIONS[0],
+        outlast::inbox::MIGRATIONS[0],
+        outlast::deadline::MIGRATIONS[0],
+        outlast::saga::MIGRATIONS[0],
     ]
-    .join("\n");
-    let indexes = [durably::inbox::MIGRATIONS[1], durably::saga::MIGRATIONS[1]].concat();
+    .join("\n")
+    .replace("outlast", "durably");
+    let indexes = [outlast::inbox::MIGRATIONS[1], outlast::saga::MIGRATIONS[1]]
+        .concat()
+        .replace("outlast", "durably");
 
     assert_eq!(
         include_str!("../migrations/0002_durably_saga_deadline_outbox.sql"),
@@ -1224,16 +1227,16 @@ async fn the_recharge_tables_are_the_ones_the_durably_crates_create() {
     );
     assert_eq!(
         include_str!("../migrations/0006_durably_outbox_published_at.sql"),
-        durably::outbox::MIGRATIONS[1]
+        outlast::outbox::MIGRATIONS[1].replace("outlast", "durably")
     );
     assert_eq!(
         include_str!("../migrations/0010_durably_deadline_first_due_at.sql"),
-        durably::deadline::MIGRATIONS[1]
+        outlast::deadline::MIGRATIONS[1].replace("outlast", "durably")
     );
-    assert_eq!(durably::outbox::MIGRATIONS.len(), 2);
-    assert_eq!(durably::deadline::MIGRATIONS.len(), 2);
-    assert_eq!(durably::inbox::MIGRATIONS.len(), 2);
-    assert_eq!(durably::saga::MIGRATIONS.len(), 2);
+    assert_eq!(outlast::outbox::MIGRATIONS.len(), 2);
+    assert_eq!(outlast::deadline::MIGRATIONS.len(), 2);
+    assert_eq!(outlast::inbox::MIGRATIONS.len(), 2);
+    assert_eq!(outlast::saga::MIGRATIONS.len(), 2);
     let _ = account_of("1");
 }
 
@@ -1252,13 +1255,13 @@ async fn the_rows_of_a_recharge_that_ended_long_ago_are_deleted_and_its_repeat_i
     stack.settle().await;
     stack
         .money
-        .execute("UPDATE durably_saga SET ended_at = now() - interval '31 days'")
+        .execute("UPDATE outlast_saga SET ended_at = now() - interval '31 days'")
         .await;
     stack
         .money
-        .execute("UPDATE durably_inbox SET received_at = now() - interval '31 days'")
+        .execute("UPDATE outlast_inbox SET received_at = now() - interval '31 days'")
         .await;
-    let messages = rows(&stack, "SELECT count(*) FROM durably_inbox").await;
+    let messages = rows(&stack, "SELECT count(*) FROM outlast_inbox").await;
 
     let forgotten = forget_ended_recharges(stack.money.database.pool(), KEEP_ENDED_RECHARGES)
         .await
@@ -1266,8 +1269,8 @@ async fn the_rows_of_a_recharge_that_ended_long_ago_are_deleted_and_its_repeat_i
 
     assert!(messages > 0);
     assert_eq!(i64::try_from(forgotten).unwrap(), 1 + messages);
-    assert_eq!(rows(&stack, "SELECT count(*) FROM durably_saga").await, 0);
-    assert_eq!(rows(&stack, "SELECT count(*) FROM durably_inbox").await, 0);
+    assert_eq!(rows(&stack, "SELECT count(*) FROM outlast_saga").await, 0);
+    assert_eq!(rows(&stack, "SELECT count(*) FROM outlast_inbox").await, 0);
     let repeat = stack.recharge_status().await;
     stack.settle().await;
     assert_eq!(repeat, 1);
@@ -1283,11 +1286,11 @@ async fn the_rows_of_a_recharge_that_ended_within_the_time_they_are_kept_stay() 
     stack.settle().await;
     stack
         .money
-        .execute("UPDATE durably_saga SET ended_at = now() - interval '29 days'")
+        .execute("UPDATE outlast_saga SET ended_at = now() - interval '29 days'")
         .await;
     stack
         .money
-        .execute("UPDATE durably_inbox SET received_at = now() - interval '29 days'")
+        .execute("UPDATE outlast_inbox SET received_at = now() - interval '29 days'")
         .await;
 
     let forgotten = forget_ended_recharges(stack.money.database.pool(), KEEP_ENDED_RECHARGES)

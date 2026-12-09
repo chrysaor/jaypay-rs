@@ -188,7 +188,6 @@ pub mod failpoints {
 use std::{error::Error, sync::Arc, time::Duration};
 
 use axum::Router;
-use durably::outbox::{Dispatcher, DispatcherConfig};
 use jaypay_common::{
     approval::Tiers,
     approval_book::{ApprovalBook, ApprovalGauges, Approvals, HttpAloneBook},
@@ -200,6 +199,7 @@ use jaypay_common::{
     server::App,
     workers::{RESTART_AFTER, Workers},
 };
+use outlast::outbox::{Dispatcher, DispatcherConfig};
 use tokio::{sync::Semaphore, time::sleep};
 use tracing::{error, warn};
 
@@ -278,10 +278,10 @@ pub const WEBHOOK_DELIVERIES_PENDING_OLDEST: &str =
 pub const WEBHOOK_DELIVERIES_PENDING_OLDEST_HELP: &str =
     "How long the oldest webhook delivery that has not succeeded yet has waited, in seconds";
 pub const OUTBOX_MESSAGES: &str = "jaypay_outbox_messages";
-pub const OUTBOX_MESSAGES_HELP: &str = "Messages in durably_outbox that are not sent yet";
+pub const OUTBOX_MESSAGES_HELP: &str = "Messages in outlast_outbox that are not sent yet";
 pub const OUTBOX_OLDEST: &str = "jaypay_outbox_oldest_message_age_seconds";
 pub const OUTBOX_OLDEST_HELP: &str =
-    "Time since the oldest message in durably_outbox was published, 0 when it is empty";
+    "Time since the oldest message in outlast_outbox was published, 0 when it is empty";
 pub const SWEEP: SweepPolicy = SweepPolicy {
     retry_after: Duration::from_secs(60),
     attempts: 5,

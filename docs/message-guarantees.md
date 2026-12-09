@@ -4,9 +4,9 @@ The services send messages with two different guarantees. This page says which m
 
 | Message | Sent by | Guarantee | Where it waits | What a loss costs | What the receiver does about copies | The truth |
 | --- | --- | --- | --- | --- | --- | --- |
-| A step of the top-up saga, an HTTP call to membership-service or banking-service | money-service | At least once. A call that fails or gets no answer is sent again after 1 second, doubling up to 60 seconds, until the service answers | `durably_outbox`, written in the transaction that moves the saga | Nothing is lost. A row stays until its call is answered | banking-service charges and refunds once for a request id, and the answer moves the saga once, however many instances got it | `durably_saga`, `wallet_change` and the ledger of money-service |
-| `jaypay.wallet.recharged`, one record for each credited top-up | money-service | At least once | `durably_outbox`, written in the transaction that adds the amount | Nothing is lost. A record can reach the topic twice | money-query-service records the `messageId` in `durably_inbox` in the transaction that counts the top-up, so a copy is counted once. A record it does not take is parked in `kafka_parked_record`, see [Parked records](flow-states.md#parked-records) | `wallet_change` and the ledger of money-service |
-| A deadline or a wait of the saga | money-service | At least once, by any instance, once it is due. A deadline that fails is run again after 1 second, doubling up to 30 seconds, 10 times. Then it is marked failed and runs when a person runs it again | `durably_deadline` | Nothing is lost. It runs after every instance restarted | The writes of its handler and the end of the deadline commit together, so they happen once. A call to another service can happen more than once and must be idempotent | `durably_saga` |
+| A step of the top-up saga, an HTTP call to membership-service or banking-service | money-service | At least once. A call that fails or gets no answer is sent again after 1 second, doubling up to 60 seconds, until the service answers | `outlast_outbox`, written in the transaction that moves the saga | Nothing is lost. A row stays until its call is answered | banking-service charges and refunds once for a request id, and the answer moves the saga once, however many instances got it | `outlast_saga`, `wallet_change` and the ledger of money-service |
+| `jaypay.wallet.recharged`, one record for each credited top-up | money-service | At least once | `outlast_outbox`, written in the transaction that adds the amount | Nothing is lost. A record can reach the topic twice | money-query-service records the `messageId` in `outlast_inbox` in the transaction that counts the top-up, so a copy is counted once. A record it does not take is parked in `kafka_parked_record`, see [Parked records](flow-states.md#parked-records) | `wallet_change` and the ledger of money-service |
+| A deadline or a wait of the saga | money-service | At least once, by any instance, once it is due. A deadline that fails is run again after 1 second, doubling up to 30 seconds, 10 times. Then it is marked failed and runs when a person runs it again | `outlast_deadline` | Nothing is lost. It runs after every instance restarted | The writes of its handler and the end of the deadline commit together, so they happen once. A call to another service can happen more than once and must be idempotent | `outlast_saga` |
 | `jaypay.flow.events`, one record for each step of a flow | money-service, remittance-service, payment-service | Best effort | A queue of 1024 steps in the memory of the process | A step is missing on the Event flow page. No money moves or stops for it | event-flow-service stores a step once. A record it does not take is parked in `kafka_parked_record` | The state tables of each service and the ledger |
 
 ## The Event flow page is no audit record
@@ -35,10 +35,10 @@ At least once means a receiver can get the same message twice, minutes or months
 | --- | --- | --- | --- | --- | --- |
 | banking-service | A charge, a refund or a transfer, over HTTP from money-service, remittance-service and payment-service | The same `request_id` | The primary key of `bank_transfer`. The stored answer is given again | Always. No row is deleted | Yes |
 | money-service, a change of a balance | A credit, a debit or a refund, over HTTP | The same `request_id` | The primary key of `wallet_change` | Always. No row is deleted | Yes |
-| money-service, the top-up saga | An answer of membership-service or banking-service | The same message id | `durably_inbox` of the saga while the saga is kept, then `wallet_change`, which answers the first result and changes no balance | The inbox 30 days after the saga ended. `wallet_change` always | Yes |
+| money-service, the top-up saga | An answer of membership-service or banking-service | The same message id | `outlast_inbox` of the saga while the saga is kept, then `wallet_change`, which answers the first result and changes no balance | The inbox 30 days after the saga ended. `wallet_change` always | Yes |
 | remittance-service | A request for a remittance | The same `request_id` | The unique key of `remittance`. Each move of it has a request id of its own at money-service and banking-service | Always | Yes |
 | payment-service | A request for a payment, a refund | The same request id, the same order number of the merchant, the same idempotency key of the merchant | The unique keys of `payment` and of the refunds | Always | Yes |
-| money-query-service | `jaypay.wallet.recharged` | The same `messageId` | `durably_inbox`, in the transaction that counts the top-up. A top-up that waited for an address or was closed is refused by its row in `recharge_waiting_for_address`, which stays | 30 days, `KEEP_HANDLED_RECHARGES`. The broker keeps a record 7 days, `KAFKA_LOG_RETENTION_HOURS` | No. A total for reading |
+| money-query-service | `jaypay.wallet.recharged` | The same `messageId` | `outlast_inbox`, in the transaction that counts the top-up. A top-up that waited for an address or was closed is refused by its row in `recharge_waiting_for_address`, which stays | 30 days, `KEEP_HANDLED_RECHARGES`. The broker keeps a record 7 days, `KAFKA_LOG_RETENTION_HOURS` | No. A total for reading |
 | event-flow-service | `jaypay.flow.events` | The same flow and step | The unique key of `flow_step` | Until the flow is deleted, 30 days after its newest step | No. A copy for reading |
 
 Every receiver that moves money refuses a repeat by a key of its own tables that is never deleted, so a repeat at any age moves nothing. `the_rows_of_a_recharge_that_ended_long_ago_are_deleted_and_its_repeat_is_not_charged_again` in the tests of money-service holds this for the one that also forgets rows.
@@ -52,7 +52,7 @@ A step that comes again after its flow was deleted makes a flow of that one step
 
 ## Choosing a guarantee for a new message
 
-A message goes through `durably_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
+A message goes through `outlast_outbox` when its loss changes money, a balance, a right, or what another service does next. A message is best effort when it only shows what happened and the tables it describes can show it again.
 
 ## When a guaranteed message does not get through
 
@@ -60,7 +60,7 @@ At least once means that a message is tried until it is delivered, not that it i
 
 | Alert | Fires while |
 | --- | --- |
-| `OutboxMessageWaits` | The oldest message in `durably_outbox` was published more than 5 minutes ago |
+| `OutboxMessageWaits` | The oldest message in `outlast_outbox` was published more than 5 minutes ago |
 | `DeadlineOverdue` | A deadline that can still run was first due more than 5 minutes ago: no worker ran it, or it keeps failing. A retry does not reset the time |
 | `DeadlineFailed` | A deadline of a top-up failed 10 times and does not run by itself. Its top-up is on the Reviews page with the state `DEADLINE_FAILED`, and an operator runs the deadline again there once the cause in its last error is gone, see decision [0061](decisions/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) |
 | `WorkerPanicked` | A dispatcher, the deadline worker or a periodic round of money-service panicked in the last 10 minutes. The worker went on, and what it worked on is tried again |

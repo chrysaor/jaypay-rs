@@ -10,10 +10,10 @@ use banking_service::{
     application::{Bank, BankAnswer},
     domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
-use durably::deadline::Outcome;
-use durably::outbox::Outcome as Sent;
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{DEADLINE_ATTEMPTS, Settings};
+use outlast::deadline::Outcome;
+use outlast::outbox::Outcome as Sent;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
@@ -179,7 +179,7 @@ impl Stack {
         loop {
             self.money.new_steps_are_due().await;
             let next: Option<String> =
-                sqlx::query_scalar("SELECT kind FROM durably_outbox ORDER BY id LIMIT 1")
+                sqlx::query_scalar("SELECT kind FROM outlast_outbox ORDER BY id LIMIT 1")
                     .fetch_optional(self.money.database.pool())
                     .await
                     .unwrap();
@@ -205,7 +205,7 @@ impl Stack {
 
     async fn failed_sends_are_due(&self) {
         self.money
-            .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
             .await;
     }
 
@@ -216,7 +216,7 @@ impl Stack {
 
     async fn the_deadline_passes(&self) {
         self.money
-            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
             .await;
         while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
             assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
@@ -225,7 +225,7 @@ impl Stack {
 
     async fn failure_of_the_last_send(&self) -> String {
         let failure: String = sqlx::query_scalar(
-            "SELECT last_error FROM durably_outbox WHERE last_error IS NOT NULL",
+            "SELECT last_error FROM outlast_outbox WHERE last_error IS NOT NULL",
         )
         .fetch_one(self.money.database.pool())
         .await
@@ -243,7 +243,7 @@ impl Stack {
 
     async fn saga_ended(&self) -> bool {
         sqlx::query_scalar(
-            "SELECT ended_at IS NOT NULL FROM durably_saga WHERE kind = 'recharge' AND id = $1",
+            "SELECT ended_at IS NOT NULL FROM outlast_saga WHERE kind = 'recharge' AND id = $1",
         )
         .bind(&self.id)
         .fetch_one(self.money.database.pool())
@@ -254,7 +254,7 @@ impl Stack {
     async fn credits(&self) -> i64 {
         self.money
             .count(
-                "SELECT count(*) FROM durably_event WHERE stream_kind = 'wallet' \
+                "SELECT count(*) FROM outlast_event WHERE stream_kind = 'wallet' \
                  AND event_type = 'wallet-charged-from-bank' AND payload ->> 'requestId' = $1",
                 &self.id,
             )
@@ -264,7 +264,7 @@ impl Stack {
     async fn told_that_the_wallet_was_recharged(&self) -> i64 {
         self.money
             .count(
-                "SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
+                "SELECT count(*) FROM outlast_outbox WHERE kind = 'wallet-recharged' \
                  AND payload ->> 'rechargingRequestId' = $1",
                 &self.id,
             )

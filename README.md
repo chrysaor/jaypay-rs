@@ -17,7 +17,7 @@ JayPay builds what a payment service does, for a member, a merchant, an operator
 
 - Eight Rust services, each with its own PostgreSQL database, behind one gateway. A service proves its name to the service it calls on Kubernetes, and every flow of money is traced state by state in [docs/flow-states.md](docs/flow-states.md).
 - Six React sites: the customer site with the merchant console, the admin console, the settlement site, a partner test site, a demo shop and the developer site.
-- The outbox, the inbox, the deadlines and the sagas of the services come from the crate [durably](https://github.com/chrysaor/durably) on PostgreSQL.
+- The outbox, the inbox, the deadlines and the sagas of the services come from the crate [outlast](https://github.com/chrysaor/outlast) on PostgreSQL.
 - A Docker Compose stack and a local Kubernetes cluster that run the same workloads.
 - On a cluster the API server checks every pod against three rules, see [Admission policy](deploy/README.md#admission-policy), and [docs/cluster-state.md](docs/cluster-state.md) says what each volume holds and what is lost with it.
 - Logs, traces and metrics for every service, and one `make` gate that CI runs.
@@ -162,4 +162,4 @@ JayPay is not safe to run with real money or real users. Among its limits:
 
 ## License
 
-JayPay is released under the [MIT License](LICENSE). The crate [durably](https://github.com/chrysaor/durably), which the services depend on, is licensed under either the MIT license or the Apache License 2.0.
+JayPay is released under the [MIT License](LICENSE). The crate [outlast](https://github.com/chrysaor/outlast), which the services depend on, is licensed under either the MIT license or the Apache License 2.0.

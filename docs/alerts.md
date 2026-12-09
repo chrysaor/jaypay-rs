@@ -57,7 +57,7 @@ A message names the alert, its service and environment, whether it fires or is r
 | `RechargeHeldInSuspense` | warning | The amount of a failed top-up waits in `RECHARGE_SUSPENSE` because the bank has not said whether it refunded the charge. | Ask the bank about the charge and settle the top-up on the Reviews page. |
 | `RechargeRollbackUnconfirmed` | warning | Top-ups have a rollback the bank has not confirmed. | Ask the bank about the refund of each top-up. |
 | `RechargeNeedsReview` | warning | Top-ups are still unknown after the bank was asked for the last time. | Settle each top-up on the Reviews page with a reason code and the evidence of the bank. |
-| `OutboxMessageWaits` | warning | A message of a service has waited in `durably_outbox`, so a saga step or an event is not delivered. | Check Kafka and the dispatcher of the service. |
+| `OutboxMessageWaits` | warning | A message of a service has waited in `outlast_outbox`, so a saga step or an event is not delivered. | Check Kafka and the dispatcher of the service. |
 | `DeadlineOverdue` | warning | A deadline has not completed long after it was due. | Check the workers of the service and the error of the deadline on the Reviews page. |
 | `DeadlineFailed` | warning | Deadlines used all their attempts. | Run each again or cancel its call on the Reviews page. |
 | `RemittanceSweepGaveUp` | warning | Remittances are unfinished and the sweep no longer tries them. | Try each again or refund it from the review list. |

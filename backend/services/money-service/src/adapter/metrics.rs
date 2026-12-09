@@ -4,8 +4,8 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use durably::deadline::Overdue;
-use durably::outbox::Waiting;
+use outlast::deadline::Overdue;
+use outlast::outbox::Waiting;
 
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
@@ -198,8 +198,8 @@ impl GaveUpGauges {
         let found = GaveUp {
             rollbacks_unconfirmed,
             needing_review,
-            outbox: durably::outbox::waiting(pool).await?,
-            deadlines: durably::deadline::overdue(pool).await?,
+            outbox: outlast::outbox::waiting(pool).await?,
+            deadlines: outlast::deadline::overdue(pool).await?,
         };
         *self
             .0
@@ -237,19 +237,19 @@ impl Collector for GaveUpGauges {
         gauge(
             &mut encoder,
             "jaypay_outbox_messages",
-            "Messages in durably_outbox that are not sent yet",
+            "Messages in outlast_outbox that are not sent yet",
             found.outbox.messages as f64,
         )?;
         gauge(
             &mut encoder,
             "jaypay_outbox_oldest_message_age_seconds",
-            "Time since the oldest message in durably_outbox was published, 0 when it is empty",
+            "Time since the oldest message in outlast_outbox was published, 0 when it is empty",
             seconds(found.outbox.oldest),
         )?;
         gauge(
             &mut encoder,
             "jaypay_deadlines_failed",
-            "Deadlines in durably_deadline that used all their attempts and never run again",
+            "Deadlines in outlast_deadline that used all their attempts and never run again",
             found.deadlines.failed as f64,
         )?;
         gauge(

@@ -537,7 +537,7 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
+              summary: A message of money-service has waited 6m 0s in outlast_outbox, so a step of a saga or an event is not delivered
 
   - name: a deadline that was first due more than five minutes ago raises the alert
     interval: 1m

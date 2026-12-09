@@ -156,7 +156,7 @@ pub async fn forget_handled_recharges(
     let mut forgotten = 0;
     loop {
         let deleted =
-            durably::inbox::forget(pool, INBOX_CONSUMER, older_than, FORGET_AT_ONCE).await?;
+            outlast::inbox::forget(pool, INBOX_CONSUMER, older_than, FORGET_AT_ONCE).await?;
         if deleted == 0 {
             return Ok(forgotten);
         }
