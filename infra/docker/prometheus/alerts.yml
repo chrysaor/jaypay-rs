@@ -156,6 +156,13 @@ groups:
         expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING"}) > 3600
         annotations:
           summary: A payout or a bank transfer has waited {{ $value | humanizeDuration }} for the bank to confirm it, so nobody knows whether the money left
+      - alert: DirectTopUpNotCleared
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="DIRECT_TOP_UP_CLEARING"}) > 3600
+        annotations:
+          summary: A top-up that no bank transfer brought has been open for {{ $value | humanizeDuration }} in DIRECT_TOP_UP_CLEARING, and nothing closes it until a person settles it
       - alert: RechargeHeldInSuspense
         labels:
           severity: warning

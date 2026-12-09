@@ -71,6 +71,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/ledger/bank-balance/comparisons` |
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
+| money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/money/approvals` |
@@ -81,6 +82,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/ledger/bank-claims/answer` |
 | money-service | POST | `/ledger/bank-claims/paid-twice` |
 | money-service | POST | `/ledger/bank-claims/recover` |
+| money-service | POST | `/ledger/clearing/direct-top-ups/{requestId}/settle` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/payouts` |
@@ -1244,6 +1246,20 @@ Response body: `object`
 | `changes[].stateBefore` | `one of OPEN, INVESTIGATING` |
 | `nextBefore` | `int64` |
 
+### GET `/ledger/clearing/direct-top-ups`
+
+`GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and anything but one whole number from 0 answers 400 `INVALID_AGE`. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].membershipId` | `string, null` |
+| `[].openedAt` | `string` |
+| `[].requestId` | `string` |
+
 ### GET `/ledger/merchants`
 
 `GET /ledger/merchants` answers the payables, the open payouts, the confirmed payouts and the receivable of each merchant and the fee revenue. Only payment-service calls it.
@@ -1549,6 +1565,30 @@ Response body: `object`
 | `resolution` | `one of CLOSED_BY_A_LATER_DAY, RESOLVED_BY_STAFF` |
 | `resolvedAt` | `instant` |
 | `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
+### POST `/ledger/clearing/direct-top-ups/{requestId}/settle`
+
+`POST /ledger/clearing/direct-top-ups/{requestId}/settle` closes an open direct top-up once, with `outcome`, `reasonCode`, `reason` and the evidence in `reference`, and the staff member from `X-JayPay-Staff`. `RECEIVED_BY_THE_BANK` debits `BANK` and `WRITTEN_OFF` debits `ADJUSTMENTS`, and both credit `DIRECT_TOP_UP_CLEARING` of that top-up with the open amount, under the entry `direct-top-up-settlement:<requestId>`, with a row of `ledger_adjustment`. The balance of the member does not change. It waits for approval by the open amount like an adjustment and then answers 202 with the approval. It answers 400 `SETTLEMENT_OUTCOME_UNKNOWN` for another outcome, 400 `EVIDENCE_REQUIRED` without `reference`, 409 `CLEARING_ITEM_NOT_OPEN` when no positive amount is open under that request id, and 409 `APPROVAL_ALREADY_OPEN` while a settlement of it waits. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of RECEIVED_BY_THE_BANK, WRITTEN_OFF` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `adjustmentId` | `int64` |
+| `amount` | `int64` |
+| `approvalId` | `int64, null` |
+| `entryKey` | `string` |
+| `outcome` | `one of RECEIVED_BY_THE_BANK, WRITTEN_OFF` |
+| `requestId` | `string` |
 
 ### POST `/ledger/payouts`
 

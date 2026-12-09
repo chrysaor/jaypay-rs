@@ -7,6 +7,7 @@ import { isApproval, waitingFor } from '../api/approval'
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { actOnReview, findReviews, type Review, type ReviewAction } from '../api/review'
 import { useAccess } from '../permissions'
+import { DirectTopUps } from './DirectTopUps'
 import { RemittanceReviews } from './RemittanceReviews'
 
 const outcomes: Record<string, string> = {
@@ -130,6 +131,7 @@ export function Reviews() {
           onClick={() => {
             void reviews.refetch()
             void queryClient.invalidateQueries({ queryKey: ['late-work'] })
+            void queryClient.invalidateQueries({ queryKey: ['direct-top-ups'] })
           }}
           disabled={reviews.isFetching}
         >
@@ -189,6 +191,7 @@ export function Reviews() {
           </tbody>
         </table>
       ) : null}
+      <DirectTopUps />
       <RemittanceReviews />
     </>
   )

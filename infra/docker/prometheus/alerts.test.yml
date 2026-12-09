@@ -498,6 +498,29 @@ tests:
         alertname: RechargeNeedsReview
         exp_alerts: []
 
+  - name: a direct top-up that stays open in its clearing account for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="DIRECT_TOP_UP_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '3000+60x20'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="RECHARGE_SUSPENSE", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DirectTopUpNotCleared
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: DirectTopUpNotCleared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A top-up that no bank transfer brought has been open for 1h 1m 0s in DIRECT_TOP_UP_CLEARING, and nothing closes it until a person settles it
+      - eval_time: 11m
+        alertname: RechargeHeldInSuspense
+        exp_alerts: []
+
   - name: an amount held in the recharge suspense account for more than an hour raises the alert
     interval: 1m
     input_series:

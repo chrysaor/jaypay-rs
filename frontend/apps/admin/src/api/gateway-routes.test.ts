@@ -103,6 +103,15 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     await review.actOnReview({ ...evidence, action: 'ask-again' }).catch(() => undefined)
     await review.actOnReview({ ...evidence, action: 'REFUNDED' })
   },
+  findOpenDirectTopUps: () => review.findOpenDirectTopUps(),
+  settleDirectTopUp: () =>
+    review.settleDirectTopUp({
+      requestId: 'r-1',
+      outcome: 'WRITTEN_OFF',
+      reasonCode: 'OTHER',
+      reason: 'Checked',
+      reference: 'statement line 4',
+    }),
   findRemittanceReviews: () => remittanceReview.findRemittanceReviews(),
   actOnRemittanceReview: async () => {
     const reason = { remittanceId: 'id-1', reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
@@ -213,6 +222,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/ask-again',
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustments',
+      'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
       'operator POST /money/approvals/[0-9]+/approve',
       'admin POST /money/approvals/[0-9]+/approve-as-admin',
       'operator POST /money/approvals/[0-9]+/refuse',

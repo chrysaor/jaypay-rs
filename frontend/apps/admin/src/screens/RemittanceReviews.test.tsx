@@ -6,6 +6,7 @@ import { renderApp, signedInAs } from '../test/render'
 
 const topUps = {
   'GET /api/money/money/reviews': { body: [] },
+  'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
   'GET /api/membership/memberships/pending-accounts': { body: [] },
 }

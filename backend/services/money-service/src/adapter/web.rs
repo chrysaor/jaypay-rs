@@ -1037,6 +1037,11 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
     Router::new()
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
+        .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
+        .route(
+            "/ledger/clearing/direct-top-ups/{requestId}/settle",
+            post(settle_direct_top_up),
+        )
         .route(ALONE_ROUTE, post(record_alone))
         .route("/ledger/bank-claims/answer", post(answer_bank_claim))
         .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
@@ -1081,6 +1086,116 @@ fn staff_reason_of(reason: &Reason) -> StaffReason {
         note: reason.note.clone(),
         reference: reason.reference.clone(),
         staff: reason.staff.clone(),
+    }
+}
+
+fn clearing_item_not_open() -> Refused {
+    Refused::Conflict(Rejection::new(
+        "CLEARING_ITEM_NOT_OPEN",
+        "No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up.",
+    ))
+}
+
+fn store_failed(failure: sqlx::Error) -> Refused {
+    jaypay_common::database::noted(&failure);
+    Refused::Failed
+}
+
+async fn open_direct_top_ups(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let older_than = match single(&pairs, "olderThanSeconds") {
+            Ok(None) => Ok(0),
+            Ok(Some(seconds)) => seconds.parse::<u32>().map(i64::from).map_err(|_| ()),
+            Err(()) => Err(()),
+        }
+        .map_err(|()| {
+            Refused::from(Rejection::new(
+                "INVALID_AGE",
+                "Send olderThanSeconds once, as a whole number of seconds from 0.",
+            ))
+        })?;
+        approvals::open_direct_top_ups(staff.money.store().pool(), older_than)
+            .await
+            .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn settle_direct_top_up(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let outcome = acting
+            .sent
+            .outcome
+            .read()?
+            .as_deref()
+            .and_then(approvals::ClearingOutcome::named)
+            .ok_or_else(|| {
+                Rejection::new(
+                    "SETTLEMENT_OUTCOME_UNKNOWN",
+                    "Send the outcome RECEIVED_BY_THE_BANK, when the statement of the bank shows the money, or WRITTEN_OFF, when the money never came.",
+                )
+            })?;
+        if acting.reason.reference.is_none() {
+            return Ok(Err(evidence_required()));
+        }
+        let open = async {
+            let mut connection = pool.acquire().await?;
+            approvals::open_amount_of_direct_top_up(&mut connection, &request_id).await
+        };
+        let Some(amount) = open.await.map_err(store_failed)? else {
+            return Err(clearing_item_not_open());
+        };
+        let by = staff_reason_of(&acting.reason);
+        let subject = format!("money:direct-top-up:{request_id}");
+        let action = AloneAction {
+            staff: &by.staff,
+            amount,
+            service: approvals::SERVICE,
+            action: approvals::SETTLE_DIRECT_TOP_UP,
+            subject: &subject,
+        };
+        if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
+            action: approvals::SETTLE_DIRECT_TOP_UP,
+            subject: subject.clone(),
+            amount,
+            needed,
+            why,
+            reason: by.clone(),
+            detail: json!({"requestId": request_id, "outcome": outcome.name()}),
+        })
+        .await
+        {
+            return Ok(Err(waiting));
+        }
+        let written = async {
+            let mut transaction = pool.begin().await?;
+            let settled =
+                approvals::settle_direct_top_up(&mut transaction, &request_id, outcome, &by, None)
+                    .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(settled)
+        };
+        match written.await.map_err(store_failed)? {
+            Some(settled) => Ok(Ok(settled)),
+            None => Err(clearing_item_not_open()),
+        }
+    };
+    match answer.await {
+        Ok(Ok(settled)) => Json(settled).into_response(),
+        Ok(Err(waiting)) => waiting,
+        Err(refused) => refused.answer(uri.path()),
     }
 }
 

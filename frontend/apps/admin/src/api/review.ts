@@ -37,3 +37,31 @@ export function actOnReview({ requestId, action, reasonCode, reason, reference }
     ? call('money', `${path}/ask-again`, actedSchema, postJson(evidence))
     : call('money', `${path}/resolve`, actedSchema, postJson({ outcome: action, ...evidence }))
 }
+
+const openDirectTopUpSchema = z.object({
+  requestId: z.string(),
+  membershipId: z.string().nullable(),
+  amount: z.number(),
+  openedAt: z.string(),
+  ageSeconds: z.number(),
+})
+
+const settledSchema = z.union([z.object({ requestId: z.string(), outcome: z.string(), amount: z.number() }), approvalSchema])
+
+export type OpenDirectTopUp = z.output<typeof openDirectTopUpSchema>
+export type DirectTopUpSettlement = {
+  requestId: string
+  outcome: 'RECEIVED_BY_THE_BANK' | 'WRITTEN_OFF'
+  reasonCode: ReasonCode
+  reason: string
+  reference: string
+}
+
+export function findOpenDirectTopUps() {
+  return call('money', '/ledger/clearing/direct-top-ups', z.array(openDirectTopUpSchema))
+}
+
+export function settleDirectTopUp({ requestId, outcome, reasonCode, reason, reference }: DirectTopUpSettlement) {
+  const path = `/ledger/clearing/direct-top-ups/${encodeURIComponent(requestId)}/settle`
+  return call('money', path, settledSchema, postJson({ outcome, reasonCode, reason, reference }))
+}
