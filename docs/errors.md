@@ -100,6 +100,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `MERCHANT_NOT_FOUND` | 404 | payment-service | The merchantId names no merchant. | Check the id. |
 | `MERCHANT_SUSPENDED` | 400 | payment-service | The merchant is switched off and takes no payments. | Change the request. The same request gets the same answer. |
 | `MESSAGE_BEING_SENT` | 409 | money-service | A sender has this message right now, so it was not cancelled. Send the request again in a minute. | Read the record again before another attempt. Nothing changed. |
+| `MESSAGE_IS_NO_NOTICE` | 409 | money-service | Only the notice of a credited top-up on its way to Kafka is set aside. Cancel a call of a top-up instead. Nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `MESSAGE_NOT_SET_ASIDE` | 409 | money-service | No notice with this id is set aside, or it waits to be sent again already, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `MESSAGE_IS_NO_CALL` | 409 | money-service | Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `MESSAGE_NOT_WAITING` | 409 | money-service | No message with this id waits to be sent, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `MONEY_SUM_NOT_CONFIRMED` | 503 | money-aggregation-service | A service the sum is read from did not answer. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |

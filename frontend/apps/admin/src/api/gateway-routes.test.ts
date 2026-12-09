@@ -96,7 +96,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   actOnLateWork: async () => {
     const evidence = { reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
     await lateWork.actOnLateWork({ ...evidence, work: { deadlineId: 'd-1' } }).catch(() => undefined)
-    await lateWork.actOnLateWork({ ...evidence, work: { messageId: 'm-1' } })
+    await lateWork.actOnLateWork({ ...evidence, work: { messageId: 'm-1' } }).catch(() => undefined)
+    await lateWork.actOnLateWork({ ...evidence, work: { noticeId: 'm-2' } }).catch(() => undefined)
+    await lateWork.actOnLateWork({ ...evidence, work: { setAsideId: 'm-3' } })
   },
   actOnReview: async () => {
     const evidence = { requestId: 'r-1', reasonCode: 'SYSTEM_FAULT' as const, reason: 'Checked', reference: '' }
@@ -229,6 +231,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/approvals/[0-9]+/cancel',
       'operator POST /money/late-work/deadlines/[^/]+/run-again',
       'operator POST /money/late-work/messages/[^/]+/cancel',
+      'operator POST /money/late-work/messages/[^/]+/set-aside',
+      'operator POST /money/late-work/set-aside/[^/]+/send-again',
       'operator POST /ledger/bank-balance/differences/[0-9]+/investigate',
       'operator POST /ledger/bank-balance/differences/[0-9]+/resolve',
       'operator POST /remittance/reviews/[^/]+/retry',

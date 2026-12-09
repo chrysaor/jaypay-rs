@@ -60,6 +60,7 @@ A message names the alert, its service and environment, whether it fires or is r
 | `RechargeNeedsReview` | warning | Top-ups wait for a person: their refund is still unknown after the bank was asked for the last time, or the bank refused their charge although the money moved. | Settle each top-up on the Reviews page with a reason code and the evidence of the bank. |
 | `OutboxMessageWaits` | warning | A message of a service has waited in `outlast_outbox`, so a saga step or an event is not delivered. | Check Kafka and the dispatcher of the service. |
 | `DeadlineOverdue` | warning | A deadline has not completed long after it was due. | Check the workers of the service and the error of the deadline on the Reviews page. |
+| `WalletRechargedSetAside` | warning | Credited top-ups were set aside for more than an hour and not sent again. | Remove the reason Kafka refused them, then send each again on the Reviews page. |
 | `DeadlineFailed` | warning | Deadlines used all their attempts. | Run each again or cancel its call on the Reviews page. |
 | `RemittanceSweepGaveUp` | warning | Remittances are unfinished and the sweep no longer tries them. | Try each again or refund it from the review list. |
 | `RemittanceBankStillProcessing` | warning | Remittances wait for a transfer the bank still processes for longer than `REMITTANCE_BANK_PROCESSING_REVIEW_SECONDS`. | Ask the bank, then close each as paid or not paid with a reason and a reference. |

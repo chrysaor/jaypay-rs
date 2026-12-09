@@ -23,9 +23,20 @@ const lateMessageSchema = z.object({
   ageSeconds: z.number(),
 })
 
+const setAsideSchema = z.object({
+  messageId: z.string(),
+  requestId: z.string(),
+  membershipId: z.string(),
+  attempts: z.number(),
+  lastError: z.string().nullable(),
+  setAsideAt: z.string(),
+  ageSeconds: z.number(),
+})
+
 const lateWorkSchema = z.object({
   deadlines: z.array(lateDeadlineSchema),
   messages: z.array(lateMessageSchema),
+  setAside: z.array(setAsideSchema),
 })
 
 export type LateDeadline = z.output<typeof lateDeadlineSchema>
@@ -38,17 +49,20 @@ export function findLateWork() {
 const actedSchema = z.object({ requestId: z.string(), outcome: z.string() })
 
 export type LateWorkAction = {
-  work: { deadlineId: string } | { messageId: string }
+  work: { deadlineId: string } | { messageId: string } | { noticeId: string } | { setAsideId: string }
   reasonCode: ReasonCode
   reason: string
   reference: string
 }
 
+function pathOf(work: LateWorkAction['work']) {
+  if ('deadlineId' in work) return `/money/late-work/deadlines/${encodeURIComponent(work.deadlineId)}/run-again`
+  if ('messageId' in work) return `/money/late-work/messages/${encodeURIComponent(work.messageId)}/cancel`
+  if ('noticeId' in work) return `/money/late-work/messages/${encodeURIComponent(work.noticeId)}/set-aside`
+  return `/money/late-work/set-aside/${encodeURIComponent(work.setAsideId)}/send-again`
+}
+
 export function actOnLateWork({ work, reasonCode, reason, reference }: LateWorkAction) {
-  const path =
-    'deadlineId' in work
-      ? `/money/late-work/deadlines/${encodeURIComponent(work.deadlineId)}/run-again`
-      : `/money/late-work/messages/${encodeURIComponent(work.messageId)}/cancel`
   const evidence = reference === '' ? { reasonCode, reason } : { reasonCode, reason, reference }
-  return call('money', path, actedSchema, postJson(evidence))
+  return call('money', pathOf(work), actedSchema, postJson(evidence))
 }
