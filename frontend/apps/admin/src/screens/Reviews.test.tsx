@@ -20,7 +20,19 @@ const review = {
   deadlineId: null,
 }
 
+const directRoute = 'GET /api/money/ledger/clearing/direct-top-ups'
+const settleRoute = 'POST /api/money/ledger/clearing/direct-top-ups/t-9/settle'
+
+const directTopUp = {
+  requestId: 't-9',
+  membershipId: '7',
+  amount: 900,
+  openedAt: '2026-12-06T01:00:00.000Z',
+  ageSeconds: 7200,
+}
+
 const remittances = {
+  [directRoute]: { body: [] },
   'GET /api/remittance/remittance/reviews': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
   'GET /api/membership/memberships/pending-accounts': { body: [] },
@@ -106,6 +118,44 @@ describe('reviews', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('The bank has not confirmed the refund yet.')
     const sent = received.find((request) => `${request.method} ${request.url}` === askRoute)
     expect(jsonBody(sent)).toEqual({ reason: 'The bank is back', reasonCode: 'SYSTEM_FAULT' })
+  })
+
+  test('lists a direct top-up that is open and settles it with evidence', async () => {
+    const received = fakeRoutes({
+      ...signedInAs('OPERATOR'),
+      ...remittances,
+      [listRoute]: { body: [] },
+      [directRoute]: { body: [directTopUp] },
+      [settleRoute]: { body: { requestId: 't-9', outcome: 'RECEIVED_BY_THE_BANK', amount: 900 } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const row = within(await screen.findByRole('row', { name: /t-9/ }))
+    expect(row.getByText('₩900')).toBeInTheDocument()
+    expect(row.getByText('Late')).toBeInTheDocument()
+    const settle = screen.getByRole('button', { name: 'Settle as received by the bank' })
+    await user.type(screen.getByLabelText('Reason for t-9'), 'The statement shows the deposit')
+    expect(settle).toBeDisabled()
+    await user.type(screen.getByLabelText('Evidence for t-9'), ' statement line 4 ')
+    await user.click(settle)
+
+    expect(await screen.findByRole('status')).toHaveTextContent('The ledger counts the amount in the bank account')
+    const sent = received.find((request) => `${request.method} ${request.url}` === settleRoute)
+    expect(jsonBody(sent)).toEqual({
+      outcome: 'RECEIVED_BY_THE_BANK',
+      reason: 'The statement shows the deposit',
+      reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE',
+      reference: 'statement line 4',
+    })
+  })
+
+  test('a viewer sees an open direct top-up without an action', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), ...remittances, [listRoute]: { body: [] }, [directRoute]: { body: [directTopUp] } })
+    renderApp('/reviews')
+
+    await screen.findByRole('row', { name: /t-9/ })
+    expect(screen.queryByRole('button', { name: 'Write off' })).not.toBeInTheDocument()
   })
 
   test('a top-up whose deadline failed is listed with that state and points at the deadline instead of the bank', async () => {

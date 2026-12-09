@@ -54,6 +54,7 @@ A message names the alert, its service and environment, whether it fires or is r
 | `LedgerEntryUnbalanced` | critical | Ledger entries have lines that do not add up to 0. | Find the entries and the flow that wrote them, and post a correcting entry. |
 | `LedgerNotReconciled` | critical | No money-service reconciled the ledger for 5 minutes. | Check that money-service runs and reaches its database, because the other ledger alerts read an old answer. |
 | `BankTransferNotConfirmed` | warning | A payout or a bank transfer has waited for the bank to confirm it. | Ask the bank about the transfer and follow the flow it belongs to. |
+| `DirectTopUpNotCleared` | warning | A top-up that no bank transfer brought has been open in `DIRECT_TOP_UP_CLEARING` for more than an hour. | Settle it under Direct top-ups on the Reviews page: as received by the bank with the line of the statement, or written off. |
 | `RechargeHeldInSuspense` | warning | The amount of a failed top-up waits in `RECHARGE_SUSPENSE` because the bank has not said whether it refunded the charge. | Ask the bank about the charge and settle the top-up on the Reviews page. |
 | `RechargeRollbackUnconfirmed` | warning | Top-ups have a rollback the bank has not confirmed. | Ask the bank about the refund of each top-up. |
 | `RechargeNeedsReview` | warning | Top-ups wait for a person: their refund is still unknown after the bank was asked for the last time, or the bank refused their charge although the money moved. | Settle each top-up on the Reviews page with a reason code and the evidence of the bank. |

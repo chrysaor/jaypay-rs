@@ -33,6 +33,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `CALLER_NOT_ALLOWED` | 403 | every service | The calling service may not call this route. | Do not send it again as the same caller. |
 | `CANCEL_BY_ANOTHER` | 403 | every service | Only the staff member who made the request cancels it. Refuse it instead. | Do not send it again as the same caller. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
+| `CLEARING_ITEM_NOT_OPEN` | 409 | money-service | No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up. | Read the record again before another attempt. Nothing changed. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -50,6 +51,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `IDEMPOTENCY_KEY_REQUIRED` | 400 | payment-service | Send an Idempotency-Key header of 1 to 255 visible characters, the same for each try of one refund. | Change the request. The same request gets the same answer. |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | payment-service | This Idempotency-Key was sent with another refund. Send a new key for a new refund. | Read the record again before another attempt. Nothing changed. |
 | `INVALID_ADJUSTMENT` | 400 | money-service | Send the incident, 1 to 200 characters, and 2 to 20 lines of accountType, accountOwner and a whole amount other than 0 that add up to 0. A debit is positive. | Change the request. The same request gets the same answer. |
+| `INVALID_AGE` | 400 | money-service | Send olderThanSeconds once, as a whole number of seconds from 0. | Change the request. The same request gets the same answer. |
 | `INVALID_ALONE_ACTION` | 400 | money-service | Send the staff, service, action, subject, amount and limit of the action taken alone. | Change the request. The same request gets the same answer. |
 | `INVALID_AMOUNT` | 400 | banking-service, money-service, payment-service, remittance-service | Send a moneyAmount that is a whole number from 1 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_API_KEY` | 401 | payment-service | Send an API key of the merchant that is not revoked as Authorization: Bearer <key>. | Send a valid key or sign in again. |
@@ -177,6 +179,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `SESSION_EXPIRED` | 409 | payment-service | The checkout session expired before it was approved. The merchant opens another one. | Read the record again before another attempt. Nothing changed. |
 | `SESSION_MISMATCH` | 409 | shop-server | This is not the checkout session of the order. The order is not completed. | Read the record again before another attempt. Nothing changed. |
 | `SESSION_NOT_FOUND` | 404 | payment-service | No checkout session has this id. | Check the id. |
+| `SETTLEMENT_OUTCOME_UNKNOWN` | 400 | money-service | Send the outcome RECEIVED_BY_THE_BANK, when the statement of the bank shows the money, or WRITTEN_OFF, when the money never came. | Change the request. The same request gets the same answer. |
 | `SIGN_UP_IN_PROGRESS` | 409 | membership-service | Another sign-up with this email address went on at the same moment. Sign in, or send the request again. | Read the record again before another attempt. Nothing changed. |
 | `SITE_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway marks a request of the customer site and names its member. | Do not send it again as the same caller. |
 | `STAFF_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway names a staff member, their roles and their groups. | Do not send it again as the same caller. |
