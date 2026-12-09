@@ -161,7 +161,7 @@ async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_
         first.values().len() == 6
     })
     .await;
-    commits(&broker, GROUP, TOPIC, 3, &[(0, 2), (1, 1), (2, 3)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 2), (1, 1), (2, 3)]).await;
     consumer.stop();
     produce(&broker, TOPIC, 0, &["a2"]).await;
     produce(&broker, TOPIC, 2, &["c3"]).await;
@@ -180,7 +180,7 @@ async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_
     let mut after = second.values();
     after.sort();
     assert_eq!(after, ["a2", "c3"]);
-    commits(&broker, GROUP, TOPIC, 3, &[(0, 3), (1, 1), (2, 4)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 3), (1, 1), (2, 4)]).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -193,7 +193,7 @@ async fn starts_at_the_offset_the_release_before_stored_when_the_group_holds_non
     let collected = Collected::default();
 
     let consumer = start(&broker, &database, &collected);
-    commits(&broker, GROUP, TOPIC, 1, &[(0, 4)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 4)]).await;
     consumer.stop();
 
     assert_eq!(collected.values(), ["a2", "a3"]);
@@ -207,14 +207,14 @@ async fn goes_on_after_the_offset_of_the_group_and_not_after_the_one_the_release
     produce(&broker, TOPIC, 0, &["a0", "a1"]).await;
     let first = Collected::default();
     let consumer = start(&broker, &database, &first);
-    commits(&broker, GROUP, TOPIC, 1, &[(0, 2)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
     consumer.stop();
     left_by_the_release_before(&database, 0).await;
     produce(&broker, TOPIC, 0, &["a2"]).await;
     let second = Collected::default();
 
     let consumer = start(&broker, &database, &second);
-    commits(&broker, GROUP, TOPIC, 1, &[(0, 3)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 3)]).await;
     consumer.stop();
 
     assert_eq!(first.values(), ["a0", "a1"]);
@@ -234,7 +234,7 @@ async fn reads_without_the_table_of_the_release_before() {
     let collected = Collected::default();
 
     let consumer = start(&broker, &database, &collected);
-    commits(&broker, GROUP, TOPIC, 1, &[(0, 1)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 1)]).await;
     consumer.stop();
 
     assert_eq!(collected.values(), ["a0"]);
@@ -362,7 +362,7 @@ async fn starts_again_at_the_earliest_record_when_kafka_no_longer_holds_the_offs
         collected.values().len() == 2
     })
     .await;
-    commits(&broker, GROUP, TOPIC, 1, &[(0, 2)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
     consumer.stop();
 
     assert_eq!(collected.values(), ["a0", "a1"]);
@@ -480,7 +480,7 @@ async fn a_parked_record_moves_the_offset_of_the_group_past_it() {
     let collected = Collected::default().never_taking("broken");
 
     let consumer = start(&broker, &database, &collected);
-    commits(&broker, GROUP, TOPIC, 1, &[(0, 1)]).await;
+    commits(&broker, GROUP, TOPIC, &[(0, 1)]).await;
     consumer.stop();
 
     assert_eq!(collected.attempts("broken"), 1);
@@ -534,7 +534,7 @@ async fn a_record_stays_with_its_handler_while_the_parking_table_cannot_be_writt
     })
     .await;
     assert_eq!(collected.values(), Vec::<String>::new());
-    assert_eq!(committed(&broker, GROUP, TOPIC, 1).await, []);
+    assert_eq!(committed(&broker, GROUP, TOPIC).await, []);
     sqlx::query("ALTER TABLE kafka_parked_record_away RENAME TO kafka_parked_record")
         .execute(database.pool())
         .await

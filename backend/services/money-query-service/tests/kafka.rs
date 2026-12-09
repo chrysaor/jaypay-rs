@@ -7,7 +7,7 @@ use outlast::outbox::{Message, Transport};
 use std::time::Duration;
 use support::{Kafka, MoneyQuery, Postgres, member};
 use time::OffsetDateTime;
-use tokio::time::{sleep, timeout};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 const KAFKA_ANSWERS_WITHIN: Duration = Duration::from_secs(30);
@@ -35,17 +35,8 @@ async fn send(money: &WalletRecharges, message: &Message) {
         .unwrap();
 }
 
-async fn read_through(query: &MoneyQuery, records: i64) {
-    for _ in 0..600 {
-        let read = query
-            .rows("SELECT coalesce(sum(next_offset), 0)::bigint FROM kafka_consumer_offset")
-            .await;
-        if read == records {
-            return;
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the consumer did not read {records} records within 60 seconds");
+async fn read_through(kafka: &Kafka, records: i64) {
+    support::group::read_through(&kafka.broker, money_query_service::GROUP, TOPIC, records).await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -73,13 +64,10 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
         &Metrics::default(),
         query.totals.clone(),
     );
-    read_through(&query, 4).await;
+    read_through(&kafka, 4).await;
     let first = (query.total_of(&seocho).await, query.total_of(&mapo).await);
     consumer.stop();
-    sqlx::query("DELETE FROM kafka_consumer_offset")
-        .execute(query.database.pool())
-        .await
-        .unwrap();
+    support::group::forgets(&kafka.broker, money_query_service::GROUP).await;
 
     let again = money_query_service::consume_wallet_recharges(
         &kafka.broker,
@@ -88,7 +76,7 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
         query.totals.clone(),
     );
     send(&money, &credited(&mapo, 50)).await;
-    read_through(&query, 5).await;
+    read_through(&kafka, 5).await;
     again.stop();
 
     assert_eq!(first, (3500, 700));
@@ -96,7 +84,7 @@ async fn counts_what_money_service_sends_once_and_once_more_after_reading_the_to
     assert_eq!(query.total_of(&mapo).await, 750);
     assert_eq!(
         query
-            .rows("SELECT count(*) FROM kafka_consumer_offset WHERE consumer_group <> 'money-query-service' OR topic <> 'jaypay.wallet.recharged'")
+            .rows("SELECT count(*) FROM kafka_consumer_offset")
             .await,
         0
     );

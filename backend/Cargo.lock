@@ -888,6 +888,7 @@ version = "0.0.0"
 dependencies = [
  "axum",
  "jaypay-common",
+ "rdkafka",
  "reqwest",
  "rskafka",
  "serde",
@@ -2014,6 +2015,7 @@ dependencies = [
  "jaypay-common",
  "money-service",
  "outlast",
+ "rdkafka",
  "reqwest",
  "rskafka",
  "serde",
