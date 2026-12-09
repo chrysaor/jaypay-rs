@@ -79,6 +79,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustments` |
 | money-service | POST | `/ledger/bank-claims/answer` |
+| money-service | POST | `/ledger/bank-claims/paid-twice` |
+| money-service | POST | `/ledger/bank-claims/recover` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/payouts` |
@@ -1454,6 +1456,47 @@ Response body: `object`
 | --- | --- |
 | `requestId` | `string` |
 | `status` | `one of SETTLED, RECOVERABLE` |
+
+### POST `/ledger/bank-claims/paid-twice`
+
+`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise. Only payment-service calls it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `merchantId` | `string` |
+| `paymentId` | `string` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+| `status` | `one of RECOVERABLE, RECOVERED` |
+
+### POST `/ledger/bank-claims/recover`
+
+`POST /ledger/bank-claims/recover` marks a `RECOVERABLE` claim as `RECOVERED`, once, with an entry that moves its amount from `PAID_AHEAD_OF_BANK` to `BANK`, and keeps the staff member, the reason and the evidence in `reference`, which it requires. It answers 409 `NO_BANK_CLAIM` without a claim and `BANK_CLAIM_NOT_RECOVERABLE` for a claim the bank did not pay. payment-service and remittance-service call it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestId` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+| `status` | `RECOVERED` |
 
 ### POST `/ledger/bank-balance/differences/{differenceId}/investigate`
 
@@ -4448,7 +4491,7 @@ Response body: `object`
 
 ### POST `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`
 
-`POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` records that a person claimed back the money of a remittance listed as `REFUNDED_BUT_PAID`, with the evidence in `reference`, which it requires. It changes no money and no status, and the remittance leaves the list. Every other action answers 409 `ACTION_DOES_NOT_FIT` for such a remittance, and this action does for every other one.
+`POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` records that a person claimed back the money of a remittance listed as `REFUNDED_BUT_PAID`, with the evidence in `reference`, which it requires. It first asks money-service to mark the claim of the transfer `RECOVERED` through `POST /ledger/bank-claims/recover`, and answers 503 `BANK_CLAIM_NOT_RECOVERED` and records nothing while money-service has not. The status of the remittance stays, and it leaves the list. Every other action answers 409 `ACTION_DOES_NOT_FIT` for such a remittance, and this action does for every other one.
 
 Request body: `object`
 

@@ -446,6 +446,41 @@ async fn a_transfer_closed_without_the_bank_that_lands_later_waits_as_refunded_b
 }
 
 #[tokio::test]
+async fn acknowledging_a_transfer_refunded_but_paid_marks_its_claim_recovered_in_the_ledger_once_and_waits_while_the_ledger_does_not_answer()
+ {
+    let waiting = Waiting::still_processing().await;
+    waiting.bank_ignores_cancels();
+    waiting.close(NOT_PAID).await;
+    waiting.bank_answers("APPLIED");
+    waiting.sweep_and_count().await;
+    waiting
+        .remittance
+        .jaypay
+        .with(|ledger| ledger.bank_claim_recoveries_lost = 1);
+
+    let (lost, refused) = waiting.close(ACKNOWLEDGE).await;
+    let still_listed = waiting.reviews().await.len();
+    let (acknowledged, body) = waiting.close(ACKNOWLEDGE).await;
+
+    assert_eq!(lost, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
+    assert_eq!(refused["error"], "BANK_CLAIM_NOT_RECOVERED");
+    assert_eq!(still_listed, 1);
+    assert_eq!(acknowledged, StatusCode::OK, "{body}");
+    assert_eq!(waiting.reviews().await, Vec::<Value>::new());
+    let (claims, recoveries) = waiting.remittance.jaypay.with(|ledger| {
+        (
+            ledger.bank_claim_answers.clone(),
+            ledger.bank_claim_recoveries.clone(),
+        )
+    });
+    assert_eq!(recoveries.len(), 1, "{recoveries:?}");
+    assert_eq!(recoveries[0]["requestId"], json!(claims[0].0));
+    assert_eq!(recoveries[0]["staff"], STAFF);
+    assert_eq!(recoveries[0]["reasonCode"], "CONFIRMED_WITH_THE_OTHER_SIDE");
+    assert!(recoveries[0]["reference"].is_string(), "{recoveries:?}");
+}
+
+#[tokio::test]
 async fn closing_as_not_paid_is_refused_and_refunds_nothing_when_banking_service_does_not_answer_the_void()
  {
     let waiting = Waiting::still_processing().await;

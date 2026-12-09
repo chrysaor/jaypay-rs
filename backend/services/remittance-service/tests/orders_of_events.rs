@@ -351,6 +351,7 @@ impl Others {
                 .route("/ledger/transfers/confirm", post(confirm))
                 .route("/ledger/staff-alone-actions", post(alone))
                 .route("/ledger/bank-claims/answer", post(claim_answered))
+                .route("/ledger/bank-claims/recover", post(claim_recovered))
                 .route("/banking/firmbanking/request", post(transfer))
                 .route("/banking/firmbanking/inquire", post(inquire))
                 .with_state(self.clone()),
@@ -524,6 +525,10 @@ async fn claim_answered(Json(asked): Json<Value>) -> Response {
         "SETTLED"
     };
     Json(json!({"requestId": asked["requestId"], "status": settled})).into_response()
+}
+
+async fn claim_recovered(Json(asked): Json<Value>) -> Response {
+    Json(json!({"requestId": asked["requestId"], "status": "RECOVERED"})).into_response()
 }
 
 async fn refund(State(others): State<Others>, Json(asked): Json<Value>) -> Response {

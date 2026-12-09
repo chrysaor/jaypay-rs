@@ -25,7 +25,7 @@ use crate::{
         CloseOutcome, ENROLLED, ENROLLED_REASON, Equation, FeeRate, IssuedKey, KeyAction,
         KeyChange, KeyDigest, Lift, MembershipId, Merchant, MerchantPayments, MerchantPayout,
         MerchantPayouts, MerchantReconciliation, MerchantStanding, MerchantStatus, Mismatch,
-        NewPayment, NewSession, OrderId, Payment, PaymentBooks, PaymentStatus, Payout,
+        NewPayment, NewSession, OrderId, PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout,
         PayoutAttempt, PayoutSituation, PayoutStatus, PayoutStop, PayoutsToHandle, Period, Price,
         Reason, ReceivedFilter, ReceivedPayment, ReconcileEvery, ReconcileSchedule, RecordedChange,
         RequestId, ReturnUrl, Sales, ScheduleChange, SessionId, SettlementHold, StatisticsUnit,
@@ -2324,6 +2324,52 @@ impl Payouts for PgStore {
         .map(|changed| changed && status == PayoutStatus::ClosedButPaid)
     }
 
+    async fn paid_twice(&self, payout_id: Option<i64>) -> Result<Vec<PaidTwice>, StoreFailed> {
+        self.rows(
+            sqlx::query(
+                "SELECT payout.payout_id, payout.request_id, payout_payment.payment_id, \
+                        payout.merchant_id, payout.amount \
+                 FROM payout JOIN payout_payment ON payout_payment.payout_id = payout.payout_id \
+                 WHERE payout.payout_status = 'CLOSED_BUT_PAID' \
+                   AND CASE WHEN $1::bigint IS NULL THEN payout.claim_booked_at IS NULL \
+                            ELSE payout.payout_id = $1 AND payout.acknowledged_at IS NULL END \
+                   AND EXISTS (SELECT 1 FROM payout_payment other \
+                               JOIN payout landed ON landed.payout_id = other.payout_id \
+                               WHERE other.payment_id = payout_payment.payment_id \
+                                 AND landed.payout_id <> payout.payout_id \
+                                 AND (landed.payout_status = ANY($2) \
+                                      OR (landed.payout_status = 'CLOSED_BUT_PAID' \
+                                          AND landed.payout_id < payout.payout_id))) \
+                 ORDER BY payout.payout_id",
+            )
+            .bind(payout_id)
+            .bind(&MOVED_MONEY[..]),
+        )
+        .await?
+        .iter()
+        .map(|row| {
+            Ok(PaidTwice {
+                payout_id: row.try_get("payout_id").map_err(failed)?,
+                request_id: row.try_get("request_id").map_err(failed)?,
+                payment_id: row.try_get("payment_id").map_err(failed)?,
+                merchant_id: row.try_get("merchant_id").map_err(failed)?,
+                amount: row.try_get("amount").map_err(failed)?,
+            })
+        })
+        .collect()
+    }
+
+    async fn claim_booked(&self, payout_id: i64) -> Result<(), StoreFailed> {
+        self.changed(
+            sqlx::query(
+                "UPDATE payout SET claim_booked_at = now() WHERE payout_id = $1 AND claim_booked_at IS NULL",
+            )
+            .bind(payout_id),
+        )
+        .await
+        .map(|_| ())
+    }
+
     async fn paid_after_close(&self, payment_id: i64) -> Result<bool, StoreFailed> {
         Ok(self
             .row(
@@ -2429,6 +2475,7 @@ impl From<StoredMismatchUnread> for StoreFailed {
 }
 
 const MERCHANT_RECONCILIATION_LOCK: i64 = 283;
+const MOVED_MONEY: [&str; 3] = ["PAID", "PAID_DESPITE_REFUSAL", "CLOSED_AS_PAID"];
 
 impl MerchantReconciliations for PgStore {
     async fn payment_books(&self, given_up_after: i32) -> Result<PaymentBooks, StoreFailed> {

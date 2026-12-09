@@ -64,6 +64,8 @@ pub struct Ledger {
     pub refunds_ahead_of_bank: Vec<String>,
     pub bank_claim_answers: Vec<(String, bool)>,
     pub bank_claims_down: bool,
+    pub bank_claim_recoveries: Vec<Value>,
+    pub bank_claim_recoveries_lost: usize,
 }
 
 #[derive(Clone, Default)]
@@ -164,6 +166,7 @@ impl JayPay {
             .route("/ledger/transfers/confirm", post(confirm))
             .route("/ledger/staff-alone-actions", post(alone_action))
             .route("/ledger/bank-claims/answer", post(answer_bank_claim))
+            .route("/ledger/bank-claims/recover", post(recover_bank_claim))
             .route("/banking/info", post(banking_info))
             .route("/banking/firmbanking/request", post(firmbanking))
             .route("/banking/firmbanking/void", post(void_transfer))
@@ -408,6 +411,28 @@ async fn answer_bank_claim(State(jaypay): State<JayPay>, body: Bytes) -> Respons
         respond(
             200,
             json!({"requestId": request_id, "status": status}).to_string(),
+        )
+    })
+}
+
+async fn recover_bank_claim(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let recovery = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.bank_claim_recoveries_lost > 0 {
+            ledger.bank_claim_recoveries_lost -= 1;
+            return respond(503, r#"{"status":503}"#);
+        }
+        let request_id = text(&recovery["requestId"]);
+        if !ledger
+            .bank_claim_answers
+            .contains(&(request_id.clone(), true))
+        {
+            return respond(409, r#"{"error":"BANK_CLAIM_NOT_RECOVERABLE"}"#);
+        }
+        ledger.bank_claim_recoveries.push(recovery.clone());
+        respond(
+            200,
+            json!({"requestId": request_id, "status": "RECOVERED"}).to_string(),
         )
     })
 }

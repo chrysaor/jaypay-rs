@@ -844,6 +844,15 @@ pub struct Reason {
     pub staff: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaidTwice {
+    pub payout_id: i64,
+    pub request_id: String,
+    pub payment_id: i64,
+    pub merchant_id: i64,
+    pub amount: i64,
+}
+
 pub const DEBIT_NOT_CONFIRMED: &str = "The debit of the payer is not confirmed";
 
 #[derive(Clone, Debug, PartialEq, Eq)]

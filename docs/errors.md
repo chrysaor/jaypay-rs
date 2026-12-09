@@ -28,6 +28,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `BANK_ANSWERED` | 409 | payment-service | The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed. | Read the record again before another attempt. Nothing changed. |
 | `BANK_ANSWER_UNKNOWN` | 409 | remittance-service | The bank still processes the transfer, or the inquiry did not reach it, so the sender is not refunded. The sweep asks the bank again, and the review list says what it answered. | Read the record again before another attempt. Nothing changed. |
 | `BANK_CLAIM_ANSWERED_OTHERWISE` | 409 | money-service | The claim was already answered as …, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `BANK_CLAIM_NOT_RECOVERABLE` | 409 | money-service | The claim is …, and only a claim the bank paid can be recovered. | Read the record again before another attempt. Nothing changed. |
+| `BANK_CLAIM_NOT_RECOVERED` | 503 | payment-service, remittance-service | The ledger did not record the claim … as recovered, so the … is not acknowledged. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CALLER_NOT_ALLOWED` | 403 | every service | The calling service may not call this route. | Do not send it again as the same caller. |
 | `CANCEL_BY_ANOTHER` | 403 | every service | Only the staff member who made the request cancels it. Refuse it instead. | Do not send it again as the same caller. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
@@ -103,6 +105,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `NAME_TOO_LONG` | 400 | membership-service | Send a name of at most 255 characters. | Change the request. The same request gets the same answer. |
 | `NOT_IN_REVIEW` | 409 | money-service, payment-service, remittance-service | No top-up with this requestId waits for review, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `NOT_REFUNDABLE` | 409 | money-service | The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `NOT_THE_AMOUNT_OF_THE_PAYOUT` | 409 | money-service | The amount is not what the payout of this payment sent to the bank. | Read the record again before another attempt. Nothing changed. |
+| `NOT_THE_MERCHANT_OF_THE_PAYOUT` | 409 | money-service | The payout of this payment went to another merchant. | Read the record again before another attempt. Nothing changed. |
 | `NOT_YOUR_MEMBERSHIP` | 403 | every service | You are signed in as another member. | Do not send it again as the same caller. |
 | `NOT_YOUR_MERCHANT` | 403 | payment-service | The API key belongs to another merchant. | Do not send it again as the same caller. |
 | `NO_BANK_CLAIM` | 409 | money-service | No refund ahead of the bank waits for the answer of this transfer. | Read the record again before another attempt. Nothing changed. |
@@ -126,6 +130,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `PAYOUTS_ALREADY_STOPPED` | 409 | payment-service | A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUTS_NOT_STOPPED` | 409 | payment-service | Settlement pays out, so there is no stop to lift. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUTS_STOPPED` | 409 | payment-service | Settlement pays nothing out until a settlement manager lifts the payout stop, so the bank was not asked. | Read the record again before another attempt. Nothing changed. |
+| `PAYOUT_NOT_CONFIRMED` | 409 | money-service | The ledger holds no confirmed payout of this payment, so a second transfer is not booked yet. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUT_NOT_PAID` | 409 | payment-service | The bank has not paid this payment out, so only the settlement run settles it. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUT_NOT_RECORDED` | 409, 503 | money-service, payment-service | The payout of this paymentId was not recorded, so nothing was confirmed. Record it first. | Read the record again on 409. Send the same request again on 503. |
 | `PAYOUT_NOT_WAITING` | 409 | payment-service | No payout with this id waits in the state this action takes, so nothing changed. | Read the record again before another attempt. Nothing changed. |

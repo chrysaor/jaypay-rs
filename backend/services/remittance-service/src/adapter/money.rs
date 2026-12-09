@@ -4,7 +4,7 @@ use tracing::{error, info, warn};
 
 use crate::{
     application::Wallet,
-    domain::{MembershipId, Outcome, RefundAnswer, RefundRefusal, RefundRefused, Voiding},
+    domain::{MembershipId, Outcome, Reason, RefundAnswer, RefundRefusal, RefundRefused, Voiding},
 };
 
 const SUCCEEDED: i64 = 1;
@@ -41,6 +41,17 @@ struct RefundRequest<'a> {
 struct BankClaimAnswer<'a> {
     request_id: &'a str,
     bank_paid: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct BankClaimRecovery<'a> {
+    request_id: &'a str,
+    staff: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'a str>,
 }
 
 #[derive(Deserialize)]
@@ -270,6 +281,46 @@ impl Wallet for MoneyService {
             }
         }
         RefundAnswer::Unconfirmed
+    }
+
+    async fn recover_bank_claim(&self, debit_request_id: &str, reason: &Reason) -> bool {
+        let request = BankClaimRecovery {
+            request_id: debit_request_id,
+            staff: &reason.staff,
+            reason_code: reason.code.as_str(),
+            reason: &reason.note,
+            reference: reason.reference.as_deref(),
+        };
+        match self
+            .client
+            .post::<_, BankClaimAnswered>(&self.base, "/ledger/bank-claims/recover", &[], &request)
+            .await
+        {
+            Ok(reply) if reply.status.is_success() => {
+                reply.body.and_then(|answered| answered.status).as_deref() == Some("RECOVERED")
+            }
+            Ok(reply) => {
+                let refusal = reply.body.and_then(|answered| answered.error);
+                if refusal.as_deref() == Some("NO_BANK_CLAIM") {
+                    info!(
+                        request_id = debit_request_id,
+                        "money-service holds no claim for this transfer, so there is nothing to mark recovered"
+                    );
+                    return true;
+                }
+                warn!(
+                    request_id = debit_request_id,
+                    status = reply.status.as_u16(),
+                    error = refusal.as_deref(),
+                    "money-service did not mark the claim of a transfer paid after its refund recovered"
+                );
+                false
+            }
+            Err(unanswered) => {
+                warn!(request_id = debit_request_id, error = %unanswered, "money-service did not answer about the recovery of a claim");
+                false
+            }
+        }
     }
 
     async fn answer_bank_claim(&self, debit_request_id: &str, bank_paid: bool) -> bool {
