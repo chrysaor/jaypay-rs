@@ -387,6 +387,40 @@ async fn an_operator_who_closed_more_than_the_daily_limit_alone_waits_for_a_seco
     assert_eq!(waiting.status().await, "TRANSFERRING");
 }
 
+#[tokio::test]
+async fn a_decision_that_waits_too_long_for_the_approval_is_told_to_try_again_and_is_taken_later() {
+    let waiting = Waiting::of(200_000).await;
+    let (_, asked) = waiting.close_as(KIM, PAID).await;
+    let approval = asked["approvalId"].clone();
+    let mut held = waiting.remittance.database.begin().await.unwrap();
+    sqlx::query("LOCK TABLE approval_request IN SHARE MODE")
+        .execute(&mut *held)
+        .await
+        .unwrap();
+
+    let (status, answer) = waiting
+        .remittance
+        .send_once(
+            waiting
+                .remittance
+                .client()
+                .post(format!(
+                    "{}/remittance/approvals/{approval}/approve",
+                    waiting.remittance.service
+                ))
+                .header("x-jaypay-staff", LEE)
+                .json(&json!({"reasonCode": "OTHER", "reason": "Checked the statement"})),
+        )
+        .await;
+    drop(held);
+    let (later, _) = waiting.decide(LEE, &approval, "approve").await;
+
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{answer}");
+    assert_eq!(answer["error"], "RECORD_BUSY");
+    assert_eq!(later, StatusCode::OK);
+    assert_eq!(waiting.status().await, "COMPLETED");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn two_people_who_approve_a_closing_at_once_carry_it_out_once() {
     for _ in 0..5 {

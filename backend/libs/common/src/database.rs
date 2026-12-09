@@ -117,6 +117,20 @@ pub(crate) async fn telling_busy<F: Future>(
         .await
 }
 
+pub async fn on_a_task_of_its_own<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let database = ASKED
+        .try_with(|asked| asked.database.clone())
+        .ok()
+        .flatten();
+    let (done, busy) = tokio::spawn(telling_busy(database, work)).await?;
+    if let Some(busy) = busy {
+        let _ = ASKED.try_with(|asked| asked.busy.set(Some(busy)));
+    }
+    Ok(done)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pool {
     pub size: u32,

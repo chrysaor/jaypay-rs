@@ -188,6 +188,7 @@ pub enum DecisionRefused {
 
 impl From<sqlx::Error> for DecisionRefused {
     fn from(error: sqlx::Error) -> Self {
+        database::noted(&error);
         warn!(error = %error, "the approval book failed");
         Self::StoreFailed
     }
