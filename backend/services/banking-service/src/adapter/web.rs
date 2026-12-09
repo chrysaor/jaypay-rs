@@ -74,7 +74,7 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
 async fn outliving_its_caller<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    match tokio::spawn(work.in_current_span()).await {
+    match jaypay_common::database::on_a_task_of_its_own(work.in_current_span()).await {
         Ok(done) => done,
         Err(stopped) => match stopped.try_into_panic() {
             Ok(panic) => resume_unwind(panic),
