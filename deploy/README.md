@@ -4,7 +4,7 @@ This directory packages every workload as Helm charts: the eight services and th
 
 ## Environments
 
-The environments are `local`, `dev`, `staging` and `prod`, decision [0043](../docs/decisions/0043-the-environments-are-local-dev-staging-and-prod.md). `local` is the kind cluster of `make k8s-up`. `dev` is the environment on AWS. `staging` and `prod` are empty for now, and `dev` also does the work of `staging`. This repository holds example values of `local`, `dev` and `prod` and none of `staging`, and `platform` holds the tools that the environments of one cluster share.
+The environments are `local`, `dev`, `staging` and `prod`, decision [0043](../docs/decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md). `local` is the kind cluster of `make k8s-up`. `dev` is the environment on AWS. `staging` and `prod` are empty for now, and `dev` also does the work of `staging`. This repository holds example values of `local`, `dev` and `prod` and none of `staging`, and `platform` holds the tools that the environments of one cluster share.
 
 ## Layout
 
@@ -83,7 +83,7 @@ The `values.yaml` of each chart lists every key with its default, and `values.sc
 | `image.digests` | both | The digest of the image list of each workload, by release name, such as `membership-service: sha256:...`. Required for every image a node pulls, because a tag can later name another image, and refused with `pullPolicy: Never`. Decision [0068](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0068-promotion-pins-digests-and-records-their-checks.md). |
 | `image.pullPolicy` | both | `IfNotPresent` by default. `Never` means the image is already on the node and no registry serves it. The gate allows `Never` only in an environment that Argo CD reads from the local mirror, and `make k8s-up` refuses it in the [environment repository](#the-environment-repository). |
 | `replicas` | both | 1 by default. |
-| `env` | service | Plain environment variables, by name. `RUST_LOG` here changes the log levels of one service, see [Log levels](../docs/observability.md#log-levels). No environment sets it, so all three log at `INFO`, decision [0033](../docs/decisions/0033-every-environment-logs-at-info.md). |
+| `env` | service | Plain environment variables, by name. `RUST_LOG` here changes the log levels of one service, see [Log levels](../docs/observability.md#log-levels). No environment sets it, so all three log at `INFO`, decision [0033](../docs/decisions/archive/0001-0050/0033-every-environment-logs-at-info.md). |
 | `secretEnv` | service | Environment variables read from the Secret, as `NAME: SECRET_KEY`. |
 | `secretName` | service | The Secret that `secretEnv` reads. `jaypay` by default. |
 | `authority` | service | Empty by default. The name of a file in `deploy/authorities` without `.pem`, such as `aws-rds-ap-northeast-1`. The chart then renders the ConfigMap `<release>-authority` and mounts it at `/etc/jaypay/authority`, so `DATABASE_URL` can end in `?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`, see [A database outside the cluster](#a-database-outside-the-cluster). |
@@ -148,7 +148,7 @@ Grafana shows `local`, `dev` and `prod` together. The variable Environment at th
 
 ### A database outside the cluster
 
-`local`, `dev` and `prod` in this repository run PostgreSQL as the release `postgres`. An environment whose PostgreSQL is outside the cluster, such as the Aurora cluster of `infra/terraform/modules/database`, has no `dependency/postgres.yaml` and changes four things in its values. Decision [0037](../docs/decisions/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) says why the connections are verified.
+`local`, `dev` and `prod` in this repository run PostgreSQL as the release `postgres`. An environment whose PostgreSQL is outside the cluster, such as the Aurora cluster of `infra/terraform/modules/database`, has no `dependency/postgres.yaml` and changes four things in its values. Decision [0037](../docs/decisions/archive/0001-0050/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md) says why the connections are verified.
 
 - `service.yaml` sets `authority: aws-rds-ap-northeast-1`, and each `service/<workload>.yaml` that has a database sets `DATABASE_URL` to `postgres://jaypay@<endpoint>:5432/<database>?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`.
 - `dependency/keycloak.yaml` sets the same `authority` and `KC_DB_URL` to `jdbc:postgresql://<endpoint>:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/jaypay/authority/authority.pem`.
@@ -184,7 +184,7 @@ Argo CD never owns that Secret. It prunes and heals only what an Application ren
 - A `checksum/files` annotation on the pods of a dependency that mounts configuration files, the hash of those files. A ConfigMap mounted with `subPath` never updates inside a running pod, so without the annotation a changed file would reach the cluster and no pod. The gate fails when a pod mounts a ConfigMap without it.
 - A memory limit equal to the Compose `mem_limit`, a memory request near what the container used after `make smoke`, and a CPU request without a CPU limit. Decision [0064](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0064-requests-near-measured-use.md).
 
-The services expose `/health/live` and `/health/ready` on the management port 9080, the container port `management`, and the probes call that port. `/health/ready` answers 503 while PostgreSQL does not answer the service, which takes the pod out of its Service, and `/health/live` answers 200 while the process runs, see decision [0026](../docs/decisions/0026-readiness-follows-postgresql-and-liveness-does-not.md). The Service exposes both `http` and `management`, because Prometheus scrapes each service through its Service, and the NetworkPolicy admits only Prometheus on `management`. `tests/management.rs` of every service pins the probe paths and the metrics on the management port. The startup probe allows 300 seconds before Kubernetes restarts the container, far longer than the 10-second `start-period` of the `HEALTHCHECK` in `backend/Dockerfile`. The liveness and readiness probes take over after the startup probe passes. The nginx pods probe `/`, like the Compose healthcheck.
+The services expose `/health/live` and `/health/ready` on the management port 9080, the container port `management`, and the probes call that port. `/health/ready` answers 503 while PostgreSQL does not answer the service, which takes the pod out of its Service, and `/health/live` answers 200 while the process runs, see decision [0026](../docs/decisions/archive/0001-0050/0026-readiness-follows-postgresql-and-liveness-does-not.md). The Service exposes both `http` and `management`, because Prometheus scrapes each service through its Service, and the NetworkPolicy admits only Prometheus on `management`. `tests/management.rs` of every service pins the probe paths and the metrics on the management port. The startup probe allows 300 seconds before Kubernetes restarts the container, far longer than the 10-second `start-period` of the `HEALTHCHECK` in `backend/Dockerfile`. The liveness and readiness probes take over after the startup probe passes. The nginx pods probe `/`, like the Compose healthcheck.
 
 ## The sites and Keycloak in a cluster
 
@@ -365,6 +365,7 @@ make cluster-up
 - Every `kubectl` call names `K8S_CONTEXT`. The command fails without it and never falls back to the current context of the kubeconfig.
 - `K8S_SECRETS` is needed while an environment of the repository has no `secrets` directory, see [Secrets from AWS Secrets Manager](#secrets-from-aws-secrets-manager). It is a file with the keys of `infra/docker/.env.example` and the values of this cluster. It becomes the Secret `jaypay` of each namespace through `kubectl create secret --from-env-file`, so the values go from the file to the cluster and are never printed. Do not use the file of the local stack for a cluster that others can reach.
 - It reads `platform`, `dev`, `staging` and `prod` from the repository, at `environmentRevision` of `deploy/envs/<env>/gitops.yaml`, and hands over each one that holds a values file `<env>/<chart>/<workload>.yaml` there. It skips an environment whose directory is missing or holds no such file. `staging` has no `gitops.yaml` in this repository, so it takes the settings of `deploy/envs/platform/gitops.yaml` under its own name and deploys to the namespace `staging`. It fails before it changes the cluster when the repository holds values of none of them, and on the conditions [`make k8s-up`](#the-environment-repository) checks: a `chartRevision` that is no full commit, an image that only a local cluster holds, a workload without a digest.
+- Before it installs anything, it proves that the cluster enforces NetworkPolicy. In the namespace `jaypay-policy-enforcement` one pod calls another, then a policy refuses every caller of the second, and the call has to fail within `K8S_ENFORCEMENT_SECONDS`, 120 by default. A cluster on which the call still passes is refused, because every policy of the charts would be an object that stops nothing, as on EKS while the add-on `vpc-cni` runs without `enableNetworkPolicy`. The namespace is deleted afterwards.
 - A cluster needs a default StorageClass, because the charts ask for volumes without naming one. When the cluster has none and runs the driver `ebs.csi.aws.com`, as the cluster module installs it, the command creates `gp3` from `deploy/cluster/ebs-storage-class.yaml`: encrypted `gp3` volumes that bind when a pod is scheduled. Without that driver it fails and asks for a default StorageClass.
 - It applies Argo CD from `deploy/argocd/cluster`, the pinned core install without the mount of the local mirror, and Envoy Gateway from `deploy/envoy-gateway/local`. It creates the namespaces, the repository Secret of Argo CD and one ApplicationSet for each environment, which polls the repository every `K8S_POLL_SECONDS`, 180 by default.
 - It waits, `K8S_TIMEOUT` seconds at most and 1800 by default, until every Application runs `chartRevision` and the head of the branch and is healthy, then lists the containers that restarted and the address of each `LoadBalancer` Service.
@@ -372,7 +373,7 @@ make cluster-up
 
 ### Secrets from AWS Secrets Manager
 
-An environment of the environment repository with the directory `secrets` takes its Secret from AWS Secrets Manager instead of from `K8S_SECRETS`, decision [0040](../docs/decisions/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md). The declaration is in Git and no value is.
+An environment of the environment repository with the directory `secrets` takes its Secret from AWS Secrets Manager instead of from `K8S_SECRETS`, decision [0040](../docs/decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md). The declaration is in Git and no value is.
 
 ```yaml
 # <env>/secrets.yaml
@@ -405,7 +406,7 @@ Add a value or rotate one with the same command and the changed file. The operat
 
 ### A domain and HTTPS
 
-On AWS a load balancer that Terraform owns, `infra/terraform/modules/sites`, ends TLS and sends each host name to the gateway listener of its site on a fixed port of the nodes, decision [0041](../docs/decisions/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md). The environment names those ports and the addresses in its values:
+On AWS a load balancer that Terraform owns, `infra/terraform/modules/sites`, ends TLS and sends each host name to the gateway listener of its site on a fixed port of the nodes, decision [0041](../docs/decisions/archive/0001-0050/0041-terraform-owns-the-load-balancer-and-the-dns-records-of-the-sites.md). The environment names those ports and the addresses in its values:
 
 ```yaml
 # <env>/gateway.yaml

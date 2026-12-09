@@ -19,7 +19,7 @@ use axum::{
     routing::get,
 };
 use jaypay_common::{
-    consumer::{Handler, Retry},
+    consumer::{Handler, Refused},
     database::Database,
     http_client::{HttpClient, REQUEST_TIMEOUT, Url},
     metrics::Metrics,
@@ -174,6 +174,31 @@ impl Kafka {
             .await
             .unwrap();
     }
+
+    pub async fn produce(&self, topic: &str, partition: i32, value: &str) {
+        rskafka::client::ClientBuilder::new(vec![self.broker.clone()])
+            .build()
+            .await
+            .unwrap()
+            .partition_client(
+                topic,
+                partition,
+                rskafka::client::partition::UnknownTopicHandling::Retry,
+            )
+            .await
+            .unwrap()
+            .produce(
+                vec![rskafka::record::Record {
+                    key: None,
+                    value: Some(value.as_bytes().to_vec()),
+                    headers: Default::default(),
+                    timestamp: jaypay_common::producer::timestamp(OffsetDateTime::now_utc()),
+                }],
+                rskafka::client::partition::Compression::NoCompression,
+            )
+            .await
+            .unwrap();
+    }
 }
 
 #[derive(Default)]
@@ -198,6 +223,13 @@ impl Membership {
             .unwrap()
             .without_address
             .insert(member.to_owned());
+    }
+
+    pub fn known(&self, member: &str) {
+        let mut answers = self.0.lock().unwrap();
+        answers.unknown.remove(member);
+        answers.without_address.remove(member);
+        answers.failing.remove(member);
     }
 
     pub fn failing(&self, member: &str, times: usize) {
@@ -304,6 +336,7 @@ impl MoneyQuery {
             HttpClient::new("test-caller", metrics.clone(), REQUEST_TIMEOUT).unwrap(),
             url,
             QUICK,
+            Duration::ZERO,
         ));
         let app = money_query_service::serving(totals.clone(), metrics, database.clone());
         Self {
@@ -323,25 +356,104 @@ impl MoneyQuery {
         &self.client
     }
 
-    pub async fn deliver(&self, record: &str) -> Result<(), Retry> {
+    pub async fn deliver(&self, record: &str) -> Result<(), Refused> {
         self.records.handle(Some(record.as_bytes())).await
     }
 
-    pub async fn deliver_no_value(&self) -> Result<(), Retry> {
+    pub async fn deliver_no_value(&self) -> Result<(), Refused> {
         self.records.handle(None).await
     }
 
     pub async fn instance(&self) -> WalletRechargedRecords<Totals> {
+        WalletRechargedRecords::new(self.totals_trying_again_after(Duration::ZERO).await)
+    }
+
+    pub async fn totals_trying_again_after(&self, try_again_after: Duration) -> Arc<Totals> {
         let metrics = Metrics::default();
         let database = Database::connect(&self.postgres.url, None, &metrics)
             .await
             .unwrap();
-        WalletRechargedRecords::new(Arc::new(money_query_service::totals(
+        Arc::new(money_query_service::totals(
             database,
             HttpClient::new("test-caller", metrics, REQUEST_TIMEOUT).unwrap(),
             self.membership_url.clone(),
             QUICK,
-        )))
+            try_again_after,
+        ))
+    }
+
+    pub async fn close(
+        &self,
+        message_id: &str,
+        staff: Option<&str>,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .post(format!(
+                "{}/money/query/recharges-waiting-for-address/{message_id}/close",
+                self.service
+            ))
+            .json(body);
+        if let Some(staff) = staff {
+            request = request.header("x-jaypay-staff", staff);
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    pub async fn parked(&self) -> Value {
+        let (status, body) = self.answer("/money/query/parked-records").await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    pub async fn end_parked(
+        &self,
+        place: &str,
+        action: &str,
+        staff: Option<&str>,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .client
+            .post(format!(
+                "{}/money/query/parked-records/{place}/{action}",
+                self.service
+            ))
+            .json(body);
+        if let Some(staff) = staff {
+            request = request.header("x-jaypay-staff", staff);
+        }
+        let response = request.send().await.unwrap();
+        (response.status(), response.json().await.unwrap())
+    }
+
+    pub async fn park(&self, offset: i64, value: &str) {
+        sqlx::query(
+            "INSERT INTO kafka_parked_record (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries) \
+             VALUES ('money-query-service', 'jaypay.wallet.recharged', 0, $1, $2, 'PostgreSQL refuses a value of the record', 1)",
+        )
+        .bind(offset)
+        .bind(value.as_bytes())
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+    }
+
+    pub async fn waiting(&self) -> Value {
+        let (status, body) = self
+            .answer("/money/query/recharges-waiting-for-address")
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str(&body).unwrap()
+    }
+
+    pub async fn text(&self, sql: &'static str) -> Option<String> {
+        sqlx::query_scalar(sql)
+            .fetch_one(self.database.pool())
+            .await
+            .unwrap()
     }
 
     pub async fn send(&self, record: &str) {

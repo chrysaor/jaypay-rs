@@ -7,9 +7,13 @@ use axum::{
     extract::{Path, Query, State},
     http::{StatusCode, Uri},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
 };
 use jaypay_common::error::{Refusal, default_error};
+use jaypay_common::{
+    consumer::Handler,
+    parked::{self, ParkedRecords},
+};
 use serde::Serialize;
 
 use crate::{
@@ -155,4 +159,18 @@ async fn timeline<S: FlowUseCases>(
         Ok(None) => FLOW_NOT_FOUND.answer(StatusCode::NOT_FOUND),
         Err(_) => default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path()),
     }
+}
+
+pub fn parked<H: Handler>(records: ParkedRecords, handler: Arc<H>) -> Router {
+    Router::new()
+        .route("/flows/parked-records", get(parked::open::<H>))
+        .route(
+            "/flows/parked-records/{topic}/{partition}/{offset}/process-again",
+            post(parked::process_again::<H>),
+        )
+        .route(
+            "/flows/parked-records/{topic}/{partition}/{offset}/close",
+            post(parked::close::<H>),
+        )
+        .with_state(parked::Reader::new(records, handler))
 }

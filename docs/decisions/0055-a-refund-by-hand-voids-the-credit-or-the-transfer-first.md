@@ -10,7 +10,7 @@ accepted
 
 ## Context
 
-A refund by hand of a remittance in the review list, decision [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md), did not ask whether the money had arrived. When the credit of the receiver or the bank transfer was applied and only its answer was lost, the refund paid the sender back as well. [#256](https://github.com/chrysaor/jaypay-rs/issues/256) reported it, and a test of [#250](https://github.com/chrysaor/jaypay-rs/issues/250) reproduced it for a member and for a bank account. Decision 0050 named [#34](https://github.com/chrysaor/jaypay-rs/issues/34), the second person, for it. The issue says that a second person does not help: neither of them can see whether the money arrived, because no route of money-service or banking-service answered that for a request id.
+A refund by hand of a remittance in the review list, decision [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md), did not ask whether the money had arrived. When the credit of the receiver or the bank transfer was applied and only its answer was lost, the refund paid the sender back as well. [#256](https://github.com/chrysaor/jaypay-rs/issues/256) reported it, and a test of [#250](https://github.com/chrysaor/jaypay-rs/issues/250) reproduced it for a member and for a bank account. Decision 0050 named [#34](https://github.com/chrysaor/jaypay-rs/issues/34), the second person, for it. The issue says that a second person does not help: neither of them can see whether the money arrived, because no route of money-service or banking-service answered that for a request id.
 
 ## Options
 

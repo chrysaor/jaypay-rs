@@ -1,0 +1,86 @@
+import { fakeRoutes, jsonBody } from '@jaypay/api/testing'
+import { screen } from '@testing-library/react'
+import { describe, expect, test } from 'vitest'
+import { region, renderApp, signedInAs } from '../test/render'
+
+const moneyRoute = 'GET /api/money-query/money/query/parked-records'
+const flowRoute = 'GET /api/event-flow/flows/parked-records'
+const nothing = { body: { count: 0, records: [] } }
+const oneParked = {
+  count: 1,
+  records: [
+    {
+      topic: 'jaypay.wallet.recharged',
+      partition: 2,
+      offset: 41,
+      value: 'not json',
+      error: 'The record is not JSON of a recharge',
+      tries: 1,
+      parkedAt: '2026-12-08T01:00:15.000Z',
+    },
+  ],
+}
+const place = '/api/money-query/money/query/parked-records/jaypay.wallet.recharged/2/41'
+const ended = { topic: 'jaypay.wallet.recharged', partition: 2, offset: 41, endedBy: 'kim' }
+
+describe('parked records', () => {
+  test('says for each reader that nothing is parked', async () => {
+    fakeRoutes({ ...signedInAs(), [moneyRoute]: nothing, [flowRoute]: nothing })
+    renderApp('/parked-records')
+
+    expect(await screen.findByText('No record of money-query-service is parked.')).toBeInTheDocument()
+    expect(await screen.findByText('No record of event-flow-service is parked.')).toBeInTheDocument()
+  })
+
+  test('a viewer reads a parked record and gets no action', async () => {
+    fakeRoutes({ ...signedInAs('VIEWER'), [moneyRoute]: { body: oneParked }, [flowRoute]: nothing })
+    renderApp('/parked-records')
+
+    const money = await region('money-query-service')
+    expect(await money.findByRole('status')).toHaveTextContent('1 records of money-query-service are parked')
+    expect(money.getByText('not json')).toBeInTheDocument()
+    expect(money.getByText('The record is not JSON of a recharge')).toBeInTheDocument()
+    expect(money.getByText('41')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Process again' })).not.toBeInTheDocument()
+  })
+
+  test('an operator has a parked record processed again with a reason and its evidence', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [moneyRoute]: { body: oneParked },
+      [flowRoute]: nothing,
+      [`POST ${place}/process-again`]: { body: { ...ended, endedHow: 'PROCESSED' } },
+    })
+    const user = renderApp('/parked-records')
+
+    const again = await screen.findByRole('button', { name: 'Process again' })
+    expect(again).toBeDisabled()
+    await user.type(screen.getByLabelText('Reason for record jaypay.wallet.recharged/2/41'), 'The sender was fixed')
+    await user.type(screen.getByLabelText('Evidence for record jaypay.wallet.recharged/2/41'), 'TICKET-7')
+    await user.click(again)
+
+    await screen.findByRole('status')
+    const sent = requests.find((r) => r.url.endsWith('/process-again'))
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'The sender was fixed', reference: 'TICKET-7' })
+  })
+
+  test('an operator closes a parked record, and a record still refused shows why', async () => {
+    const requests = fakeRoutes({
+      ...signedInAs(),
+      [moneyRoute]: { body: oneParked },
+      [flowRoute]: nothing,
+      [`POST ${place}/process-again`]: { status: 409, body: { error: 'RECORD_STILL_REFUSED', message: 'The handler still refuses the record' } },
+      [`POST ${place}/close`]: { body: { ...ended, endedHow: 'CLOSED' } },
+    })
+    const user = renderApp('/parked-records')
+
+    await user.type(await screen.findByLabelText('Reason for record jaypay.wallet.recharged/2/41'), 'Not a recharge')
+    await user.click(screen.getByRole('button', { name: 'Process again' }))
+    expect(await screen.findByRole('alert')).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Close without processing' }))
+
+    await screen.findByRole('status')
+    const sent = requests.find((r) => r.url.endsWith('/close'))
+    expect(jsonBody(sent)).toEqual({ reasonCode: 'OTHER', reason: 'Not a recharge' })
+  })
+})

@@ -12,6 +12,7 @@ import * as member from './member'
 import * as membership from './membership'
 import * as merchant from './merchant'
 import * as money from './money'
+import * as parked from './parked'
 import * as paymentReview from './paymentReview'
 import * as remittanceReview from './remittanceReview'
 import * as review from './review'
@@ -69,6 +70,9 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
   revokeApiKey: () => merchant.revokeApiKey({ merchantId: '12', keyId: 3, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   aggregateMoneySum: () => money.aggregateMoneySum('Seoul'),
   queryMoneySum: () => money.queryMoneySum('Seoul'),
+  findWaitingRecharges: () => money.findWaitingRecharges(),
+  closeWaitingRecharge: () =>
+    money.closeWaitingRecharge({ messageId: '0b0e7d3c-5a55-4e0f-9d53-0d2f6f0c1a11', reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   findAwaitingSettlement: () => settlement.findAwaitingSettlement(),
   findReviews: () => review.findReviews(),
   findLateWork: () => lateWork.findLateWork(),
@@ -117,6 +121,15 @@ const screenCalls: Record<string, () => Promise<unknown>> = {
     paymentReview.retryPaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
   closePaymentReview: () =>
     paymentReview.closePaymentReview({ paymentId: 41, reasonCode: 'OTHER', reason: 'Checked', reference: '' }),
+  findParkedRecords: async () => {
+    for (const place of ['money-query', 'event-flow'] as const) await parked.findParkedRecords(place).catch(() => undefined)
+  },
+  endParkedRecord: async () => {
+    const record = { topic: 'jaypay.wallet.recharged', partition: 2, offset: 41, reasonCode: 'OTHER' as const, reason: 'Checked', reference: '' }
+    for (const place of ['money-query', 'event-flow'] as const) {
+      for (const ending of ['process-again', 'close'] as const) await parked.endParkedRecord({ ...record, place, ending }).catch(() => undefined)
+    }
+  },
   findFlows: () => eventFlow.findFlows('FAILED', 'PAYMENT'),
   findFlow: () => eventFlow.findFlow('PAYMENT', 'r-1'),
 }
@@ -168,7 +181,7 @@ async function screenRequests() {
 
 describe('the admin console routes of the gateway', () => {
   it('lists every API call the screens make', () => {
-    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, paymentReview, remittanceReview, review, settlement).filter(
+    const apiCalls = functionsOf(approval, bankBalance, bankStatement, eventFlow, lateWork, member, membership, membershipShared, merchant, money, parked, paymentReview, remittanceReview, review, settlement).filter(
       (name) => !labels.includes(name),
     )
     expect(Object.keys(screenCalls).sort()).toEqual(apiCalls.sort())
@@ -219,6 +232,9 @@ describe('the admin console routes of the gateway', () => {
       'admin POST /remittance/approvals/[0-9]+/approve-as-admin',
       'operator POST /remittance/approvals/[0-9]+/refuse',
       'operator POST /remittance/approvals/[0-9]+/cancel',
+      'operator POST /money/query/recharges-waiting-for-address/[0-9a-f-]+/close',
+      'operator POST /money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again',
+      'operator POST /money/query/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close',
       'operator POST /payment/reviews/[0-9]+/retry',
       'operator POST /payment/reviews/[0-9]+/close',
       'operator PUT /merchants/[0-9]+',
@@ -226,6 +242,8 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /payments/[0-9]+/refunds',
       'operator PUT /merchants/[0-9]+/refund-controls',
       'operator POST /merchants/[0-9]+/webhook-endpoints/[0-9]+/disable',
+      'operator POST /flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/process-again',
+      'operator POST /flows/parked-records/[a-z.-]+/[0-9]+/[0-9]+/close',
     ])
   })
 })

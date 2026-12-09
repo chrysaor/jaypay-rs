@@ -6,6 +6,7 @@ import { EventFlow } from './screens/EventFlow'
 import { MemberDetail } from './screens/MemberDetail'
 import { Members } from './screens/Members'
 import { MyAccount } from './screens/MyAccount'
+import { ParkedRecords } from './screens/ParkedRecords'
 import { RegionalMoney } from './screens/RegionalMoney'
 import { Reviews } from './screens/Reviews'
 import { Settlement } from './screens/Settlement'
@@ -18,6 +19,7 @@ const menu = [
   { to: '/settlement', label: 'Settlement' },
   { to: '/bank-statement', label: 'Bank statement' },
   { to: '/reviews', label: 'Reviews' },
+  { to: '/parked-records', label: 'Parked records' },
   { to: '/approvals', label: 'Approvals' },
   { to: '/money', label: 'Regional money' },
   { to: '/account', label: 'My account' },
@@ -90,6 +92,7 @@ export function App() {
         <Route path="settlement" element={<Settlement />} />
         <Route path="bank-statement" element={<BankStatement />} />
         <Route path="reviews" element={<Reviews />} />
+        <Route path="parked-records" element={<ParkedRecords />} />
         <Route path="approvals" element={<Approvals />} />
         <Route path="event-flow" element={<EventFlow />} />
         <Route path="account" element={<MyAccount />} />

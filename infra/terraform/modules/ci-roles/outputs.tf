@@ -1,7 +1,9 @@
 output "plan_role" {
-  value = aws_iam_role.plan.arn
+  description = "The ARN of the role that plans."
+  value       = aws_iam_role.plan.arn
 }
 
 output "apply_role" {
-  value = aws_iam_role.apply.arn
+  description = "The ARN of the role that applies."
+  value       = aws_iam_role.apply.arn
 }

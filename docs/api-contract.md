@@ -47,6 +47,9 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/investigate` |
 | banking-service | POST | `/banking/statement-reconciliation/differences/{differenceId}/resolve` |
 | event-flow-service | GET | `/flows` |
+| event-flow-service | GET | `/flows/parked-records` |
+| event-flow-service | POST | `/flows/parked-records/{topic}/{partition}/{offset}/close` |
+| event-flow-service | POST | `/flows/parked-records/{topic}/{partition}/{offset}/process-again` |
 | event-flow-service | GET | `/flows/{flowType}/{flowId}` |
 | membership-service | GET | `/memberships` |
 | membership-service | GET | `/memberships/address/{addressName}` |
@@ -60,6 +63,11 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | membership-service | PUT | `/memberships/{membershipId}` |
 | money-aggregation-service | POST | `/money/aggregation/get-money-sum-by-address` |
 | money-query-service | GET | `/money/query/get-money-sum-by-address/{address}` |
+| money-query-service | GET | `/money/query/parked-records` |
+| money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/close` |
+| money-query-service | POST | `/money/query/parked-records/{topic}/{partition}/{offset}/process-again` |
+| money-query-service | GET | `/money/query/recharges-waiting-for-address` |
+| money-query-service | POST | `/money/query/recharges-waiting-for-address/{messageId}/close` |
 | money-service | GET | `/ledger/bank-balance/comparisons` |
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
@@ -707,6 +715,56 @@ Response body: `list of object`
 | `[].stepCount` | `int32` |
 | `[].updatedAt` | `string` |
 
+### GET `/flows/parked-records`
+
+The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64` |
+| `records` | `list of object` |
+| `records[].error` | `string` |
+| `records[].offset` | `int64` |
+| `records[].parkedAt` | `string`, a time |
+| `records[].partition` | `int32` |
+| `records[].topic` | `string` |
+| `records[].tries` | `int32`, how often the handler got the record |
+| `records[].value` | `string`, the value of the record as text |
+
+### POST `/flows/parked-records/{topic}/{partition}/{offset}/close`
+
+A staff member ends a parked record without processing it. The staff member is the header `X-JayPay-Staff`, which the gateway sets. The row stays, with the name, the reason and the evidence.
+
+The request body and the response body are those of `process-again` below, with `endedHow` `CLOSED`.
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN` for a record that was processed again or closed before.
+
+### POST `/flows/parked-records/{topic}/{partition}/{offset}/process-again`
+
+A staff member hands a parked record to its handler again. A step the service already holds keeps its first copy, so a repeat changes nothing. When the handler takes it, the record leaves the list. When it does not, the row keeps the new error and one more try.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `endedBy` | `string` |
+| `endedHow` | `string`: `PROCESSED` |
+| `offset` | `int64` |
+| `partition` | `int32` |
+| `topic` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN`, 409 `RECORD_STILL_REFUSED` when the handler still does not take the record.
+
 ### GET `/flows/{flowType}/{flowId}`
 
 `GET /flows/{flowType}/{flowId}` returns one flow with its steps in the order of its flow type, or 404 `FLOW_NOT_FOUND`.
@@ -881,7 +939,7 @@ Response body: `object`
 
 ### POST `/memberships`
 
-A sign-up through the customer site with `corp: true` answers 403 `CORPORATE_BY_STAFF` and stores nothing, because the staff makes a member corporate with the edit below, see decision [0028](decisions/0028-the-staff-makes-a-member-corporate.md).
+A sign-up through the customer site with `corp: true` answers 403 `CORPORATE_BY_STAFF` and stores nothing, because the staff makes a member corporate with the edit below, see decision [0028](decisions/archive/0001-0050/0028-the-staff-makes-a-member-corporate.md).
 
 `POST /memberships` signs a member up. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED`, `PASSWORD_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED` for an email that is not of the form `name@domain.tld`, 400 `PASSWORD_REFUSED` with the rule the password breaks, 409 `EMAIL_TAKEN` for an email that has an account, 503 `ACCOUNTS_NOT_AVAILABLE` when Keycloak cannot be reached and nobody was signed up, 503 `ACCOUNT_NOT_CONFIRMED` when it is not known whether Keycloak created the account, and 500 `ACCOUNTS_REFUSE_THE_SERVICE` when Keycloak refuses membership-service itself.
 
@@ -981,6 +1039,100 @@ Response body: `int64`
 Request body: none
 
 Response body: `int64`
+
+The total leaves out the top-ups that wait for the address of their member. `GET /money/query/recharges-waiting-for-address` says how many wait.
+
+### GET `/money/query/parked-records`
+
+The Kafka records the reader of this service parked because their handler does not take them, the oldest 100 first, and how many there are. A record leaves the list when it is processed again or closed.
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64` |
+| `records` | `list of object` |
+| `records[].error` | `string` |
+| `records[].offset` | `int64` |
+| `records[].parkedAt` | `string`, a time |
+| `records[].partition` | `int32` |
+| `records[].topic` | `string` |
+| `records[].tries` | `int32`, how often the handler got the record |
+| `records[].value` | `string`, the value of the record as text |
+
+### POST `/money/query/parked-records/{topic}/{partition}/{offset}/close`
+
+A staff member ends a parked record without processing it. The staff member is the header `X-JayPay-Staff`, which the gateway sets. The row stays, with the name, the reason and the evidence.
+
+The request body and the response body are those of `process-again` below, with `endedHow` `CLOSED`.
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN` for a record that was processed again or closed before.
+
+### POST `/money/query/parked-records/{topic}/{partition}/{offset}/process-again`
+
+A staff member hands a parked record to its handler again. A top-up that was counted before is not counted again, because its message id is in the inbox. When the handler takes it, the record leaves the list. When it does not, the row keeps the new error and one more try.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `endedBy` | `string` |
+| `endedHow` | `string`: `PROCESSED` |
+| `offset` | `int64` |
+| `partition` | `int32` |
+| `topic` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECORD_NOT_PARKED`, 409 `RECORD_NOT_OPEN`, 409 `RECORD_STILL_REFUSED` when the handler still does not take the record.
+
+### GET `/money/query/recharges-waiting-for-address`
+
+Returns the top-ups that are not in a region total yet because the address of their member could not be read, the one that waits longest first, at most 100.
+
+Request body: none
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `count` | `int64`, every top-up that waits, also past the first 100 |
+| `recharges[].messageId` | `string` |
+| `recharges[].rechargingRequestId` | `string` |
+| `recharges[].membershipId` | `string` |
+| `recharges[].amount` | `int64` |
+| `recharges[].rechargedAt` | `string`, a time |
+| `recharges[].reason` | `string`, of the last try: `MEMBERSHIP_NOT_ANSWERING`, `MEMBER_NOT_FOUND` or `MEMBER_WITHOUT_ADDRESS` |
+| `recharges[].waitingSince` | `string`, a time |
+| `recharges[].tries` | `int32`, the tries after the top-up was kept |
+| `recharges[].triedAt` | `string`, a time, or `null` before the first try |
+
+### POST `/money/query/recharges-waiting-for-address/{messageId}/close`
+
+A staff member ends the wait of one top-up, which is then never added to a region total. The staff member is the header `X-JayPay-Staff`, which the gateway sets.
+
+Request body:
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string`, 1 to 1000 characters |
+| `reasonCode` | `string`: `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` or `OTHER` |
+| `reference` | `string`, up to 200 characters, optional |
+
+Response body:
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `closedBy` | `string` |
+
+Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF_NOT_NAMED`, 404 `RECHARGE_NOT_KEPT`, 409 `RECHARGE_NOT_WAITING` for a top-up that was added or closed before.
 
 ## money-service
 
@@ -1218,7 +1370,7 @@ Response body: `object`
 
 ### GET `/money/reviews`
 
-`GET /money/reviews` lists the top-ups that need review, oldest first, each with `requestId`, `membershipId`, `amount`, `state`, `reviewNeededAt`, `ageSeconds`, `attempts`, `lastError` and `deadlineId`. The state `ROLLBACK_UNCONFIRMED` is a top-up stored so with `review_needed_at` set: `attempts` are the rollbacks sent so far, `lastError` is what the bank last answered and `deadlineId` is `null`. The state `DEADLINE_FAILED` is a top-up whose deadline in `durably_deadline` is marked failed, whatever `wallet_change.status` says: `reviewNeededAt` is the time the deadline failed, `attempts` and `lastError` are those of the deadline, and `deadlineId` is the one to run again. The two actions below answer 409 `NOT_IN_REVIEW` for it. `POST /money/reviews/{requestId}/ask-again` takes `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, sends the rollback to banking-service once more and answers `{"requestId":…,"outcome":…}`: `REFUNDED` settles the top-up as failed and releases its amount from `RECHARGE_SUSPENSE`, and `UNCONFIRMED`, `REFUSED` and `NOT_ANSWERED` leave it in the list with that answer. `POST /money/reviews/{requestId}/resolve` takes `outcome`, `REFUNDED` or `CHARGED`, with the same three fields: `REFUNDED` does the same without asking the bank, and `CHARGED` releases the amount, records the entry of a top-up that succeeded, raises the balance, stores the wallet change as `1` and writes the top-up to `jaypay.wallet.recharged`. Both take the staff member from the `X-JayPay-Staff` header, which the gateway fills, and answer 403 `STAFF_NOT_NAMED` without it, 400 `REVIEW_REASON_REQUIRED` without a reason, 400 `REVIEW_REASON_CODE_UNKNOWN` without a known code, 400 `REVIEW_OUTCOME_UNKNOWN` for another outcome and 409 `NOT_IN_REVIEW` for a top-up that does not wait for review. Each action writes a row to `review_action` with the action, its outcome, the reason code, the reason, the reference and the staff member in the transaction of the change, so neither exists without the other, and a trigger refuses updates and deletes of the table. The admin console routes the list for every staff role and the actions for an operator or an admin. See decisions [0049](decisions/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) and [0052](decisions/0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md).
+`GET /money/reviews` lists the top-ups that need review, oldest first, each with `requestId`, `membershipId`, `amount`, `state`, `reviewNeededAt`, `ageSeconds`, `attempts`, `lastError` and `deadlineId`. The state `ROLLBACK_UNCONFIRMED` is a top-up stored so with `review_needed_at` set: `attempts` are the rollbacks sent so far, `lastError` is what the bank last answered and `deadlineId` is `null`. The state `DEADLINE_FAILED` is a top-up whose deadline in `durably_deadline` is marked failed, whatever `wallet_change.status` says: `reviewNeededAt` is the time the deadline failed, `attempts` and `lastError` are those of the deadline, and `deadlineId` is the one to run again. The two actions below answer 409 `NOT_IN_REVIEW` for it. `POST /money/reviews/{requestId}/ask-again` takes `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, sends the rollback to banking-service once more and answers `{"requestId":…,"outcome":…}`: `REFUNDED` settles the top-up as failed and releases its amount from `RECHARGE_SUSPENSE`, and `UNCONFIRMED`, `REFUSED` and `NOT_ANSWERED` leave it in the list with that answer. `POST /money/reviews/{requestId}/resolve` takes `outcome`, `REFUNDED` or `CHARGED`, with the same three fields: `REFUNDED` does the same without asking the bank, and `CHARGED` releases the amount, records the entry of a top-up that succeeded, raises the balance, stores the wallet change as `1` and writes the top-up to `jaypay.wallet.recharged`. Both take the staff member from the `X-JayPay-Staff` header, which the gateway fills, and answer 403 `STAFF_NOT_NAMED` without it, 400 `REVIEW_REASON_REQUIRED` without a reason, 400 `REVIEW_REASON_CODE_UNKNOWN` without a known code, 400 `REVIEW_OUTCOME_UNKNOWN` for another outcome and 409 `NOT_IN_REVIEW` for a top-up that does not wait for review. Each action writes a row to `review_action` with the action, its outcome, the reason code, the reason, the reference and the staff member in the transaction of the change, so neither exists without the other, and a trigger refuses updates and deletes of the table. The admin console routes the list for every staff role and the actions for an operator or an admin. See decisions [0049](decisions/archive/0001-0050/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) and [0052](decisions/0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md).
 
 Request body: none
 
@@ -1865,7 +2017,7 @@ Every answer with a payment carries `paymentId`, `requestId`, `requestMembership
 
 **API keys and checkout sessions**
 
-A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes all seven, see [gateway](services.md#gateway): the three of the keys on the customer site for the signed-in merchant, their list on the admin console for every staff role and the revocation for an operator, the two of the checkout screen on the customer site behind the customer token, and the two a key opens on the customer site without a token check, because the key is the proof. The header `X-JayPay-Customer-Site` that the gateway sets on those two changes nothing, because neither reads who is signed in.
+A merchant asks for the payment of one order from its own server, sends the member to JayPay to approve it, and reads the result from its server afterwards. Decision [0044](decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md). The gateway routes all seven, see [gateway](services.md#gateway): the three of the keys on the customer site for the signed-in merchant, their list on the admin console for every staff role and the revocation for an operator, the two of the checkout screen on the customer site behind the customer token, and the two a key opens on the customer site without a token check, because the key is the proof. The header `X-JayPay-Customer-Site` that the gateway sets on those two changes nothing, because neither reads who is signed in.
 
 - `POST /merchants/{merchantId}/api-keys` creates a key for a corporate member and answers `keyId`, `key`, `prefix` and `createdAt`. The key is `jp_` and 64 hex digits, from 32 bytes of the operating system's random source, and this answer is the only place it is ever shown. The table `merchant_api_key` stores its SHA-256 hash, its first 11 characters as `prefix`, and the times it was created and revoked. A merchant holds any number of keys. A member that is not a corporate member answers 404 `MERCHANT_NOT_FOUND`, as `PUT /merchants/{merchantId}` does.
 - `GET /merchants/{merchantId}/api-keys` lists `keyId`, `prefix`, `scopes`, `createdAt` and `revokedAt` of each key, oldest first, and never the key or its hash.

@@ -10,7 +10,7 @@ superseded by [0067](0067-every-situation-of-a-payout-has-a-state-and-its-handli
 
 ## Context
 
-A settlement run leaves a paid payment unpaid for several reasons, and before this only some of them left a row: a merchant without a registered bank account and a payout the ledger refused left a log line, and no alert and no page named the payments that waited. [docs/flow-states.md](../flow-states.md) listed this as gaps 6 and 7, and [#266](https://github.com/chrysaor/jaypay-rs/issues/266) asked for an alert, a list and actions. Decisions [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) and [0051](0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) set what a record of an action by hand holds and that no action closes a row whose money nobody can place.
+A settlement run leaves a paid payment unpaid for several reasons, and before this only some of them left a row: a merchant without a registered bank account and a payout the ledger refused left a log line, and no alert and no page named the payments that waited. [docs/flow-states.md](../flow-states.md) listed this as gaps 6 and 7, and [#266](https://github.com/chrysaor/jaypay-rs/issues/266) asked for an alert, a list and actions. Decisions [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md) and [0051](0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md) set what a record of an action by hand holds and that no action closes a row whose money nobody can place.
 
 ## Options
 
@@ -49,5 +49,5 @@ For the actions on a payout:
 ## Links
 
 - [#266](https://github.com/chrysaor/jaypay-rs/issues/266)
-- [0050](0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
+- [0050](archive/0001-0050/0050-a-remittance-the-sweep-gave-up-on-is-refunded-by-hand-with-a-coded-reason-and-a-kept-audit-row.md)
 - [0051](0051-a-payment-the-sweep-gave-up-on-is-only-tried-again-by-hand.md)

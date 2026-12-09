@@ -2,7 +2,7 @@
 
 ## Release
 
-0.16.0 (unreleased)
+0.16.0
 
 ## Status
 
@@ -32,7 +32,7 @@ money-service becomes the ledger and the top-up flow moves out, in steps that ea
 - A wallet and the payables of a merchant have a balance row with a booked and a reserved amount. An account that no command spends from, such as the fee revenue and the bank, stays a sum of its lines, so that every payment does not lock one row. Every account has an identity with a currency, and nothing converts a currency yet.
 - A narrow posting function in the database writes the entry, the balances, the result of the command and the outbox message. A deferred constraint trigger checks each entry again at commit. The role of the service loses direct writes to the tables of the ledger one release after the function arrives, because the release before still writes them directly.
 - A command has one identity and a fingerprint of its payload. The same command answers the stored result, another payload under that identity is refused, and a caller can ask for the result by the identity.
-- The events of a wallet are a history, written from the accepted command in its transaction. They do not decide the balance. This narrows decisions [0034](0034-state-is-event-sourced-on-a-store-of-our-own.md) and [0035](0035-a-wallet-records-an-event-for-each-reason-its-balance-changes.md) for the wallet, and [#159](https://github.com/chrysaor/jaypay-rs/issues/159) keeps the reader of the events and drops the decision from them.
+- The events of a wallet are a history, written from the accepted command in its transaction. They do not decide the balance. This narrows decisions [0034](archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) and [0035](archive/0001-0050/0035-a-wallet-records-an-event-for-each-reason-its-balance-changes.md) for the wallet, and [#159](https://github.com/chrysaor/jaypay-rs/issues/159) keeps the reader of the events and drops the decision from them.
 - When the saga moves out, it stores its step and the identity before the call, treats a timeout as unknown, and never refunds the bank because a deadline passed while the credit is unknown. The ledger decides between the credit and the void under one identity. The flows that have not ended are handed over under their ids in a maintenance window, the old workers are stopped, and the accounts are compared before and after.
 
 The remote journal with a second writer of balances was refused, because it turns the one transaction of balance and entry into two writes. The new database was refused, because the copy, the comparison and the cutover of the journal buy nothing when the journal can stay.

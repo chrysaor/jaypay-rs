@@ -29,6 +29,7 @@ failpoints = [
 ]
 
 [dev-dependencies]
+jsonschema.workspace = true
 banking-service.workspace = true
 durably = { workspace = true, features = ["inbox"] }
 money-service = { workspace = true, features = ["failpoints"] }

@@ -6,6 +6,9 @@ mkdir -p "$root/build"
 work=$(mktemp -d "$root/build/verify-selftest.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 failures=0
+later=0
+at_once=${SELFTEST_AT_ONCE:-4}
+mkdir "$work/later"
 export INSTALL_CACHE=$root/build/install
 
 copy_repo() {
@@ -35,6 +38,22 @@ expect() {
   fi
 }
 
+expect_later() {
+  later=$((later + 1))
+  while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do sleep 1; done
+  (expect "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+}
+
+settle() {
+  local result
+  wait
+  for result in "$work"/later/*; do
+    [ -f "$result" ] || continue
+    cat "$result"
+    grep -q '^ok ' "$result" || failures=$((failures + 1))
+  done
+}
+
 expect_run() {
   local name=$1 want=$2 planted=$3 out status=0
   shift 3
@@ -58,6 +77,12 @@ steps_of() { sed -nE "s/$1/\\1/p" "$2" | tr ' ' '\n' | sort -u; }
 expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS=\((.*)\)$' "$root/scripts/verify/verify.sh") \
   <(steps_of '.*make verify STEPS="?([^"]*)"?$' "$root/.github/workflows/ci.yml")
 
+expect_run "CI tests every backend package in one part and runs the self-test for every file it reads" pass "" python3 "$root/scripts/verify/ci_workflow.py" "$root"
+
+dir=$(copy_repo ci-parts)
+perl -pi -e 's/^(\s+exclude: payment-service) remittance-service/$1/' "$dir/.github/workflows/ci.yml"
+expect_run "a backend package in a part of its own and in the last part" fail "remittance-service is tested in a part of its own and again in the part that excludes the others" python3 "$root/scripts/verify/ci_workflow.py" "$dir"
+
 compose_images() { cat "$root/infra/docker/compose.yaml" "$root/infra/docker/service-images.yaml" | sed -n 's/^ *image: jaypay\///p' | sort -u; }
 scanned_images() { make -s --no-print-directory -C "$root" -n scan-images "$@" | tr ' ' '\n' | sed -n 's/^jaypay\///p' | sort -u; }
 expect_run "make scan-images scans every jaypay image that compose.yaml runs" pass "" diff <(compose_images) <(scanned_images)
@@ -72,6 +97,10 @@ expect english pass "$clean"
 expect env pass "$clean"
 expect scripts pass "$clean"
 expect charts pass "$clean"
+
+dir=$(copy_repo docs-events)
+perl -pi -e 's/"x-service": "payment-service"/"x-service": "billing-service"/' "$dir/docs/events/asyncapi.json"
+expect docs fail "$dir" "payment-service writes jaypay.flow.events and docs/events/asyncapi.json does not say so"
 
 dir=$(copy_repo docs-diagram)
 perl -pi -e 's/forwarded when the staff token carries the role/forwarded at once/' "$dir/docs/diagrams/request-path.svg"
@@ -302,20 +331,32 @@ expect scripts fail "$dir" "lasts at most 90 days"
 
 dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
-expect terraform fail "$dir" misaligned
+expect_later terraform fail "$dir" misaligned
 
 dir=$(copy_repo terraform-validate)
 printf '\noutput "planted" {\n  value = var.planted\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"
-expect terraform fail "$dir" "undeclared input variable"
+expect_later terraform fail "$dir" "undeclared input variable"
 
 dir=$(copy_repo terraform-test)
 mkdir -p "$dir/infra/terraform/examples/environment/tests"
 printf 'mock_provider "aws" {\n  mock_data "aws_iam_policy_document" {\n    defaults = {\n      json = "{}"\n    }\n  }\n\n  mock_data "aws_partition" {\n    defaults = {\n      partition = "aws"\n    }\n  }\n}\n\nrun "planted" {\n  command = plan\n\n  assert {\n    condition     = var.region == "planted"\n    error_message = "the planted test fails"\n  }\n}\n' >"$dir/infra/terraform/examples/environment/tests/planted.tftest.hcl"
-expect terraform fail "$dir" "the planted test fails"
+expect_later terraform fail "$dir" "the planted test fails"
 
 dir=$(copy_repo terraform-module)
 perl -pi -e 's/status = "Enabled"/status = "Suspended"/' "$dir/infra/terraform/modules/state-bucket/main.tf"
-expect terraform fail "$dir" "versioning is not enabled"
+expect_later terraform fail "$dir" "versioning is not enabled"
+
+dir=$(copy_repo terraform-description)
+perl -0pi -e 's/(variable "cluster" \{\n)  description = "[^"]*"\n  type        = string/$1  type = string/' "$dir/infra/terraform/modules/network/variables.tf"
+expect_later terraform fail "$dir" "infra/terraform/modules/network: the variable cluster has no description"
+
+dir=$(copy_repo terraform-output-description)
+perl -0pi -e 's/(output "role" \{\n)  description = "[^"]*"\n  value       = /$1  value = /' "$dir/infra/terraform/modules/secrets/outputs.tf"
+expect_later terraform fail "$dir" "infra/terraform/modules/secrets: the output role has no description"
+
+dir=$(copy_repo terraform-readme)
+perl -pi -e 's/The id of the VPC\./The identifier of the VPC./' "$dir/infra/terraform/modules/network/outputs.tf"
+expect_later terraform fail "$dir" "modules/network/README.md is out of date"
 
 dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
@@ -323,15 +364,15 @@ expect actionlint fail "$dir" broken.yml
 
 dir=$(copy_repo charts-schema)
 perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
-expect charts fail "$dir" containerPorts
+expect_later charts fail "$dir" containerPorts
 
 dir=$(copy_repo charts-tag)
 perl -pi -e 's/^(\s*tag:).*/$1 latest/; s/^(\s*pullPolicy:).*/$1 IfNotPresent/' "$dir/deploy/envs/local/frontend.yaml"
-expect charts fail "$dir" "'latest' does not match pattern"
+expect_later charts fail "$dir" "'latest' does not match pattern"
 
 dir=$(copy_repo charts-digest)
 perl -ni -e 'print unless /^    frontend: sha256:/' "$dir/deploy/charts/frontend/ci/registry.yaml"
-expect charts fail "$dir" "image.digests pins no digest of frontend"
+expect_later charts fail "$dir" "image.digests pins no digest of frontend"
 
 dir=$(copy_repo scripts-cluster-context)
 perl -pi -e 's/kubectl --context "\$context"/kubectl/' "$dir/scripts/cluster/cluster.sh"
@@ -339,12 +380,12 @@ expect scripts fail "$dir" "test_every_call_names_the_context"
 
 dir=$(copy_repo charts-authority)
 perl -ni -e 'print unless /^authority:/' "$dir/deploy/charts/service/ci/authority.yaml"
-expect charts fail "$dir" "service names /etc/jaypay/authority in DATABASE_URL but mounts no certificate authority"
+expect_later charts fail "$dir" "service names /etc/jaypay/authority in DATABASE_URL but mounts no certificate authority"
 
 dir=$(copy_repo charts-unpulled)
 cp -R "$dir/deploy/envs/local" "$dir/deploy/envs/cloud"
 perl -pi -e 's#^repoURL: .*#repoURL: https://example.invalid/jaypay.git#; s/^environment: .*/environment: cloud/; s/^namespace: .*/namespace: cloud/' "$dir/deploy/envs/cloud/gitops.yaml"
-expect charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
+expect_later charts fail "$dir" "cloud: frontend-web uses imagePullPolicy Never"
 
 dir=$(copy_repo charts-dependency)
 perl -pi -e 's/^image: postgres:18\.7/image: postgres:17.0/' "$dir/deploy/envs/local/dependency/postgres.yaml"
@@ -355,27 +396,27 @@ expect_run "dependency-images leaves the checked-in values" pass "" diff -r depl
 
 dir=$(copy_repo charts-built-dependency)
 perl -pi -e 's/^FROM otel\/opentelemetry-collector-contrib:0\.165\.0/FROM otel\/opentelemetry-collector-contrib:0.164.0/' "$dir/infra/docker/otel-collector/Dockerfile"
-expect charts fail "$dir" "differs from otel/opentelemetry-collector-contrib:0.164.0"
+expect_later charts fail "$dir" "differs from otel/opentelemetry-collector-contrib:0.164.0"
 
 dir=$(copy_repo charts-alert-misses-first-failure)
 perl -ni -e 'print unless /^\s*or \(envoy_cluster_ratelimit_failure_mode_allowed unless/' "$dir/infra/docker/prometheus/alerts.yml"
-expect charts fail "$dir" "the first failed call of a proxy creates the counter at 1"
+expect_later charts fail "$dir" "the first failed call of a proxy creates the counter at 1"
 
 dir=$(copy_repo charts-dependency-file)
 rm "$dir/infra/docker/vault/encryption-key.sh"
-expect charts fail "$dir" "files/vault/encryption-key.sh is empty or missing"
+expect_later charts fail "$dir" "files/vault/encryption-key.sh is empty or missing"
 
 dir=$(copy_repo charts-workload)
 rm "$dir/deploy/envs/local/service/event-flow-service.yaml"
-expect charts fail "$dir" "no workload event-flow-service"
+expect_later charts fail "$dir" "no workload event-flow-service"
 
 dir=$(copy_repo charts-env)
 perl -ni -e 'print unless /SERVICE_BANKING_URL/' "$dir/deploy/envs/local/service/payment-service.yaml"
-expect charts fail "$dir" "passes SERVICE_BANKING_URL but deploy/envs/local does not"
+expect_later charts fail "$dir" "passes SERVICE_BANKING_URL but deploy/envs/local does not"
 
 dir=$(copy_repo charts-job-env)
 perl -ni -e 'print unless /KEYCLOAK_PASSWORD: KEYCLOAK_ADMIN_PASSWORD/' "$dir/deploy/envs/local/dependency/keycloak.yaml"
-expect charts fail "$dir" "keycloak-config: compose.yaml passes KEYCLOAK_PASSWORD but deploy/envs/local does not"
+expect_later charts fail "$dir" "keycloak-config: compose.yaml passes KEYCLOAK_PASSWORD but deploy/envs/local does not"
 
 dir=$(copy_repo charts-job-policy)
 perl -pi -e 's/^(    http: \[)keycloak-config, (membership-service\])$/$1$2/' "$dir/deploy/envs/local/network-policy/calls.yaml"
@@ -385,183 +426,183 @@ expect_run "the realm check against a fake Keycloak" pass "^OK$" python3 -m unit
 
 dir=$(copy_repo charts-policy-extra)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1event-flow-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
-expect charts fail "$dir" "lets event-flow-service reach banking-service on port http, but nothing"
+expect_later charts fail "$dir" "lets event-flow-service reach banking-service on port http, but nothing"
 
 dir=$(copy_repo charts-policy-missing)
 perl -0pi -e 's/(\n  membership-service:\n    http: \[[^\]]*)money-service, /$1/' "$dir/deploy/envs/local/network-policy/calls.yaml"
-expect charts fail "$dir" "money-service calls membership-service on port http, but no NetworkPolicy allows it"
+expect_later charts fail "$dir" "money-service calls membership-service on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-policy-gateway-missing)
 perl -ni -e 'print unless /^  payment-service: \[http\]$/' "$dir/deploy/envs/local/network-policy/calls.yaml"
-expect charts fail "$dir" "the gateway calls payment-service on port http, but no NetworkPolicy allows it"
+expect_later charts fail "$dir" "the gateway calls payment-service on port http, but no NetworkPolicy allows it"
 
 dir=$(copy_repo charts-policy-gateway-extra)
 perl -pi -e 's/^(  remittance-service: \[http\])$/$1\n  vault: [http]/' "$dir/deploy/envs/local/network-policy/calls.yaml"
-expect charts fail "$dir" "lets the gateway reach vault on port http, but nothing"
+expect_later charts fail "$dir" "lets the gateway reach vault on port http, but nothing"
 
 dir=$(copy_repo charts-gateway-config)
 perl -pi -e 's/^gatewayClassName: .*/$&\nconnectTimeout: 9s/' "$dir/infra/docker/gateway/values.yaml"
-expect charts fail "$dir" "infra/docker/gateway/config/gateway.yaml differs from deploy/charts/gateway"
+expect_later charts fail "$dir" "infra/docker/gateway/config/gateway.yaml differs from deploy/charts/gateway"
 
 dir=$(copy_repo charts-gateway-role)
 perl -pi -e 's/role: operator/role: owner/' "$dir/deploy/charts/gateway/values.yaml"
-expect charts fail "$dir" "role"
+expect_later charts fail "$dir" "role"
 
 dir=$(copy_repo charts-gateway-limit)
 perl -pi -e 's/limit: signIn,/limit: signUp,/' "$dir/deploy/charts/gateway/values.yaml"
-expect charts fail "$dir" "names the limit signUp, which is not a limit of its own in customerSite.limits"
+expect_later charts fail "$dir" "names the limit signUp, which is not a limit of its own in customerSite.limits"
 
 dir=$(copy_repo charts-site-staff-header)
 perl -ni -e 'print unless /- \{\{ \$\.Values\.staff\.nameHeader \}\}/' "$dir/deploy/charts/gateway/templates/customer-site.yaml"
-expect charts fail "$dir" "the listener web passes X-JayPay-Staff from the client"
+expect_later charts fail "$dir" "the listener web passes X-JayPay-Staff from the client"
 
 dir=$(copy_repo charts-site-url)
 perl -pi -e "s{'http://localhost:8090'}{'http://localhost:8095'}" "$dir/frontend/apps/partner/src/keycloak.ts"
-expect charts fail "$dir" "jayPayUrl is http://localhost:8095, but the gateway listener web is http://localhost:8090"
+expect_later charts fail "$dir" "jayPayUrl is http://localhost:8095, but the gateway listener web is http://localhost:8090"
 
 dir=$(copy_repo charts-site-port)
 perl -pi -e 's/"127\.0\.0\.1:8094:8094"/"127.0.0.1:8096:8094"/' "$dir/infra/docker/compose.yaml"
-expect charts fail "$dir" "the listener partner of deploy/charts/gateway is on port 8094, but compose.yaml does not publish 8094:8094"
+expect_later charts fail "$dir" "the listener partner of deploy/charts/gateway is on port 8094, but compose.yaml does not publish 8094:8094"
 
 dir=$(copy_repo charts-site-realm)
 perl -pi -e 's{PARTNER_SITE_URL: http://localhost:8094}{PARTNER_SITE_URL: http://localhost:8095}' "$dir/deploy/envs/local/dependency/keycloak.yaml"
-expect charts fail "$dir" "deploy/envs/local: keycloak PARTNER_SITE_URL is http://localhost:8095"
+expect_later charts fail "$dir" "deploy/envs/local: keycloak PARTNER_SITE_URL is http://localhost:8095"
 
 dir=$(copy_repo charts-files-checksum)
 perl -0pi -e 's/      \{\{- with include "dependency.filesChecksum" \. \}\}\n      annotations:\n        checksum\/files: \{\{ \. \}\}\n      \{\{- end \}\}\n//' "$dir/deploy/charts/dependency/templates/_helpers.tpl"
-expect charts fail "$dir" "prometheus: mounts the ConfigMap prometheus-files without a checksum/files annotation"
+expect_later charts fail "$dir" "prometheus: mounts the ConfigMap prometheus-files without a checksum/files annotation"
 
 dir=$(copy_repo charts-volume-group)
 perl -ni -e 'print unless /^        fsGroup: /' "$dir/deploy/charts/dependency/templates/_helpers.tpl"
-expect charts fail "$dir" "prometheus: claims a volume and its pods set fsGroup None, not their group 65534"
+expect_later charts fail "$dir" "prometheus: claims a volume and its pods set fsGroup None, not their group 65534"
 
 dir=$(copy_repo charts-policy-management)
 perl -0pi -e 's/(\n  banking-service:\n(?:    .*\n)*?    management: \[)platform\/prometheus/$1frontend-web, platform\/prometheus/' "$dir/deploy/envs/local/network-policy/calls.yaml"
-expect charts fail "$dir" "lets frontend-web reach the management port of banking-service, which only prometheus may reach"
+expect_later charts fail "$dir" "lets frontend-web reach the management port of banking-service, which only prometheus may reach"
 
 dir=$(copy_repo charts-policy-default)
 perl -pi -e 's/^  podSelector: \{\}$/  podSelector: {matchLabels: {app.kubernetes.io\/name: nothing}}/' "$dir/deploy/charts/network-policy/templates/network-policy.yaml"
-expect charts fail "$dir" "no NetworkPolicy denies ingress to every pod by default"
+expect_later charts fail "$dir" "no NetworkPolicy denies ingress to every pod by default"
 
 dir=$(copy_repo charts-admission-missing)
 rm "$dir/deploy/envs/prod/admission-policy/pods.yaml"
-expect charts fail "$dir" "prod: no ValidatingAdmissionPolicy jaypay-prod-pinned-image"
+expect_later charts fail "$dir" "prod: no ValidatingAdmissionPolicy jaypay-prod-pinned-image"
 
 dir=$(copy_repo charts-admission-deny-and-warn)
 perl -pi -e 's/^validationActions: .*/validationActions: [Deny, Warn]/' "$dir/deploy/envs/local/admission-policy.yaml"
-expect charts fail "$dir" "validationActions"
+expect_later charts fail "$dir" "validationActions"
 
 dir=$(copy_repo charts-admission-ephemeral)
 perl -pi -e 's/resources: \[pods, pods\/ephemeralcontainers\]/resources: [pods]/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
-expect charts fail "$dir" "the policy jaypay-local-pinned-image must match the creation and the update of pods and pods/ephemeralcontainers"
+expect_later charts fail "$dir" "the policy jaypay-local-pinned-image must match the creation and the update of pods and pods/ephemeralcontainers"
 
 dir=$(copy_repo charts-admission-namespace)
 perl -pi -e 's/^(        kubernetes\.io\/metadata\.name: ).*/$1local/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
-expect charts fail "$dir" "dev: the binding jaypay-dev-pinned-image must select the namespace dev and nothing else"
+expect_later charts fail "$dir" "dev: the binding jaypay-dev-pinned-image must select the namespace dev and nothing else"
 
 dir=$(copy_repo charts-admission-shared-name)
 perl -pi -e 's/^jaypay-\{\{ \.root\.Release\.Namespace \}\}-/jaypay-/' "$dir/deploy/charts/admission-policy/templates/_helpers.tpl"
-expect charts fail "$dir" "the ValidatingAdmissionPolicy jaypay-non-root is not one of the rules of"
+expect_later charts fail "$dir" "the ValidatingAdmissionPolicy jaypay-non-root is not one of the rules of"
 
 dir=$(copy_repo charts-admission-project)
 perl -0pi -e 's/  clusterResourceWhitelist:\n(?:    .*\n)*/  clusterResourceWhitelist: []\n/' "$dir/deploy/charts/gitops/templates/appproject.yaml"
-expect charts fail "$dir" "the AppProject local must allow exactly the ValidatingAdmissionPolicies and their bindings named jaypay-local-\*"
+expect_later charts fail "$dir" "the AppProject local must allow exactly the ValidatingAdmissionPolicies and their bindings named jaypay-local-\*"
 
 dir=$(copy_repo charts-policy-port)
 perl -pi -e 's/(SERVICE_MEMBERSHIP_URL: http:\/\/membership-service):8080/$1:9999/' "$dir/deploy/envs/local/service/banking-service.yaml"
-expect charts fail "$dir" "points at membership-service:9999, a port that the Service membership-service does not expose"
+expect_later charts fail "$dir" "points at membership-service:9999, a port that the Service membership-service does not expose"
 
 dir=$(copy_repo charts-port-address)
 perl -pi -e 's/"127\.0\.0\.1:3030:3000"/"3030:3000"/' "$dir/infra/docker/compose.yaml"
-expect charts fail "$dir" "grafana: compose.yaml publishes port 3030 on every address"
+expect_later charts fail "$dir" "grafana: compose.yaml publishes port 3030 on every address"
 
 dir=$(copy_repo charts-root-user)
 perl -0pi -e 's/(\n  prometheus:\n(?:    .*\n)*?    user: )"65534:65534"/$1"0:0"/' "$dir/infra/docker/compose.yaml"
-expect charts fail "$dir" "prometheus: compose.yaml runs it as 0:0"
+expect_later charts fail "$dir" "prometheus: compose.yaml runs it as 0:0"
 
 dir=$(copy_repo charts-collector-writes-docker-logs)
 perl -pi -e 's#- /var/lib/docker/containers:/var/lib/docker/containers:ro#- /var/lib/docker/containers:/var/lib/docker/containers#' "$dir/infra/docker/compose.yaml"
-expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
+expect_later charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
 dir=$(copy_repo charts-collector-writes-another-volume)
 perl -pi -e 's#- otel-collector-state:/var/lib/otelcol#- otel-collector-state:/var/lib/other#' "$dir/infra/docker/compose.yaml"
-expect charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
+expect_later charts fail "$dir" "otel-collector: compose.yaml runs it as 0:0"
 
 dir=$(copy_repo charts-collector-reads-other-containers)
 perl -0pi -e 's/\n      - type: filter\n        expr: [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
-expect charts fail "$dir" "compose: an unexpected log record"
+expect_later charts fail "$dir" "compose: an unexpected log record"
 
 dir=$(copy_repo charts-collector-stores-the-root-token-of-vault)
 perl -0pi -e 's/\n      - type: filter\n        expr: .body matches [^\n]*//' "$dir/infra/docker/otel-collector/config.yaml"
-expect charts fail "$dir" "compose: an unexpected log record"
+expect_later charts fail "$dir" "compose: an unexpected log record"
 
 dir=$(copy_repo charts-collector-without-labels)
 perl -ni -e 'print unless /^    labels: jaypay\.logs/' "$dir/infra/docker/compose.yaml"
-expect charts fail "$dir" "compose: no log record"
+expect_later charts fail "$dir" "compose: no log record"
 
 dir=$(copy_repo charts-dependency-user)
 perl -pi -e 's/^user: 65534$/user: 1/' "$dir/deploy/envs/platform/dependency/prometheus.yaml"
-expect charts fail "$dir" "prometheus: deploy/envs/local runs it as 1:65534, compose.yaml as 65534:65534"
+expect_later charts fail "$dir" "prometheus: deploy/envs/local runs it as 1:65534, compose.yaml as 65534:65534"
 
 dir=$(copy_repo charts-scratch)
 perl -ni -e 'print unless m{^  - /home/vault$}' "$dir/deploy/envs/local/dependency/vault.yaml"
-expect charts fail "$dir" "vault: deploy/envs/local mounts emptyDir volumes at"
+expect_later charts fail "$dir" "vault: deploy/envs/local mounts emptyDir volumes at"
 
 dir=$(copy_repo charts-secret)
 printf 'apiVersion: v1\nkind: Secret\nmetadata:\n  name: {{ .Release.Name }}\nstringData:\n  planted: "1"\n' >"$dir/deploy/charts/frontend/templates/secret.yaml"
-expect charts fail "$dir" "renders the Secret frontend-web"
+expect_later charts fail "$dir" "renders the Secret frontend-web"
 
 dir=$(copy_repo charts-applicationset)
 perl -pi -e 's/^(\s*)selfHeal: true/$1selfHeal: true\n$1selfHealing: true/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
-expect charts fail "$dir" "additional properties 'selfHealing' not allowed"
+expect_later charts fail "$dir" "additional properties 'selfHealing' not allowed"
 
 dir=$(copy_repo charts-applicationset-environment-repository)
 perl -pi -e 's/pathParamPrefix:/pathParamPrefixes:/' "$dir/deploy/charts/gitops/templates/applicationset.yaml"
-expect charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
+expect_later charts fail "$dir" "additional properties 'pathParamPrefixes' not allowed"
 
 dir=$(copy_repo charts-argocd-version)
 perl -pi -e 's/^ARGOCD_INSTALL_SHA256=.*/ARGOCD_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
-expect charts fail "$dir" "argocd: core-install.yaml of"
+expect_later charts fail "$dir" "argocd: core-install.yaml of"
 
 dir=$(copy_repo charts-argocd-patch)
 perl -pi -e 's/name: argocd-repo-server$/name: argocd-repo-servers/' "$dir/deploy/argocd/local/kustomization.yaml"
-expect charts fail "$dir" "argocd-repo-server does not mount jaypay-git"
+expect_later charts fail "$dir" "argocd-repo-server does not mount jaypay-git"
 
 dir=$(copy_repo charts-envoy-gateway-version)
 perl -pi -e 's/^ENVOY_GATEWAY_INSTALL_SHA256=.*/ENVOY_GATEWAY_INSTALL_SHA256=0000000000000000000000000000000000000000000000000000000000000000/' "$dir/scripts/verify/verify.sh"
-expect charts fail "$dir" "envoy-gateway: install.yaml of"
+expect_later charts fail "$dir" "envoy-gateway: install.yaml of"
 
 dir=$(copy_repo charts-envoy-gateway-image)
 perl -pi -e 's{image: docker.io/envoyproxy/ratelimit:.*}{image: docker.io/envoyproxy/ratelimit:planted}' "$dir/deploy/envoy-gateway/local/envoy-gateway-config.yaml"
-expect charts fail "$dir" "does not run docker.io/envoyproxy/ratelimit"
+expect_later charts fail "$dir" "does not run docker.io/envoyproxy/ratelimit"
 
 dir=$(copy_repo charts-envoy-gateway-tag)
 perl -pi -e 's{(image: docker.io/envoyproxy/ratelimit:5ae0682e)\@sha256:[0-9a-f]+}{$1}' "$dir/deploy/envoy-gateway/local/envoy-gateway-config.yaml"
-expect charts fail "$dir" "runs docker.io/envoyproxy/ratelimit:5ae0682e by tag, pin it by digest"
+expect_later charts fail "$dir" "runs docker.io/envoyproxy/ratelimit:5ae0682e by tag, pin it by digest"
 
 dir=$(copy_repo charts-gateway-limit-query)
 perl -pi -e 's{printf "\(\?:%s\)\(\?:\\\\\?\.\*\)\?"}{printf "%s"}' "$dir/deploy/charts/gateway/templates/customer-site.yaml"
-expect charts fail "$dir" "counts POST /api/membership/memberships, but not the same request with a query string"
+expect_later charts fail "$dir" "counts POST /api/membership/memberships, but not the same request with a query string"
 
 dir=$(copy_repo charts-keycloak-password-list)
 perl -ni -e 'print if /./' "$dir/infra/docker/keycloak/password-blacklists/common-passwords.txt"
-expect charts fail "$dir" "customer.json refuses the passwords of common-passwords.txt, which has 30 lines"
+expect_later charts fail "$dir" "customer.json refuses the passwords of common-passwords.txt, which has 30 lines"
 
 dir=$(copy_repo charts-dashboard-subquery)
 perl -pi -e "s/(SpanId FROM otel\.otel_traces WHERE \\\$__timeFilter\(Timestamp\)) AND match\(ResourceAttributes\['deployment\.environment\.name'\], '\^\(\\\$env\)\\\$'\)/\$1/" "$dir/infra/docker/grafana/dashboards/traces.json"
-expect charts fail "$dir" "the variable trace_id of traces.json reads grafana-clickhouse-datasource without"
+expect_later charts fail "$dir" "the variable trace_id of traces.json reads grafana-clickhouse-datasource without"
 
 dir=$(copy_repo charts-dashboard-selector)
 perl -pi -e 's/(http_server_requests_seconds_sum\{job=\\"jaypay\\"), namespace=~\\"\$env\\"/$1/' "$dir/infra/docker/grafana/dashboards/service-overview.json"
-expect charts fail "$dir" "the panel HTTP mean latency of service-overview.json reads prometheus without"
+expect_later charts fail "$dir" "the panel HTTP mean latency of service-overview.json reads prometheus without"
 
 dir=$(copy_repo charts-dashboard-all)
 perl -ni -e 'print unless /"allValue": "\.\*"/' "$dir/infra/docker/grafana/dashboards/logs.json"
-expect charts fail "$dir" "logs.json has no single-select variable env with All as"
+expect_later charts fail "$dir" "logs.json has no single-select variable env with All as"
 
 dir=$(copy_repo charts-gateway-field)
 perl -pi -e 's/^(\s*)protocol: HTTP/$1protocol: HTTP\n$1planted: true/' "$dir/deploy/charts/gateway/templates/gateway.yaml"
-expect charts fail "$dir" "additional properties 'planted' not allowed"
+expect_later charts fail "$dir" "additional properties 'planted' not allowed"
 
 dir=$(copy_repo dependencies)
 expect dependencies pass "$dir"
@@ -576,5 +617,6 @@ dir=$(copy_repo dependencies-archive)
 perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
 expect dependencies fail "$dir" "does not match its pinned SHA-256"
 
+settle
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }
 echo "verify.sh catches every planted failure"

@@ -1,0 +1,144 @@
+{
+  "asyncapi": "3.0.0",
+  "info": {
+    "title": "JayPay events",
+    "version": "1.0.0",
+    "description": "The Kafka topics of JayPay, who writes and reads each, and the shape of each record. A record is an envelope around its payload, or, until the producers write the envelope, the payload alone."
+  },
+  "channels": {
+    "walletRecharged": {
+      "address": "jaypay.wallet.recharged",
+      "description": "One record for each credited top-up. The key is the member.",
+      "messages": {
+        "wallet.recharged": {
+          "$ref": "#/components/messages/wallet.recharged"
+        }
+      },
+      "x-subject": "The member"
+    },
+    "flowEvents": {
+      "address": "jaypay.flow.events",
+      "description": "One record for each step of a flow. The key is the flow id.",
+      "messages": {
+        "flow.step": {
+          "$ref": "#/components/messages/flow.step"
+        }
+      },
+      "x-subject": "The flow id"
+    }
+  },
+  "operations": {
+    "moneyServiceWritesWalletRecharged": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/walletRecharged"
+      },
+      "x-service": "money-service"
+    },
+    "moneyQueryServiceReadsWalletRecharged": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/walletRecharged"
+      },
+      "x-service": "money-query-service"
+    },
+    "moneyServiceWritesFlowStep": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/flowEvents"
+      },
+      "x-service": "money-service"
+    },
+    "remittanceServiceWritesFlowStep": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/flowEvents"
+      },
+      "x-service": "remittance-service"
+    },
+    "paymentServiceWritesFlowStep": {
+      "action": "send",
+      "channel": {
+        "$ref": "#/channels/flowEvents"
+      },
+      "x-service": "payment-service"
+    },
+    "eventFlowServiceReadsFlowStep": {
+      "action": "receive",
+      "channel": {
+        "$ref": "#/channels/flowEvents"
+      },
+      "x-service": "event-flow-service"
+    }
+  },
+  "components": {
+    "messages": {
+      "wallet.recharged": {
+        "name": "wallet.recharged",
+        "title": "A top-up was credited",
+        "contentType": "application/json",
+        "payload": {
+          "oneOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "schemas/envelope.json"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "const": "wallet.recharged"
+                    },
+                    "version": {
+                      "const": 1
+                    },
+                    "payload": {
+                      "$ref": "schemas/wallet-recharged.v1.json"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "$ref": "schemas/wallet-recharged.v1.json"
+            }
+          ]
+        }
+      },
+      "flow.step": {
+        "name": "flow.step",
+        "title": "A step of a flow happened",
+        "contentType": "application/json",
+        "payload": {
+          "oneOf": [
+            {
+              "allOf": [
+                {
+                  "$ref": "schemas/envelope.json"
+                },
+                {
+                  "type": "object",
+                  "properties": {
+                    "type": {
+                      "const": "flow.step"
+                    },
+                    "version": {
+                      "const": 1
+                    },
+                    "payload": {
+                      "$ref": "schemas/flow-step.v1.json"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "$ref": "schemas/flow-step.v1.json"
+            }
+          ]
+        }
+      }
+    }
+  }
+}

@@ -5,6 +5,7 @@ root=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$root" || exit 1
 
 TERRAFORM_IMAGE=hashicorp/terraform:1.17.2@sha256:6e9c1e647c31a960dc9b59e13272f9111d90010c10b717f77ffb324767660475
+TERRAFORM_DOCS_IMAGE=quay.io/terraform-docs/terraform-docs:0.25.1@sha256:7b2a74a2b9a9e6af41200335da47b73a64c39a0edd5afb91bc921f0a77eae681
 ACTIONLINT_IMAGE=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
 HELM_IMAGE=alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184599af5fd408a361b2e67
 KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
@@ -32,7 +33,8 @@ step_migrations() {
 }
 
 step_docs() {
-  python3 scripts/verify/check-docs.py .
+  python3 scripts/verify/check-docs.py . &&
+    python3 scripts/verify/events.py .
 }
 
 step_english() {
@@ -58,9 +60,31 @@ terraform_run() {
     -v "$root/infra/terraform:/tf" -w "/tf/$dir" "$TERRAFORM_IMAGE" "$@"
 }
 
+terraform_docs_run() {
+  scripts/verify/pull-image.sh "$TERRAFORM_DOCS_IMAGE" || return
+  docker run --rm --user "$(id -u):$(id -g)" -v "$root/infra/terraform:/tf" -w /tf "$TERRAFORM_DOCS_IMAGE" "$@"
+}
+
+step_terraform_docs() {
+  local dir
+  for dir in infra/terraform/modules/*/; do
+    terraform_docs_run -c terraform-docs.yml "${dir#infra/terraform/}" || return
+  done
+}
+
+terraform_documented() {
+  local dir
+  for dir in infra/terraform/modules/*/; do
+    dir=${dir%/}
+    terraform_docs_run json "${dir#infra/terraform/}" | python3 scripts/verify/terraform_descriptions.py "$dir" &&
+      terraform_docs_run -c terraform-docs.yml --output-check "${dir#infra/terraform/}" || return
+  done
+}
+
 step_terraform() {
   local dir
   terraform_run . fmt -check -recursive -diff || return
+  terraform_documented || return
   for dir in infra/terraform/modules/*/ infra/terraform/examples/*/; do
     dir=${dir#infra/terraform/}
     terraform_run "$dir" init -backend=false -input=false -no-color >/dev/null &&
@@ -176,10 +200,19 @@ docker_host() {
 }
 
 step_backend() {
+  local scope=(--workspace) package
+  if [ -n "${VERIFY_BACKEND_PACKAGES:-}" ]; then
+    scope=()
+    for package in $VERIFY_BACKEND_PACKAGES; do scope+=(-p "$package"); done
+  fi
+  for package in ${VERIFY_BACKEND_EXCLUDE:-}; do scope+=(--exclude "$package"); done
   docker_host
   bash scripts/verify/remove-left-test-containers.sh || return
   (cd backend && rm -rf target/skeleton && sh skeleton.sh target/skeleton && cargo fetch --locked --quiet --manifest-path target/skeleton/Cargo.toml) || return
-  (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked --workspace)
+  if [ -z "${VERIFY_BACKEND_PACKAGES:-}" ]; then
+    (cd backend && cargo fmt --all --check && cargo clippy --locked --workspace --all-targets -- -D warnings) || return
+  fi
+  (cd backend && cargo test --locked "${scope[@]}" --no-run && python3 ../scripts/verify/deadline.py "${VERIFY_TEST_DEADLINE:-2700}" cargo test --locked "${scope[@]}")
 }
 
 steps=("$@")

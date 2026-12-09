@@ -19,7 +19,7 @@ Members of the customer site: sign up, look-up, edits and the customer tokens.
 
 The other services call `GET /memberships/{membershipId}` to check that a member exists and is valid. money-query-service uses the same call to read the member's address. money-aggregation-service calls `GET /memberships/address/{addressName}` to list the members at one address.
 
-- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service reads again once a second for up to 120 seconds and then fails to start, see decisions [0029](decisions/0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) and [0039](decisions/0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md).
+- The email is encrypted with AES-GCM before it is stored and decrypted on every read. The key comes from Vault. When Vault does not answer, refuses the token or holds no `key` field at startup, the service reads again once a second for up to 120 seconds and then fails to start, see decisions [0029](decisions/archive/0001-0050/0029-membership-service-waits-30-seconds-for-the-key-in-vault.md) and [0039](decisions/archive/0001-0050/0039-a-service-waits-120-seconds-for-its-database-and-for-vault.md).
 - The service issues and checks no tokens. Customers sign in at Keycloak, and the gateway checks the token.
 - **Responsibility**: the record of each member: sign-up, look-up, edits, and the account at Keycloak that goes with it.
 - **Owns**: the tables of the row Database. No other service writes them.
@@ -64,7 +64,7 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_event`, `durably_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request` and `approval_decision` |
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
-| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up |
+| Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up, the events `flow.step` and `wallet.recharged` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `SERVICE_BANKING_URL`, `RECHARGE_DEADLINE_ATTEMPTS`, the attempts of a deadline of a top-up before it is marked failed, 10 when it is not set, `APPROVAL_SECOND_PERSON_ABOVE`, `APPROVAL_ADMIN_ABOVE` and `APPROVAL_ALONE_DAILY_LIMIT`, the amounts of the approval of decision [0077](decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), required and without a default, `APPROVAL_WAITS_AT_MOST_SECONDS`, after which a request that waits expires, 604800 when it is not set, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -155,20 +155,20 @@ Read model of the money that saga top-ups added per address, kept in PostgreSQL.
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `durably_inbox` and `kafka_consumer_offset` |
+| Database | PostgreSQL `money_query`, tables `region_total`, `region_daily_total`, `recharge_waiting_for_address`, `durably_inbox`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | `membership-service` |
 | Called by | `gateway` |
-| Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service` |
+| Kafka | Consumes `jaypay.wallet.recharged` in the group `money-query-service`, the event `wallet.recharged` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `SERVICE_MEMBERSHIP_URL`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
-money-query-service calls `GET /memberships/{membershipId}` on membership-service to read the address of the member of each top-up. When membership-service fails or does not answer, it asks again every 2 seconds for 15 seconds, and the records behind wait. After that time it leaves the top-up out of the region total and logs one `ERROR` with the recharge id, the member and the amount. A top-up of a member that does not exist or has no address is left out with a `WARN`. The code is in `backend/services/money-query-service`, see decision [0014](decisions/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md).
+money-query-service calls `GET /memberships/{membershipId}` on membership-service to read the address of the member of each top-up. When membership-service fails or does not answer, it asks again every 2 seconds for 15 seconds, and the records behind wait. After that time, and at once for a member that does not exist or has no address, it keeps the top-up in `recharge_waiting_for_address` with the reason and goes on. Every 30 seconds a worker asks again for the top-ups that wait, each after 30 seconds, then 1 minute, doubling up to 1 hour, and adds a top-up to the total in the transaction that marks its row as added. A staff member can close a row with a reason, and a closed top-up is never added. The gauge `jaypay_recharges_waiting_for_address` counts the rows that wait, and the alert `RechargeWaitsForAddress` fires when it stays above 0 for 15 minutes. The code is in `backend/services/money-query-service`, see decisions [0014](decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) and [0104](decisions/0104-a-top-up-without-an-address-waits-in-a-table-of-money-query-service.md).
 
 - **Responsibility**: the total that saga top-ups added per address, kept as a read model.
 - **Owns**: the tables of the row Database.
-- **Interface**: one endpoint, under [money-query-service](api-contract.md#money-query-service) in the contract, and the Kafka topic of the row Kafka.
+- **Interface**: six endpoints, under [money-query-service](api-contract.md#money-query-service) in the contract, and the Kafka topic of the row Kafka.
 - **Guarantees**: each top-up is counted once, because its message id and the total change in one transaction.
-- **When something fails**: a record that cannot be read is skipped with a warning. While Kafka or membership-service is away the totals stay behind and catch up afterwards, see [Messages](flow-states.md#messages).
+- **When something fails**: a record that is not a whole top-up, or that PostgreSQL refuses, is parked in `kafka_parked_record` at once, and the reader goes on. The totals add amounts, so going on past a record changes no other top-up: the total misses that amount until the record is processed again. `KafkaRecordParked` fires on the first one and the Parked records page of the admin console lists them. While Kafka is away the totals stay behind and catch up afterwards. A top-up whose address cannot be read waits in `recharge_waiting_for_address` and is added later, see [Messages](flow-states.md#messages).
 - **Read more**: [message-guarantees.md](message-guarantees.md), [limitations.md](limitations.md#money-query-service).
 
 ## event-flow-service
@@ -179,10 +179,10 @@ Read model of the flows that move money: it collects the step records of each sa
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m`. The process held 7 MiB while it read 284,803 records again, which took 141 seconds |
-| Database | PostgreSQL `event_flow`, tables `flow_step`, `flow` and `kafka_consumer_offset` |
+| Database | PostgreSQL `event_flow`, tables `flow_step`, `flow`, `kafka_parked_record` and `kafka_consumer_offset` |
 | Calls | none |
 | Called by | `gateway` |
-| Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service` |
+| Kafka | Consumes `jaypay.flow.events` in the group `event-flow-service`, the event `flow.step` of [events.md](events.md) |
 | Other stores | none |
 | Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `KAFKA_BOOTSTRAP_SERVERS`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
 
@@ -194,7 +194,7 @@ The admin console reaches both through `/api/event-flow/` for every staff role.
 - **Owns**: the tables of the row Database. They are a copy for reading: no money depends on them.
 - **Interface**: the endpoints under [event-flow-service](api-contract.md#event-flow-service) in the contract, and the Kafka topic of the row Kafka.
 - **Guarantees**: a step is stored once per flow, and a flow is deleted 30 days after its newest step.
-- **When something fails**: a flow whose records were lost shows fewer steps or stays in progress. The books of the services, not this copy, say what happened to the money.
+- **When something fails**: a record that is not a well formed step, or that PostgreSQL refuses, is parked in `kafka_parked_record` at once, and the reader goes on. A flow orders its steps by their type and not by arrival, so a step that is processed later lands in its place, and until then the flow shows one step less or stays in progress. A flow whose records were lost shows fewer steps or stays in progress. The books of the services, not this copy, say what happened to the money.
 - **Read more**: [Messages](flow-states.md#messages), [observability.md](observability.md#steps-of-the-flows), [limitations.md](limitations.md#event-flow-service).
 
 ## frontend-web
@@ -371,6 +371,11 @@ On the listener `admin`, port 8091:
 | `GET /api/payment/payment/history/{id}` | viewer |
 | `POST /api/money-aggregation/money/aggregation/get-money-sum-by-address` | viewer |
 | `GET /api/money-query/money/query/get-money-sum-by-address/{address}` | viewer |
+| `GET /api/money-query/money/query/recharges-waiting-for-address` | viewer |
+| `POST /api/money-query/money/query/recharges-waiting-for-address/{messageId}/close` | operator |
+| `GET /api/money-query/money/query/parked-records` | viewer |
+| `POST /api/money-query/money/query/parked-records/{topic}/{partition}/{offset}/process-again` | operator |
+| `POST /api/money-query/money/query/parked-records/{topic}/{partition}/{offset}/close` | operator |
 | `GET /api/payment/payment/normal-status` | viewer |
 | `GET /api/payment/merchants/{id}` | viewer |
 | `PUT /api/payment/merchants/{id}` | operator |
@@ -378,6 +383,9 @@ On the listener `admin`, port 8091:
 | `DELETE /api/payment/merchants/{id}/api-keys/{keyId}` | operator |
 | `GET /api/event-flow/flows` | viewer |
 | `GET /api/event-flow/flows/{type}/{id}` | viewer |
+| `GET /api/event-flow/flows/parked-records` | viewer |
+| `POST /api/event-flow/flows/parked-records/{topic}/{partition}/{offset}/process-again` | operator |
+| `POST /api/event-flow/flows/parked-records/{topic}/{partition}/{offset}/close` | operator |
 
 The realm roles `viewer`, `operator` and `admin` in `realm_access.roles` are the roles. A route for viewer admits all three, a route for operator admits operator and admin, and a route for admin admits only admin. A disabled account or a removed role stops new sign-ins and refreshes at once, and an access token issued before keeps working until it expires, at most 3 minutes later.
 

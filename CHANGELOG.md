@@ -4,6 +4,31 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.16.0] - 2026-12-09
+
+### Added
+
+- `docs/events/asyncapi.json` describes every Kafka topic, with a JSON Schema file for each record in `docs/events/schemas/`. `make verify` fails when a service writes or reads a topic the document does not name, when a producer writes a record its schema refuses, and when the events table of `docs/events.md` differs from the document ([#416](https://github.com/chrysaor/jaypay-rs/issues/416))
+
+### Changed
+
+- money-query-service and event-flow-service read a Kafka record in an envelope with `id`, `type`, `version`, `occurredAt`, `flowId`, `subject` and `payload`, and still read the shape without it, which the producers keep writing in this release. A record with a version the reader does not know is parked with that cause. `docs/events.md` lists the events and what a producer may change ([#413](https://github.com/chrysaor/jaypay-rs/issues/413))
+- The Kafka broker names how long it keeps a record, `KAFKA_LOG_RETENTION_HOURS` 168, in `infra/docker/compose.yaml` and in every environment under `deploy/envs/`, where it was the default before. `make verify` fails when that time is not shorter than the 30 days money-query-service remembers a handled top-up, and `docs/message-guarantees.md` lists for each receiver what refuses a message that comes again and for how long ([#414](https://github.com/chrysaor/jaypay-rs/issues/414))
+- `make cluster-up` refuses a cluster that does not enforce NetworkPolicy. Before it installs anything, one pod calls another and has to be refused once a policy allows no caller, so a cluster such as EKS with the add-on `vpc-cni` left at its default no longer runs the policies as objects that stop nothing ([#202](https://github.com/chrysaor/jaypay-rs/issues/202))
+- The Terraform module `network` creates a NAT gateway in each zone, and a private subnet leaves through the gateway of its own zone. An environment costs one more gateway and one more address by the hour ([#411](https://github.com/chrysaor/jaypay-rs/issues/411))
+- Each Terraform module under `infra/terraform/modules` has a `README.md` that says what it creates, what it does not create and how it is used, with a table of its inputs and outputs that `make terraform-docs` writes from the code, and every variable and output has a `description`. `infra/terraform/README.md` is the map of the modules, and `infra/terraform/AGENTS.md` holds the rules for a change. `make verify STEPS=terraform` fails for a missing description and for a table that differs from the code ([#408](https://github.com/chrysaor/jaypay-rs/issues/408))
+- TLS to PostgreSQL, to the API of the cluster and to the webhook address of a merchant runs on `aws-lc-rs` instead of `ring`, with `rustls` 0.23.48, which adds the key exchange X25519MLKEM768. Each service image is about 1 MB larger ([#402](https://github.com/chrysaor/jaypay-rs/issues/402))
+- `docs/decisions/` shows the recent decision records, and `0001` to `0050` are in `docs/decisions/archive/0001-0050/` with their own index. Once the folder holds more than 100 records, the 50 oldest move the same way ([#405](https://github.com/chrysaor/jaypay-rs/issues/405))
+
+### Fixed
+
+- A Kafka record that money-query-service or event-flow-service does not take, because it cannot be read or PostgreSQL refuses it, is no longer passed with a log line only. The reader parks it in the table `kafka_parked_record` in the transaction that moves its offset, and goes on. The alert `KafkaRecordParked` fires on the first one, and the new Parked records page of the admin console lists them with the actions to process one again and to close it with a reason. Each service gets the table in a migration ([#221](https://github.com/chrysaor/jaypay-rs/issues/221))
+- money-query-service keeps a top-up whose address membership-service did not give, because it did not answer or the member has none, and adds it to the region total when the address is there. Before, it logged the top-up and left it out for good. `GET /money/query/recharges-waiting-for-address` lists the top-ups that wait, a staff member closes one with a reason, and the alert `RechargeWaitsForAddress` fires when one waits 15 minutes ([#415](https://github.com/chrysaor/jaypay-rs/issues/415))
+
+### Security
+
+- Keycloak runs the new build of the image 26.8.2 in Compose and in every environment. It fixes three findings of `sqlite-libs`, whose exceptions leave `image-exceptions.json` ([#401](https://github.com/chrysaor/jaypay-rs/issues/401))
+
 ## [0.15.0] - 2026-12-08
 
 ### Added

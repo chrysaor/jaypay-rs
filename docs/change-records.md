@@ -91,6 +91,11 @@ A member who reads its own history through the customer site gets every row with
 | money-service | `POST /ledger/bank-balance/differences/{differenceId}/investigate` | Recorded | `bank_balance_difference_change`, action `INVESTIGATE`, in the transaction that moves the difference, with the staff member and the reason. Without a staff member it is refused |
 | money-service | `POST /ledger/bank-balance/differences/{differenceId}/resolve` | Recorded | `bank_balance_difference_change`, action `RESOLVE`, in the transaction that resolves the difference, with the staff member, the reason and the evidence in `reference`, which it requires |
 | money-aggregation-service | `POST /money/aggregation/get-money-sum-by-address` | Exempt | Reads a sum and changes nothing |
+| money-query-service | `POST /money/query/recharges-waiting-for-address/{messageId}/close` | Exempt | Already recorded in `recharge_waiting_for_address` with the staff member, the reason and the reference, and the row stays |
+| money-query-service | `POST /money/query/parked-records/{topic}/{partition}/{offset}/process-again` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
+| money-query-service | `POST /money/query/parked-records/{topic}/{partition}/{offset}/close` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
+| event-flow-service | `POST /flows/parked-records/{topic}/{partition}/{offset}/process-again` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
+| event-flow-service | `POST /flows/parked-records/{topic}/{partition}/{offset}/close` | Exempt | Already recorded in `kafka_parked_record` with the staff member, the reason and the reference, and the row stays |
 | remittance-service | `POST /remittance/request` | Exempt | Moves money. The `remittance` row keeps the remittance, its request id and its state |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/retry` | Exempt | Already recorded in `review_action` with the staff member and the reason |
 | remittance-service | `POST /remittance/reviews/{remittanceId}/refund` | Exempt | Already recorded in `review_action` with the staff member and the reason |

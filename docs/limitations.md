@@ -138,7 +138,9 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 ### money-query-service
 
 - Only saga top-ups reach the read model. `POST /money/increase` writes no record, so the total can differ from the sum that money-aggregation-service returns.
-- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/0015-the-stack-runs-every-service-from-the-rust-images.md).
+- A top-up whose member has no address, or whose address membership-service did not give, is not in a total until it has one. `GET /money/query/recharges-waiting-for-address` lists them, and the answer of a total does not say that it leaves some out.
+- A top-up that waited is counted at the address the member has when it is added, not the one at the time of the top-up.
+- The totals count from zero. The totals of the Java version stayed in DynamoDB, which the stack no longer runs, see decision [0015](decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md).
 
 ### event-flow-service
 
@@ -149,7 +151,10 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - Every instance reads every partition, because the offsets are not in a Kafka consumer group, so more than one replica does the same work twice. The step table keeps it correct.
 - The first start on a database of the Java version reads the whole topic again, because the Java version kept its offsets in Kafka. Each step it already holds stays as it was.
 - The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image. The Java version read it from `FLOW_RETENTION_PERIOD`.
-- A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it skipped.
+- A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it parked.
+- A parked record is listed as text, so a value that is not UTF-8 shows replacement characters. The row holds the bytes.
+- A database that answers some statements and fails others for about a minute can park a record that is whole. Processing it again adds it.
+- The list of parked records shows the oldest 100. The count is of all.
 - `GET /flows/{flowType}/{flowId}` with an encoded `/` in the id answers 404 `FLOW_NOT_FOUND`. The Java version answered the error page of Tomcat with 400.
 
 ### frontend-web

@@ -43,3 +43,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-07 | [make smoke failed on a ledger with a held top-up](2026-12-07-smoke-failed-on-a-ledger-with-a-held-top-up.md) | [#352](https://github.com/chrysaor/jaypay-rs/issues/352) |
 | 2026-12-08 | [Thirteen alerts reached Alertmanager without a severity](2026-12-08-thirteen-alerts-reached-alertmanager-without-a-severity.md) | [#364](https://github.com/chrysaor/jaypay-rs/issues/364) |
 | 2026-12-08 | [Two approvals of one checkout session at the same moment could answer 500](2026-12-08-two-approvals-of-one-session-could-answer-500.md) | [#388](https://github.com/chrysaor/jaypay-rs/issues/388) |
+| 2026-12-09 | [A top-up without an address was left out of the region total for good](2026-12-09-a-top-up-without-an-address-was-left-out-of-the-region-total-for-good.md) | [#415](https://github.com/chrysaor/jaypay-rs/issues/415) |
