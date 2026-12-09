@@ -567,3 +567,106 @@ async fn a_credited_top_up_that_kafka_did_not_take_is_listed_by_its_request_id()
     assert_eq!(message["attempts"], 0, "{message}");
     assert_eq!(message["lastError"], Value::Null, "{message}");
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_a_notice_aside_is_recorded_with_who_asked_and_counted_until_it_is_sent_again() {
+    let stack = Stack::start().await;
+    stack.recharge().await;
+    stack.two_minutes_pass().await;
+    let message = stack.waiting_message().await;
+    let (metrics, gauges) = stack.gauges();
+
+    let (status, body) = stack
+        .act(
+            &format!("/money/late-work/messages/{message}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    gauges.read(stack.money.database.pool()).await.unwrap();
+    let aside = value(&metrics.encode(), "jaypay_wallet_recharged_set_aside ");
+    let (deadlines, messages) = stack.late_work().await;
+    let (again, answer) = stack
+        .act(
+            &format!("/money/late-work/set-aside/{message}/send-again"),
+            Some(STAFF),
+        )
+        .await;
+    gauges.read(stack.money.database.pool()).await.unwrap();
+    let sent_again = value(&metrics.encode(), "jaypay_wallet_recharged_set_aside ");
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(again, StatusCode::OK, "{answer}");
+    assert_eq!((aside, sent_again), (1.0, 0.0));
+    assert_eq!((deadlines, messages), (Vec::new(), Vec::new()));
+    let actions = stack.actions().await;
+    assert_eq!(
+        actions,
+        vec![
+            Action {
+                request_id: stack.id.clone(),
+                action: "SET_MESSAGE_ASIDE".to_owned(),
+                outcome: "SET_ASIDE".to_owned(),
+                reason: REASON.to_owned(),
+                staff: STAFF.to_owned(),
+                reason_code: "SYSTEM_FAULT".to_owned(),
+                reference: Some("CASE-7".to_owned()),
+                subject: Some(format!("message {message} wallet-recharged")),
+            },
+            Action {
+                request_id: stack.id.clone(),
+                action: "SEND_MESSAGE_AGAIN".to_owned(),
+                outcome: "WAITING".to_owned(),
+                reason: REASON.to_owned(),
+                staff: STAFF.to_owned(),
+                reason_code: "SYSTEM_FAULT".to_owned(),
+                reference: Some("CASE-7".to_owned()),
+                subject: Some(format!("message {message} wallet-recharged")),
+            },
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_aside_and_sending_again_are_refused_when_they_would_lose_or_repeat_something() {
+    let stack = Stack::start().await;
+    stack.money.members.unanswered(&stack.member);
+    stack.recharge().await;
+    stack.two_minutes_pass().await;
+    let call = stack.waiting_message().await;
+    let unknown = uuid::Uuid::new_v4();
+
+    let (a_call, no_notice) = stack
+        .act(
+            &format!("/money/late-work/messages/{call}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    let (nothing, not_waiting) = stack
+        .act(
+            &format!("/money/late-work/messages/{unknown}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    let (nobody, _) = stack
+        .act(&format!("/money/late-work/messages/{call}/set-aside"), None)
+        .await;
+    let (never_aside, not_set_aside) = stack
+        .act(
+            &format!("/money/late-work/set-aside/{call}/send-again"),
+            Some(STAFF),
+        )
+        .await;
+
+    assert_eq!(a_call, StatusCode::CONFLICT, "{no_notice}");
+    assert_eq!(no_notice["error"], "MESSAGE_IS_NO_NOTICE", "{no_notice}");
+    assert_eq!(nothing, StatusCode::CONFLICT, "{not_waiting}");
+    assert_eq!(not_waiting["error"], "MESSAGE_NOT_WAITING", "{not_waiting}");
+    assert_eq!(nobody, StatusCode::FORBIDDEN);
+    assert_eq!(never_aside, StatusCode::CONFLICT, "{not_set_aside}");
+    assert_eq!(
+        not_set_aside["error"], "MESSAGE_NOT_SET_ASIDE",
+        "{not_set_aside}"
+    );
+    assert_eq!(stack.waiting_message().await, call);
+    assert_eq!(stack.actions().await, Vec::new());
+}

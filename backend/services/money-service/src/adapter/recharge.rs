@@ -165,6 +165,8 @@ pub struct WalletRecharged {
     pub membership_id: String,
     pub amount: i64,
     pub recharged_at: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 #[derive(Clone)]
@@ -294,15 +296,20 @@ pub async fn tell_recharged(
         membership_id: change.membership_id.clone(),
         amount: change.amount,
         recharged_at: text_in_millis(OffsetDateTime::now_utc()),
+        message_id: None,
     };
     outlast::outbox::publish(
         connection,
-        &format!("{WALLET_RECHARGED}:{}", change.membership_id),
+        &key_of_the_notices(&change.membership_id),
         WALLET_RECHARGED,
         &recharged,
     )
     .await
     .map(|_| ())
+}
+
+pub fn key_of_the_notices(membership_id: &str) -> String {
+    format!("{WALLET_RECHARGED}:{membership_id}")
 }
 
 impl Saga for Recharge {
@@ -666,7 +673,12 @@ impl Transport for WalletRecharges {
         if let Value::Object(fields) = &mut value {
             fields.insert(
                 "messageId".to_owned(),
-                Value::String(message.id.to_string()),
+                Value::String(
+                    recharged
+                        .message_id
+                        .clone()
+                        .unwrap_or_else(|| message.id.to_string()),
+                ),
             );
         }
         self.producer

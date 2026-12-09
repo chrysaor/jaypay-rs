@@ -169,6 +169,7 @@ impl Collector for BankBalanceGauges {
 struct GaveUp {
     rollbacks_unconfirmed: i64,
     needing_review: i64,
+    set_aside: i64,
     outbox: Waiting,
     deadlines: Overdue,
 }
@@ -196,9 +197,15 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
+        let set_aside = sqlx::query_scalar(
+            "SELECT count(*) FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL",
+        )
+        .fetch_one(pool)
+        .await?;
         let found = GaveUp {
             rollbacks_unconfirmed,
             needing_review,
+            set_aside,
             outbox: outlast::outbox::waiting(pool).await?,
             deadlines: outlast::deadline::overdue(pool).await?,
         };
@@ -234,6 +241,12 @@ impl Collector for GaveUpGauges {
             "jaypay_recharges_needing_review",
             "Top-ups whose rollback is still unconfirmed after the bank was asked for the last time, so a person has to settle them",
             found.needing_review as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_wallet_recharged_set_aside",
+            "Notices of a credited top-up that a person set aside and that were not sent again, so the other services do not know of the top-up",
+            found.set_aside as f64,
         )?;
         gauge(
             &mut encoder,

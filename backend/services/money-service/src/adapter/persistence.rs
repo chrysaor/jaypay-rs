@@ -4,7 +4,7 @@ use outlast::events::{Appended, Expected, NewEvent, Stream, append};
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator, types::Json};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
@@ -16,15 +16,16 @@ use uuid::Uuid;
 use crate::{
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
-        WALLET_RECHARGED, WalletRecharged, tell_recharged,
+        WALLET_RECHARGED, WalletRecharged, key_of_the_notices, tell_recharged,
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
         DeadlineRunAgain, Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, MessageCancelled, OpenItems, PaymentRefund,
-        Reconciliation, RegisteredAccount, Review, ReviewAction, ReviewState, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletMismatch,
+        MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
+        MessageSetAside, OpenItems, PaymentRefund, Reconciliation, RegisteredAccount, Review,
+        ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
+        WalletMismatch,
     },
 };
 
@@ -404,7 +405,30 @@ impl Store for PgMoney {
         let messages = outlast::outbox::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
+        let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
+            "SELECT message_id, request_id, membership_id, attempts, last_error, \
+                    extract(epoch FROM now() - set_aside_at)::float8 \
+             FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL \
+             ORDER BY set_aside_at, message_id LIMIT $1",
+        )
+        .bind(i64::from(shown))
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
         Ok(LateWork {
+            set_aside: set_aside
+                .into_iter()
+                .map(
+                    |(id, request_id, membership_id, attempts, last_error, age)| SetAsideMessage {
+                        message_id: id.to_string(),
+                        request_id,
+                        membership_id,
+                        attempts: attempts.unsigned_abs(),
+                        last_error,
+                        set_aside: Duration::from_secs_f64(age.max(0.0)),
+                    },
+                )
+                .collect(),
             deadlines: deadlines
                 .into_iter()
                 .map(|deadline| LateDeadline {
@@ -774,6 +798,106 @@ impl Work for PgWork {
                 MessageCancelled::BeingSent
             },
         )
+    }
+
+    async fn set_message_aside(
+        &mut self,
+        message_id: &str,
+    ) -> Result<MessageSetAside, StoreFailed> {
+        let Ok(id) = Uuid::parse_str(message_id) else {
+            return Ok(MessageSetAside::NotWaiting);
+        };
+        let waiting: Option<(String, Value, i32, Option<String>, bool)> = sqlx::query_as(
+            "SELECT kind, payload, attempts, last_error, \
+                    lease_until IS NOT NULL AND lease_until > now() \
+             FROM outlast_outbox WHERE message_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        let Some((kind, payload, attempts, last_error, being_sent)) = waiting else {
+            return Ok(MessageSetAside::NotWaiting);
+        };
+        if kind != WALLET_RECHARGED {
+            return Ok(MessageSetAside::NoNotice);
+        }
+        if being_sent {
+            return Ok(MessageSetAside::BeingSent);
+        }
+        let Ok(recharged) = serde_json::from_value::<WalletRecharged>(payload.clone()) else {
+            return Ok(MessageSetAside::NoNotice);
+        };
+        let first_published_as = recharged
+            .message_id
+            .as_deref()
+            .and_then(|carried| Uuid::parse_str(carried).ok())
+            .unwrap_or(id);
+        sqlx::query(
+            "INSERT INTO wallet_recharged_set_aside \
+                 (message_id, request_id, membership_id, payload, attempts, last_error) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (message_id) DO UPDATE SET attempts = excluded.attempts, \
+                 last_error = excluded.last_error, set_aside_at = now(), sent_again_at = NULL",
+        )
+        .bind(first_published_as)
+        .bind(&recharged.recharging_request_id)
+        .bind(&recharged.membership_id)
+        .bind(&payload)
+        .bind(attempts)
+        .bind(&last_error)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        Ok(
+            if outlast::outbox::cancel(&mut *self.transaction, id)
+                .await
+                .map_err(failed)?
+            {
+                MessageSetAside::SetAside(MessageNamed {
+                    message_id: first_published_as.to_string(),
+                    request_id: recharged.recharging_request_id,
+                })
+            } else {
+                MessageSetAside::BeingSent
+            },
+        )
+    }
+
+    async fn send_message_again(
+        &mut self,
+        message_id: &str,
+    ) -> Result<MessageSentAgain, StoreFailed> {
+        let Ok(id) = Uuid::parse_str(message_id) else {
+            return Ok(MessageSentAgain::NotSetAside);
+        };
+        let set_aside: Option<(Json<WalletRecharged>,)> = sqlx::query_as(
+            "UPDATE wallet_recharged_set_aside SET sent_again_at = now() \
+             WHERE message_id = $1 AND sent_again_at IS NULL RETURNING payload",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        let Some((Json(recharged),)) = set_aside else {
+            return Ok(MessageSentAgain::NotSetAside);
+        };
+        let recharged = WalletRecharged {
+            message_id: Some(id.to_string()),
+            ..recharged
+        };
+        outlast::outbox::publish(
+            &mut *self.transaction,
+            &key_of_the_notices(&recharged.membership_id),
+            WALLET_RECHARGED,
+            &recharged,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(MessageSentAgain::Waiting(MessageNamed {
+            message_id: id.to_string(),
+            request_id: recharged.recharging_request_id,
+        }))
     }
 
     async fn commit(self) -> Result<(), StoreFailed> {
