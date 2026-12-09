@@ -5,11 +5,12 @@ use tracing::{info, warn};
 
 use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
-    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimStatus, ComparedDay,
+    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, NotRefundable, Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation,
-    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
-    ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    MessageCancelled, NotRefundable, PaidTwice, Payee, PaymentRefund, Reason, RechargeFailure,
+    Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
+    ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
+    debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -151,6 +152,20 @@ pub enum ClaimFailed {
     NotFound,
     AnsweredOtherwise(ClaimStatus),
     StoreFailed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaidTwiceFailed {
+    PayoutNotConfirmed,
+    NotTheAmount,
+    NotTheMerchant,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for PaidTwiceFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
 }
 
 impl From<StoreFailed> for ClaimFailed {
@@ -377,6 +392,11 @@ pub trait Books: Send {
         &mut self,
         debit_request_id: &str,
         status: ClaimStatus,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn recover_bank_claim(
+        &mut self,
+        debit_request_id: &str,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn approval_carried_out(
@@ -753,8 +773,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 books
                     .open_bank_claim(&BankClaim {
                         debit_request_id: refunded.request_id.clone(),
-                        refund_request_id: request_id.to_owned(),
-                        membership_id: pending.membership_id.clone(),
+                        of: ClaimOf::RefundAheadOfBank {
+                            refund_request_id: request_id.to_owned(),
+                            membership_id: pending.membership_id.clone(),
+                        },
                         amount: pending.amount,
                         status: ClaimStatus::Open,
                     })
@@ -966,6 +988,104 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             self.steps.same_request(Repeatable::TransferConfirmation);
         }
         work.commit().await
+    }
+
+    pub async fn claim_payout_paid_twice(
+        &self,
+        paid: &PaidTwice,
+    ) -> Result<ClaimStatus, PaidTwiceFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        if let Some(claim) = books.bank_claim_for_update(&paid.debit_request_id).await? {
+            work.commit().await?;
+            return Ok(claim.status);
+        }
+        let payout_key = Entry::payout_key(&paid.payment_id);
+        let payout = books
+            .find_entry(&payout_key)
+            .await?
+            .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
+        let confirmed = payout
+            .confirmed_by_the_bank()
+            .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
+        if books.find_entry(&confirmed.key).await?.is_none() {
+            return Err(PaidTwiceFailed::PayoutNotConfirmed);
+        }
+        if !payout.pays(&paid.merchant_id) {
+            return Err(PaidTwiceFailed::NotTheMerchant);
+        }
+        if payout.sent_to_the_bank() != paid.amount {
+            return Err(PaidTwiceFailed::NotTheAmount);
+        }
+        books
+            .record(&Entry::paid_twice(
+                &paid.payment_id,
+                &paid.debit_request_id,
+                paid.amount,
+            ))
+            .await?;
+        books
+            .open_bank_claim(&BankClaim {
+                debit_request_id: paid.debit_request_id.clone(),
+                of: ClaimOf::PayoutPaidTwice {
+                    payment_id: paid.payment_id.clone(),
+                    merchant_id: paid.merchant_id.clone(),
+                },
+                amount: paid.amount,
+                status: ClaimStatus::Recoverable,
+            })
+            .await?;
+        work.commit().await?;
+        warn!(
+            payment_id = paid.payment_id,
+            merchant_id = paid.merchant_id,
+            debit_request_id = paid.debit_request_id,
+            amount = paid.amount,
+            "The bank paid a payout twice, so the second transfer is a claim on the merchant"
+        );
+        Ok(ClaimStatus::Recoverable)
+    }
+
+    pub async fn recover_bank_claim(
+        &self,
+        debit_request_id: &str,
+        reason: &Reason,
+    ) -> Result<ClaimStatus, ClaimFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let claim = books
+            .bank_claim_for_update(debit_request_id)
+            .await?
+            .ok_or(ClaimFailed::NotFound)?;
+        match claim.status {
+            ClaimStatus::Recoverable => {}
+            ClaimStatus::Recovered => {
+                work.commit().await?;
+                return Ok(ClaimStatus::Recovered);
+            }
+            status => return Err(ClaimFailed::AnsweredOtherwise(status)),
+        }
+        books
+            .record(&Entry::recovered(debit_request_id, claim.amount))
+            .await?;
+        books.recover_bank_claim(debit_request_id).await?;
+        books
+            .audit(&ReviewAction {
+                request_id: debit_request_id.to_owned(),
+                action: ReviewActionKind::RecoverBankClaim,
+                outcome: ClaimStatus::Recovered.name(),
+                reason: reason.clone(),
+                subject: Some(claim.of.name().to_owned()),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            debit_request_id,
+            staff = reason.staff,
+            amount = claim.amount,
+            "A staff member marked a claim as recovered"
+        );
+        Ok(ClaimStatus::Recovered)
     }
 
     pub async fn answer_bank_claim(

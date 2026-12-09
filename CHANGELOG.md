@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- A payout the bank paid twice, because a person closed it as not paid and the bank paid it after a new attempt, is a claim on its merchant in the ledger: payment-service books the second transfer once in `PAID_AHEAD_OF_BANK`, so the `BANK` account agrees with the bank again. Acknowledging such a payout, or a remittance listed as `REFUNDED_BUT_PAID`, marks its claim `RECOVERED` and moves the amount back to `BANK`, with the staff member, the reason and the evidence, and answers 503 `BANK_CLAIM_NOT_RECOVERED` while money-service does not answer ([#426](https://github.com/chrysaor/jaypay-rs/issues/426))
+
 ### Changed
 
 - The services use the crate `outlast` 0.2.1, the new name of `durably`. A migration in money-service, money-query-service and payment-service renames the tables `durably_outbox`, `durably_inbox`, `durably_deadline`, `durably_saga` and `durably_event` to `outlast_*` and leaves a view under each old name, so 0.16.0 still runs on the schema. A query or a dashboard of an operator that names a table should use the new name before a later release drops the views ([#395](https://github.com/chrysaor/jaypay-rs/issues/395))

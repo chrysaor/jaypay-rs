@@ -20,11 +20,11 @@ use crate::{
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimStatus, DeadlineRunAgain,
-        Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, MessageCancelled, OpenItems, PaymentRefund, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, ReviewState, TopUp, Wallet, WalletChange,
-        WalletEvent, WalletMismatch,
+        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
+        DeadlineRunAgain, Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, MessageCancelled, OpenItems, PaymentRefund,
+        Reconciliation, RegisteredAccount, Review, ReviewAction, ReviewState, TopUp, Wallet,
+        WalletChange, WalletEvent, WalletMismatch,
     },
 };
 
@@ -1061,13 +1061,27 @@ impl Books for PgConnection {
     }
 
     async fn open_bank_claim(&mut self, claim: &BankClaim) -> Result<(), StoreFailed> {
+        let (refund_request_id, membership_id, payment_id, merchant_id) = match &claim.of {
+            ClaimOf::RefundAheadOfBank {
+                refund_request_id,
+                membership_id,
+            } => (Some(refund_request_id), Some(membership_id), None, None),
+            ClaimOf::PayoutPaidTwice {
+                payment_id,
+                merchant_id,
+            } => (None, None, Some(payment_id), Some(merchant_id)),
+        };
         sqlx::query(
-            "INSERT INTO bank_claim (debit_request_id, refund_request_id, membership_id, amount, status) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO bank_claim \
+             (debit_request_id, refund_request_id, membership_id, payment_id, merchant_id, kind, amount, status) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(&claim.debit_request_id)
-        .bind(&claim.refund_request_id)
-        .bind(&claim.membership_id)
+        .bind(refund_request_id)
+        .bind(membership_id)
+        .bind(payment_id)
+        .bind(merchant_id)
+        .bind(claim.of.name())
         .bind(claim.amount)
         .bind(claim.status.name())
         .execute(&mut *self)
@@ -1080,8 +1094,17 @@ impl Books for PgConnection {
         &mut self,
         debit_request_id: &str,
     ) -> Result<Option<BankClaim>, StoreFailed> {
-        let row = sqlx::query_as::<_, (String, String, String, i64, String)>(
-            "SELECT debit_request_id, refund_request_id, membership_id, amount, status \
+        type Row = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            String,
+        );
+        let row = sqlx::query_as::<_, Row>(
+            "SELECT debit_request_id, refund_request_id, membership_id, payment_id, merchant_id, amount, status \
              FROM bank_claim WHERE debit_request_id = $1 FOR UPDATE",
         )
         .bind(debit_request_id)
@@ -1089,11 +1112,37 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?;
         row.map(
-            |(debit_request_id, refund_request_id, membership_id, amount, status)| {
+            |(
+                debit_request_id,
+                refund_request_id,
+                membership_id,
+                payment_id,
+                merchant_id,
+                amount,
+                status,
+            )| {
+                let of = match (refund_request_id, membership_id, payment_id, merchant_id) {
+                    (Some(refund_request_id), Some(membership_id), ..) => {
+                        ClaimOf::RefundAheadOfBank {
+                            refund_request_id,
+                            membership_id,
+                        }
+                    }
+                    (.., Some(payment_id), Some(merchant_id)) => ClaimOf::PayoutPaidTwice {
+                        payment_id,
+                        merchant_id,
+                    },
+                    _ => {
+                        error!(
+                            debit_request_id,
+                            "A claim on the bank names neither a refund nor a payout"
+                        );
+                        return Err(StoreFailed);
+                    }
+                };
                 Ok(BankClaim {
                     debit_request_id,
-                    refund_request_id,
-                    membership_id,
+                    of,
                     amount,
                     status: ClaimStatus::named(&status).ok_or_else(|| {
                         error!(status, "A claim on the bank holds an unknown status");
@@ -1115,6 +1164,17 @@ impl Books for PgConnection {
         )
         .bind(debit_request_id)
         .bind(status.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn recover_bank_claim(&mut self, debit_request_id: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE bank_claim SET status = 'RECOVERED', recovered_at = now() WHERE debit_request_id = $1",
+        )
+        .bind(debit_request_id)
         .execute(&mut *self)
         .await
         .map_err(failed)?;

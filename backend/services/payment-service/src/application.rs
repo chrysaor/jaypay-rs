@@ -20,13 +20,13 @@ use crate::domain::{
     LONGEST_STATISTICS, LedgerAnswer, LedgerBooks, Listed, Membership, MembershipId, Merchant,
     MerchantLedger, MerchantPayout, MerchantReconciliation, MerchantStanding, Mismatch,
     NEGATIVE_BALANCE_OVERDUE_AFTER, NegativeBalance, NewPayment, NewSession, OpenRefunds, Page,
-    Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus, PayoutStop,
-    PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter, ReceivedPayment,
-    ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund, RefundAsked,
-    RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy, RefundStatus, Refusal,
-    RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId, SettlementHold, Statistics,
-    StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment, mismatches,
-    webhook::WebhookPolicy,
+    PaidTwice, Payment, PaymentBooks, PaymentStatus, Payout, PayoutAttempt, PayoutStatus,
+    PayoutStop, PayoutsToHandle, Period, RECONCILIATION_UNREAD, Reason, ReceivedFilter,
+    ReceivedPayment, ReconcileEvery, ReconcileSchedule, Reconciliation, RecordedChange, Refund,
+    RefundAsked, RefundControlChange, RefundControls, RefundLedgerAnswer, RefundPolicy,
+    RefundStatus, Refusal, RequestId, SESSION_RANDOM_BYTES, Sales, ScheduleChange, SessionId,
+    SettlementHold, Statistics, StatisticsUnit, TimeZoneName, TransferCancel, UnpaidPayment,
+    mismatches, webhook::WebhookPolicy,
 };
 
 pub const HISTORY_SIZE: i64 = 50;
@@ -79,6 +79,7 @@ pub enum ActionRefused {
     LedgerNotRead,
     BankAnswered,
     TransferNotCancelled,
+    BankClaimNotRecovered,
     StoreFailed,
 }
 
@@ -543,6 +544,13 @@ pub trait Payouts {
         payment_id: i64,
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
+    fn paid_twice(
+        &self,
+        payout_id: Option<i64>,
+    ) -> impl Future<Output = Result<Vec<PaidTwice>, StoreFailed>> + Send;
+
+    fn claim_booked(&self, payout_id: i64) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn note_settle_again(
         &self,
         payment_id: i64,
@@ -769,6 +777,11 @@ pub trait Wallet {
     fn record_payout(&self, payment: &Payment) -> impl Future<Output = LedgerAnswer> + Send;
 
     fn confirm_payout(&self, payment: &Payment) -> impl Future<Output = bool> + Send;
+
+    fn claim_paid_twice(&self, paid: &PaidTwice) -> impl Future<Output = bool> + Send;
+
+    fn recover_claim(&self, request_id: &str, reason: &Reason)
+    -> impl Future<Output = bool> + Send;
 
     fn record_refund(&self, refund: &Refund) -> impl Future<Output = RefundLedgerAnswer> + Send;
 
@@ -1420,6 +1433,7 @@ where
 
     pub async fn settle_paid_payments(&self) -> Result<(), RunStopped> {
         self.ask_about_payouts_closed_without_the_bank().await?;
+        self.claim_payouts_paid_twice().await?;
         if self.store.latest().await?.is_some_and(|stop| stop.active()) {
             return Ok(());
         }
@@ -1575,6 +1589,28 @@ where
             }
         }
         Ok(())
+    }
+
+    async fn claim_payouts_paid_twice(&self) -> Result<(), StoreFailed> {
+        for paid in self.store.paid_twice(None).await? {
+            self.book_claim(&paid).await?;
+        }
+        Ok(())
+    }
+
+    async fn book_claim(&self, paid: &PaidTwice) -> Result<bool, StoreFailed> {
+        if !self.wallet.claim_paid_twice(paid).await {
+            warn!(
+                payment_id = paid.payment_id,
+                request_id = paid.request_id.as_str(),
+                "The ledger did not book the second transfer of the payout of payment {} as a claim on merchant {}, so the next run asks again",
+                paid.payment_id,
+                paid.merchant_id
+            );
+            return Ok(false);
+        }
+        self.store.claim_booked(paid.payout_id).await?;
+        Ok(true)
     }
 
     async fn ledger_reconciles(&self) -> Result<Option<bool>, StoreFailed> {
@@ -2129,6 +2165,15 @@ where
         status: PayoutStatus,
         reason: Reason,
     ) -> Result<Payout, ActionRefused> {
+        if status == PayoutStatus::ClosedButPaid {
+            let twice: Vec<PaidTwice> = self.store.paid_twice(Some(payout_id)).await?;
+            if let Some(paid) = twice.first()
+                && !(self.book_claim(paid).await?
+                    && self.wallet.recover_claim(&paid.request_id, &reason).await)
+            {
+                return Err(ActionRefused::BankClaimNotRecovered);
+            }
+        }
         failpoint!(self, ACTION_BEFORE_NOTE);
         let acknowledged = self.store.acknowledge(payout_id, status, &reason).await?;
         failpoint!(self, ACTION_AFTER_NOTE);

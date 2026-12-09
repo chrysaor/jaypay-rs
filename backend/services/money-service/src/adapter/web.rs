@@ -23,7 +23,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     paging::Page,
-    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, service_named, staff_reason},
+    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,13 +41,13 @@ use crate::{
     },
     application::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
-        LateWorkFailed, MESSAGE_CANCELLED, MoneyService, PayoutFailed, PayoutRequest, RefundFailed,
-        ReviewFailed, StoreFailed, VoidFailed,
+        LateWorkFailed, MESSAGE_CANCELLED, MoneyService, PaidTwiceFailed, PayoutFailed,
+        PayoutRequest, RefundFailed, ReviewFailed, StoreFailed, VoidFailed,
     },
     domain::{
         BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange, ChangeType, Clearing,
         ComparedDay, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode,
+        MerchantLedgerPage, MerchantLedgers, PaidTwice, Payee, PaymentRefund, Reason, ReasonCode,
         Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
         WalletMismatch, well_formed_number, well_formed_request_id,
     },
@@ -1039,6 +1039,8 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/ledger/adjustments", post(adjust))
         .route(ALONE_ROUTE, post(record_alone))
         .route("/ledger/bank-claims/answer", post(answer_bank_claim))
+        .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
+        .route("/ledger/bank-claims/recover", post(recover_bank_claim))
         .with_state(staff)
 }
 
@@ -1233,6 +1235,112 @@ async fn answer_bank_claim(
                 "BANK_CLAIM_ANSWERED_OTHERWISE",
                 format!(
                     "The claim was already answered as {}, so nothing changed.",
+                    status.name()
+                ),
+            ))),
+            Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidTwiceSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    payment_id: Sent<String>,
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+}
+
+async fn claim_paid_twice(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let sent: PaidTwiceSent = body::read(&headers, &body)?;
+        let paid = PaidTwice {
+            debit_request_id: request_id(sent.request_id.read()?)?,
+            payment_id: payment_id(sent.payment_id.read()?)?,
+            merchant_id: member_number(sent.merchant_id.read()?, "merchantId")?,
+            amount: amount(sent.amount.read()?)?,
+        };
+        let refused = |error: &'static str, message: &'static str| {
+            Err(Refused::Conflict(Rejection::new(error, message)))
+        };
+        match staff.money.claim_payout_paid_twice(&paid).await {
+            Ok(status) => Ok(ClaimAnswered {
+                request_id: paid.debit_request_id,
+                status: status.name(),
+            }),
+            Err(PaidTwiceFailed::PayoutNotConfirmed) => refused(
+                "PAYOUT_NOT_CONFIRMED",
+                "The ledger holds no confirmed payout of this payment, so a second transfer is not booked yet.",
+            ),
+            Err(PaidTwiceFailed::NotTheAmount) => refused(
+                "NOT_THE_AMOUNT_OF_THE_PAYOUT",
+                "The amount is not what the payout of this payment sent to the bank.",
+            ),
+            Err(PaidTwiceFailed::NotTheMerchant) => refused(
+                "NOT_THE_MERCHANT_OF_THE_PAYOUT",
+                "The payout of this payment went to another merchant.",
+            ),
+            Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveredSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+async fn recover_bank_claim(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let sent: RecoveredSent = body::read(&headers, &body)?;
+        let debit = request_id(sent.request_id.read()?)?;
+        let named = sent.staff.read().ok().flatten();
+        let reason = reason_of(sent.reason, named.as_deref()).map_err(Refused::Answered)?;
+        if reason.reference.is_none() {
+            return Err(Refused::Answered(Box::new(evidence_required())));
+        }
+        let reason = Reason {
+            code: ReasonCode::named(reason.code).ok_or(Refused::Failed)?,
+            note: reason.note,
+            reference: reason.reference,
+            staff: reason.staff,
+        };
+        match staff.money.recover_bank_claim(&debit, &reason).await {
+            Ok(status) => Ok(ClaimAnswered {
+                request_id: debit,
+                status: status.name(),
+            }),
+            Err(ClaimFailed::NotFound) => Err(Refused::Conflict(Rejection::new(
+                "NO_BANK_CLAIM",
+                "No claim is kept for this transfer.",
+            ))),
+            Err(ClaimFailed::AnsweredOtherwise(status)) => Err(Refused::Conflict(Rejection::new(
+                "BANK_CLAIM_NOT_RECOVERABLE",
+                format!(
+                    "The claim is {}, and only a claim the bank paid can be recovered.",
                     status.name()
                 ),
             ))),

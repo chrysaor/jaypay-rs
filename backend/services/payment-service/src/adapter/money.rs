@@ -6,10 +6,42 @@ use tracing::warn;
 use crate::{
     application::{LedgerPage, Wallet},
     domain::{
-        Debit, DebitVoiding, LedgerAnswer, MerchantLedger, Payment, Reconciliation, Refund,
-        RefundLedgerAnswer, RefundRefusal, SettlementHold,
+        Debit, DebitVoiding, LedgerAnswer, MerchantLedger, PaidTwice, Payment, Reason,
+        Reconciliation, Refund, RefundLedgerAnswer, RefundRefusal, SettlementHold,
     },
 };
+
+const RECOVERABLE: &str = "RECOVERABLE";
+const RECOVERED: &str = "RECOVERED";
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidTwiceClaim<'a> {
+    request_id: &'a str,
+    payment_id: String,
+    merchant_id: String,
+    amount: i64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaimRecovery<'a> {
+    request_id: &'a str,
+    staff: &'a str,
+    reason_code: &'a str,
+    reason: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reference: Option<&'a str>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClaimAnswer {
+    #[serde(default)]
+    request_id: Option<String>,
+    #[serde(default)]
+    status: Option<String>,
+}
 
 const SUCCEEDED: i64 = 1;
 const FAILED: i64 = 2;
@@ -222,6 +254,39 @@ impl MoneyService {
     }
 }
 
+impl MoneyService {
+    async fn claim(
+        &self,
+        route: &'static str,
+        request_id: &str,
+        request: &impl Serialize,
+    ) -> Option<String> {
+        match self
+            .client
+            .post::<_, ClaimAnswer>(&self.base, route, &[], request)
+            .await
+        {
+            Ok(reply) if reply.status.is_success() => reply
+                .body
+                .filter(|answer| answer.request_id.as_deref() == Some(request_id))
+                .and_then(|answer| answer.status),
+            Ok(reply) => {
+                warn!(
+                    request_id,
+                    route,
+                    status = reply.status.as_u16(),
+                    "money-service refused a claim on a merchant"
+                );
+                None
+            }
+            Err(unanswered) => {
+                warn!(request_id, route, error = %unanswered, "money-service did not answer about a claim on a merchant");
+                None
+            }
+        }
+    }
+}
+
 impl Wallet for MoneyService {
     async fn debit(&self, payment: &Payment) -> Debit {
         let request_id = payment.debit_request_id();
@@ -362,6 +427,31 @@ impl Wallet for MoneyService {
         self.ledger("/ledger/payouts/confirm", &payment_id, &request)
             .await
             == LedgerAnswer::Recorded
+    }
+
+    async fn claim_paid_twice(&self, paid: &PaidTwice) -> bool {
+        let request = PaidTwiceClaim {
+            request_id: &paid.request_id,
+            payment_id: paid.payment_id.to_string(),
+            merchant_id: paid.merchant_id.to_string(),
+            amount: paid.amount,
+        };
+        self.claim("/ledger/bank-claims/paid-twice", &paid.request_id, &request)
+            .await
+            .is_some_and(|status| status == RECOVERABLE || status == RECOVERED)
+    }
+
+    async fn recover_claim(&self, request_id: &str, reason: &Reason) -> bool {
+        let request = ClaimRecovery {
+            request_id,
+            staff: &reason.staff,
+            reason_code: reason.code.as_str(),
+            reason: &reason.note,
+            reference: reason.reference.as_deref(),
+        };
+        self.claim("/ledger/bank-claims/recover", request_id, &request)
+            .await
+            .is_some_and(|status| status == RECOVERED)
     }
 
     async fn reconcile(&self) -> Option<Reconciliation> {

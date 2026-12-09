@@ -47,6 +47,10 @@ pub struct Ledger {
     pub payout_records: Vec<String>,
     pub confirmations_lost: HashSet<String>,
     pub confirmed_payouts: Vec<String>,
+    pub claims: Vec<Value>,
+    pub claims_lost: usize,
+    pub recoveries: Vec<Value>,
+    pub recoveries_lost: usize,
     pub settled_elsewhere: HashSet<String>,
     pub reconciliation: Option<(u16, String)>,
     pub reconciliation_delay: Duration,
@@ -255,6 +259,8 @@ impl JayPay {
             .route("/money/decrease/void", post(void_decrease))
             .route("/ledger/payouts", post(record_payout))
             .route("/ledger/payouts/confirm", post(confirm_payout))
+            .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
+            .route("/ledger/bank-claims/recover", post(recover_claim))
             .route("/ledger/staff-alone-actions", post(alone_action))
             .route("/ledger/refunds", post(record_refund))
             .route("/ledger/reconciliation", get(reconciliation))
@@ -498,6 +504,57 @@ async fn confirm_payout(State(jaypay): State<JayPay>, body: Bytes) -> Response {
             ledger.confirmed_payouts.push(payment_id.clone());
         }
         respond(200, json!({"paymentId": payment_id}).to_string())
+    })
+}
+
+async fn claim_paid_twice(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let claim = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.claims_lost > 0 {
+            ledger.claims_lost -= 1;
+            return respond(503, r#"{"status":503}"#);
+        }
+        if !ledger
+            .confirmed_payouts
+            .contains(&text(&claim["paymentId"]))
+        {
+            return respond(409, r#"{"error":"PAYOUT_NOT_CONFIRMED"}"#);
+        }
+        if !ledger.claims.contains(&claim) {
+            ledger.claims.push(claim.clone());
+        }
+        respond(
+            200,
+            json!({"requestId": claim["requestId"], "status": "RECOVERABLE"}).to_string(),
+        )
+    })
+}
+
+async fn recover_claim(State(jaypay): State<JayPay>, body: Bytes) -> Response {
+    let recovery = read(&body);
+    jaypay.with(|ledger| {
+        if ledger.recoveries_lost > 0 {
+            ledger.recoveries_lost -= 1;
+            return respond(503, r#"{"status":503}"#);
+        }
+        if !ledger
+            .claims
+            .iter()
+            .any(|claim| claim["requestId"] == recovery["requestId"])
+        {
+            return respond(409, r#"{"error":"NO_BANK_CLAIM"}"#);
+        }
+        if !ledger
+            .recoveries
+            .iter()
+            .any(|earlier| earlier["requestId"] == recovery["requestId"])
+        {
+            ledger.recoveries.push(recovery.clone());
+        }
+        respond(
+            200,
+            json!({"requestId": recovery["requestId"], "status": "RECOVERED"}).to_string(),
+        )
     })
 }
 
