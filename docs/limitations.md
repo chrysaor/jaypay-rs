@@ -148,7 +148,9 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A request that is refused and then sent again under the same request id keeps the first, failed copy of its first step.
 - A flow whose records were lost while Kafka was down shows fewer steps or stays in progress.
 - A settlement waiting for a merchant account sends its first step again on every run until the account appears. The service keeps the first copy, so the flow shows when the wait began.
-- Every instance reads every partition, because the offsets are not in a Kafka consumer group, so more than one replica does the same work twice. The step table keeps it correct.
+- A record is handled at least once. When a partition moves to another instance, or an instance stops before its last commit, the records since the last commit of at most a second before are handled again. The step table and the inbox keep it correct.
+- When a new member joins the group, the readers of the partitions that move are stopped in the middle of a record, and the new owner handles that record again.
+- The services still write to Kafka with the client `rskafka`, so a service that reads and writes carries two Kafka clients.
 - The first start on a database of the Java version reads the whole topic again, because the Java version kept its offsets in Kafka. Each step it already holds stays as it was.
 - The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image. The Java version read it from `FLOW_RETENTION_PERIOD`.
 - A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it parked.
