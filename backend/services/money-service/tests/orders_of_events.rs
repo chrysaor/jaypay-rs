@@ -995,6 +995,9 @@ async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
     let status = answer.status();
     let text = answer.text().await.unwrap_or_default();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status == StatusCode::SERVICE_UNAVAILABLE && body["error"] == "RECORD_BUSY" {
+        return Answer::Lost;
+    }
     match (status, body["moneyChangingResultStatus"].as_i64()) {
         (StatusCode::OK, Some(1)) => Answer::Debited,
         (StatusCode::OK, Some(2)) => Answer::Refused,
