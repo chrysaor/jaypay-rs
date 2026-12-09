@@ -41,15 +41,16 @@ use crate::{
     },
     application::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
-        LateWorkFailed, MESSAGE_CANCELLED, MoneyService, PaidTwiceFailed, PayoutFailed,
-        PayoutRequest, RefundFailed, ReviewFailed, StoreFailed, VoidFailed,
+        LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
+        PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
+        VoidFailed,
     },
     domain::{
         BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange, ChangeType, Clearing,
         ComparedDay, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
         MerchantLedgerPage, MerchantLedgers, PaidTwice, Payee, PaymentRefund, Reason, ReasonCode,
-        Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
-        WalletMismatch, well_formed_number, well_formed_request_id,
+        Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp, Wallet,
+        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -84,6 +85,14 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route(
             "/money/late-work/messages/{messageId}/cancel",
             post(cancel_message),
+        )
+        .route(
+            "/money/late-work/messages/{messageId}/set-aside",
+            post(set_message_aside),
+        )
+        .route(
+            "/money/late-work/set-aside/{messageId}/send-again",
+            post(send_message_again),
         )
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/ledger/payouts", post(record_payout))
@@ -268,6 +277,14 @@ impl From<LateWorkFailed> for Refused {
             LateWorkFailed::MessageIsNoCall => (
                 "MESSAGE_IS_NO_CALL",
                 "Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed.",
+            ),
+            LateWorkFailed::MessageIsNoNotice => (
+                "MESSAGE_IS_NO_NOTICE",
+                "Only the notice of a credited top-up on its way to Kafka is set aside. Cancel a call of a top-up instead. Nothing changed.",
+            ),
+            LateWorkFailed::MessageNotSetAside => (
+                "MESSAGE_NOT_SET_ASIDE",
+                "No notice with this id is set aside, or it waits to be sent again already, so nothing changed.",
             ),
             LateWorkFailed::TopUpHasNoDeadline => (
                 "TOP_UP_HAS_NO_DEADLINE",
@@ -825,9 +842,37 @@ struct LateMessageDetail {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAsideDetail {
+    message_id: String,
+    request_id: String,
+    membership_id: String,
+    attempts: u32,
+    last_error: Option<String>,
+    set_aside_at: String,
+    age_seconds: u64,
+}
+
+impl From<SetAsideMessage> for SetAsideDetail {
+    fn from(message: SetAsideMessage) -> Self {
+        Self {
+            message_id: message.message_id,
+            request_id: message.request_id,
+            membership_id: message.membership_id,
+            attempts: message.attempts,
+            last_error: message.last_error,
+            set_aside_at: ago(message.set_aside),
+            age_seconds: message.set_aside.as_secs(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LateWorkDetail {
     deadlines: Vec<LateDeadlineDetail>,
     messages: Vec<LateMessageDetail>,
+    set_aside: Vec<SetAsideDetail>,
 }
 
 fn ago(age: Duration) -> String {
@@ -869,6 +914,7 @@ impl From<LateWork> for LateWorkDetail {
         Self {
             deadlines: work.deadlines.into_iter().map(Into::into).collect(),
             messages: work.messages.into_iter().map(Into::into).collect(),
+            set_aside: work.set_aside.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1581,6 +1627,46 @@ async fn cancel_message(
             message_id,
             request_id,
             outcome: MESSAGE_CANCELLED,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn set_message_aside(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let named = money.set_message_aside(&message_id, &acting.reason).await?;
+        Ok(MessageCancelled {
+            message_id: named.message_id,
+            request_id: named.request_id,
+            outcome: MESSAGE_SET_ASIDE,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn send_message_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let named = money
+            .send_message_again(&message_id, &acting.reason)
+            .await?;
+        Ok(MessageCancelled {
+            message_id: named.message_id,
+            request_id: named.request_id,
+            outcome: MESSAGE_WAITING,
         })
     };
     answered(uri.path(), answer.await)

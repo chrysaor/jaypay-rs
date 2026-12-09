@@ -102,6 +102,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/money/increase/void` |
 | money-service | POST | `/money/late-work/deadlines/{deadlineId}/run-again` |
 | money-service | POST | `/money/late-work/messages/{messageId}/cancel` |
+| money-service | POST | `/money/late-work/messages/{messageId}/set-aside` |
+| money-service | POST | `/money/late-work/set-aside/{messageId}/send-again` |
 | money-service | POST | `/money/member-money` |
 | money-service | POST | `/money/refund` |
 | money-service | POST | `/money/reviews/{requestId}/ask-again` |
@@ -1366,7 +1368,7 @@ Response body: `list of object`
 
 ### GET `/money/late-work`
 
-`GET /money/late-work` answers `{"deadlines":[…],"messages":[…]}`: the rows of `outlast_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `outlast_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. The admin console routes it for every staff role.
+`GET /money/late-work` answers `{"deadlines":[…],"messages":[…],"setAside":[…]}`: the rows of `outlast_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `outlast_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. `setAside` lists every row of `wallet_recharged_set_aside` that was not sent again, the oldest first and at most 100, each with `messageId`, the id the message was first published with, `requestId`, `membershipId`, `attempts` and `lastError` as they were when it was set aside, `setAsideAt` and `ageSeconds`. The admin console routes it for every staff role.
 
 Request body: none
 
@@ -1389,6 +1391,13 @@ Response body: `object`
 | `messages[].messageId` | `string` |
 | `messages[].publishedAt` | `instant` |
 | `messages[].requestId` | `string` |
+| `setAside[].ageSeconds` | `int64` |
+| `setAside[].attempts` | `int32` |
+| `setAside[].lastError` | `string` |
+| `setAside[].membershipId` | `string` |
+| `setAside[].messageId` | `string` |
+| `setAside[].requestId` | `string` |
+| `setAside[].setAsideAt` | `instant` |
 
 ### GET `/money/reviews`
 
@@ -2016,6 +2025,46 @@ Response body: `object`
 | --- | --- |
 | `messageId` | `string` |
 | `outcome` | `one of CANCELLED` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/messages/{messageId}/set-aside`
+
+`POST /money/late-work/messages/{messageId}/set-aside` moves a `wallet-recharged` message that waits in `outlast_outbox` to `wallet_recharged_set_aside`, so that the later messages of its member are sent, and answers `{"messageId":…,"requestId":…,"outcome":"SET_ASIDE"}` with the id the message was first published with. It answers 409 `MESSAGE_NOT_WAITING` for an id that does not wait, 409 `MESSAGE_BEING_SENT` while a sender has the message, and 409 `MESSAGE_IS_NO_NOTICE` for a call of a top-up or a payload it cannot read. It takes the reason like the other actions on late work, records `SET_MESSAGE_ASIDE` in `review_action`, and the admin console routes it for an operator.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `outcome` | `one of SET_ASIDE` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/set-aside/{messageId}/send-again`
+
+`POST /money/late-work/set-aside/{messageId}/send-again` publishes a message that was set aside again and answers `{"messageId":…,"requestId":…,"outcome":"WAITING"}`. The record on `jaypay.wallet.recharged` carries the `messageId` the message was first published with, so a reader that got the first one drops this one, and it comes after the later top-ups of the member. It answers 409 `MESSAGE_NOT_SET_ASIDE` for an id that is not set aside or waits to be sent again already. It records `SEND_MESSAGE_AGAIN` in `review_action`, and the admin console routes it for an operator.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `outcome` | `one of WAITING` |
 | `requestId` | `string` |
 
 ### POST `/money/member-money`

@@ -62,6 +62,7 @@ At least once means that a message is tried until it is delivered, not that it i
 | --- | --- |
 | `OutboxMessageWaits` | The oldest message in `outlast_outbox` was published more than 5 minutes ago |
 | `DeadlineOverdue` | A deadline that can still run was first due more than 5 minutes ago: no worker ran it, or it keeps failing. A retry does not reset the time |
+| `WalletRechargedSetAside` | A `wallet-recharged` message was set aside more than an hour ago and not sent again |
 | `DeadlineFailed` | A deadline of a top-up failed 10 times and does not run by itself. Its top-up is on the Reviews page with the state `DEADLINE_FAILED`, and an operator runs the deadline again there once the cause in its last error is gone, see decision [0061](decisions/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md) |
 | `WorkerPanicked` | A dispatcher, the deadline worker or a periodic round of money-service panicked in the last 10 minutes. The worker went on, and what it worked on is tried again |
 | `RechargeRollbackUnconfirmed` | A top-up has a rollback the bank has not confirmed, while the saga still asks the bank and after it stopped |

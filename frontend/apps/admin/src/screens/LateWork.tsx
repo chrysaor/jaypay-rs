@@ -6,6 +6,7 @@ import { actOnLateWork, findLateWork, type LateDeadline, type LateWorkAction } f
 import { reasonCodes, type ReasonCode } from '../api/remittanceReview'
 import { useAccess } from '../permissions'
 
+const notice = 'wallet-recharged'
 const calls = ['check-membership', 'check-registered-bank-account', 'request-firm-banking', 'rollback-firm-banking']
 
 function times(attempts: number) {
@@ -93,6 +94,7 @@ export function LateWork() {
   const work = useQuery({ queryKey: ['late-work'], queryFn: findLateWork })
   const deadlines = work.data?.deadlines ?? []
   const messages = work.data?.messages ?? []
+  const setAside = work.data?.setAside ?? []
   return (
     <>
       <h2>Top-ups that wait</h2>
@@ -102,7 +104,9 @@ export function LateWork() {
         is tried 10 times and then stops: once the reason in its last error is gone, run it again. A message is a call
         to membership-service or banking-service, or a credited top-up on its way to Kafka. A message is tried again
         without an end and holds back the later messages of its top-up. A call that can never be sent can be
-        cancelled, and the deadline of the top-up then fails the top-up and takes the charge back. Every action is
+        cancelled, and the deadline of the top-up then fails the top-up and takes the charge back. A credited top-up
+        that Kafka never takes can be set aside, so that the later top-ups of its member are told, and sent again once
+        the reason is gone: it then reaches Kafka after them, with the id it was first published with. Every action is
         recorded with its reason code, reason and reference, and the record is never changed.
       </p>
       {done === '' ? null : (
@@ -191,9 +195,59 @@ export function LateWork() {
                           )
                         }}
                       />
+                    ) : message.kind === notice ? (
+                      <Act
+                        work={{ noticeId: message.messageId }}
+                        subject={`${message.kind} of ${message.requestId ?? message.messageId}`}
+                        button="Set aside"
+                        onDone={() => {
+                          setDone(
+                            `${message.kind} of ${message.requestId ?? message.messageId} is set aside. Send it again once Kafka takes it.`,
+                          )
+                        }}
+                      />
                     ) : (
-                      'None, nothing else would tell of this top-up'
+                      'None'
                     )}
+                  </td>
+                ) : null}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      ) : null}
+      <h3>Set aside</h3>
+      {work.data && setAside.length === 0 ? <p className="empty">No credited top-up is set aside.</p> : null}
+      {setAside.length > 0 ? (
+        <table>
+          <thead>
+            <tr>
+              <th>Top-up</th>
+              <th>Member</th>
+              <th>Set aside since</th>
+              <th>Sent before</th>
+              <th>Last error</th>
+              {editMembers ? <th>Action</th> : null}
+            </tr>
+          </thead>
+          <tbody>
+            {setAside.map((message) => (
+              <tr key={message.messageId}>
+                <td>{message.requestId}</td>
+                <td>{message.membershipId}</td>
+                <td>{formatDateTime(message.setAsideAt)}</td>
+                <td>{message.attempts === 0 ? 'Not yet' : times(message.attempts)}</td>
+                <td>{message.lastError ?? 'None'}</td>
+                {editMembers ? (
+                  <td>
+                    <Act
+                      work={{ setAsideId: message.messageId }}
+                      subject={`the set aside ${notice} of ${message.requestId}`}
+                      button="Send again"
+                      onDone={() => {
+                        setDone(`${notice} of ${message.requestId} waits to be sent again.`)
+                      }}
+                    />
                   </td>
                 ) : null}
               </tr>

@@ -1086,10 +1086,41 @@ pub struct LateMessage {
     pub waited: Duration,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideMessage {
+    pub message_id: String,
+    pub request_id: String,
+    pub membership_id: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub set_aside: Duration,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LateWork {
     pub deadlines: Vec<LateDeadline>,
     pub messages: Vec<LateMessage>,
+    pub set_aside: Vec<SetAsideMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageNamed {
+    pub message_id: String,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageSetAside {
+    SetAside(MessageNamed),
+    NotWaiting,
+    BeingSent,
+    NoNotice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageSentAgain {
+    Waiting(MessageNamed),
+    NotSetAside,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1222,6 +1253,8 @@ pub enum ReviewActionKind {
     Resolve,
     RunDeadlineAgain,
     CancelMessage,
+    SetMessageAside,
+    SendMessageAgain,
     RecoverBankClaim,
 }
 
@@ -1232,6 +1265,8 @@ impl ReviewActionKind {
             Self::Resolve => "RESOLVE",
             Self::RunDeadlineAgain => "RUN_DEADLINE_AGAIN",
             Self::CancelMessage => "CANCEL_MESSAGE",
+            Self::SetMessageAside => "SET_MESSAGE_ASIDE",
+            Self::SendMessageAgain => "SEND_MESSAGE_AGAIN",
             Self::RecoverBankClaim => "RECOVER_BANK_CLAIM",
         }
     }

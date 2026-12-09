@@ -18,6 +18,7 @@ fn credited(member: &str, amount: i64) -> Message {
         membership_id: member.to_owned(),
         amount,
         recharged_at: text_in_millis(OffsetDateTime::now_utc()),
+        message_id: None,
     };
     Message {
         id: Uuid::new_v4(),

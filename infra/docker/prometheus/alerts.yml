@@ -204,6 +204,13 @@ groups:
         expr: max by (namespace, service) (jaypay_deadlines_failed) > 0
         annotations:
           summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and wait for a person to run them again'
+      - alert: WalletRechargedSetAside
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_wallet_recharged_set_aside) > 0
+        for: 1h
+        annotations:
+          summary: '{{ $value }} credited top-ups of {{ $labels.service }} were set aside more than an hour ago and not sent again, so the other services do not know of them'
       - alert: RemittanceSweepGaveUp
         labels:
           severity: warning

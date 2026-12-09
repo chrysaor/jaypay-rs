@@ -7,10 +7,10 @@ use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, NotRefundable, PaidTwice, Payee, PaymentRefund, Reason, RechargeFailure,
-    Reconciliation, RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review,
-    ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent,
-    debit_of_the_remittance,
+    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotRefundable, PaidTwice,
+    Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
+    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
+    WalletChange, WalletEvent, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -19,6 +19,9 @@ pub const LATE_AFTER: Duration = Duration::from_secs(60);
 pub const LATE_WORK_SHOWN: u32 = 100;
 pub const DEADLINE_SCHEDULED: &str = "SCHEDULED";
 pub const MESSAGE_CANCELLED: &str = "CANCELLED";
+pub const MESSAGE_SET_ASIDE: &str = "SET_ASIDE";
+pub const MESSAGE_WAITING: &str = "WAITING";
+pub const NOTICE_OF_A_TOP_UP: &str = "wallet-recharged";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
@@ -187,6 +190,8 @@ pub enum LateWorkFailed {
     MessageNotWaiting,
     MessageBeingSent,
     MessageIsNoCall,
+    MessageIsNoNotice,
+    MessageNotSetAside,
     TopUpHasNoDeadline,
     StoreFailed,
 }
@@ -305,6 +310,16 @@ pub trait Work: Send {
         &mut self,
         message_id: &str,
     ) -> impl Future<Output = Result<MessageCancelled, StoreFailed>> + Send;
+
+    fn set_message_aside(
+        &mut self,
+        message_id: &str,
+    ) -> impl Future<Output = Result<MessageSetAside, StoreFailed>> + Send;
+
+    fn send_message_again(
+        &mut self,
+        message_id: &str,
+    ) -> impl Future<Output = Result<MessageSentAgain, StoreFailed>> + Send;
 
     fn commit(self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
@@ -1240,6 +1255,66 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             "A call of a top-up was cancelled"
         );
         Ok(request_id)
+    }
+
+    pub async fn set_message_aside(
+        &self,
+        message_id: &str,
+        reason: &Reason,
+    ) -> Result<MessageNamed, LateWorkFailed> {
+        let mut work = self.store.begin().await?;
+        let named = match work.set_message_aside(message_id).await? {
+            MessageSetAside::SetAside(named) => named,
+            MessageSetAside::NotWaiting => return Err(LateWorkFailed::MessageNotWaiting),
+            MessageSetAside::BeingSent => return Err(LateWorkFailed::MessageBeingSent),
+            MessageSetAside::NoNotice => return Err(LateWorkFailed::MessageIsNoNotice),
+        };
+        work.books()
+            .audit(&ReviewAction {
+                request_id: named.request_id.clone(),
+                action: ReviewActionKind::SetMessageAside,
+                outcome: MESSAGE_SET_ASIDE,
+                reason: reason.clone(),
+                subject: Some(format!("message {} {NOTICE_OF_A_TOP_UP}", named.message_id)),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            request_id = named.request_id,
+            message_id = named.message_id,
+            staff = reason.staff,
+            "The notice of a credited top-up was set aside, and the later ones of its member go on"
+        );
+        Ok(named)
+    }
+
+    pub async fn send_message_again(
+        &self,
+        message_id: &str,
+        reason: &Reason,
+    ) -> Result<MessageNamed, LateWorkFailed> {
+        let mut work = self.store.begin().await?;
+        let named = match work.send_message_again(message_id).await? {
+            MessageSentAgain::Waiting(named) => named,
+            MessageSentAgain::NotSetAside => return Err(LateWorkFailed::MessageNotSetAside),
+        };
+        work.books()
+            .audit(&ReviewAction {
+                request_id: named.request_id.clone(),
+                action: ReviewActionKind::SendMessageAgain,
+                outcome: MESSAGE_WAITING,
+                reason: reason.clone(),
+                subject: Some(format!("message {} {NOTICE_OF_A_TOP_UP}", named.message_id)),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            request_id = named.request_id,
+            message_id = named.message_id,
+            staff = reason.staff,
+            "The notice of a credited top-up that was set aside waits to be sent again"
+        );
+        Ok(named)
     }
 
     pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {

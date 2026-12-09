@@ -61,7 +61,7 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_event`, `outlast_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request` and `approval_decision` |
+| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_event`, `outlast_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request`, `wallet_recharged_set_aside` and `approval_decision` |
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up, the events `flow.step` and `wallet.recharged` of [events.md](events.md) |

@@ -93,6 +93,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
             "staff_alone_action",
             "wallet",
             "wallet_change",
+            "wallet_recharged_set_aside",
         ]
     );
 }

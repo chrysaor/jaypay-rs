@@ -8,9 +8,9 @@ use std::{
 
 use money_service::adapter::recharge::{TOPIC, WalletRecharges};
 use outlast::outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{
-    Money, TEST_TIMEOUT,
+    Money, Process, TEST_TIMEOUT,
     banking::Banking,
     change_body,
     kafka::{kafka, one_partition_topic, records},
@@ -28,8 +28,54 @@ const ASK_AGAIN_AFTER: Duration = Duration::from_millis(200);
 
 struct Credited {
     money: Money,
+    process: Process,
     member: String,
     id: String,
+}
+
+impl Credited {
+    async fn again(&self) -> String {
+        let id = new_request_id();
+        let (status, body) = self
+            .money
+            .post_json(
+                "/money/increase-eda",
+                &change_body(&id, &self.member, "300"),
+            )
+            .await;
+        assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+        self.money.settle(&self.process).await;
+        self.money.new_steps_are_due().await;
+        id
+    }
+
+    async fn act(&self, path: &str) -> (reqwest::StatusCode, Value) {
+        let response = self
+            .money
+            .client()
+            .post(format!("{}{path}", self.money.service))
+            .header("x-jaypay-staff", "operator-kim")
+            .json(&json!({"reasonCode": "SYSTEM_FAULT", "reason": "Kafka refuses the record"}))
+            .send()
+            .await
+            .unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+
+    async fn set_aside(&self) -> Vec<Value> {
+        let (status, body) = self.money.get("/money/late-work").await;
+        assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+        body["setAside"].as_array().unwrap().clone()
+    }
+}
+
+async fn told_on(broker: &str) -> Vec<Value> {
+    records(broker, TOPIC)
+        .await
+        .iter()
+        .map(|record| serde_json::from_slice(record.value.as_deref().unwrap()).unwrap())
+        .collect()
 }
 
 async fn credited() -> Credited {
@@ -45,7 +91,12 @@ async fn credited() -> Credited {
     money.settle(&process).await;
     assert_eq!(money.balance_of(&member).await, 700);
     money.new_steps_are_due().await;
-    Credited { money, member, id }
+    Credited {
+        money,
+        process,
+        member,
+        id,
+    }
 }
 
 async fn waiting(money: &Money) -> Vec<Uuid> {
@@ -260,4 +311,96 @@ async fn a_wallet_recharged_message_a_process_sent_before_it_stopped_is_sent_aga
     assert!(ids.len() >= 2, "{ids:?}");
     assert!(ids.iter().all(|id| *id == ids[0]), "{ids:?}");
     assert!(waiting(&credited.money).await.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_set_aside_lets_the_next_one_of_its_member_go_and_reaches_kafka_once_when_sent_again()
+ {
+    let (_kafka, broker) = kafka().await;
+    one_partition_topic(&broker, TOPIC).await;
+    let credited = credited().await;
+    let first = waiting(&credited.money).await[0];
+    let later = credited.again().await;
+
+    let (status, body) = credited
+        .act(&format!("/money/late-work/messages/{first}/set-aside"))
+        .await;
+    let listed = credited.set_aside().await;
+    let second = told(&credited.money, &broker).await;
+    let before = told_on(&broker).await;
+    let (again, answer) = credited
+        .act(&format!("/money/late-work/set-aside/{first}/send-again"))
+        .await;
+    let (twice, refusal) = credited
+        .act(&format!("/money/late-work/set-aside/{first}/send-again"))
+        .await;
+    let carried = told(&credited.money, &broker).await;
+    let after = told_on(&broker).await;
+
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(
+        body,
+        json!({"messageId": first.to_string(), "requestId": credited.id, "outcome": "SET_ASIDE"})
+    );
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["messageId"], first.to_string(), "{listed:?}");
+    assert_eq!(listed[0]["requestId"], credited.id.as_str(), "{listed:?}");
+    assert_eq!(
+        listed[0]["membershipId"],
+        credited.member.as_str(),
+        "{listed:?}"
+    );
+    assert_ne!(second, first);
+    assert_eq!(before.len(), 1, "{before:?}");
+    assert_eq!(before[0]["rechargingRequestId"], later.as_str());
+    assert_eq!(again, reqwest::StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer,
+        json!({"messageId": first.to_string(), "requestId": credited.id, "outcome": "WAITING"})
+    );
+    assert_eq!(twice, reqwest::StatusCode::CONFLICT, "{refusal}");
+    assert_eq!(refusal["error"], "MESSAGE_NOT_SET_ASIDE", "{refusal}");
+    assert_ne!(carried, first);
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[1]["rechargingRequestId"], credited.id.as_str());
+    assert_eq!(after[1]["messageId"], first.to_string());
+    assert_eq!(after[1]["amount"], 700);
+    assert_eq!(after[1].as_object().unwrap().len(), 5, "{}", after[1]);
+    assert!(waiting(&credited.money).await.is_empty());
+    assert_eq!(credited.set_aside().await, Vec::<Value>::new());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_notice_that_is_set_aside_a_second_time_keeps_the_id_it_was_first_published_with() {
+    let (_kafka, broker) = kafka().await;
+    one_partition_topic(&broker, TOPIC).await;
+    let credited = credited().await;
+    let first = waiting(&credited.money).await[0];
+    credited
+        .act(&format!("/money/late-work/messages/{first}/set-aside"))
+        .await;
+    credited
+        .act(&format!("/money/late-work/set-aside/{first}/send-again"))
+        .await;
+    let republished = waiting(&credited.money).await[0];
+
+    let (status, body) = credited
+        .act(&format!(
+            "/money/late-work/messages/{republished}/set-aside"
+        ))
+        .await;
+    let listed = credited.set_aside().await;
+    let (again, answer) = credited
+        .act(&format!("/money/late-work/set-aside/{first}/send-again"))
+        .await;
+    told(&credited.money, &broker).await;
+    let after = told_on(&broker).await;
+
+    assert_eq!(status, reqwest::StatusCode::OK, "{body}");
+    assert_eq!(body["messageId"], first.to_string(), "{body}");
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["messageId"], first.to_string(), "{listed:?}");
+    assert_eq!(again, reqwest::StatusCode::OK, "{answer}");
+    assert_eq!(after.len(), 1, "{after:?}");
+    assert_eq!(after[0]["messageId"], first.to_string());
 }

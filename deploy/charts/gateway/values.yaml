@@ -78,6 +78,8 @@ adminConsole:
     - { role: operator, service: money, method: POST, path: "/money/approvals/[0-9]+/cancel" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/deadlines/[^/]+/run-again" }
     - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/cancel" }
+    - { role: operator, service: money, method: POST, path: "/money/late-work/messages/[^/]+/set-aside" }
+    - { role: operator, service: money, method: POST, path: "/money/late-work/set-aside/[^/]+/send-again" }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/comparisons }
     - { role: viewer, service: money, method: GET, path: /ledger/bank-balance/differences }
     - { role: viewer, service: money, method: GET, path: "/ledger/bank-balance/differences/[0-9]+/changes" }

@@ -21,6 +21,7 @@ fn written() -> Value {
         membership_id: "42".to_owned(),
         amount: 3000,
         recharged_at: text_in_millis(datetime!(2026-12-08 01:00:00 UTC)),
+        message_id: None,
     })
     .unwrap()
 }

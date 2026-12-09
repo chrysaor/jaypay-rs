@@ -969,6 +969,14 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/money/money/late-work/messages/[^/]+/set-aside
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/set-aside/[^/]+/send-again
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/money/ledger/bank-balance/differences/[0-9]+/investigate
         - method: POST
           path:
