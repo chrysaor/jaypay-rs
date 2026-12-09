@@ -27,7 +27,15 @@ async fn a_top_up_that_waits_too_long_for_the_row_of_a_wallet_is_told_to_try_aga
         .unwrap();
     let started = Instant::now();
 
-    let (status, answer) = service.post_json("/money/increase", &body).await;
+    let (status, answer) = service
+        .send_once(
+            service
+                .client()
+                .post(format!("{}/money/increase", service.service))
+                .header("content-type", "application/json")
+                .body(body.clone()),
+        )
+        .await;
     let took = started.elapsed();
     drop(held);
     let (later, _) = service.post_json("/money/increase", &body).await;

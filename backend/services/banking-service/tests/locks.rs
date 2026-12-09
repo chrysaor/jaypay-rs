@@ -21,7 +21,15 @@ async fn a_registration_that_waits_too_long_for_the_lock_of_a_member_is_told_to_
         .unwrap();
     let started = Instant::now();
 
-    let (status, answer) = service.post_json("/banking/account/register", &body).await;
+    let (status, answer) = service
+        .send_once(
+            service
+                .client()
+                .post(format!("{}/banking/account/register", service.service))
+                .header("content-type", "application/json")
+                .body(body.clone()),
+        )
+        .await;
     let took = started.elapsed();
     drop(held);
     let (later, _) = service.post_json("/banking/account/register", &body).await;
