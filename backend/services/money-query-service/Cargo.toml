@@ -21,5 +21,6 @@ uuid.workspace = true
 [dev-dependencies]
 outlast = { workspace = true, features = ["outbox"] }
 money-service.workspace = true
+rdkafka.workspace = true
 rskafka.workspace = true
 testcontainers.workspace = true

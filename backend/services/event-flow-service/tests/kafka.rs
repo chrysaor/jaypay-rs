@@ -40,17 +40,8 @@ async fn timeline_with(flows: &EventFlow, flow_id: &str, step_count: usize) -> S
     panic!("the flow {flow_id} did not reach {step_count} steps within 60 seconds");
 }
 
-async fn read_through(flows: &EventFlow, records: i64) {
-    for _ in 0..600 {
-        let read = flows
-            .rows("SELECT coalesce(sum(next_offset), 0)::bigint FROM kafka_consumer_offset")
-            .await;
-        if read == records {
-            return;
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the consumer did not read {records} records within 60 seconds");
+async fn read_through(kafka: &Kafka, records: i64) {
+    support::group::read_through(&kafka.from_host, event_flow_service::GROUP, TOPIC, records).await;
 }
 
 async fn produce_raw(broker: &str, value: &str) {
@@ -99,12 +90,9 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     for id in &ids {
         first.push(timeline_with(&flows, id, 2).await);
     }
-    read_through(&flows, 13).await;
+    read_through(&kafka, 13).await;
     consumer.stop();
-    sqlx::query("DELETE FROM kafka_consumer_offset")
-        .execute(flows.database.pool())
-        .await
-        .unwrap();
+    support::group::forgets(&kafka.from_host, event_flow_service::GROUP).await;
 
     let again = event_flow_service::consume(
         &kafka.from_host,
@@ -114,7 +102,7 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     );
     events.publish(step(&ids[0], "RECEIVER_CREDITED"));
     let finished = timeline_with(&flows, &ids[0], 3).await;
-    read_through(&flows, 14).await;
+    read_through(&kafka, 14).await;
     again.stop();
 
     assert!(finished.contains(r#""status":"SUCCEEDED""#), "{finished}");
@@ -128,8 +116,8 @@ async fn records_the_steps_its_producers_send_and_records_each_once_when_it_read
     assert_eq!(flows.rows("SELECT count(*) FROM flow").await, 6);
     assert_eq!(
         flows
-            .rows("SELECT count(DISTINCT consumer_group) FROM kafka_consumer_offset WHERE consumer_group = 'event-flow-service'")
+            .rows("SELECT count(*) FROM kafka_consumer_offset")
             .await,
-        1
+        0
     );
 }

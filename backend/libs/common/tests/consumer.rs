@@ -11,7 +11,7 @@ use jaypay_common::{
     consumer::{Consumer, Handler, Refused, Subscription},
     database::Database,
 };
-use support::{create_topic, eventually, kafka, postgres, produce};
+use support::{commits, committed, create_topic, eventually, kafka, postgres, produce};
 use tokio::time::sleep;
 
 const GROUP: &str = "test-group";
@@ -132,20 +132,21 @@ async fn parked(database: &Database) -> Vec<ParkedRow> {
     .unwrap()
 }
 
-async fn stored(database: &Database) -> Vec<(i32, i64)> {
-    sqlx::query_as(
-        "SELECT kafka_partition, next_offset FROM kafka_consumer_offset \
-         WHERE consumer_group = $1 AND topic = $2 ORDER BY kafka_partition",
+async fn left_by_the_release_before(database: &Database, next: i64) {
+    sqlx::query(
+        "INSERT INTO kafka_consumer_offset (consumer_group, topic, kafka_partition, next_offset) \
+         VALUES ($1, $2, 0, $3)",
     )
     .bind(GROUP)
     .bind(TOPIC)
-    .fetch_all(database.pool())
+    .bind(next)
+    .execute(database.pool())
     .await
-    .unwrap()
+    .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_on_after_the_stored_offsets()
+async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_on_after_the_offsets_of_the_group()
  {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
@@ -160,12 +161,7 @@ async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_
         first.values().len() == 6
     })
     .await;
-    for _ in 0..100 {
-        if stored(&database).await == [(0, 2), (1, 1), (2, 3)] {
-            break;
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
+    commits(&broker, GROUP, TOPIC, &[(0, 2), (1, 1), (2, 3)]).await;
     consumer.stop();
     produce(&broker, TOPIC, 0, &["a2"]).await;
     produce(&broker, TOPIC, 2, &["c3"]).await;
@@ -184,7 +180,113 @@ async fn reads_every_partition_from_its_earliest_record_and_a_new_consumer_goes_
     let mut after = second.values();
     after.sort();
     assert_eq!(after, ["a2", "c3"]);
-    assert_eq!(stored(&database).await, [(0, 3), (1, 1), (2, 4)]);
+    commits(&broker, GROUP, TOPIC, &[(0, 3), (1, 1), (2, 4)]).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn starts_at_the_offset_the_release_before_stored_when_the_group_holds_none() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "a1", "a2", "a3"]).await;
+    left_by_the_release_before(&database, 2).await;
+    let collected = Collected::default();
+
+    let consumer = start(&broker, &database, &collected);
+    commits(&broker, GROUP, TOPIC, &[(0, 4)]).await;
+    consumer.stop();
+
+    assert_eq!(collected.values(), ["a2", "a3"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn goes_on_after_the_offset_of_the_group_and_not_after_the_one_the_release_before_stored() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0", "a1"]).await;
+    let first = Collected::default();
+    let consumer = start(&broker, &database, &first);
+    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
+    consumer.stop();
+    left_by_the_release_before(&database, 0).await;
+    produce(&broker, TOPIC, 0, &["a2"]).await;
+    let second = Collected::default();
+
+    let consumer = start(&broker, &database, &second);
+    commits(&broker, GROUP, TOPIC, &[(0, 3)]).await;
+    consumer.stop();
+
+    assert_eq!(first.values(), ["a0", "a1"]);
+    assert_eq!(second.values(), ["a2"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reads_without_the_table_of_the_release_before() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    produce(&broker, TOPIC, 0, &["a0"]).await;
+    sqlx::query("DROP TABLE kafka_consumer_offset")
+        .execute(database.pool())
+        .await
+        .unwrap();
+    let collected = Collected::default();
+
+    let consumer = start(&broker, &database, &collected);
+    commits(&broker, GROUP, TOPIC, &[(0, 1)]).await;
+    consumer.stop();
+
+    assert_eq!(collected.values(), ["a0"]);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_consumers_of_one_group_share_the_partitions_and_one_reads_them_all_after_the_other_stopped()
+ {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 2).await;
+    let (one, other) = (Collected::default(), Collected::default());
+    let first = start(&broker, &database, &one);
+    let second = start(&broker, &database, &other);
+    let mut sent = Vec::new();
+    for round in 0..300 {
+        if !one.values().is_empty() && !other.values().is_empty() {
+            break;
+        }
+        let (even, odd) = (format!("a{round}"), format!("b{round}"));
+        produce(&broker, TOPIC, 0, &[&even]).await;
+        produce(&broker, TOPIC, 1, &[&odd]).await;
+        sent.extend([even, odd]);
+        sleep(Duration::from_millis(200)).await;
+    }
+    eventually("the two consumers read every record", || {
+        let read = [one.values(), other.values()].concat();
+        sent.iter().all(|value| read.contains(value))
+    })
+    .await;
+    let last_of = |collected: &Collected| {
+        collected
+            .values()
+            .last()
+            .and_then(|value| value.chars().next())
+    };
+    let shared = (last_of(&one), last_of(&other));
+
+    first.stop();
+    produce(&broker, TOPIC, 0, &["a-last"]).await;
+    produce(&broker, TOPIC, 1, &["b-last"]).await;
+    eventually("the consumer that stays reads both partitions", || {
+        let read = other.values();
+        read.contains(&"a-last".to_owned()) && read.contains(&"b-last".to_owned())
+    })
+    .await;
+    second.stop();
+
+    assert!(shared.0.is_some() && shared.1.is_some());
+    assert_ne!(shared.0, shared.1);
+    assert!(!one.values().contains(&"a-last".to_owned()));
+    assert!(!one.values().contains(&"b-last".to_owned()));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -208,7 +310,7 @@ async fn hands_a_record_again_until_its_handler_takes_it_and_keeps_the_order_of_
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn reads_a_partition_again_from_its_stored_offset_after_its_handler_panicked() {
+async fn hands_a_record_again_after_its_handler_panicked() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
     create_topic(&broker, TOPIC, 1).await;
@@ -246,20 +348,13 @@ async fn reads_a_topic_that_appears_after_it_started() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn starts_again_at_the_earliest_record_when_kafka_no_longer_holds_the_stored_offset() {
+async fn starts_again_at_the_earliest_record_when_kafka_no_longer_holds_the_offset_the_release_before_stored()
+ {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
     create_topic(&broker, TOPIC, 1).await;
     produce(&broker, TOPIC, 0, &["a0", "a1"]).await;
-    sqlx::query(
-        "INSERT INTO kafka_consumer_offset (consumer_group, topic, kafka_partition, next_offset) \
-         VALUES ($1, $2, 0, 1000)",
-    )
-    .bind(GROUP)
-    .bind(TOPIC)
-    .execute(database.pool())
-    .await
-    .unwrap();
+    left_by_the_release_before(&database, 1000).await;
     let collected = Collected::default();
 
     let consumer = start(&broker, &database, &collected);
@@ -267,16 +362,10 @@ async fn starts_again_at_the_earliest_record_when_kafka_no_longer_holds_the_stor
         collected.values().len() == 2
     })
     .await;
-    for _ in 0..100 {
-        if stored(&database).await == [(0, 2)] {
-            break;
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
+    commits(&broker, GROUP, TOPIC, &[(0, 2)]).await;
     consumer.stop();
 
     assert_eq!(collected.values(), ["a0", "a1"]);
-    assert_eq!(stored(&database).await, [(0, 2)]);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -383,7 +472,7 @@ async fn parks_a_record_after_its_handler_asked_for_it_again_the_given_number_of
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_parked_row_and_the_offset_behind_it_are_stored_together() {
+async fn a_parked_record_moves_the_offset_of_the_group_past_it() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
     create_topic(&broker, TOPIC, 1).await;
@@ -391,21 +480,10 @@ async fn the_parked_row_and_the_offset_behind_it_are_stored_together() {
     let collected = Collected::default().never_taking("broken");
 
     let consumer = start(&broker, &database, &collected);
-    eventually("the record is handed to its handler", || {
-        collected.attempts("broken") == 1
-    })
-    .await;
-    let mut offset = stored(&database).await;
-    for _ in 0..50 {
-        if !offset.is_empty() {
-            break;
-        }
-        sleep(Duration::from_millis(100)).await;
-        offset = stored(&database).await;
-    }
+    commits(&broker, GROUP, TOPIC, &[(0, 1)]).await;
     consumer.stop();
 
-    assert_eq!(offset, [(0, 1)]);
+    assert_eq!(collected.attempts("broken"), 1);
     assert_eq!(parked(&database).await.len(), 1);
 }
 
@@ -456,7 +534,7 @@ async fn a_record_stays_with_its_handler_while_the_parking_table_cannot_be_writt
     })
     .await;
     assert_eq!(collected.values(), Vec::<String>::new());
-    assert_eq!(stored(&database).await, []);
+    assert_eq!(committed(&broker, GROUP, TOPIC).await, []);
     sqlx::query("ALTER TABLE kafka_parked_record_away RENAME TO kafka_parked_record")
         .execute(database.pool())
         .await

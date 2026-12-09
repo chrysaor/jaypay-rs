@@ -1,31 +1,41 @@
 use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
+    collections::HashMap,
+    sync::{
+        Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
 use opentelemetry::{global, propagation::Extractor};
-use rskafka::{
-    BackoffConfig,
-    client::{
-        Client, ClientBuilder,
-        error::{Error as KafkaError, ProtocolError},
-        partition::{OffsetAt, PartitionClient, UnknownTopicHandling},
+use rdkafka::{
+    ClientConfig, ClientContext, Message, Offset, Statistics, TopicPartitionList,
+    config::RDKafkaLogLevel,
+    consumer::{
+        BaseConsumer, Consumer as _, ConsumerContext, Rebalance, StreamConsumer,
+        stream_consumer::StreamPartitionQueue,
     },
-    record::RecordAndOffset,
+    error::{KafkaError, KafkaResult},
+    message::{Headers as _, OwnedMessage},
 };
 use tokio::{
-    task::{AbortHandle, JoinSet},
-    time::sleep,
+    runtime::Handle,
+    task::{AbortHandle, JoinHandle, spawn_blocking},
+    time::{sleep, timeout},
 };
-use tracing::{Instrument, info_span, warn};
+use tracing::{Instrument, debug, info, info_span, warn};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{database::Database, metrics::Metrics};
 
-pub const FETCH_BYTES: i32 = 1_048_576;
-pub const FETCH_WAIT_MS: i32 = 500;
-pub const TOPIC_REFRESH: Duration = Duration::from_secs(5);
+pub const FETCH_KILOBYTES: &str = "1024";
+pub const FETCH_WAIT_MS: &str = "500";
+pub const TOPIC_REFRESH_MS: &str = "5000";
+pub const OFFSETS_COMMITTED_EVERY_MS: &str = "1000";
+pub const BEHIND_COUNTED_EVERY_MS: &str = "1000";
+pub const MEMBER_MISSED_AFTER_MS: &str = "10000";
+pub const QUEUE_ASKED_EVERY: Duration = Duration::from_secs(1);
+pub const KAFKA_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 pub const FIRST_RETRY: Duration = Duration::from_millis(500);
 pub const LAST_RETRY: Duration = Duration::from_secs(30);
 pub const TRIES_BEFORE_PARKING: u32 = 8;
@@ -71,6 +81,7 @@ impl Subscription {
 
 pub struct Consumer {
     reading: AbortHandle,
+    partitions: Arc<Partitions>,
 }
 
 impl Consumer {
@@ -80,39 +91,195 @@ impl Consumer {
         metrics: &Metrics,
         handler: H,
     ) -> Self {
-        let offsets = Offsets {
-            database,
-            group: subscription.group,
-            topic: subscription.topic,
-            tries_before_parking: subscription.tries_before_parking,
-        };
-        let reading = tokio::spawn(read_every_partition(
+        let partitions = Arc::new(Partitions::default());
+        let reading = tokio::spawn(read_the_topic(
             subscription,
-            offsets,
+            database,
             metrics.clone(),
             Arc::new(handler),
+            partitions.clone(),
         ));
         Self {
             reading: reading.abort_handle(),
+            partitions,
         }
     }
 
     pub fn stop(&self) {
+        self.partitions.stopped.store(true, Ordering::SeqCst);
         self.reading.abort();
+        for (_, read) in held(&self.partitions.read).drain() {
+            read.abort();
+        }
     }
 }
 
-#[derive(Clone)]
-struct Offsets {
-    database: Database,
+#[derive(Default)]
+struct Partitions {
+    read: Mutex<HashMap<i32, AbortHandle>>,
+    at: Mutex<HashMap<i32, i64>>,
+    ends: Mutex<HashMap<i32, i64>>,
+    stopped: AtomicBool,
+}
+
+fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
+    lock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+type Reader<H> = StreamConsumer<Reading<H>>;
+
+struct Reading<H: Handler> {
     group: &'static str,
     topic: &'static str,
     tries_before_parking: u32,
+    database: Database,
+    metrics: Metrics,
+    handler: Arc<H>,
+    partitions: Arc<Partitions>,
+    runtime: Handle,
+    reader: OnceLock<Weak<Reader<H>>>,
 }
 
-impl Offsets {
-    async fn next(&self, partition: i32) -> Result<Option<i64>, sqlx::Error> {
-        sqlx::query_scalar(
+impl<H: Handler> ClientContext for Reading<H> {
+    fn log(&self, level: RDKafkaLogLevel, facility: &str, message: &str) {
+        match level {
+            RDKafkaLogLevel::Emerg
+            | RDKafkaLogLevel::Alert
+            | RDKafkaLogLevel::Critical
+            | RDKafkaLogLevel::Error
+            | RDKafkaLogLevel::Warning => {
+                warn!(topic = self.topic, facility, "The Kafka client: {message}");
+            }
+            _ => debug!(topic = self.topic, facility, "The Kafka client: {message}"),
+        }
+    }
+
+    fn error(&self, error: KafkaError, reason: &str) {
+        warn!(topic = self.topic, error = %error, "The Kafka client failed: {reason}");
+    }
+
+    fn stats(&self, statistics: Statistics) {
+        let Some(topic) = statistics.topics.get(self.topic) else {
+            return;
+        };
+        for counted in topic.partitions.values() {
+            let partition = counted.partition;
+            if !held(&self.partitions.read).contains_key(&partition) {
+                continue;
+            }
+            if counted.hi_offset < 0 {
+                continue;
+            }
+            held(&self.partitions.ends).insert(partition, counted.hi_offset);
+            if held(&self.partitions.at).contains_key(&partition) {
+                self.count_behind(partition);
+            } else if counted.consumer_lag >= 0 {
+                self.metrics
+                    .behind(self.group, self.topic, partition, counted.consumer_lag);
+            } else if counted.lo_offset >= 0 {
+                self.metrics.behind(
+                    self.group,
+                    self.topic,
+                    partition,
+                    counted.hi_offset - counted.lo_offset,
+                );
+            }
+        }
+    }
+}
+
+impl<H: Handler> ConsumerContext for Reading<H> {
+    fn pre_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
+        match rebalance {
+            Rebalance::Assign(_) => {}
+            Rebalance::Revoke(taken) => {
+                for partition in self.of_the_topic(taken) {
+                    self.stop_reading(partition);
+                }
+            }
+            Rebalance::Error(failure) => {
+                warn!(topic = self.topic, error = %failure, "The group could not share the partitions, and every partition stops until it does");
+                let read: Vec<i32> = held(&self.partitions.read).keys().copied().collect();
+                for partition in read {
+                    self.stop_reading(partition);
+                }
+            }
+        }
+    }
+
+    fn post_rebalance(&self, _: &BaseConsumer<Self>, rebalance: &Rebalance<'_>) {
+        if let Rebalance::Assign(given) = rebalance {
+            for partition in self.of_the_topic(given) {
+                self.start_reading(partition);
+            }
+        }
+    }
+}
+
+impl<H: Handler> Reading<H> {
+    fn of_the_topic(&self, list: &TopicPartitionList) -> Vec<i32> {
+        list.elements()
+            .iter()
+            .filter(|element| element.topic() == self.topic)
+            .map(|element| element.partition())
+            .collect()
+    }
+
+    fn stop_reading(&self, partition: i32) {
+        if let Some(read) = held(&self.partitions.read).remove(&partition) {
+            read.abort();
+        }
+        held(&self.partitions.at).remove(&partition);
+        held(&self.partitions.ends).remove(&partition);
+        self.metrics.behind(self.group, self.topic, partition, 0);
+        info!(
+            topic = self.topic,
+            partition, "The group gave a partition to another member"
+        );
+    }
+
+    fn start_reading(&self, partition: i32) {
+        if self.partitions.stopped.load(Ordering::SeqCst) {
+            return;
+        }
+        let Some(reader) = self.reader.get().and_then(Weak::upgrade) else {
+            return;
+        };
+        let Some(queue) = reader.split_partition_queue(self.topic, partition) else {
+            warn!(
+                topic = self.topic,
+                partition, "The group gave a partition that the client does not know"
+            );
+            return;
+        };
+        info!(
+            topic = self.topic,
+            partition, "The group gave a partition to this member"
+        );
+        let read = self.runtime.spawn(read_partition(reader, queue, partition));
+        if let Some(before) = held(&self.partitions.read).insert(partition, read.abort_handle()) {
+            before.abort();
+        }
+    }
+
+    fn count_behind(&self, partition: i32) {
+        let end = held(&self.partitions.ends).get(&partition).copied();
+        let at = held(&self.partitions.at).get(&partition).copied();
+        if let (Some(end), Some(at)) = (end, at) {
+            self.metrics
+                .behind(self.group, self.topic, partition, end - at);
+        }
+    }
+
+    fn is_at(&self, partition: i32, offset: i64) {
+        if held(&self.partitions.read).contains_key(&partition) {
+            held(&self.partitions.at).insert(partition, offset);
+            self.count_behind(partition);
+        }
+    }
+
+    async fn left_by_the_release_before(&self, partition: i32) -> Result<Option<i64>, sqlx::Error> {
+        let stored = sqlx::query_scalar(
             "SELECT next_offset FROM kafka_consumer_offset \
              WHERE consumer_group = $1 AND topic = $2 AND kafka_partition = $3",
         )
@@ -120,33 +287,29 @@ impl Offsets {
         .bind(self.topic)
         .bind(partition)
         .fetch_optional(&mut *self.database.acquire().await?)
-        .await
-    }
-
-    async fn store(&self, partition: i32, next: i64) -> Result<(), sqlx::Error> {
-        sqlx::query(
-            "INSERT INTO kafka_consumer_offset (consumer_group, topic, kafka_partition, next_offset) \
-             VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (consumer_group, topic, kafka_partition) \
-             DO UPDATE SET next_offset = excluded.next_offset",
-        )
-        .bind(self.group)
-        .bind(self.topic)
-        .bind(partition)
-        .bind(next)
-        .execute(&mut *self.database.acquire().await?)
-        .await?;
-        Ok(())
+        .await;
+        match stored {
+            Err(failure)
+                if failure
+                    .as_database_error()
+                    .and_then(|refused| refused.code())
+                    .as_deref()
+                    == Some(NO_SUCH_TABLE) =>
+            {
+                Ok(None)
+            }
+            other => other,
+        }
     }
 
     async fn park(
         &self,
         partition: i32,
-        record: &RecordAndOffset,
+        offset: i64,
+        value: Option<&[u8]>,
         error: &str,
         tries: u32,
     ) -> Result<(), sqlx::Error> {
-        let mut transaction = self.database.begin().await?;
         sqlx::query(
             "INSERT INTO kafka_parked_record \
              (consumer_group, topic, kafka_partition, kafka_offset, record_value, error, tries) \
@@ -156,248 +319,285 @@ impl Offsets {
         .bind(self.group)
         .bind(self.topic)
         .bind(partition)
-        .bind(record.offset)
-        .bind(record.record.value.as_deref())
+        .bind(offset)
+        .bind(value)
         .bind(error)
         .bind(i32::try_from(tries).unwrap_or(i32::MAX))
-        .execute(&mut *transaction)
+        .execute(&mut *self.database.acquire().await?)
         .await?;
-        sqlx::query(
-            "INSERT INTO kafka_consumer_offset (consumer_group, topic, kafka_partition, next_offset) \
-             VALUES ($1, $2, $3, $4) \
-             ON CONFLICT (consumer_group, topic, kafka_partition) \
-             DO UPDATE SET next_offset = greatest(kafka_consumer_offset.next_offset, excluded.next_offset)",
-        )
-        .bind(self.group)
-        .bind(self.topic)
-        .bind(partition)
-        .bind(record.offset + 1)
-        .execute(&mut *transaction)
-        .await?;
-        transaction.commit().await
+        Ok(())
     }
-}
 
-fn backoff() -> BackoffConfig {
-    BackoffConfig {
-        init_backoff: Duration::from_millis(100),
-        max_backoff: Duration::from_secs(5),
-        base: 3.,
-        deadline: Some(Duration::from_secs(30)),
-    }
-}
-
-async fn read_every_partition<H: Handler>(
-    subscription: Subscription,
-    offsets: Offsets,
-    metrics: Metrics,
-    handler: Arc<H>,
-) {
-    let mut partitions = JoinSet::new();
-    let mut reading = HashMap::new();
-    let mut client: Option<Client> = None;
-    loop {
-        while let Some(ended) = partitions.try_join_next_with_id() {
-            let id = ended.map_or_else(|failure| failure.id(), |(id, ())| id);
-            if let Some(partition) = reading.remove(&id) {
-                warn!(
-                    topic = subscription.topic,
-                    partition, "Reading a partition stopped, and starts again at its stored offset"
-                );
-            }
+    async fn starts_where_the_release_before_stopped(
+        &self,
+        reader: &Arc<Reader<H>>,
+        partition: i32,
+    ) {
+        let topic = self.topic;
+        let committed =
+            until_kafka_answers(topic, partition, "read the committed offset of", || {
+                let reader = reader.clone();
+                move || {
+                    let mut asked = TopicPartitionList::new();
+                    asked.add_partition(topic, partition);
+                    reader
+                        .committed_offsets(asked, KAFKA_ANSWERS_WITHIN)
+                        .map(|answered| {
+                            answered
+                                .elements()
+                                .iter()
+                                .any(|element| matches!(element.offset(), Offset::Offset(_)))
+                        })
+                }
+            })
+            .await;
+        if committed {
+            return;
         }
-        if client.is_none() {
-            match ClientBuilder::new(subscription.brokers.clone())
-                .backoff_config(backoff())
-                .build()
+        let Some(next) = until_done(
+            || self.left_by_the_release_before(partition),
+            "read the offset that the release before stored of",
+        )
+        .await
+        else {
+            return;
+        };
+        until_kafka_answers(topic, partition, "move to the stored offset of", || {
+            let reader = reader.clone();
+            move || reader.seek(topic, partition, Offset::Offset(next), KAFKA_ANSWERS_WITHIN)
+        })
+        .await;
+        info!(
+            topic,
+            partition,
+            offset = next,
+            "The group had no offset of a partition, and reading starts at the offset that the release before stored"
+        );
+    }
+
+    async fn take(&self, reader: &Reader<H>, record: &OwnedMessage) {
+        let (topic, group) = (self.topic, self.group);
+        let (partition, offset) = (record.partition(), record.offset());
+        self.is_at(partition, offset);
+        let span = info_span!(
+            "kafka consumer",
+            otel.name = format!("{topic} process"),
+            otel.kind = "consumer",
+            messaging.system = "kafka",
+            messaging.operation = "process",
+            messaging.destination.name = topic,
+            messaging.consumer.group.name = group,
+            messaging.destination.partition.id = partition,
+            messaging.kafka.offset = offset,
+        );
+        let _ = span.set_parent(global::get_text_map_propagator(|propagator| {
+            propagator.extract(&Carried::of(record))
+        }));
+        let parked = self.handle_or_park(record).instrument(span).await;
+        if parked {
+            self.metrics.parked(group, topic, partition);
+        }
+        self.metrics.handled(group, topic, partition);
+        if let Err(failure) = reader.store_offset(topic, partition, offset) {
+            warn!(topic, partition, offset, error = %failure, "Could not keep the offset of a handled record, and the group may hand it again");
+        }
+        self.is_at(partition, offset + 1);
+    }
+
+    async fn handle_or_park(&self, record: &OwnedMessage) -> bool {
+        let (partition, offset) = (record.partition(), record.offset());
+        let value = Arc::new(record.payload().map(<[u8]>::to_vec));
+        let mut wait = FIRST_RETRY;
+        let mut tries = 0_u32;
+        loop {
+            tries = tries.saturating_add(1);
+            let error = match self.asked(value.clone()).await {
+                Ok(()) => return false,
+                Err(Refused::Never(error)) => error,
+                Err(Refused::Later) if tries.is_multiple_of(self.tries_before_parking) => {
+                    format!("The handler asked {tries} times to get the record again later")
+                }
+                Err(Refused::Later) => {
+                    sleep(wait).await;
+                    wait = (wait * 2).min(LAST_RETRY);
+                    continue;
+                }
+            };
+            match self
+                .park(partition, offset, value.as_deref(), &error, tries)
                 .await
             {
-                Ok(connected) => client = Some(connected),
-                Err(failure) => warn!(
-                    topic = subscription.topic,
-                    error = %failure,
-                    "Could not connect to Kafka to read a topic"
-                ),
-            }
-        }
-        if let Some(connected) = &client {
-            match partitions_of(connected, subscription.topic).await {
-                Ok(found) => {
-                    for partition in found {
-                        if reading.values().any(|read| *read == partition) {
-                            continue;
-                        }
-                        match connected
-                            .partition_client(
-                                subscription.topic,
-                                partition,
-                                UnknownTopicHandling::Retry,
-                            )
-                            .await
-                        {
-                            Ok(partition_client) => {
-                                let started = partitions.spawn(read_partition(
-                                    partition_client,
-                                    subscription.group,
-                                    offsets.clone(),
-                                    metrics.clone(),
-                                    handler.clone(),
-                                ));
-                                reading.insert(started.id(), partition);
-                            }
-                            Err(failure) => warn!(
-                                topic = subscription.topic,
-                                partition,
-                                error = %failure,
-                                "Could not reach the leader of a partition"
-                            ),
-                        }
-                    }
+                Ok(()) => {
+                    warn!(
+                        topic = self.topic,
+                        partition,
+                        offset,
+                        error,
+                        tries,
+                        "Parked a record that its handler does not take, and went on to the next"
+                    );
+                    return true;
                 }
                 Err(failure) => {
-                    warn!(topic = subscription.topic, error = %failure, "Could not list the partitions of a topic");
-                    client = None;
+                    crate::database::noted(&failure);
+                    warn!(error = %failure, "Could not park a record, and will hand it to its handler again");
+                    sleep(wait).await;
+                    wait = (wait * 2).min(LAST_RETRY);
                 }
             }
         }
-        sleep(TOPIC_REFRESH).await;
+    }
+
+    async fn asked(&self, value: Arc<Option<Vec<u8>>>) -> Result<(), Refused> {
+        let handler = self.handler.clone();
+        let mut handling = Handling(tokio::spawn(
+            async move { handler.handle(value.as_deref()).await }.in_current_span(),
+        ));
+        match (&mut handling.0).await {
+            Ok(answer) => answer,
+            Err(failure) => {
+                warn!(topic = self.topic, error = %failure, "The handler of a record stopped without an answer, and gets the record again");
+                Err(Refused::Later)
+            }
+        }
     }
 }
 
-async fn partitions_of(client: &Client, topic: &str) -> Result<Vec<i32>, KafkaError> {
-    Ok(client
-        .list_topics()
-        .await?
-        .into_iter()
-        .find(|found| found.name == topic)
-        .map(|found| found.partitions.into_iter().collect())
-        .unwrap_or_default())
+const NO_SUCH_TABLE: &str = "42P01";
+
+struct Handling(JoinHandle<Result<(), Refused>>);
+
+impl Drop for Handling {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+async fn read_the_topic<H: Handler>(
+    subscription: Subscription,
+    database: Database,
+    metrics: Metrics,
+    handler: Arc<H>,
+    partitions: Arc<Partitions>,
+) {
+    let topic = subscription.topic;
+    let reader = loop {
+        let reading = Reading {
+            group: subscription.group,
+            topic,
+            tries_before_parking: subscription.tries_before_parking,
+            database: database.clone(),
+            metrics: metrics.clone(),
+            handler: handler.clone(),
+            partitions: partitions.clone(),
+            runtime: Handle::current(),
+            reader: OnceLock::new(),
+        };
+        match client(&subscription).create_with_context::<_, Reader<H>>(reading) {
+            Ok(created) => break Arc::new(created),
+            Err(failure) => {
+                warn!(topic, error = %failure, "Could not make the Kafka client that reads a topic");
+                sleep(LAST_RETRY).await;
+            }
+        }
+    };
+    let _ = reader.context().reader.set(Arc::downgrade(&reader));
+    while let Err(failure) = reader.subscribe(&[topic]) {
+        warn!(topic, error = %failure, "Could not ask the group for the partitions of a topic");
+        sleep(FIRST_RETRY).await;
+    }
+    loop {
+        let outside = match reader.recv().await {
+            Ok(record) => (record.partition(), record.offset()),
+            Err(failure) => {
+                warn!(topic, error = %failure, "Kafka answered the reader of a topic with an error");
+                sleep(FIRST_RETRY).await;
+                continue;
+            }
+        };
+        let (partition, offset) = outside;
+        until_kafka_answers(topic, partition, "go back to a record of", || {
+            let reader = reader.clone();
+            move || {
+                reader.seek(
+                    topic,
+                    partition,
+                    Offset::Offset(offset),
+                    KAFKA_ANSWERS_WITHIN,
+                )
+            }
+        })
+        .await;
+        warn!(
+            topic,
+            partition,
+            offset,
+            "A record came outside the queue of its partition, and the partition is read again from that record"
+        );
+    }
+}
+
+fn client(subscription: &Subscription) -> ClientConfig {
+    let mut config = ClientConfig::new();
+    config
+        .set("bootstrap.servers", subscription.brokers.join(","))
+        .set("group.id", subscription.group)
+        .set("partition.assignment.strategy", "cooperative-sticky")
+        .set("session.timeout.ms", MEMBER_MISSED_AFTER_MS)
+        .set("enable.auto.commit", "true")
+        .set("auto.commit.interval.ms", OFFSETS_COMMITTED_EVERY_MS)
+        .set("enable.auto.offset.store", "false")
+        .set("auto.offset.reset", "earliest")
+        .set("topic.metadata.refresh.interval.ms", TOPIC_REFRESH_MS)
+        .set("statistics.interval.ms", BEHIND_COUNTED_EVERY_MS)
+        .set("fetch.wait.max.ms", FETCH_WAIT_MS)
+        .set("queued.max.messages.kbytes", FETCH_KILOBYTES)
+        .set_log_level(RDKafkaLogLevel::Warning);
+    config
 }
 
 async fn read_partition<H: Handler>(
-    client: PartitionClient,
-    group: &'static str,
-    offsets: Offsets,
-    metrics: Metrics,
-    handler: Arc<H>,
+    reader: Arc<Reader<H>>,
+    queue: StreamPartitionQueue<Reading<H>>,
+    partition: i32,
 ) {
-    let partition = client.partition();
-    let topic = offsets.topic;
-    let mut next = until_done(|| offsets.next(partition), "read the offset of").await;
+    let reading = reader.context().clone();
+    reading
+        .starts_where_the_release_before_stopped(&reader, partition)
+        .await;
     loop {
-        let offset = match next {
-            Some(offset) => offset,
-            None => match client.get_offset(OffsetAt::Earliest).await {
-                Ok(earliest) => earliest,
-                Err(failure) => {
-                    warn!(topic, partition, error = %failure, "Could not read the earliest offset of a partition");
-                    sleep(FIRST_RETRY).await;
-                    continue;
-                }
-            },
-        };
-        let (records, end) = match client
-            .fetch_records(offset, 1..FETCH_BYTES, FETCH_WAIT_MS)
-            .await
-        {
-            Ok(fetched) => fetched,
-            Err(KafkaError::ServerError {
-                protocol_error: ProtocolError::OffsetOutOfRange,
-                ..
-            }) => {
-                warn!(
-                    topic,
-                    partition,
-                    offset,
-                    "Kafka no longer holds the next record of a partition, so reading starts again at the earliest"
-                );
-                next = None;
-                continue;
-            }
-            Err(failure) => {
-                warn!(topic, partition, error = %failure, "Could not fetch the records of a partition");
+        let record = match timeout(QUEUE_ASKED_EVERY, queue.recv()).await {
+            Err(_) => continue,
+            Ok(Ok(record)) => record.detach(),
+            Ok(Err(failure)) => {
+                warn!(topic = reading.topic, partition, error = %failure, "Kafka answered the reader of a partition with an error");
                 sleep(FIRST_RETRY).await;
-                next = Some(offset);
                 continue;
             }
         };
-        metrics.behind(group, topic, partition, end - offset);
-        let mut handled = None;
-        for record in records.iter().filter(|record| record.offset >= offset) {
-            let span = info_span!(
-                "kafka consumer",
-                otel.name = format!("{topic} process"),
-                otel.kind = "consumer",
-                messaging.system = "kafka",
-                messaging.operation = "process",
-                messaging.destination.name = topic,
-                messaging.consumer.group.name = group,
-                messaging.destination.partition.id = partition,
-                messaging.kafka.offset = record.offset,
-            );
-            let _ = span.set_parent(global::get_text_map_propagator(|propagator| {
-                propagator.extract(&Headers(&record.record.headers))
-            }));
-            let parked = handle_or_park(handler.as_ref(), &offsets, partition, record)
-                .instrument(span)
-                .await;
-            if parked {
-                metrics.parked(group, topic, partition);
-            }
-            metrics.handled(group, topic, partition);
-            metrics.behind(group, topic, partition, end - record.offset - 1);
-            handled = Some(record.offset + 1);
-        }
-        if let Some(after) = handled {
-            until_done(|| offsets.store(partition, after), "store the offset of").await;
-            next = Some(after);
-        } else {
-            next = Some(offset);
-        }
+        reading.take(&reader, &record).await;
     }
 }
 
-async fn handle_or_park<H: Handler>(
-    handler: &H,
-    offsets: &Offsets,
+async fn until_kafka_answers<T: Send + 'static, A: FnOnce() -> KafkaResult<T> + Send + 'static>(
+    topic: &'static str,
     partition: i32,
-    record: &RecordAndOffset,
-) -> bool {
+    what: &'static str,
+    ask: impl Fn() -> A,
+) -> T {
     let mut wait = FIRST_RETRY;
-    let mut tries = 0_u32;
     loop {
-        tries = tries.saturating_add(1);
-        let error = match handler.handle(record.record.value.as_deref()).await {
-            Ok(()) => return false,
-            Err(Refused::Never(error)) => error,
-            Err(Refused::Later) if tries.is_multiple_of(offsets.tries_before_parking) => {
-                format!("The handler asked {tries} times to get the record again later")
-            }
-            Err(Refused::Later) => {
-                sleep(wait).await;
-                wait = (wait * 2).min(LAST_RETRY);
-                continue;
-            }
-        };
-        match offsets.park(partition, record, &error, tries).await {
-            Ok(()) => {
-                warn!(
-                    topic = offsets.topic,
-                    partition,
-                    offset = record.offset,
-                    error,
-                    tries,
-                    "Parked a record that its handler does not take, and went on to the next"
-                );
-                return true;
+        match spawn_blocking(ask()).await {
+            Ok(Ok(answer)) => return answer,
+            Ok(Err(failure)) => {
+                warn!(topic, partition, error = %failure, "Could not {what} a partition, and will try again");
             }
             Err(failure) => {
-                crate::database::noted(&failure);
-                warn!(error = %failure, "Could not park a record, and will hand it to its handler again");
-                sleep(wait).await;
-                wait = (wait * 2).min(LAST_RETRY);
+                warn!(topic, partition, error = %failure, "Could not {what} a partition, and will try again");
             }
         }
+        sleep(wait).await;
+        wait = (wait * 2).min(LAST_RETRY);
     }
 }
 
@@ -419,16 +619,33 @@ async fn until_done<T, F: Future<Output = Result<T, sqlx::Error>>>(
     }
 }
 
-struct Headers<'a>(&'a BTreeMap<String, Vec<u8>>);
+struct Carried<'a>(Vec<(&'a str, &'a [u8])>);
 
-impl Extractor for Headers<'_> {
+impl<'a> Carried<'a> {
+    fn of(record: &'a OwnedMessage) -> Self {
+        Self(
+            record
+                .headers()
+                .map(|headers| {
+                    headers
+                        .iter()
+                        .filter_map(|header| header.value.map(|value| (header.key, value)))
+                        .collect()
+                })
+                .unwrap_or_default(),
+        )
+    }
+}
+
+impl Extractor for Carried<'_> {
     fn get(&self, key: &str) -> Option<&str> {
         self.0
-            .get(key)
-            .and_then(|value| std::str::from_utf8(value).ok())
+            .iter()
+            .find(|(carried, _)| *carried == key)
+            .and_then(|(_, value)| std::str::from_utf8(value).ok())
     }
 
     fn keys(&self) -> Vec<&str> {
-        self.0.keys().map(String::as_str).collect()
+        self.0.iter().map(|(key, _)| *key).collect()
     }
 }
