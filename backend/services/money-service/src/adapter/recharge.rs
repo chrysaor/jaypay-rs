@@ -1,11 +1,11 @@
-use durably::outbox::{BoxError, Message, Transport};
-use durably::saga::{Delivery, Saga, Step, deliver};
 use jaypay_common::instant::text_in_millis;
 use jaypay_common::{
     metrics::Metrics,
     producer::Producer,
     trace_context::{carried, continued},
 };
+use outlast::outbox::{BoxError, Message, Transport};
+use outlast::saga::{Delivery, Saga, Step, deliver};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sqlx::{PgConnection, PgPool, PgTransaction};
@@ -190,7 +190,7 @@ impl Recharge {
         &self,
         transaction: &mut PgTransaction<'_>,
         order: RechargeOrder,
-    ) -> Result<(), durably::saga::Error> {
+    ) -> Result<(), outlast::saga::Error> {
         let delivery = deliver(
             transaction,
             self,
@@ -265,7 +265,7 @@ pub async fn tell_recharged(
         amount: change.amount,
         recharged_at: text_in_millis(OffsetDateTime::now_utc()),
     };
-    durably::outbox::publish(
+    outlast::outbox::publish(
         connection,
         &format!("{WALLET_RECHARGED}:{}", change.membership_id),
         WALLET_RECHARGED,

@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use durably::outbox::{BoxError, Message, Transport};
+use outlast::outbox::{BoxError, Message, Transport};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgPool, Row, postgres::PgRow};
@@ -111,7 +111,7 @@ pub(super) async fn publish_refund_event(
             },
         },
     });
-    durably::outbox::publish(
+    outlast::outbox::publish(
         &mut **transaction,
         &merchant_webhook_key(&refund.merchant),
         kind.as_str(),
@@ -751,9 +751,9 @@ impl WebhookStore for PgStore {
                         count(*) FILTER (WHERE delivery_status = 'PENDING') AS pending, \
                         coalesce(extract(epoch FROM now() - min(created_at) \
                                  FILTER (WHERE delivery_status = 'PENDING')), 0)::bigint AS oldest, \
-                        (SELECT count(*) FROM durably_outbox) AS outbox, \
+                        (SELECT count(*) FROM outlast_outbox) AS outbox, \
                         (SELECT coalesce(extract(epoch FROM now() - min(published_at)), 0)::bigint \
-                         FROM durably_outbox) AS outbox_oldest \
+                         FROM outlast_outbox) AS outbox_oldest \
                  FROM webhook_delivery WHERE delivery_status <> 'SUCCEEDED'"
             ))))
             .await?

@@ -98,7 +98,7 @@ for attempt in $(seq 30); do
 done
 
 ledger_summary="The ledger that money-service reconciled does not match the wallets $(random)"
-outbox_summary="A message of money-service has waited 6m in durably_outbox $(random)"
+outbox_summary="A message of money-service has waited 6m in outlast_outbox $(random)"
 amtool alert add alertname=LedgerDoesNotReconcile severity=critical service=money-service "--annotation=summary=$ledger_summary" >/dev/null &&
   amtool alert add alertname=ServiceDown severity=critical service=remittance-service "--annotation=summary=Prometheus has not reached remittance-service" >/dev/null &&
   amtool alert add alertname=RemittanceSweepGaveUp severity=warning service=remittance-service "--annotation=summary=2 remittances are unfinished" >/dev/null &&

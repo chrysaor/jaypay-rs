@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
-durably = { workspace = true, features = ["deadline", "events", "outbox", "saga"] }
+outlast = { workspace = true, features = ["deadline", "events", "outbox", "saga"] }
 fail-parallel = { workspace = true, optional = true }
 jaypay-common.workspace = true
 prometheus-client.workspace = true
@@ -25,13 +25,13 @@ uuid.workspace = true
 failpoints = [
     "dep:fail-parallel",
     "fail-parallel/failpoints",
-    "durably/failpoints",
+    "outlast/failpoints",
 ]
 
 [dev-dependencies]
 jsonschema.workspace = true
 banking-service.workspace = true
-durably = { workspace = true, features = ["inbox"] }
+outlast = { workspace = true, features = ["inbox"] }
 money-service = { workspace = true, features = ["failpoints"] }
 opentelemetry.workspace = true
 opentelemetry_sdk.workspace = true

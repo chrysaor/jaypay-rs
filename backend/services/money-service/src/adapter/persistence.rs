@@ -1,7 +1,7 @@
-use durably::deadline::DeadlineId;
-use durably::events::{Appended, Expected, NewEvent, Stream, append};
-use durably::saga::Saga;
 use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
+use outlast::deadline::DeadlineId;
+use outlast::events::{Appended, Expected, NewEvent, Stream, append};
+use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
@@ -165,7 +165,7 @@ const WALLET_STREAM: &str = "wallet";
 
 const WALLETS_NOT_MATCHING_EVENTS: &str = "\
     WITH imported AS ( \
-        SELECT stream_id, max(version) AS version FROM durably_event \
+        SELECT stream_id, max(version) AS version FROM outlast_event \
         WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-imported' GROUP BY stream_id \
     ), folded AS ( \
         SELECT event.stream_id, sum(CASE \
@@ -175,7 +175,7 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
             WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
-        FROM durably_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
+        FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
         WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(imported.version, 0) \
         GROUP BY event.stream_id \
     ) \
@@ -371,7 +371,7 @@ impl Store for PgMoney {
              UNION ALL \
              SELECT change.request_id, change.membership_id::text, change.amount, \
              'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
-             deadline.id FROM durably_deadline deadline \
+             deadline.id FROM outlast_deadline deadline \
              JOIN wallet_change change ON change.request_id = deadline.payload #>> '{}' \
              WHERE deadline.failed_at IS NOT NULL \
              ORDER BY review_needed_at, request_id",
@@ -397,10 +397,10 @@ impl Store for PgMoney {
 
     async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
         let pool = self.database.pool();
-        let deadlines = durably::deadline::late(pool, longer_than, shown)
+        let deadlines = outlast::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = durably::outbox::late(pool, longer_than, shown)
+        let messages = outlast::outbox::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
         Ok(LateWork {
@@ -702,7 +702,7 @@ impl Work for PgWork {
             return Ok(DeadlineRunAgain::NotFailed);
         };
         let payload: Option<Value> = sqlx::query_scalar(
-            "SELECT payload FROM durably_deadline \
+            "SELECT payload FROM outlast_deadline \
              WHERE id = $1 AND failed_at IS NOT NULL FOR UPDATE",
         )
         .bind(id)
@@ -716,7 +716,7 @@ impl Work for PgWork {
             return Ok(DeadlineRunAgain::NamesNoTopUp);
         };
         Ok(
-            if durably::deadline::run_again(&mut *self.transaction, DeadlineId(id))
+            if outlast::deadline::run_again(&mut *self.transaction, DeadlineId(id))
                 .await
                 .map_err(failed)?
             {
@@ -735,7 +735,7 @@ impl Work for PgWork {
         };
         let waiting: Option<(String, String, bool)> = sqlx::query_as(
             "SELECT key, kind, lease_until IS NOT NULL AND lease_until > now() \
-             FROM durably_outbox WHERE message_id = $1 FOR UPDATE",
+             FROM outlast_outbox WHERE message_id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *self.transaction)
@@ -752,8 +752,8 @@ impl Work for PgWork {
         }
         let ends_without_the_call: Option<bool> = sqlx::query_scalar(
             "SELECT saga.ended_at IS NOT NULL OR EXISTS ( \
-                 SELECT 1 FROM durably_deadline deadline WHERE deadline.id = saga.deadline_id) \
-             FROM durably_saga saga WHERE saga.kind = $1 AND saga.id = $2 FOR UPDATE OF saga",
+                 SELECT 1 FROM outlast_deadline deadline WHERE deadline.id = saga.deadline_id) \
+             FROM outlast_saga saga WHERE saga.kind = $1 AND saga.id = $2 FOR UPDATE OF saga",
         )
         .bind(Recharge::KIND)
         .bind(&request_id)
@@ -764,7 +764,7 @@ impl Work for PgWork {
             return Ok(MessageCancelled::TopUpHasNoDeadline);
         }
         Ok(
-            if durably::outbox::cancel(&mut *self.transaction, id)
+            if outlast::outbox::cancel(&mut *self.transaction, id)
                 .await
                 .map_err(failed)?
             {

@@ -6,8 +6,8 @@ use std::{
     time::Duration,
 };
 
-use durably::outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
 use money_service::adapter::recharge::{TOPIC, WalletRecharges};
+use outlast::outbox::{BoxError, Dispatcher, DispatcherConfig, Message, Outcome, Transport};
 use serde_json::Value;
 use support::{
     Money, TEST_TIMEOUT,
@@ -49,14 +49,14 @@ async fn credited() -> Credited {
 }
 
 async fn waiting(money: &Money) -> Vec<Uuid> {
-    sqlx::query_scalar("SELECT message_id FROM durably_outbox WHERE kind = 'wallet-recharged'")
+    sqlx::query_scalar("SELECT message_id FROM outlast_outbox WHERE kind = 'wallet-recharged'")
         .fetch_all(money.database.pool())
         .await
         .unwrap()
 }
 
 async fn last_error(money: &Money) -> Option<String> {
-    sqlx::query_scalar("SELECT last_error FROM durably_outbox WHERE kind = 'wallet-recharged'")
+    sqlx::query_scalar("SELECT last_error FROM outlast_outbox WHERE kind = 'wallet-recharged'")
         .fetch_optional(money.database.pool())
         .await
         .unwrap()
@@ -169,7 +169,7 @@ async fn a_credited_recharge_waits_while_kafka_is_unreachable_and_is_told_once_i
     let kept = waiting(&credited.money).await;
     credited
         .money
-        .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+        .execute("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
         .await;
     told(&credited.money, &broker).await;
 
@@ -239,7 +239,7 @@ async fn a_wallet_recharged_message_a_process_sent_before_it_stopped_is_sent_aga
             });
         credited
             .money
-            .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET lease_until = now() - interval '1 minute'")
             .await;
         told(&credited.money, &broker).await;
         held.notify_one();

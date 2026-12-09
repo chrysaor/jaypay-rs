@@ -1,0 +1,17 @@
+ALTER TABLE durably_outbox RENAME TO outlast_outbox;
+ALTER INDEX durably_outbox_key_order RENAME TO outlast_outbox_key_order;
+ALTER TABLE durably_inbox RENAME TO outlast_inbox;
+ALTER INDEX durably_inbox_received_at RENAME TO outlast_inbox_received_at;
+ALTER TABLE durably_deadline RENAME TO outlast_deadline;
+ALTER INDEX durably_deadline_due RENAME TO outlast_deadline_due;
+ALTER TABLE durably_saga RENAME TO outlast_saga;
+ALTER INDEX durably_saga_ended_at RENAME TO outlast_saga_ended_at;
+ALTER TABLE durably_event RENAME TO outlast_event;
+ALTER INDEX durably_event_transaction_position RENAME TO outlast_event_transaction_position;
+ALTER TABLE outlast_event RENAME CONSTRAINT durably_event_event_id TO outlast_event_event_id;
+ALTER TABLE outlast_event RENAME CONSTRAINT durably_event_stream_version TO outlast_event_stream_version;
+CREATE VIEW durably_outbox AS SELECT * FROM outlast_outbox;
+CREATE VIEW durably_inbox AS SELECT * FROM outlast_inbox;
+CREATE VIEW durably_deadline AS SELECT * FROM outlast_deadline;
+CREATE VIEW durably_saga AS SELECT * FROM outlast_saga;
+CREATE VIEW durably_event AS SELECT * FROM outlast_event;

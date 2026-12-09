@@ -1,8 +1,8 @@
 mod support;
 
-use durably::deadline::Outcome;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::metrics::GaveUpGauges;
+use outlast::deadline::Outcome;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -82,7 +82,7 @@ impl Stack {
     async fn the_deadline_is_due(&self) {
         self.money
             .execute(
-                "UPDATE durably_deadline SET due_at = now() - interval '1 second' \
+                "UPDATE outlast_deadline SET due_at = now() - interval '1 second' \
                  WHERE failed_at IS NULL",
             )
             .await;
@@ -172,8 +172,8 @@ impl Stack {
     async fn two_minutes_pass(&self) {
         self.money
             .execute(
-                "UPDATE durably_outbox SET published_at = published_at - interval '2 minutes'; \
-                 UPDATE durably_deadline SET due_at = due_at - interval '2 minutes', \
+                "UPDATE outlast_outbox SET published_at = published_at - interval '2 minutes'; \
+                 UPDATE outlast_deadline SET due_at = due_at - interval '2 minutes', \
                  first_due_at = first_due_at - interval '2 minutes'",
             )
             .await;
@@ -314,7 +314,7 @@ async fn running_a_deadline_again_is_refused_when_it_did_not_fail_or_nobody_is_n
     stack
         .money
         .execute(
-            "INSERT INTO durably_deadline (id, kind, payload, due_at, first_due_at, failed_at) \
+            "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at, failed_at) \
              VALUES ('5f0f3f2e-1d55-4f0a-9d0b-0a4e3c1f7b01', 'durably-saga:recharge', \
              '{\"not\": \"a request id\"}', now(), now(), now())",
         )
@@ -474,14 +474,14 @@ async fn cancelling_a_message_is_refused_when_nothing_else_would_finish_its_work
     let nobody = stack.act(&cancel, None).await;
     stack
         .money
-        .execute("UPDATE durably_outbox SET lease_until = now() + interval '1 minute'")
+        .execute("UPDATE outlast_outbox SET lease_until = now() + interval '1 minute'")
         .await;
     let being_sent = stack.act(&cancel, Some(STAFF)).await;
     stack
         .money
         .execute(
-            "UPDATE durably_outbox SET lease_until = NULL; \
-             UPDATE durably_saga SET deadline_id = NULL; DELETE FROM durably_deadline",
+            "UPDATE outlast_outbox SET lease_until = NULL; \
+             UPDATE outlast_saga SET deadline_id = NULL; DELETE FROM outlast_deadline",
         )
         .await;
     let without_a_deadline = stack.act(&cancel, Some(STAFF)).await;

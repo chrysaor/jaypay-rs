@@ -162,7 +162,7 @@ async fn the_same_refund_sent_again_answers_the_same_and_writes_nothing() {
     assert_eq!(
         money
             .count(
-                "SELECT count(*) FROM durably_event WHERE event_type = 'wallet-refunded' AND stream_id = $1",
+                "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-refunded' AND stream_id = $1",
                 &paid.payer
             )
             .await,

@@ -2,7 +2,7 @@
 macro_rules! failpoint {
     ($recharge:expr, $name:ident) => {
         fail_parallel::fail_point!(
-            durably::saga::Saga::failpoints(&$recharge),
+            outlast::saga::Saga::failpoints(&$recharge),
             $crate::failpoints::$name
         )
     };
@@ -41,9 +41,6 @@ pub mod failpoints {
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
 use axum::Router;
-use durably::deadline::{Backoff, DeadlineWorker, WorkerConfig};
-use durably::outbox::{Dispatcher, DispatcherConfig};
-use durably::saga::{Timeouts, forget_ended};
 use jaypay_common::{
     approval::Tiers,
     approval_book::{ApprovalBook, ApprovalGauges, Approvals},
@@ -55,6 +52,9 @@ use jaypay_common::{
     server::App,
     workers::{RESTART_AFTER, Workers},
 };
+use outlast::deadline::{Backoff, DeadlineWorker, WorkerConfig};
+use outlast::outbox::{Dispatcher, DispatcherConfig};
+use outlast::saga::{Timeouts, forget_ended};
 use sqlx::PgPool;
 use tokio::time::sleep;
 
@@ -363,7 +363,7 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
 pub async fn forget_ended_recharges(
     pool: &PgPool,
     older_than: Duration,
-) -> Result<u64, durably::saga::Error> {
+) -> Result<u64, outlast::saga::Error> {
     let mut conn = pool.acquire().await?;
     let mut forgotten = 0;
     loop {

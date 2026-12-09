@@ -31,14 +31,14 @@ async fn migrates_the_schema_java_0_7_0_left_and_drops_what_only_java_read() {
 }
 
 #[test]
-fn the_inbox_table_is_the_one_the_durably_inbox_crate_creates() {
+fn the_inbox_table_is_the_one_the_outlast_inbox_crate_creates() {
     assert_eq!(
         include_str!("../migrations/0002_durably_inbox.sql"),
-        durably::inbox::MIGRATIONS[0]
+        outlast::inbox::MIGRATIONS[0].replace("outlast", "durably")
     );
     assert_eq!(
         include_str!("../migrations/0004_durably_inbox_index.sql"),
-        durably::inbox::MIGRATIONS[1]
+        outlast::inbox::MIGRATIONS[1].replace("outlast", "durably")
     );
-    assert_eq!(durably::inbox::MIGRATIONS.len(), 2);
+    assert_eq!(outlast::inbox::MIGRATIONS.len(), 2);
 }

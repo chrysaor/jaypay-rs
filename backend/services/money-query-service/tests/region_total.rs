@@ -55,7 +55,7 @@ async fn a_recharge_whose_message_arrives_twice_is_counted_once() {
     assert_eq!(query.total_of(&payer).await, 3500);
     assert_eq!(
         query
-            .rows("SELECT count(*) FROM durably_inbox WHERE consumer = 'money-query-service'")
+            .rows("SELECT count(*) FROM outlast_inbox WHERE consumer = 'money-query-service'")
             .await,
         2
     );
@@ -397,7 +397,7 @@ async fn a_recharge_the_store_cannot_take_is_handed_again_and_a_total_it_cannot_
     assert_eq!(body["path"], path, "{body}");
     assert!(body["timestamp"].is_string(), "{body}");
     assert_eq!(body.as_object().unwrap().len(), 4, "{body}");
-    assert_eq!(query.rows("SELECT count(*) FROM durably_inbox").await, 0);
+    assert_eq!(query.rows("SELECT count(*) FROM outlast_inbox").await, 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -405,7 +405,7 @@ async fn the_records_of_recharges_handled_long_ago_are_deleted_and_the_totals_st
     let query = MoneyQuery::start().await;
     let payer = member();
     query.send(&recharged(&payer, 3000)).await;
-    sqlx::query("UPDATE durably_inbox SET received_at = now() - interval '31 days'")
+    sqlx::query("UPDATE outlast_inbox SET received_at = now() - interval '31 days'")
         .execute(query.database.pool())
         .await
         .unwrap();
@@ -416,7 +416,7 @@ async fn the_records_of_recharges_handled_long_ago_are_deleted_and_the_totals_st
         .unwrap();
 
     assert_eq!(forgotten, 1);
-    assert_eq!(query.rows("SELECT count(*) FROM durably_inbox").await, 1);
+    assert_eq!(query.rows("SELECT count(*) FROM outlast_inbox").await, 1);
     assert_eq!(query.total_of(&payer).await, 3500);
 }
 
@@ -427,7 +427,7 @@ async fn a_recharge_that_comes_again_within_the_kept_period_is_refused_and_one_t
     let payer = member();
     let record = recharged(&payer, 3000);
     query.send(&record).await;
-    sqlx::query("UPDATE durably_inbox SET received_at = now() - interval '29 days'")
+    sqlx::query("UPDATE outlast_inbox SET received_at = now() - interval '29 days'")
         .execute(query.database.pool())
         .await
         .unwrap();
@@ -437,7 +437,7 @@ async fn a_recharge_that_comes_again_within_the_kept_period_is_refused_and_one_t
     query.send(&record).await;
     let within = query.total_of(&payer).await;
 
-    sqlx::query("UPDATE durably_inbox SET received_at = now() - interval '31 days'")
+    sqlx::query("UPDATE outlast_inbox SET received_at = now() - interval '31 days'")
         .execute(query.database.pool())
         .await
         .unwrap();

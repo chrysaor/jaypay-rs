@@ -1,8 +1,8 @@
 mod support;
 
-use durably::events::{Recorded, Stream, read_stream};
 use money_service::adapter::persistence::wallet_event;
 use money_service::domain::{WalletEvent, balance_of};
+use outlast::events::{Recorded, Stream, read_stream};
 use serde_json::{Value, json};
 use support::{Money, new_member, new_request_id};
 
@@ -259,7 +259,7 @@ async fn a_wallet_whose_events_do_not_add_up_to_its_balance_is_counted_as_mismat
 
     money
         .execute(&format!(
-            "UPDATE durably_event SET payload = jsonb_set(payload, '{{amount}}', '999') \
+            "UPDATE outlast_event SET payload = jsonb_set(payload, '{{amount}}', '999') \
              WHERE stream_kind = 'wallet' AND stream_id = '{member}' AND event_type = 'wallet-topped-up'"
         ))
         .await;
@@ -325,11 +325,11 @@ async fn the_mismatch_check_adds_the_events_up_as_the_service_does() {
 }
 
 #[tokio::test]
-async fn the_event_table_is_the_one_the_durably_crate_creates() {
-    assert_eq!(durably::events::MIGRATIONS.len(), 1);
+async fn the_event_table_is_the_one_the_outlast_crate_creates() {
+    assert_eq!(outlast::events::MIGRATIONS.len(), 1);
     assert!(
         include_str!("../migrations/0005_wallet_events.sql")
-            .starts_with(durably::events::MIGRATIONS[0])
+            .starts_with(&outlast::events::MIGRATIONS[0].replace("outlast", "durably"))
     );
 }
 
@@ -359,9 +359,9 @@ async fn changes_of_one_wallet_at_the_same_time_leave_events_that_give_its_balan
     }
 
     let events = events(&money, &member).await;
-    let positions: Vec<_> = durably::events::read_all(
+    let positions: Vec<_> = outlast::events::read_all(
         money.database.pool(),
-        durably::events::Position::START,
+        outlast::events::Position::START,
         1000,
     )
     .await

@@ -1,6 +1,6 @@
 mod support;
 
-use durably::deadline::Outcome;
+use outlast::deadline::Outcome;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -51,7 +51,7 @@ impl Stack {
 
     async fn pass_time(&self) {
         self.money
-            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
             .await;
         while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
             assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
@@ -125,7 +125,7 @@ impl Stack {
 
     async fn told_recharged(&self) -> i64 {
         sqlx::query_scalar(
-            "SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
+            "SELECT count(*) FROM outlast_outbox WHERE kind = 'wallet-recharged' \
              AND payload ->> 'rechargingRequestId' = $1",
         )
         .bind(&self.id)

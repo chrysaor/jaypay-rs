@@ -9,7 +9,7 @@ publish.workspace = true
 aes-gcm.workspace = true
 axum.workspace = true
 base64.workspace = true
-durably = { workspace = true, features = ["outbox"] }
+outlast = { workspace = true, features = ["outbox"] }
 fail-parallel = { workspace = true, optional = true }
 getrandom.workspace = true
 hmac.workspace = true
@@ -32,7 +32,7 @@ tracing.workspace = true
 uuid.workspace = true
 
 [features]
-failpoints = ["dep:fail-parallel", "fail-parallel/failpoints", "durably/failpoints"]
+failpoints = ["dep:fail-parallel", "fail-parallel/failpoints", "outlast/failpoints"]
 
 [dev-dependencies]
 payment-service = { workspace = true, features = ["failpoints"] }
