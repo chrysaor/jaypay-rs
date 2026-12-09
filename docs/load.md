@@ -1,0 +1,111 @@
+# Load
+
+How many top-ups, payments and remittances a second the Compose stack completes, and what stops each first. The numbers are a baseline: a change of a limit or of the architecture is measured against them with the same command.
+
+## The tool
+
+`make load` runs `scripts/stack/load.py` against a stack that `make up` started. It signs members up through the gateway, as `make traffic` does, and starts one flow at a fixed rate for a fixed time. A request starts at its time whether the ones before it were answered or not, so a stack that falls behind cannot slow the load down. The rate goes up step by step and the run stops after the first step the stack does not follow.
+
+| Argument of `LOAD_ARGS` | Default | Meaning |
+| --- | --- | --- |
+| `--scenario` | `top_up` | `top_up`, `payment` or `remittance` |
+| `--rates` | `2,5,10,20,40,80` | The requests started a second, one step for each |
+| `--step-seconds` | 60 | How long a step starts requests |
+| `--members` | 40 | The customers the requests are spread over |
+| `--every-step` | off | Go on after a step the stack did not follow |
+| `--out` | `build/load` | Where `load-<scenario>-<run>.json` and `.txt` are written |
+
+For each step it reports the requests completed a second within the step, the 50th, 95th and 99th percentile of the time of a request, and how many failed or were left unfinished. A step is followed when at least 95 % of the rate completed in time and nothing failed or stayed open.
+
+- A top-up is completed when its saga ended and the wallet change is `SUCCEEDED`. Its time is `ended_at - started_at` of `outlast_saga`, read from PostgreSQL after the step, so it is the time from the stored request to the wallet and leaves out the way through the gateway.
+- A payment and a remittance between two members are completed by their answer, and their time is the time of the request at the client.
+
+For each step it also collects what was busy, and names it when it crossed a line:
+
+| What | Where it is read | Named when |
+| --- | --- | --- |
+| Connection pool of a service | `db_pool_connections_pending`, `db_pool_timeouts` in Prometheus | Two callers waited at once, or one got no connection |
+| CPU of a container | `docker stats`, every three seconds | 90 % of its cores |
+| Memory of a container | `docker stats`, `memory.events`, the restart count | 95 % of its limit, a killed process, or a restart |
+| Senders of the outbox of money-service | `jaypay_outbox_messages` in Prometheus | More messages waited than five seconds of requests |
+| PostgreSQL | `pg_stat_database`, `pg_stat_user_tables` | Reported, not judged: commits a second of each database, dead rows of `outlast_outbox` |
+
+The time of the claim of an outbox row is not measured, because the stack does not load `pg_stat_statements`.
+
+After the last step it asks `GET /ledger/reconciliation` of money-service. The run fails when the ledger and the wallets differ.
+
+The gateway limits the requests of one address only on Kubernetes, so the numbers below are without a rate limit.
+
+## The baseline of 2026-12-09
+
+Measured on `develop` at `7d68b8e`, release build, every service with one instance and the limits of `infra/docker/compose.yaml`. The machine: an arm64 Mac with 14 cores, Docker in a VM with 6 cores and 21.5 GiB. 40 customers, 60 seconds a step. The client ran on the same machine.
+
+### Top-up
+
+| Started a second | Completed a second | p50 | p95 | p99 | Failed | Unfinished | Follows |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 | 4.97 | 0.247 s | 0.629 s | 2.281 s | 0 | 0 | yes |
+| 10 | 10 | 0.251 s | 0.486 s | 0.51 s | 0 | 0 | yes |
+| 20 | 19.85 | 0.259 s | 0.496 s | 0.522 s | 0 | 0 | yes |
+| 40 | 39.95 | 0.263 s | 0.508 s | 0.533 s | 0 | 0 | yes |
+| 80 | 79.83 | 0.222 s | 0.519 s | 0.556 s | 0 | 0 | yes |
+| 160 | 159.08 | 0.123 s | 0.353 s | 0.495 s | 0 | 0 | yes |
+| 320 | 116.68 | 43.634 s | 46.002 s | 46.43 s | 0 | 0 | no |
+
+The stack follows 160 top-ups a second. At 320 it completed 117 to 138 a second over three runs and a top-up took more than 40 seconds, but none failed and none stayed open.
+
+What stops it is the senders of the outbox of money-service: 10222 messages waited at once, while PostgreSQL used 3 of 6 cores, money-service 0.7 of a core and the pool 7 to 10 of its 10 connections. The messages that waited were the calls of the saga steps, about 5,000 of each of `check-membership`, `check-registered-bank-account` and `request-firm-banking`, and at most 314 of `wallet-recharged`. At most two rows were leased at one moment. money committed 2088.5 transactions a second at 160 top-ups a second, 13 for each top-up, and `outlast_outbox` held 55,522 dead rows after the last step. See [#450](https://github.com/chrysaor/jaypay-rs/issues/450).
+
+Below 160 a second the 95th percentile stays at 0.5 seconds whatever the rate. That is the poll interval of the senders, 500 ms.
+
+### Payment
+
+Measured with `jit = off` in PostgreSQL, because with the default configuration PostgreSQL is killed before payment-service reaches its limit, see below.
+
+| Started a second | Completed a second | p50 | p95 | p99 | Failed | Unfinished | Follows |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 10 | 10 | 0.01 s | 0.019 s | 0.025 s | 0 | 0 | yes |
+| 20 | 20 | 0.009 s | 0.017 s | 0.127 s | 0 | 0 | yes |
+| 40 | 40 | 0.008 s | 0.013 s | 0.019 s | 0 | 0 | yes |
+| 80 | 79.98 | 0.006 s | 0.011 s | 0.017 s | 0 | 0 | yes |
+| 160 | 147.7 | 0.007 s | 0.016 s | 0.051 s | 736 | 0 | no |
+
+The stack follows 80 payments a second. At 160, payment-service reached 99.99 % of its memory limit of 64 MiB and started again, and the 736 requests that failed got no answer while it was away. At 80 a second it already used 85 % of the limit. See [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
+
+### Remittance between two members
+
+Measured with `jit = off` in PostgreSQL.
+
+| Started a second | Completed a second | p50 | p95 | p99 | Failed | Unfinished | Follows |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 5 | 5 | 0.017 s | 0.037 s | 0.095 s | 0 | 0 | yes |
+| 10 | 10 | 0.014 s | 0.031 s | 0.056 s | 0 | 0 | yes |
+| 20 | 20 | 0.012 s | 0.018 s | 0.023 s | 0 | 0 | yes |
+| 40 | 40 | 0.009 s | 0.015 s | 0.025 s | 0 | 0 | yes |
+| 80 | 79.98 | 0.008 s | 0.017 s | 0.036 s | 0 | 0 | yes |
+| 160 | 159.97 | 0.009 s | 0.019 s | 0.036 s | 0 | 0 | yes |
+| 320 | 173.17 | 0.017 s | 4.726 s | 6.035 s | 8021 | 0 | no |
+
+The stack follows 160 remittances a second. At 320, remittance-service reached 99.94 % of its memory limit of 64 MiB and started again, 717 callers waited for one of its 10 connections and 3,911 got none, and money-service reached 90 % of its limit. The 8,021 requests that failed got no answer. See [#449](https://github.com/chrysaor/jaypay-rs/issues/449).
+
+### What the runs found beside the numbers
+
+| Found | When | Issue |
+| --- | --- | --- |
+| PostgreSQL is killed at its limit of 512 MiB and recovers for about 7 seconds. Backends that used JIT keep about 20 MiB each: 311 MiB of anonymous memory with `jit = on`, 166 MiB with `jit = off`, under the same load | 20 to 80 payments a second, three times | [#448](https://github.com/chrysaor/jaypay-rs/issues/448) |
+| payment-service and remittance-service reach 64 MiB and start again | 160 payments, 320 remittances a second | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
+| The senders of the outbox are the limit of top-ups | 320 top-ups a second | [#450](https://github.com/chrysaor/jaypay-rs/issues/450) |
+| Settlement skips its run, because `GET /ledger/merchants` times out | 160 payments a second | [#451](https://github.com/chrysaor/jaypay-rs/issues/451) |
+
+After every run the ledger and the wallets agreed: difference 0, no unbalanced entry, no wallet that differs.
+
+## Running it again
+
+```
+make images && make up
+make load LOAD_ARGS="--scenario top_up --rates 5,10,20,40,80,160,320"
+make load LOAD_ARGS="--scenario payment --rates 10,20,40,80,160"
+make load LOAD_ARGS="--scenario remittance --rates 5,10,20,40,80,160,320"
+```
+
+A run leaves its members and every request it made in the databases, 19,200 requests for one step at 320 a second. Start from empty volumes when the numbers are compared with these.
