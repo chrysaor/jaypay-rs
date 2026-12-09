@@ -52,6 +52,7 @@ pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
         .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
         .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
         .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
+        .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
         .with_env_var("KAFKA_NUM_PARTITIONS", "3")
         .with_env_var("KAFKA_HEAP_OPTS", "-Xms256m -Xmx256m")
         .with_startup_timeout(Duration::from_secs(120))
@@ -173,3 +174,54 @@ pub fn free_port() -> u16 {
 
 const FIRST_PORT: u16 = 20000;
 const PORTS: u32 = 12768;
+
+#[allow(dead_code)]
+pub async fn committed(broker: &str, group: &str, topic: &str, partitions: i32) -> Vec<(i32, i64)> {
+    use rdkafka::consumer::Consumer as _;
+    let (broker, group, topic) = (broker.to_owned(), group.to_owned(), topic.to_owned());
+    tokio::task::spawn_blocking(move || {
+        let asking: rdkafka::consumer::BaseConsumer = rdkafka::ClientConfig::new()
+            .set("bootstrap.servers", broker)
+            .set("group.id", group)
+            .create()
+            .unwrap();
+        let mut asked = rdkafka::TopicPartitionList::new();
+        for partition in 0..partitions {
+            asked.add_partition(&topic, partition);
+        }
+        asking
+            .committed_offsets(asked, Duration::from_secs(10))
+            .map(|answered| {
+                answered
+                    .elements()
+                    .iter()
+                    .filter_map(|element| match element.offset() {
+                        rdkafka::Offset::Offset(next) => Some((element.partition(), next)),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    })
+    .await
+    .unwrap()
+}
+
+#[allow(dead_code)]
+pub async fn commits(
+    broker: &str,
+    group: &str,
+    topic: &str,
+    partitions: i32,
+    expected: &[(i32, i64)],
+) {
+    let mut found = Vec::new();
+    for _ in 0..200 {
+        found = committed(broker, group, topic, partitions).await;
+        if found == expected {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("The group committed {found:?} and not {expected:?}");
+}
