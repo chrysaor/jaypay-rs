@@ -53,7 +53,7 @@ use jaypay_common::{
     workers::{RESTART_AFTER, Workers},
 };
 use outlast::deadline::{Backoff, DeadlineWorker, WorkerConfig};
-use outlast::outbox::{Dispatcher, DispatcherConfig};
+use outlast::outbox::{Dispatcher, DispatcherConfig, Wake};
 use outlast::saga::{Timeouts, forget_ended};
 use sqlx::PgPool;
 use tokio::time::sleep;
@@ -83,7 +83,7 @@ pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
-pub const STEP_SENDERS: usize = 4;
+pub const STEPS_AT_ONCE: usize = 16;
 pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
@@ -129,27 +129,29 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
     let flow = FlowEvents::start(&kafka, &metrics);
+    let pool = database.pool().clone();
+    let workers = Workers::new(&metrics);
+    let steps = Arc::new(recharge_steps(
+        pool.clone(),
+        &settings,
+        flow.clone(),
+        metrics.clone(),
+        DispatcherConfig {
+            concurrency: STEPS_AT_ONCE,
+            ..DispatcherConfig::default()
+        },
+    )?);
     let money = Arc::new(money(
         database.clone(),
         &settings,
         flow.clone(),
         metrics.clone(),
+        Some(steps.wake()),
     )?);
-    let pool = database.pool().clone();
-    let workers = Workers::new(&metrics);
-    for _ in 0..STEP_SENDERS {
-        let steps = Arc::new(recharge_steps(
-            pool.clone(),
-            &settings,
-            flow.clone(),
-            metrics.clone(),
-            DispatcherConfig::default(),
-        )?);
-        workers.start_counted("recharge-steps", steps.panics(), RESTART_AFTER, move || {
-            let steps = steps.clone();
-            async move { steps.run(pending()).await }
-        });
-    }
+    workers.start_counted("recharge-steps", steps.panics(), RESTART_AFTER, move || {
+        let steps = steps.clone();
+        async move { steps.run(pending()).await }
+    });
     let relay = Arc::new(wallet_recharges(pool.clone(), &kafka, &metrics));
     workers.start_counted(
         "wallet-recharges",
@@ -211,11 +213,12 @@ pub fn money(
     settings: &Settings,
     flow: FlowEvents,
     metrics: Metrics,
+    steps: Option<Wake>,
 ) -> Result<Money, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database, recharge(settings, flow.clone())),
+        PgMoney::new(database, recharge(settings, flow.clone()), steps),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
@@ -299,7 +302,10 @@ pub fn wallet_recharges(
     Dispatcher::new(
         pool,
         WalletRecharges::new(bootstrap_servers, metrics),
-        DispatcherConfig::default(),
+        DispatcherConfig {
+            concurrency: STEPS_AT_ONCE,
+            ..DispatcherConfig::default()
+        },
     )
 }
 
