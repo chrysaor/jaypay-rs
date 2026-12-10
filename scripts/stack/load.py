@@ -49,7 +49,9 @@ def outcome(scenario, state):
     completed, open_states = FINAL[scenario]
     if state in completed:
         return "completed"
-    if state is None or state in open_states:
+    if state is None:
+        return "notTaken"
+    if state in open_states:
         return "unfinished"
     return "failed"
 
@@ -70,12 +72,35 @@ def summary(rate, duration, samples):
         "p99": rounded(percentile(took, 0.99)),
         "failed": sum(1 for sample in samples if sample["outcome"] == "failed"),
         "unfinished": sum(1 for sample in samples if sample["outcome"] == "unfinished"),
+        "notTaken": sum(1 for sample in samples if sample["outcome"] == "notTaken"),
         "sentLate": rounded(max((sample["late"] for sample in samples), default=0)),
     }
 
 
 def followed(step):
-    return step["completedRate"] >= FOLLOWED_SHARE * step["rate"] and step["failed"] == 0 and step["unfinished"] == 0
+    return step["completedRate"] >= FOLLOWED_SHARE * step["rate"] and step["failed"] == 0 and step["unfinished"] == 0 and step["notTaken"] == 0
+
+
+def unnamed_answers(answers):
+    found = {}
+    for answer in answers:
+        body = answer.get("body") or ""
+        try:
+            parsed = json.loads(body)
+        except ValueError:
+            parsed = None
+        code = parsed.get("code") or parsed.get("error") if isinstance(parsed, dict) else body[:60]
+        name = f"{answer['call']}: {answer['status']} {code or ''}".rstrip()
+        found[name] = found.get(name, 0) + 1
+    return found
+
+
+def answers_not_taken(answers):
+    found = {}
+    for answer in answers:
+        name = "no answer" if answer is None else str(answer)
+        found[name] = found.get(name, 0) + 1
+    return found
 
 
 def highest_followed(steps):
@@ -108,10 +133,10 @@ def saturated(evidence, rate):
 
 def render(report):
     lines = [f"load {report['run']}: {report['scenario']} on {report['machine']}"]
-    lines.append(f"{'rate':>6} {'done/s':>7} {'p50':>7} {'p95':>7} {'p99':>7} {'failed':>6} {'open':>5}  follows")
+    lines.append(f"{'rate':>6} {'done/s':>7} {'p50':>7} {'p95':>7} {'p99':>7} {'failed':>6} {'open':>5} {'not taken':>9}  follows")
     for step in report["steps"]:
         cell = lambda value: "-" if value is None else f"{value:g}"
-        lines.append(f"{step['rate']:>6g} {step['completedRate']:>7g} {cell(step['p50']):>7} {cell(step['p95']):>7} {cell(step['p99']):>7} {step['failed']:>6} {step['unfinished']:>5}  {'yes' if followed(step) else 'no'}")
+        lines.append(f"{step['rate']:>6g} {step['completedRate']:>7g} {cell(step['p50']):>7} {cell(step['p95']):>7} {cell(step['p99']):>7} {step['failed']:>6} {step['unfinished']:>5} {step['notTaken']:>9}  {'yes' if followed(step) else 'no'}")
     held = report["highestFollowed"]
     lines.append(f"highest rate followed: {'none' if held is None else format(held, 'g')} a second")
     for step in report["steps"]:
@@ -119,6 +144,8 @@ def render(report):
             lines.append(f"at {step['rate']:g} a second: {name}")
         for name, count in sorted(step.get("refused", {}).items()):
             lines.append(f"at {step['rate']:g} a second: {count} answered {name}")
+        for name, count in sorted(step.get("unnamed", {}).items()):
+            lines.append(f"at {step['rate']:g} a second: {count} answers of {name}")
     lines.append(f"money after the run: {'the wallets and the ledger agree' if report['money']['ok'] else 'THE WALLETS AND THE LEDGER DO NOT AGREE'}, {report['money']['detail']}")
     return "\n".join(lines)
 
@@ -270,6 +297,7 @@ class Load:
         duration = self.args.step_seconds
         self.traffic.log(f"{rate:g} {self.args.scenario} a second for {duration:g} seconds")
         commits_before = self.commits()
+        unnamed_before = len(self.traffic.answers)
         since = self.clock()
         watched = [name for name in compose(self.args.compose_file, "ps", "--format", "{{.Name}}").split() if name]
         kills_before = kills_of(watched)
@@ -302,11 +330,14 @@ class Load:
             name = "no answer" if op is None else str(op.answer)
             if self.args.scenario != "top_up" and outcome(self.args.scenario, name if name in base.STORED_STATES else "REFUSED") == "failed":
                 refused[name] = refused.get(name, 0) + 1
+        if self.args.scenario == "top_up":
+            refused = answers_not_taken(op.answer for (op, _, _), _ in answers if op is not None and op.request_id not in stored)
         result["refused"] = refused
+        result["unnamed"] = unnamed_answers(self.traffic.answers[unnamed_before:])
         kills = {name: count - kills_before.get(name, 0) for name, count in kills_of(watched).items()}
         result["evidence"] = self.evidence(containers, kills, window, commits_before, ended - begun)
         result["saturated"] = saturated(result["evidence"], rate)
-        self.traffic.log(f"{result['completedRate']:g} completed a second, p95 {result['p95']}, {result['failed']} failed, {result['unfinished']} unfinished")
+        self.traffic.log(f"{result['completedRate']:g} completed a second, p95 {result['p95']}, {result['failed']} failed, {result['unfinished']} unfinished, {result['notTaken']} not taken")
         return result
 
     def money(self):

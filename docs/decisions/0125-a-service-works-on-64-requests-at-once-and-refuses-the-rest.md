@@ -34,7 +34,7 @@ Nothing limited how many requests a service held. The owner reviewed five plans 
 
 ## What we gave up
 
-- A burst above 64 requests at once is refused even when the service could have carried it a moment later. Nothing in the repository sends a refused request again: no service, not the gateway, and of the frontend only the request for a token.
+- A burst above 64 requests at once is refused even when the service could have carried it a moment later. No service sends a refused request again, nor the gateway, and of the frontend only the request for a token. The traffic generator of `make load` sends a request that was answered with 503 again, up to three times, 2, 4 and 6 seconds later, so its runs count a refused request as completed when a later try was taken.
 - 64 is one number for seven services. It is not measured for any of them.
 - A request that is refused does not show in `http_server_requests_seconds`, because it is refused before the request is measured. It shows in `http_work_refused_total` only.
 - Nothing is kept back for the work that was already accepted. The steps of a saga, the deadlines and the senders of the outbox wait for a connection in the same line as the requests, behind at most 64 of them.
