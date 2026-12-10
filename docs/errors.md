@@ -172,6 +172,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REVIEW_REASON_CODE_UNKNOWN` | 400 | every service | Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER. | Change the request. The same request gets the same answer. |
 | `REVIEW_REASON_REQUIRED` | 400 | every service | Send the reason for this action, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
 | `REVIEW_REFERENCE_REQUIRED` | 400 | every service, payment-service, remittance-service | Send the reference of the evidence, 1 to 200 characters. An action on money without the bank needs it at every amount. | Change the request. The same request gets the same answer. |
+| `SERVICE_BUSY` | 503 | every service | The service works on as many requests as it does at once. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `SERVICE_KEYS_NOT_READ` | 503 | every service | This service could not read the signing keys of the cluster. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `SERVICE_NAME_MISMATCH` | 403 | every service | X-JayPay-Service names another service than the token of the caller. | Do not send it again as the same caller. |
 | `SERVICE_NOT_NAMED` | 403 | every service | Name the calling service in X-JayPay-Service, or act through the admin console, the settlement site or the customer site. | Do not send it again as the same caller. |
