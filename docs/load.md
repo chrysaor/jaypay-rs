@@ -146,4 +146,6 @@ make load LOAD_ARGS="--scenario payment --rates 10,20,40,80,160"
 make load LOAD_ARGS="--scenario remittance --rates 5,10,20,40,80,160,320"
 ```
 
+`make up STACK=top-up` starts only what the top-ups use: the gateway, membership-service, banking-service, money-service and Prometheus, with Keycloak, PostgreSQL, Kafka, Vault and the collector they depend on, 13 containers in place of 28. The sites, the other services, Grafana and Alertmanager do not run, so `make smoke` and `make e2e` do not pass on it. Use it when only top-ups are measured, and say in the numbers which stack ran.
+
 A run leaves its members and every request it made in the databases, 19,200 requests for one step at 320 a second. Start from empty volumes when the numbers are compared with these.

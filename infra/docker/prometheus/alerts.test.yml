@@ -1498,6 +1498,29 @@ tests:
         alertname: DatabaseConnectionNotGiven
         exp_alerts: []
 
+  - name: a service that refuses requests at its limit raises the alert
+    interval: 1m
+    input_series:
+      - series: 'http_work_refused_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'http_work_refused_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ServiceRefusedWork
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ServiceRefusedWork
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: money-service refused about 4 requests in the last 10 minutes because it worked on as many as it does at once
+      - eval_time: 30m
+        alertname: ServiceRefusedWork
+        exp_alerts: []
+
   - name: a statement that got no lock in time raises the alert
     interval: 1m
     input_series:

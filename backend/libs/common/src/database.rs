@@ -33,6 +33,7 @@ use tracing::{info, warn};
 use crate::{
     config::{self, ConfigError},
     metrics::Metrics,
+    work,
 };
 
 pub const POOL_SIZE: u32 = 10;
@@ -151,7 +152,8 @@ pub async fn on_a_task_of_its_own<T: Send + 'static>(
         .try_with(|asked| asked.database.clone())
         .ok()
         .flatten();
-    let (done, busy) = tokio::spawn(telling_busy(database, work)).await?;
+    let (done, busy) =
+        tokio::spawn(work::keeping(work::kept(), telling_busy(database, work))).await?;
     if let Some(busy) = busy {
         let _ = ASKED.try_with(|asked| asked.busy.set(Some(busy)));
     }
@@ -211,6 +213,21 @@ pub struct Database {
     waits: Histogram,
     oldest_transaction: OldestTransaction,
     dead_rows: DeadRows,
+}
+
+struct Waiting(Arc<AtomicI64>);
+
+impl Waiting {
+    fn among(pending: &Arc<AtomicI64>) -> Self {
+        pending.fetch_add(1, Ordering::Relaxed);
+        Self(pending.clone())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -332,20 +349,18 @@ impl Database {
     }
 
     pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, sqlx::Error> {
-        self.pending.fetch_add(1, Ordering::Relaxed);
+        let _waiting = Waiting::among(&self.pending);
         let started = Instant::now();
         let connection = self.pool.acquire().await;
         self.waits.observe(started.elapsed().as_secs_f64());
-        self.pending.fetch_sub(1, Ordering::Relaxed);
         connection
     }
 
     pub async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-        self.pending.fetch_add(1, Ordering::Relaxed);
+        let _waiting = Waiting::among(&self.pending);
         let started = Instant::now();
         let transaction = self.pool.begin().await;
         self.waits.observe(started.elapsed().as_secs_f64());
-        self.pending.fetch_sub(1, Ordering::Relaxed);
         transaction
     }
 
