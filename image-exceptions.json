@@ -118,33 +118,17 @@
     {
       "image": "docker.io/envoyproxy/ratelimit",
       "severity": "HIGH",
-      "reason": "Envoy Gateway v1.10.0, the newest release, names this ratelimit build in its install.yaml, and the charts step requires the overlay to run that image, so it moves with the next Envoy Gateway release.",
+      "reason": "Envoy Gateway v1.10.1, the newest release, names this ratelimit build in its install.yaml, and the charts step requires the overlay to run that image, so it moves with the next Envoy Gateway release.",
       "issue": "https://github.com/chrysaor/jaypay-rs/issues/21",
       "expires": "2027-03-01",
       "findings": [
-        {
-          "id": "CVE-2026-111943",
-          "package": "stdlib"
-        },
         {
           "id": "CVE-2026-78661",
           "package": "golang.org/x/net"
         },
         {
-          "id": "CVE-2026-78667",
-          "package": "stdlib"
-        },
-        {
           "id": "CVE-2026-78669",
           "package": "golang.org/x/net"
-        },
-        {
-          "id": "CVE-2026-78669",
-          "package": "stdlib"
-        },
-        {
-          "id": "CVE-2026-97031",
-          "package": "stdlib"
         }
       ]
     },

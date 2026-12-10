@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-11
+
 ### Added
 
 - `make load` samples the connections of PostgreSQL, the memory of each service from its cgroup and the pressure of the virtual machine every 250 ms, reads the I/O, WAL and checkpoints of PostgreSQL, the work of each service and the reader of the notices for each step, names the second in which fewer than half of the rate completed or PostgreSQL gave no sample, and keeps the samples around it in its report ([#469](https://github.com/chrysaor/jaypay-rs/issues/469))
@@ -26,6 +28,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- The gateway image is built on Envoy Gateway v1.10.1, which removes CVE-2026-136270 in the `libc6` of v1.10.0, and the local cluster runs v1.10.1 with the ratelimit build it names. Four exceptions of the image scan that the new ratelimit build no longer needs are gone ([#477](https://github.com/chrysaor/jaypay-rs/issues/477))
 - A request that got no database connection because PostgreSQL did not answer is answered with 503 `DATABASE_UNAVAILABLE` and `Retry-After: 1`, where it got a 500 without a code. Send it again ([#471](https://github.com/chrysaor/jaypay-rs/issues/471))
 - money-service follows 320 top-ups a second where it followed 160, and its outbox no longer falls behind for good when PostgreSQL analyzed it while it was empty. The services use `outlast` 0.3.0: one sender carries 16 steps at once, deletes what it sent and takes the next in one transaction, 6.8 commits for a top-up in place of 13.1, and it no longer reads all of `outlast_outbox` for each message. A top-up wakes the sender when it commits ([#461](https://github.com/chrysaor/jaypay-rs/issues/461))
 - `GET /ledger/merchants` of money-service no longer reads every line of the ledger with a regular expression, so settlement no longer skips its runs while the ledger is large or under load. The number an entry is counted up to is kept in `ledger_entry.counted_up_to`. On a ledger of 714,385 lines the read went from 11.3 seconds to 0.2 seconds ([#451](https://github.com/chrysaor/jaypay-rs/issues/451))
