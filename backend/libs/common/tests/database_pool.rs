@@ -120,7 +120,8 @@ async fn a_failure_that_is_not_a_full_pool_stays_a_server_error() {
 }
 
 #[tokio::test]
-async fn a_database_that_does_not_answer_is_a_server_error_and_not_a_full_pool() {
+async fn a_request_that_got_no_connection_from_a_database_that_does_not_answer_is_told_to_come_again()
+ {
     let metrics = Metrics::default();
     let pool = Pool {
         size: 2,
@@ -132,9 +133,16 @@ async fn a_database_that_does_not_answer_is_a_server_error_and_not_a_full_pool()
     drop(container);
 
     let answer = reqwest::get(format!("{service}/reads")).await.unwrap();
+    let status = answer.status();
+    let retry_after = answer
+        .headers()
+        .get("retry-after")
+        .map(|value| value.to_str().unwrap().to_owned());
+    let body: Value = answer.json().await.unwrap();
 
-    assert_eq!(answer.status(), StatusCode::INTERNAL_SERVER_ERROR);
-    assert!(answer.headers().get("retry-after").is_none());
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(body["error"], "DATABASE_UNAVAILABLE");
+    assert_eq!(retry_after.as_deref(), Some("1"));
 }
 
 #[tokio::test]

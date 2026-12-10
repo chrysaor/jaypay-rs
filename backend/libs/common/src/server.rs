@@ -199,6 +199,7 @@ async fn observe(
     let response = match busy {
         Some(busy) if response.status().is_server_error() => try_again(match busy {
             Busy::Pool => DATABASE_BUSY,
+            Busy::Unanswered => DATABASE_UNAVAILABLE,
             Busy::Record => RECORD_BUSY,
         }),
         _ => response,
@@ -223,6 +224,11 @@ async fn observe(
 const DATABASE_BUSY: Refusal = Refusal {
     error: "DATABASE_BUSY",
     message: "Every database connection of the service was in use. Send the request again.",
+};
+
+const DATABASE_UNAVAILABLE: Refusal = Refusal {
+    error: "DATABASE_UNAVAILABLE",
+    message: "The database gave the service no connection in time. Send the request again.",
 };
 
 const SERVICE_BUSY: Refusal = Refusal {
