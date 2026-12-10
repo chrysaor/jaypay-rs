@@ -167,6 +167,11 @@ impl Stack {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         self.money.settle(&self.process).await;
+        if self.money.balance_of(&self.member).await == 700 {
+            self.money
+                .tell_as_the_release_before_did(&self.id, &self.member, 700)
+                .await;
+        }
     }
 
     async fn two_minutes_pass(&self) {

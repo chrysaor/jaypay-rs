@@ -151,8 +151,8 @@ impl Stack {
 
     async fn told_recharged(&self) -> i64 {
         sqlx::query_scalar(
-            "SELECT count(*) FROM outlast_outbox WHERE kind = 'wallet-recharged' \
-             AND payload ->> 'rechargingRequestId' = $1",
+            "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+             AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
         )
         .bind(&self.id)
         .fetch_one(self.money.database.pool())

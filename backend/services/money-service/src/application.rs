@@ -10,7 +10,7 @@ use crate::domain::{
     MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotRefundable, PaidTwice,
     Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
     RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
-    WalletChange, WalletEvent, debit_of_the_remittance,
+    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -277,7 +277,10 @@ pub trait Store: Send + Sync {
         mismatches_shown: i64,
     ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
 
-    fn wallets_not_matching_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+    fn wallets_not_matching_events(
+        &self,
+        shown: i64,
+    ) -> impl Future<Output = Result<WalletEventMismatches, StoreFailed>> + Send;
 
     fn merchant_ledgers(
         &self,
@@ -294,11 +297,6 @@ pub trait Work: Send {
         &mut self,
         recharge: &WalletChange,
         account: &RegisteredAccount,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
-    fn tell_recharged(
-        &mut self,
-        change: &WalletChange,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn run_deadline_again(
@@ -1321,8 +1319,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         self.store.reconcile(MISMATCHES_SHOWN).await
     }
 
-    pub async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
-        self.store.wallets_not_matching_events().await
+    pub async fn wallets_not_matching_events(&self) -> Result<WalletEventMismatches, StoreFailed> {
+        self.store
+            .wallets_not_matching_events(MISMATCHES_SHOWN)
+            .await
     }
 
     fn recorded_payout(&self, as_asked: bool) -> Result<(), PayoutFailed> {
@@ -1405,10 +1405,9 @@ async fn settle_review<W: Work>(
                     change.amount,
                 ))
                 .await?;
-            let settled = books
+            books
                 .settle(&change.request_id, ChangeStatus::Succeeded)
                 .await?;
-            work.tell_recharged(&settled).await?;
         }
     }
     Ok(())

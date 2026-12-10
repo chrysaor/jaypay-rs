@@ -269,8 +269,8 @@ impl Stack {
     async fn told_that_the_wallet_was_recharged(&self) -> i64 {
         self.money
             .count(
-                "SELECT count(*) FROM outlast_outbox WHERE kind = 'wallet-recharged' \
-                 AND payload ->> 'rechargingRequestId' = $1",
+                "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+                 AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
                 &self.id,
             )
             .await

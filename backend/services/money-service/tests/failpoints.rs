@@ -169,8 +169,8 @@ impl Stack {
             told_recharged: self
                 .money
                 .count(
-                    "SELECT count(*) FROM outlast_outbox WHERE kind = 'wallet-recharged' \
-                     AND payload ->> 'rechargingRequestId' = $1",
+                    "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+                     AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
                     &recharge.id,
                 )
                 .await,

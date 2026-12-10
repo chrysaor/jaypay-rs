@@ -192,6 +192,19 @@ groups:
         expr: max by (namespace, service) (jaypay_outbox_oldest_message_age_seconds) > 300
         annotations:
           summary: A message of {{ $labels.service }} has waited {{ $value | humanizeDuration }} in outlast_outbox, so a step of a saga or an event is not delivered
+      - alert: RechargeNoticesWait
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_recharge_notice_oldest_event_age_seconds) > 300
+        annotations:
+          summary: A wallet event of {{ $labels.service }} has waited {{ $value | humanizeDuration }} to be read for the recharge notices, so the other services do not know of the top-ups since then
+      - alert: RechargeNoticesStopped
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_recharge_notice_parts_stopped) > 0
+        for: 5m
+        annotations:
+          summary: '{{ $value }} parts of the recharge notices of {{ $labels.service }} failed their last read, so the notices of their members wait'
       - alert: DeadlineOverdue
         labels:
           severity: warning
