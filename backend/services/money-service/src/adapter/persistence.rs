@@ -1,6 +1,7 @@
 use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
 use outlast::deadline::DeadlineId;
 use outlast::events::{Appended, Expected, NewEvent, Stream, append};
+use outlast::outbox::Wake;
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -42,6 +43,7 @@ macro_rules! counted {
 pub struct PgMoney {
     database: Database,
     recharge: Recharge,
+    steps: Option<Wake>,
 }
 
 #[derive(FromRow)]
@@ -55,8 +57,12 @@ struct MerchantLedgerRow {
 }
 
 impl PgMoney {
-    pub fn new(database: Database, recharge: Recharge) -> Self {
-        Self { database, recharge }
+    pub fn new(database: Database, recharge: Recharge, steps: Option<Wake>) -> Self {
+        Self {
+            database,
+            recharge,
+            steps,
+        }
     }
 
     pub fn pool(&self) -> &sqlx::PgPool {
@@ -67,6 +73,8 @@ impl PgMoney {
 pub struct PgWork {
     transaction: Transaction<'static, Postgres>,
     recharge: Recharge,
+    steps: Option<Wake>,
+    started_a_recharge: bool,
 }
 
 #[derive(FromRow)]
@@ -325,6 +333,8 @@ impl Store for PgMoney {
         Ok(PgWork {
             transaction,
             recharge: self.recharge.clone(),
+            steps: self.steps.clone(),
+            started_a_recharge: false,
         })
     }
 
@@ -711,7 +721,9 @@ impl Work for PgWork {
             .map_err(|failure| {
                 error!(error = %failure, "The recharge saga could not start");
                 StoreFailed
-            })
+            })?;
+        self.started_a_recharge = true;
+        Ok(())
     }
 
     async fn tell_recharged(&mut self, change: &WalletChange) -> Result<(), StoreFailed> {
@@ -905,6 +917,11 @@ impl Work for PgWork {
         failpoint!(self.recharge, MONEY_BEFORE_COMMIT);
         self.transaction.commit().await.map_err(failed)?;
         failpoint!(self.recharge, MONEY_AFTER_COMMIT);
+        if self.started_a_recharge
+            && let Some(steps) = &self.steps
+        {
+            steps.wake();
+        }
         Ok(())
     }
 }
