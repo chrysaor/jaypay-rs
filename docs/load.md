@@ -28,6 +28,7 @@ For each step it also collects what was busy, and names it when it crossed a lin
 | CPU of a container | `docker stats`, every three seconds | 90 % of its cores |
 | Memory of a container | `docker stats`, `memory.events`, the restart count | 95 % of its limit, a killed process, or a restart |
 | Senders of the outbox of money-service | `jaypay_outbox_messages` in Prometheus | More messages waited than five seconds of requests |
+| Oldest open transaction of a database | `db_oldest_transaction_seconds` in Prometheus | Open for 30 seconds |
 | PostgreSQL | `pg_stat_database`, `pg_stat_user_tables` | Reported, not judged: commits a second of each database, dead rows of `outlast_outbox` |
 
 The time of the claim of an outbox row is not measured, because the stack does not load `pg_stat_statements`.

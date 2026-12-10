@@ -1508,6 +1508,76 @@ tests:
         alertname: DatabaseDeadlock
         exp_alerts: []
 
+  - name: a statement that ran longer than its time limit raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_statement_timeouts_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'db_statement_timeouts_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseStatementTimedOut
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseStatementTimedOut
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: PostgreSQL ended about 4 statements of money-service in the last 10 minutes because they ran longer than the time limit of a statement, so what they belonged to failed
+      - eval_time: 30m
+        alertname: DatabaseStatementTimedOut
+        exp_alerts: []
+
+  - name: a transaction that stays open for five minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_oldest_transaction_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 90+60x10 0x10'
+      - series: 'db_oldest_transaction_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '2x26'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseTransactionOpenLong
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DatabaseTransactionOpenLong
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A transaction in the database of money-service has been open for 7m 30s, so PostgreSQL removes no dead row that is younger than it, in any table of that database
+      - eval_time: 20m
+        alertname: DatabaseTransactionOpenLong
+        exp_alerts: []
+
+  - name: a queue table that keeps its dead rows for ten minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_queue_dead_rows{instance="money-service:9080", job="jaypay", service="money-service", table="outlast_outbox"}'
+        values: '2000x5 150000x15 100x10'
+      - series: 'db_queue_dead_rows{instance="money-service:9080", job="jaypay", service="money-service", table="outlast_inbox"}'
+        values: '8x31'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: QueueTableDeadRows
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: QueueTableDeadRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              table: outlast_outbox
+            exp_annotations:
+              summary: outlast_outbox of money-service has held more than 100000 dead rows for 10 minutes, 150000 now, so each claim of a row passes them and the queue slows down
+      - eval_time: 25m
+        alertname: QueueTableDeadRows
+        exp_alerts: []
+
   - name: a service Prometheus cannot scrape for two minutes raises the alert
     interval: 30s
     input_series:
