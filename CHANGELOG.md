@@ -4,6 +4,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+## [0.17.0] - 2026-12-11
+
 ### Added
 
 - `make load` samples the connections of PostgreSQL, the memory of each service from its cgroup and the pressure of the virtual machine every 250 ms, reads the I/O, WAL and checkpoints of PostgreSQL, the work of each service and the reader of the notices for each step, names the second in which fewer than half of the rate completed or PostgreSQL gave no sample, and keeps the samples around it in its report ([#469](https://github.com/chrysaor/jaypay-rs/issues/469))
