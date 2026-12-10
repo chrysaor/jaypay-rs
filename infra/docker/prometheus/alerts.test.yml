@@ -889,7 +889,7 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer
+              summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time
 
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m

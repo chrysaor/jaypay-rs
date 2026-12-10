@@ -329,7 +329,7 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_days_not_compared) > 0
         for: 6h
         annotations:
-          summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer'
+          summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time'
       - alert: FlowStepsDropped
         labels:
           severity: warning

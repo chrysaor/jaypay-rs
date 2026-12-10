@@ -84,6 +84,7 @@ const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
 pub const STEP_SENDERS: usize = 4;
+pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
 
@@ -179,6 +180,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &settings,
         BankBalanceGauges::new(&metrics),
         metrics.clone(),
+        BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
     )?);
     let comparing = balances.clone();
     workers.start("compare-bank-balance", RESTART_AFTER, move || {
@@ -225,10 +227,11 @@ pub fn bank_balances(
     settings: &Settings,
     gauges: BankBalanceGauges,
     metrics: Metrics,
+    reads_the_ledger_for_at_most: Duration,
 ) -> Result<Balances, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     Ok(BankBalances::new(
-        PgBalances::new(database, gauges),
+        PgBalances::new(database, gauges, reads_the_ledger_for_at_most),
         BankingService::new(client, settings.banking.clone()),
     ))
 }
