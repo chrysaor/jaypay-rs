@@ -31,7 +31,10 @@ PostgreSQL starts with `jit=off` in `infra/docker/compose.yaml` and in the chart
 
 When a service runs long analytic queries on this database, such as a report over many rows.
 
+Looked at again on 2026-12-10 with the list of [#455](https://github.com/chrysaor/jaypay-rs/issues/455), and kept. Three statements of the services are estimated above 100,000: the reconciliation of each merchant in payment-service, 586,897, which reads every payment in 24 ms and is to change, [#465](https://github.com/chrysaor/jaypay-rs/issues/465), the review counts of remittance-service, 394,636, whose subqueries the planner charges to every row, and the schedule of bank statements, 207,051, a wrong row estimate of a table with one row. None is a query that compiling makes faster.
+
 ## Links
 
 - [#448](https://github.com/chrysaor/jaypay-rs/issues/448)
+- [#455](https://github.com/chrysaor/jaypay-rs/issues/455), [#465](https://github.com/chrysaor/jaypay-rs/issues/465)
 - [#155](https://github.com/chrysaor/jaypay-rs/issues/155)
