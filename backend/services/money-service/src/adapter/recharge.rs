@@ -1,4 +1,3 @@
-use jaypay_common::instant::text_in_millis;
 use jaypay_common::{
     metrics::Metrics,
     producer::Producer,
@@ -287,27 +286,6 @@ fn review(order: &RechargeOrder, attempts: u32, error: RefundAsked) -> RechargeS
     })
 }
 
-pub async fn tell_recharged(
-    connection: &mut PgConnection,
-    change: &WalletChange,
-) -> Result<(), sqlx::Error> {
-    let recharged = WalletRecharged {
-        recharging_request_id: change.request_id.clone(),
-        membership_id: change.membership_id.clone(),
-        amount: change.amount,
-        recharged_at: text_in_millis(OffsetDateTime::now_utc()),
-        message_id: None,
-    };
-    outlast::outbox::publish(
-        connection,
-        &key_of_the_notices(&change.membership_id),
-        WALLET_RECHARGED,
-        &recharged,
-    )
-    .await
-    .map(|_| ())
-}
-
 pub fn key_of_the_notices(membership_id: &str) -> String {
     format!("{WALLET_RECHARGED}:{membership_id}")
 }
@@ -452,7 +430,6 @@ impl Saga for Recharge {
                     .map_err(store)?
                 {
                     Recharging::SettledNow(change) => {
-                        tell_recharged(connection, &change).await?;
                         info!(recharge_id, "A recharge credited the wallet");
                         self.flow.wallet_increased(&change);
                     }

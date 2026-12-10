@@ -1255,8 +1255,8 @@ impl Run<'_> {
                   WHERE entry_key = c.request_id AND account_type = 'WALLET'), \
                  (SELECT COALESCE(-sum(amount), 0)::bigint FROM ledger_line \
                   WHERE account_type = 'RECHARGE_SUSPENSE' AND account_owner = c.request_id), \
-                 (SELECT count(*) FROM outlast_outbox WHERE kind = 'wallet-recharged' \
-                  AND payload ->> 'rechargingRequestId' = c.request_id) \
+                 (SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+                  AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = c.request_id) \
                  FROM wallet_change c WHERE c.request_id = $1",
             )
             .bind(&top_up.id)

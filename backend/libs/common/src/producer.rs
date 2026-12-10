@@ -31,6 +31,13 @@ struct Connected {
     partitions: Vec<PartitionClient>,
 }
 
+pub struct Keyed {
+    pub key: Vec<u8>,
+    pub value: Vec<u8>,
+    pub at: OffsetDateTime,
+    pub trace: HashMap<String, String>,
+}
+
 #[derive(Debug)]
 pub struct NotSent(String);
 
@@ -83,6 +90,65 @@ impl Producer {
             "Could not send a record to {}: {failure}",
             self.topic
         )))
+    }
+
+    pub async fn send_all(&self, records: Vec<Keyed>) -> Result<(), NotSent> {
+        if records.is_empty() {
+            return Ok(());
+        }
+        let count = records.len();
+        let mut connected = self.connected.lock().await;
+        let sent = timeout(SEND_TIMEOUT, self.produce_all(&mut connected, records)).await;
+        let failure = match sent {
+            Ok(Ok(())) => {
+                for _ in 0..count {
+                    self.metrics.produced(self.topic);
+                }
+                return Ok(());
+            }
+            Ok(Err(failure)) => failure.to_string(),
+            Err(_) => format!("Kafka did not answer within {SEND_TIMEOUT:?}"),
+        };
+        *connected = None;
+        Err(NotSent(format!(
+            "Could not send {count} records to {}: {failure}",
+            self.topic
+        )))
+    }
+
+    async fn produce_all(
+        &self,
+        connected: &mut Option<Connected>,
+        records: Vec<Keyed>,
+    ) -> Result<(), rskafka::client::error::Error> {
+        if connected.is_none() {
+            *connected = Some(self.connect().await?);
+        }
+        let Some(connected) = connected.as_ref() else {
+            unreachable!("the producer was just connected")
+        };
+        let mut of_partition: BTreeMap<usize, Vec<Record>> = BTreeMap::new();
+        for record in records {
+            of_partition
+                .entry(partition_for(&record.key, connected.partitions.len()))
+                .or_default()
+                .push(Record {
+                    key: Some(record.key),
+                    value: Some(record.value),
+                    headers: record
+                        .trace
+                        .into_iter()
+                        .map(|(name, value)| (name, value.into_bytes()))
+                        .collect::<BTreeMap<_, _>>(),
+                    timestamp: timestamp(record.at),
+                });
+        }
+        for (partition, records) in of_partition {
+            connected.partitions[partition]
+                .produce(records, Compression::NoCompression)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn produce(

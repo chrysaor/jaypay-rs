@@ -15,7 +15,7 @@ How many top-ups, payments and remittances a second the Compose stack completes,
 | `--every-step` | off | Go on after a step the stack did not follow |
 | `--out` | `build/load` | Where `load-<scenario>-<run>.json` and `.txt` are written |
 
-For each step it reports the requests completed a second within the step, the 50th, 95th and 99th percentile of the time of a request, and how many failed or were left unfinished. A step is followed when at least 95 % of the rate completed in time and nothing failed or stayed open.
+For each step it reports the requests completed a second within the step, the 50th, 95th and 99th percentile of the time of a request, how many failed, how many were left unfinished, and how many were not taken, which are the requests that left no record, with the answers they got. A step is followed when at least 95 % of the rate completed in time and nothing failed, stayed open or was not taken.
 
 - A top-up is completed when its saga ended and the wallet change is `SUCCEEDED`. Its time is `ended_at - started_at` of `outlast_saga`, read from PostgreSQL after the step, so it is the time from the stored request to the wallet and leaves out the way through the gateway.
 - A payment and a remittance between two members are completed by their answer, and their time is the time of the request at the client.
@@ -136,6 +136,32 @@ The 13 containers of the top-ups, with the sender woken by each top-up, one run:
 Two more runs on those containers, on the data the runs before left: 400 a second were followed in one, 399.52 completed with a p99 of 0.316 s, and not in the other, 377.32 with 3.808 s. 480 and more were not followed for a whole step.
 
 Not solved: money-service that had been idle and got 320 top-ups a second at once was killed at its limit of 64 MiB in three of about ten such runs. At 256 MiB it held 19 MiB with 17,000 top-ups behind and was not killed in eight runs, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449). What stops 400 a second is not known either. A pool of 30 connections in place of 10 changed nothing.
+
+## The top-ups of 2026-12-11, with a limit on the work at once and the notices read from the events
+
+A stack on empty volumes, one instance of each service, `make up STACK=top-up`, built with the limit of 64 requests at once, [#468](https://github.com/chrysaor/jaypay-rs/issues/468), and with the notice of a top-up read from the events of its wallet by a relay, [#159](https://github.com/chrysaor/jaypay-rs/issues/159). Two runs of three steps:
+
+| Top-ups a second | Completed a second | p50 | p95 | p99 | Failed | Open | Follows |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 100 | 99.98, 100 | 0.006 s | 0.013 s, 0.011 s | 0.024 s, 0.018 s | 0 | 0 | yes |
+| 300 | 299.98, 299.98 | 0.009 s | 0.038 s, 0.034 s | 0.103 s, 0.061 s | 0 | 0 | yes |
+| 600 | 389.08, 274.3 | 15.5 s, 27.0 s | 21.3 s, 34.0 s | 21.4 s, 34.4 s | 0 | 0 | no |
+
+money-service was not restarted in either run and refused 83 and 300 requests. The wallets and the ledger agreed after both. The stack follows 300 top-ups a second, where the runs of 2026-12-10 followed 160. What stops it at 600 was not looked for.
+
+The traffic generator sends a request that was answered with 503 again, up to three times, 2, 4 and 6 seconds later. A refused request whose later try was taken counts as completed, with the wait in its time, so these numbers are those of a caller that tries again, and a caller that does not would see the refused requests as failures.
+
+### A database that stops for 5 seconds
+
+The same stack at 160 top-ups a second for a minute, with PostgreSQL stopped by `docker pause` for 5 seconds in the middle.
+
+| Build | Runs | Restarts of money-service | Refused with `SERVICE_BUSY` | p99 | Failed | Not taken |
+| --- | --- | --- | --- | --- | --- | --- |
+| `develop` before the limit | 2 | 3 and 1 | none | 5.62 s, 0.035 s | 15, 0 | 1926, 812 |
+| With the limit | 3 | 0 | 892, 895, 900 | 0.60 s, 0.51 s, 0.56 s | 0 | 64, 64, 63 |
+| With the limit and the notices from the events | 3 | 0 | 883, 888, 883 | 0.62 s, 0.60 s, 0.64 s | 0 | 64 each |
+
+The 64 that were not taken are the requests the service worked on when the database stopped. Each waited 3 seconds for a connection and was answered with 500, because the pool was not full, 4 of its 10 connections were in use, and decision 0098 turns the failure into 503 `DATABASE_BUSY` only for a full pool, [#471](https://github.com/chrysaor/jaypay-rs/issues/471). The generator does not send a 500 again. None of the 64 left a record: in the run that was counted in the database, 9,536 of 9,600 top-ups were recorded and every one of them had ended as `SUCCEEDED`. Until this run the tool counted a request without a record as open, so the earlier reports show these 64 as unfinished. The memory of money-service was sampled once a second and stayed under 21 MiB with the limit. A sample a second does not see a peak, so the restarts are what the comparison rests on.
 
 ## Running it again
 
