@@ -42,6 +42,7 @@ help:
 	@echo "make deploy-dev ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin dev in the environment repository to the digests of <rc>"
 	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository"
 	@echo "make up | down                 start or stop the local stack in infra/docker"
+	@echo "make up STACK=top-up           start only the workloads the top-ups of make load use"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
 	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
 	@echo "make smoke                     drive the running stack end to end"
@@ -152,9 +153,18 @@ promote-prod:
 infra/docker/.env: infra/docker/.env.example
 	python3 scripts/stack/init-env.py
 
+STACK_top-up := gateway membership-service banking-service money-service prometheus
+STACK_NAMES := top-up
+
 up: infra/docker/.env
+ifeq ($(STACK),)
 	cd infra/docker && docker compose up -d --build --wait --remove-orphans
 	scripts/stack/wait-for-gateway.sh
+else ifneq ($(filter $(STACK),$(STACK_NAMES)),)
+	cd infra/docker && docker compose up -d --build --wait $(STACK_$(STACK))
+else
+	@echo "STACK=$(STACK) is not a set of workloads. The sets: $(STACK_NAMES)" >&2; exit 2
+endif
 
 SEED_VOLUMES := postgres-18-data kafka-data clickhouse-data
 

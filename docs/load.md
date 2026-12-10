@@ -105,11 +105,37 @@ The stack follows 160 remittances a second. At 320, remittance-service reached 9
 | With JIT, PostgreSQL was killed at its limit of 512 MiB and recovered for about 7 seconds. Backends that used JIT kept about 20 MiB each: 311 MiB of anonymous memory with `jit = on`, 166 MiB with `jit = off`, under the same load | 20 to 80 payments a second, three times | [#448](https://github.com/chrysaor/jaypay-rs/issues/448), fixed: PostgreSQL runs with `jit=off` |
 | payment-service and remittance-service reach 64 MiB and start again | 160 payments, 320 remittances a second | [#449](https://github.com/chrysaor/jaypay-rs/issues/449) |
 | The senders of the outbox are the limit of top-ups | 320 top-ups a second | [#450](https://github.com/chrysaor/jaypay-rs/issues/450) |
+| The outbox read all of its table for each message when PostgreSQL had analyzed it empty, and four senders wrote two commits for a message | 320 top-ups a second | [#461](https://github.com/chrysaor/jaypay-rs/issues/461), fixed: see the top-ups of 2026-12-10 below |
 | Settlement skips its run, because `GET /ledger/merchants` times out | 160 payments a second | [#451](https://github.com/chrysaor/jaypay-rs/issues/451), fixed: the read joins only the lines it sums. With it and [#457](https://github.com/chrysaor/jaypay-rs/issues/457), 80 payments a second were followed with a p99 of 0.049 seconds and no run of settlement was skipped; the build before followed 20 and skipped three runs |
 
 A restart of the connections of PostgreSQL is short, and a sign-up is refused a little longer. With one backend killed by hand while a sign-up ran every second, PostgreSQL took connections again after 1.8 seconds, and three sign-ups in 4 seconds were answered 503 `ACCOUNTS_NOT_AVAILABLE`. The two after the recovery failed because the pool of Keycloak handed out connections that the restart had closed, and Keycloak answered 500 for each until they were gone. A pool that checks a connection before it hands it out would make that shorter. The services of this repository do that, they ping an idle connection first.
 
 After every run the ledger and the wallets agreed: difference 0, no unbalanced entry, no wallet that differs.
+
+## The top-ups of 2026-12-10, with one sender that carries 16 steps at once
+
+`outlast` 0.3.0, decision [0124](decisions/0124-one-sender-carries-sixteen-steps-of-a-top-up-at-once.md), on the same machine, empty volumes, one instance. The database of money-service committed 6.8 times for a top-up at 160 a second, 13.1 before, and wrote 30 rows as before.
+
+All 28 containers, before a top-up woke the sender, the worst of three runs for each step:
+
+| Started a second | Completed a second | p50 | p99 | Failed | Follows |
+| --- | --- | --- | --- | --- | --- |
+| 160 | 158.7 | 0.234 s | 0.581 s | 0 | yes |
+| 320 | 318.05 | 0.092 s | 1.256 s | 0 | yes |
+| 400 | 277 | 13.48 s | 18.924 s | 0 | no |
+
+The 13 containers of the top-ups, with the sender woken by each top-up, one run:
+
+| Started a second | Completed a second | p50 | p95 | p99 | Failed | Follows |
+| --- | --- | --- | --- | --- | --- | --- |
+| 80 | 80 | 0.006 s | 0.01 s | 0.019 s | 0 | yes |
+| 160 | 159.98 | 0.007 s | 0.013 s | 0.028 s | 0 | yes |
+| 240 | 239.98 | 0.006 s | 0.018 s | 0.034 s | 0 | yes |
+| 320 | 319.98 | 0.009 s | 0.027 s | 0.054 s | 0 | yes |
+
+Two more runs on those containers, on the data the runs before left: 400 a second were followed in one, 399.52 completed with a p99 of 0.316 s, and not in the other, 377.32 with 3.808 s. 480 and more were not followed for a whole step.
+
+Not solved: money-service that had been idle and got 320 top-ups a second at once was killed at its limit of 64 MiB in three of about ten such runs. At 256 MiB it held 19 MiB with 17,000 top-ups behind and was not killed in eight runs, so what filled its memory is not known, [#449](https://github.com/chrysaor/jaypay-rs/issues/449). What stops 400 a second is not known either. A pool of 30 connections in place of 10 changed nothing.
 
 ## Running it again
 
@@ -119,5 +145,7 @@ make load LOAD_ARGS="--scenario top_up --rates 5,10,20,40,80,160,320"
 make load LOAD_ARGS="--scenario payment --rates 10,20,40,80,160"
 make load LOAD_ARGS="--scenario remittance --rates 5,10,20,40,80,160,320"
 ```
+
+`make up STACK=top-up` starts only what the top-ups use: the gateway, membership-service, banking-service, money-service and Prometheus, with Keycloak, PostgreSQL, Kafka, Vault and the collector they depend on, 13 containers in place of 28. The sites, the other services, Grafana and Alertmanager do not run, so `make smoke` and `make e2e` do not pass on it. Use it when only top-ups are measured, and say in the numbers which stack ran.
 
 A run leaves its members and every request it made in the databases, 19,200 requests for one step at 320 a second. Start from empty volumes when the numbers are compared with these.
