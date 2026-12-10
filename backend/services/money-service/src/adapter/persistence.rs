@@ -35,9 +35,7 @@ pub fn migrations() -> Migrator {
 
 macro_rules! counted {
     () => {
-        "($1::bigint IS NULL OR coalesce(substring(entry_key FROM \
-         '^(?:payment-|payout:|confirmed:payout:|opening:payment:|refund:)([0-9]{1,18})(?:-decrease|:[0-9]{1,18})?$')::bigint \
-         <= $1, true))"
+        "($1::bigint IS NULL OR entry.counted_up_to IS NULL OR entry.counted_up_to <= $1)"
     };
 }
 
@@ -597,8 +595,9 @@ impl Store for PgMoney {
             .await
             .map_err(failed)?;
         let fee_revenue: i64 = sqlx::query_scalar(concat!(
-            "SELECT coalesce(-sum(amount), 0)::bigint FROM ledger_line \
-             WHERE account_type = 'FEE_REVENUE' AND ",
+            "SELECT coalesce(-sum(line.amount), 0)::bigint FROM ledger_line line \
+             JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+             WHERE line.account_type = 'FEE_REVENUE' AND ",
             counted!()
         ))
         .bind(page.up_to)
@@ -607,7 +606,9 @@ impl Store for PgMoney {
         .map_err(failed)?;
         let mut merchants = sqlx::query_as::<_, MerchantLedgerRow>(concat!(
             "WITH counted AS ( \
-                 SELECT account_type, account_owner, entry_key, amount FROM ledger_line WHERE ",
+                 SELECT line.account_type, line.account_owner, line.entry_key, line.amount \
+                 FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+                 WHERE line.account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES', 'BANK_TRANSFER_CLEARING') AND ",
             counted!(),
             " ), merchants AS ( \
                  SELECT account_owner AS merchant_id, -sum(amount) AS payables FROM counted \
