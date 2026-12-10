@@ -349,6 +349,12 @@ groups:
           severity: warning
         annotations:
           summary: '{{ $labels.service }} has had every one of its {{ $value | printf "%.0f" }} database connections in use for 2 minutes, so its next requests wait for one'
+      - alert: ServiceRefusedWork
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(http_work_refused_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: '{{ $labels.service }} refused about {{ $value | printf "%.0f" }} requests in the last 10 minutes because it worked on as many as it does at once'
       - alert: DatabaseConnectionNotGiven
         labels:
           severity: warning
