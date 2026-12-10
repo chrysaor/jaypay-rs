@@ -18,7 +18,7 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-Every endpoint of a service that uses PostgreSQL can answer 503 with `{"error": "DATABASE_BUSY", "message": "..."}` and `Retry-After: 1`: every connection of the service was in use and the request got none within the wait of the pool, 3 seconds unless `DATABASE_POOL_WAIT_MS` says otherwise. The caller sends the request again, with the same request id where the endpoint takes one.
+Every endpoint of a service that uses PostgreSQL can answer 503 with `{"error": "DATABASE_BUSY", "message": "..."}` and `Retry-After: 1`: every connection of the service was in use and the request got none within the wait of the pool, 3 seconds unless `DATABASE_POOL_WAIT_MS` says otherwise. The caller sends the request again, with the same request id where the endpoint takes one. The same endpoints answer 503 with `{"error": "DATABASE_UNAVAILABLE", "message": "..."}` and `Retry-After: 1` when the request got no connection within that wait while the pool was not full, which is a PostgreSQL that does not answer. The caller sends that request again the same way.
 
 Every such endpoint can also answer 503 with `{"error": "RECORD_BUSY", "message": "..."}` and `Retry-After: 1`: another request held a record this one needed for longer than the service waits for a lock, 1 second unless set, or PostgreSQL ended the transaction to break a deadlock. The request changed nothing, and the same request can be sent again.
 

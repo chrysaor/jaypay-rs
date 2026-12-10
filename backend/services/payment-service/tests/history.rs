@@ -3,7 +3,7 @@ use jaypay_common::instant::parse;
 use jaypay_common::instant::text;
 use reqwest::StatusCode;
 use serde_json::Value;
-use support::{Payment, assert_default_error, error, id, payment, request_id};
+use support::{Payment, error, id, payment, request_id};
 use time::Duration;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -220,26 +220,16 @@ async fn a_customer_pays_with_their_own_money() {
 }
 
 #[tokio::test]
-async fn answers_the_default_error_when_the_store_fails() {
+async fn tells_a_caller_to_come_again_when_the_database_gives_no_connection() {
     let service = Payment::start().await;
     let member = service.jaypay.member_with_balance(0);
     service.postgres.container.stop().await.unwrap();
 
     let (status, failed) = service.get(&format!("/payment/history/{member}")).await;
 
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_default_error(
-        &failed,
-        500,
-        "Internal Server Error",
-        &format!("/payment/history/{member}"),
-    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(failed["error"], "DATABASE_UNAVAILABLE");
     let (status, failed) = service.get("/payment/normal-status").await;
-    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_default_error(
-        &failed,
-        500,
-        "Internal Server Error",
-        "/payment/normal-status",
-    );
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(failed["error"], "DATABASE_UNAVAILABLE");
 }

@@ -37,6 +37,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `DATABASE_UNAVAILABLE` | 503 | every service | The database gave the service no connection in time. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `DEADLINE_NAMES_NO_TOP_UP` | 409 | money-service | This deadline names no top-up, so another run would fail the same way. Nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `DEADLINE_NOT_FAILED` | 409 | money-service | No deadline with this id is failed, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `DEBIT_NOT_CONFIRMED` | 409 | remittance-service | Nobody knows whether the sender was debited, so there is nothing to refund yet. Try the remittance again instead. | Read the record again before another attempt. Nothing changed. |

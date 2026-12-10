@@ -74,6 +74,7 @@ pub(crate) type DeadRows = Family<Table, Gauge>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Busy {
     Pool,
+    Unanswered,
     Record,
 }
 
@@ -91,8 +92,12 @@ pub fn noted(failure: &sqlx::Error) {
         sqlx::Error::PoolTimedOut => {
             TIMEOUTS.inc();
             let _ = ASKED.try_with(|asked| {
-                if asked.database.as_ref().is_some_and(Database::full) {
-                    asked.busy.set(Some(Busy::Pool));
+                if let Some(database) = asked.database.as_ref() {
+                    asked.busy.set(Some(if database.full() {
+                        Busy::Pool
+                    } else {
+                        Busy::Unanswered
+                    }));
                 }
             });
         }
