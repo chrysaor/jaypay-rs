@@ -15,18 +15,19 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
+    adapter::notices::{THE_EVENTS, TOLD_FROM},
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
-        WALLET_RECHARGED, WalletRecharged, key_of_the_notices, tell_recharged,
+        WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
         Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed, MessageSentAgain,
-        MessageSetAside, OpenItems, PaymentRefund, Reconciliation, RegisteredAccount, Review,
-        ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent,
-        WalletMismatch,
+        DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, LateWork, Line,
+        MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
+        MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
+        RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
+        WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
 };
 
@@ -189,6 +190,33 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
     SELECT count(*) FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
     WHERE wallet.recorded_balance IS NOT NULL AND wallet.recorded_balance <> coalesce(folded.balance, 0)";
 
+const EVENTS_NOT_MATCHING_THE_JOURNAL: &str = "\
+    WITH imported AS ( \
+        SELECT stream_id, max(version) AS version FROM outlast_event \
+        WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-imported' GROUP BY stream_id \
+    ), folded AS ( \
+        SELECT event.stream_id, sum(CASE \
+            WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
+            WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
+                THEN (event.payload->>'amount')::bigint \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+                THEN -(event.payload->>'amount')::bigint \
+            ELSE 0 END)::bigint AS balance \
+        FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
+        WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(imported.version, 0) \
+        GROUP BY event.stream_id \
+    ), journal AS ( \
+        SELECT account_owner AS membership_id, -sum(amount) AS balance FROM ledger_line \
+        WHERE account_type = 'WALLET' GROUP BY account_owner \
+    ) \
+    SELECT wallet.membership_id::text, coalesce(folded.balance, 0)::bigint, \
+           coalesce(journal.balance, 0)::bigint, count(*) OVER () \
+    FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
+         LEFT JOIN journal ON journal.membership_id = wallet.membership_id::text \
+    WHERE wallet.recorded_balance IS NOT NULL \
+      AND coalesce(folded.balance, 0) <> coalesce(journal.balance, 0) \
+    ORDER BY 1 LIMIT $1";
+
 fn payload_of(event: &WalletEvent) -> Value {
     match event {
         WalletEvent::Opened => json!({}),
@@ -277,13 +305,14 @@ async fn record_wallet_events(
     membership_id: &str,
     events: &[WalletEvent],
 ) -> Result<(), StoreFailed> {
-    let trace = carried();
+    let mut known = carried();
+    known.insert(TOLD_FROM.to_owned(), THE_EVENTS.to_owned());
     let events = events
         .iter()
         .map(|event| {
             NewEvent::new(event.name(), &payload_of(event)).and_then(|new| {
                 new.with_id(event_id(membership_id, event))
-                    .with_metadata(&trace)
+                    .with_metadata(&known)
             })
         })
         .collect::<Result<Vec<_>, _>>()
@@ -695,11 +724,33 @@ impl Store for PgMoney {
         })
     }
 
-    async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
-        sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
+    async fn wallets_not_matching_events(
+        &self,
+        shown: i64,
+    ) -> Result<WalletEventMismatches, StoreFailed> {
+        let not_matching_the_wallet = sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
             .fetch_one(self.database.pool())
             .await
-            .map_err(failed)
+            .map_err(failed)?;
+        let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(EVENTS_NOT_MATCHING_THE_JOURNAL)
+            .bind(shown)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(failed)?;
+        Ok(WalletEventMismatches {
+            not_matching_the_wallet,
+            not_matching_the_journal_count: rows.first().map_or(0, |row| row.3),
+            not_matching_the_journal: rows
+                .into_iter()
+                .map(
+                    |(membership_id, event_balance, journal_balance, _)| EventsAndJournal {
+                        membership_id,
+                        event_balance,
+                        journal_balance,
+                    },
+                )
+                .collect(),
+        })
     }
 }
 
@@ -724,12 +775,6 @@ impl Work for PgWork {
             })?;
         self.started_a_recharge = true;
         Ok(())
-    }
-
-    async fn tell_recharged(&mut self, change: &WalletChange) -> Result<(), StoreFailed> {
-        tell_recharged(&mut self.transaction, change)
-            .await
-            .map_err(failed)
     }
 
     async fn run_deadline_again(

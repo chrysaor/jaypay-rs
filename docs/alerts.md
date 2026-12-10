@@ -59,6 +59,8 @@ A message names the alert, its service and environment, whether it fires or is r
 | `RechargeRollbackUnconfirmed` | warning | Top-ups have a rollback the bank has not confirmed. | Ask the bank about the refund of each top-up. |
 | `RechargeNeedsReview` | warning | Top-ups wait for a person: their refund is still unknown after the bank was asked for the last time, or the bank refused their charge although the money moved. | Settle each top-up on the Reviews page with a reason code and the evidence of the bank. |
 | `OutboxMessageWaits` | warning | A message of a service has waited in `outlast_outbox`, so a saga step or an event is not delivered. | Check Kafka and the dispatcher of the service. |
+| `RechargeNoticesWait` | warning | A wallet event has waited more than five minutes to be read for the recharge notices, so `wallet-recharged` is behind. | Check Kafka, then `outlast_projection` of money-service for the part that is behind and its `last_error`. |
+| `RechargeNoticesStopped` | warning | A part of the recharge notices failed its last read for five minutes. The notices of the members of that part wait, in order. | Read `last_error` of the rows `wallet-recharged-notices/N-of-4` in `outlast_projection`. It goes on by itself when Kafka takes the records. |
 | `DeadlineOverdue` | warning | A deadline has not completed long after it was due. | Check the workers of the service and the error of the deadline on the Reviews page. |
 | `WalletRechargedSetAside` | warning | Credited top-ups were set aside for more than an hour and not sent again. | Remove the reason Kafka refused them, then send each again on the Reviews page. |
 | `DeadlineFailed` | warning | Deadlines used all their attempts. | Run each again or cancel its call on the Reviews page. |

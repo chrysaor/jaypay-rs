@@ -562,6 +562,42 @@ tests:
             exp_annotations:
               summary: A message of money-service has waited 6m 0s in outlast_outbox, so a step of a saga or an event is not delivered
 
+  - name: a wallet event that waits more than five minutes for the recharge notices raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_notice_oldest_event_age_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RechargeNoticesWait
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RechargeNoticesWait
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A wallet event of money-service has waited 6m 0s to be read for the recharge notices, so the other services do not know of the top-ups since then
+
+  - name: a part of the recharge notices that fails its reads for five minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_notice_parts_stopped{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RechargeNoticesStopped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeNoticesStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 parts of the recharge notices of money-service failed their last read, so the notices of their members wait
+
   - name: a deadline that was first due more than five minutes ago raises the alert
     interval: 1m
     input_series:

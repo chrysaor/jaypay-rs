@@ -45,6 +45,9 @@ impl Credited {
             .await;
         assert_eq!(status, reqwest::StatusCode::OK, "{body}");
         self.money.settle(&self.process).await;
+        self.money
+            .tell_as_the_release_before_did(&id, &self.member, 300)
+            .await;
         self.money.new_steps_are_due().await;
         id
     }
@@ -90,6 +93,9 @@ async fn credited() -> Credited {
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
     money.settle(&process).await;
     assert_eq!(money.balance_of(&member).await, 700);
+    money
+        .tell_as_the_release_before_did(&id, &member, 700)
+        .await;
     money.new_steps_are_due().await;
     Credited {
         money,
@@ -149,7 +155,8 @@ fn relay<T: Transport>(money: &Money, transport: T) -> Dispatcher<T> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_credited_recharge_is_told_on_kafka_keyed_by_its_member_with_the_id_of_its_message() {
+async fn a_notice_the_release_before_left_in_the_outbox_is_told_on_kafka_with_the_id_of_its_message()
+ {
     let (_kafka, broker) = kafka().await;
     one_partition_topic(&broker, TOPIC).await;
     let credited = credited().await;

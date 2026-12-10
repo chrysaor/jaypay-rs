@@ -1384,6 +1384,7 @@ PY
 log "the events of each wallet give the balance that the wallet recorded with them"
 request "the check of the wallet events" GET "$money/ledger/wallet-events/mismatches" "$(hex 16)"
 [ "$(json_field mismatchedWalletCount)" = 0 ] || fail "the events of a wallet do not give its balance: $(response)"
+[ "$(json_field walletsNotMatchingTheJournalCount)" = 0 ] || fail "the events of a wallet and the lines of its account differ: $(response)"
 
 log "the settlement site opens each view to its role and groups, and only a settlement manager stops and lifts the payouts"
 request "the settlement site" GET "$settlement/" "$(hex 16)"

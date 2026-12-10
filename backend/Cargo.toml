@@ -9,7 +9,7 @@ publish = false
 
 [workspace.dependencies]
 banking-service = { path = "services/banking-service" }
-outlast = { version = "0.3.0", default-features = false }
+outlast = { version = "0.5.0", default-features = false }
 jaypay-common = { path = "libs/common" }
 money-service = { path = "services/money-service" }
 payment-service = { path = "services/payment-service" }

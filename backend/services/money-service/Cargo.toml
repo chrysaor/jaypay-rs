@@ -7,7 +7,7 @@ publish.workspace = true
 
 [dependencies]
 axum.workspace = true
-outlast = { workspace = true, features = ["deadline", "events", "outbox", "saga"] }
+outlast = { workspace = true, features = ["deadline", "events", "outbox", "projection", "saga"] }
 fail-parallel = { workspace = true, optional = true }
 jaypay-common.workspace = true
 prometheus-client.workspace = true

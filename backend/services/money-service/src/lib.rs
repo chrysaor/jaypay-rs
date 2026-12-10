@@ -54,6 +54,7 @@ use jaypay_common::{
 };
 use outlast::deadline::{Backoff, DeadlineWorker, WorkerConfig};
 use outlast::outbox::{Dispatcher, DispatcherConfig, Wake};
+use outlast::relay::{Part, Runner, RunnerConfig};
 use outlast::saga::{Timeouts, forget_ended};
 use sqlx::PgPool;
 use tokio::time::sleep;
@@ -66,6 +67,7 @@ use crate::{
         flow::Flow,
         membership::MembershipService,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
+        notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
@@ -152,6 +154,17 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         let steps = steps.clone();
         async move { steps.run(pending()).await }
     });
+    for (worker, notices) in
+        WORKERS_OF_THE_NOTICES
+            .into_iter()
+            .zip(recharge_notices(pool.clone(), &kafka, &metrics))
+    {
+        let notices = Arc::new(notices);
+        workers.start_counted(worker, notices.panics(), RESTART_AFTER, move || {
+            let notices = notices.clone();
+            async move { notices.run(pending()).await }
+        });
+    }
     let relay = Arc::new(wallet_recharges(pool.clone(), &kafka, &metrics));
     workers.start_counted(
         "wallet-recharges",
@@ -292,6 +305,28 @@ pub fn recharge_deadlines(
             ..WorkerConfig::default()
         },
     )
+}
+
+pub fn recharge_notices(
+    pool: PgPool,
+    bootstrap_servers: &str,
+    metrics: &Metrics,
+) -> Vec<Runner<RechargeNotices>> {
+    Part::every(WORKERS_OF_THE_NOTICES.len() as u32)
+        .into_iter()
+        .map(|part| {
+            Runner::of_part(
+                pool.clone(),
+                NOTICES,
+                part,
+                RechargeNotices::new(bootstrap_servers, metrics),
+                RunnerConfig {
+                    batch: NOTICES_OF_A_READ,
+                    ..RunnerConfig::default()
+                },
+            )
+        })
+        .collect()
 }
 
 pub fn wallet_recharges(

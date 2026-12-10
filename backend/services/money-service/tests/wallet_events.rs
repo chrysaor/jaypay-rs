@@ -403,3 +403,45 @@ async fn a_request_whose_event_is_in_the_stream_does_not_change_the_wallet_again
     assert_eq!(money.balance_of(&member).await, 1100);
     assert_eq!(mismatched_wallets(&money).await, 0);
 }
+
+#[tokio::test]
+async fn a_wallet_whose_events_and_journal_lines_differ_is_named_with_both_balances() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let other = money.member_with_balance(0).await;
+    money
+        .applied("/money/increase", &new_request_id(), &member, 1000)
+        .await;
+    money
+        .applied("/money/increase", &new_request_id(), &other, 400)
+        .await;
+    let (_, agreeing) = money.get("/ledger/wallet-events/mismatches").await;
+    let mut transaction = money.database.pool().begin().await.unwrap();
+    outlast::events::append(
+        &mut transaction,
+        &outlast::events::Stream::new("wallet", member.clone()),
+        outlast::events::Expected::Any,
+        &[outlast::events::NewEvent::new(
+            "wallet-topped-up",
+            &json!({"requestId": new_request_id(), "amount": 50}),
+        )
+        .unwrap()],
+    )
+    .await
+    .unwrap();
+    transaction.commit().await.unwrap();
+
+    let (status, differing) = money.get("/ledger/wallet-events/mismatches").await;
+
+    assert_eq!(
+        agreeing["walletsNotMatchingTheJournalCount"], 0,
+        "{agreeing}"
+    );
+    assert_eq!(agreeing["walletsNotMatchingTheJournal"], json!([]));
+    assert!(status.is_success(), "{differing}");
+    assert_eq!(differing["walletsNotMatchingTheJournalCount"], 1);
+    assert_eq!(
+        differing["walletsNotMatchingTheJournal"],
+        json!([{"membershipId": member, "eventBalance": 1050, "journalBalance": 1000}])
+    );
+}

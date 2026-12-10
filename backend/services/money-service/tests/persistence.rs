@@ -87,6 +87,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
             "outlast_event",
             "outlast_inbox",
             "outlast_outbox",
+            "outlast_projection",
             "outlast_saga",
             "payment_refund",
             "review_action",

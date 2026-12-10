@@ -146,8 +146,11 @@ impl Stack {
 
     async fn wallet_recharged(&self) -> Vec<Value> {
         sqlx::query_scalar(
-            "SELECT payload FROM outlast_outbox WHERE kind = 'wallet-recharged' \
-             AND payload ->> 'rechargingRequestId' = $1",
+            "SELECT jsonb_build_object('rechargingRequestId', payload ->> 'requestId', \
+                 'membershipId', stream_id, 'amount', (payload ->> 'amount')::bigint, \
+                 'rechargedAt', recorded_at::text) \
+             FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+             AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
         )
         .bind(&self.id)
         .fetch_all(self.money.database.pool())

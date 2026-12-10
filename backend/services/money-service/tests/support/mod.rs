@@ -643,6 +643,25 @@ impl Money {
         body
     }
 
+    pub async fn tell_as_the_release_before_did(&self, id: &str, member: &str, amount: i64) {
+        let mut transaction = self.database.pool().begin().await.unwrap();
+        outlast::outbox::publish(
+            &mut *transaction,
+            &money_service::adapter::recharge::key_of_the_notices(member),
+            money_service::adapter::recharge::WALLET_RECHARGED,
+            &money_service::adapter::recharge::WalletRecharged {
+                recharging_request_id: id.to_owned(),
+                membership_id: member.to_owned(),
+                amount,
+                recharged_at: "2026-12-10T00:00:00.000Z".to_owned(),
+                message_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
+    }
+
     pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {
         sqlx::query_scalar(sql)
             .bind(bound)

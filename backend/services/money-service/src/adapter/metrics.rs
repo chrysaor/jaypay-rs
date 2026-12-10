@@ -6,6 +6,7 @@ use std::{
 
 use outlast::deadline::Overdue;
 use outlast::outbox::Waiting;
+use outlast::projection::{Part, status};
 
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
@@ -16,7 +17,10 @@ use prometheus_client::{
 
 use sqlx::PgPool;
 
-use crate::domain::{Clearing, Reconciliation};
+use crate::{
+    adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
+    domain::{Clearing, Reconciliation},
+};
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
 
@@ -170,8 +174,29 @@ struct GaveUp {
     rollbacks_unconfirmed: i64,
     needing_review: i64,
     set_aside: i64,
+    notices: NoticesBehind,
     outbox: Waiting,
     deadlines: Overdue,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NoticesBehind {
+    events: u64,
+    oldest: Option<Duration>,
+    parts_stopped: u64,
+}
+
+async fn notices_behind(pool: &PgPool) -> Result<NoticesBehind, sqlx::Error> {
+    let mut behind = NoticesBehind::default();
+    for part in Part::every(WORKERS_OF_THE_NOTICES.len() as u32) {
+        let Some(status) = status(pool, &part.name_of(NOTICES)).await? else {
+            continue;
+        };
+        behind.events = behind.events.max(status.lag_events);
+        behind.oldest = behind.oldest.max(status.lag);
+        behind.parts_stopped += u64::from(status.failed_event.is_some());
+    }
+    Ok(behind)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -206,6 +231,7 @@ impl GaveUpGauges {
             rollbacks_unconfirmed,
             needing_review,
             set_aside,
+            notices: notices_behind(pool).await?,
             outbox: outlast::outbox::waiting(pool).await?,
             deadlines: outlast::deadline::overdue(pool).await?,
         };
@@ -247,6 +273,24 @@ impl Collector for GaveUpGauges {
             "jaypay_wallet_recharged_set_aside",
             "Notices of a credited top-up that a person set aside and that were not sent again, so the other services do not know of the top-up",
             found.set_aside as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_notice_events_behind",
+            "Wallet events that the part of the recharge notices that is furthest behind has not read yet",
+            found.notices.events as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_notice_oldest_event_age_seconds",
+            "Age of the oldest wallet event that a part of the recharge notices has not read yet, 0 when every part has read every event",
+            seconds(found.notices.oldest),
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_notice_parts_stopped",
+            "Parts of the recharge notices whose last read failed, so the notices of their members wait",
+            found.notices.parts_stopped as f64,
         )?;
         gauge(
             &mut encoder,

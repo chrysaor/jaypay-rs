@@ -798,6 +798,20 @@ pub struct WalletMismatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventsAndJournal {
+    pub membership_id: String,
+    pub event_balance: i64,
+    pub journal_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletEventMismatches {
+    pub not_matching_the_wallet: i64,
+    pub not_matching_the_journal_count: i64,
+    pub not_matching_the_journal: Vec<EventsAndJournal>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Reconciliation {
     pub bank: i64,
     pub wallets: i64,

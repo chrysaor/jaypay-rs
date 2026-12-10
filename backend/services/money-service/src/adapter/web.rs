@@ -1932,14 +1932,35 @@ impl From<Reconciliation> for ReconciliationDetail {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WalletEventMismatches {
+struct WalletEventMismatchesAnswer {
     mismatched_wallet_count: i64,
+    wallets_not_matching_the_journal_count: i64,
+    wallets_not_matching_the_journal: Vec<EventsAndJournalAnswer>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventsAndJournalAnswer {
+    membership_id: String,
+    event_balance: i64,
+    journal_balance: i64,
 }
 
 async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
     let answer = async {
-        Ok(WalletEventMismatches {
-            mismatched_wallet_count: money.wallets_not_matching_events().await?,
+        let found = money.wallets_not_matching_events().await?;
+        Ok(WalletEventMismatchesAnswer {
+            mismatched_wallet_count: found.not_matching_the_wallet,
+            wallets_not_matching_the_journal_count: found.not_matching_the_journal_count,
+            wallets_not_matching_the_journal: found
+                .not_matching_the_journal
+                .into_iter()
+                .map(|wallet| EventsAndJournalAnswer {
+                    membership_id: wallet.membership_id,
+                    event_balance: wallet.event_balance,
+                    journal_balance: wallet.journal_balance,
+                })
+                .collect(),
         })
     };
     answered(uri.path(), answer.await)
