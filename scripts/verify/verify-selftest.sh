@@ -577,8 +577,8 @@ perl -pi -e 's{image: docker.io/envoyproxy/ratelimit:.*}{image: docker.io/envoyp
 expect_later charts fail "$dir" "does not run docker.io/envoyproxy/ratelimit"
 
 dir=$(copy_repo charts-envoy-gateway-tag)
-perl -pi -e 's{(image: docker.io/envoyproxy/ratelimit:5ae0682e)\@sha256:[0-9a-f]+}{$1}' "$dir/deploy/envoy-gateway/local/envoy-gateway-config.yaml"
-expect_later charts fail "$dir" "runs docker.io/envoyproxy/ratelimit:5ae0682e by tag, pin it by digest"
+perl -pi -e 's{(image: docker.io/envoyproxy/ratelimit:a7a61514)\@sha256:[0-9a-f]+}{$1}' "$dir/deploy/envoy-gateway/local/envoy-gateway-config.yaml"
+expect_later charts fail "$dir" "runs docker.io/envoyproxy/ratelimit:a7a61514 by tag, pin it by digest"
 
 dir=$(copy_repo charts-gateway-limit-query)
 perl -pi -e 's{printf "\(\?:%s\)\(\?:\\\\\?\.\*\)\?"}{printf "%s"}' "$dir/deploy/charts/gateway/templates/customer-site.yaml"
