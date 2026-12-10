@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- `make load` samples the connections of PostgreSQL, the memory of each service from its cgroup and the pressure of the virtual machine every 250 ms, reads the I/O, WAL and checkpoints of PostgreSQL, the work of each service and the reader of the notices for each step, names the second in which fewer than half of the rate completed or PostgreSQL gave no sample, and keeps the samples around it in its report ([#469](https://github.com/chrysaor/jaypay-rs/issues/469))
 - A service works on at most 64 requests at once, `WORK_AT_ONCE`, and answers a request over that at once with 503 `SERVICE_BUSY` and `Retry-After: 1`, counted in `http_work_refused_total` with the alert `ServiceRefusedWork`, in place of holding it in memory for the 3 seconds a request waits for a database connection, which got money-service killed at its memory limit under load ([#468](https://github.com/chrysaor/jaypay-rs/issues/468))
 - `make load` counts a request that left no record as not taken, apart from the ones that stayed open, and names the answers those requests got ([#159](https://github.com/chrysaor/jaypay-rs/issues/159))
 - `make up STACK=top-up` starts only the 13 containers the top-ups of `make load` use, in place of 28 ([#463](https://github.com/chrysaor/jaypay-rs/issues/463))

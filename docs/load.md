@@ -30,6 +30,17 @@ For each step it also collects what was busy, and names it when it crossed a lin
 | Senders of the outbox of money-service | `jaypay_outbox_messages` in Prometheus | More messages waited than five seconds of requests |
 | Oldest open transaction of a database | `db_oldest_transaction_seconds` in Prometheus | Open for 30 seconds |
 | PostgreSQL | `pg_stat_database`, `pg_stat_user_tables` | Reported, not judged: commits a second of each database, dead rows of `outlast_outbox` |
+| Connections of PostgreSQL | `pg_stat_activity` in one statement every 250 ms: the count of the connections of each database by state and wait event, and the age of the oldest transaction | Reported: what the connections that were not idle did most. Named when no sample came for a second, which is a PostgreSQL that did not answer |
+| I/O, WAL and checkpoints of PostgreSQL | `pg_stat_io`, `pg_stat_wal`, `pg_stat_checkpointer`, before and after the step | Reported, not judged |
+| Memory of a service and of PostgreSQL | `memory.current`, `memory.stat`, `memory.peak` and `memory.events` of the cgroup of its container, every 250 ms | The memory reached the limit or the kernel killed a process, with the peak and how much of it was anonymous memory, files, the kernel and sockets |
+| Pressure of the virtual machine | `/proc/pressure/io`, `cpu` and `memory`, every 250 ms | Reported: the milliseconds some task waited for each during the step |
+| Work of a service | `http_work_at_once`, `http_work_refused`, `db_pool_connections_idle`, `db_pool_wait_seconds` in Prometheus | Reported, not judged |
+| Reader of the top-up notices | `jaypay_recharge_notice_events_behind`, `jaypay_recharge_notice_oldest_event_age_seconds` in Prometheus, `outlast_projection` before and after the step | Reported: how far behind, what each part applied and failed, and a lease that changed hands |
+| Completions of each second | The time each request was completed | Fewer than half of the rate completed in a second: the report names the second and how long it lasted |
+
+The cgroup files and the pressure are read by a container of the PostgreSQL image of the stack with `/sys/fs/cgroup` of the virtual machine mounted read-only, because the images of the services have no shell. When a second with fewer than half the completions or a silent PostgreSQL was found, the JSON report keeps the samples of PostgreSQL, the pressure and the memory from 5 seconds before it to 5 seconds after it, under `samples.around` of the step. The time of a read of the reader and of a send to Kafka is not measured, [#474](https://github.com/chrysaor/jaypay-rs/issues/474).
+
+With PostgreSQL stopped by `docker pause` for 5 seconds during a step of 160 top-ups a second, the report said `from second 39 for 6 seconds fewer than half completed, 0 in the lowest second` and `PostgreSQL gave no sample from second 39.29 for 5.19 seconds`, and kept 45 samples of PostgreSQL and 62 of the pressure and of each memory around it. The peak of money-service in that run was 21.1 MiB of its 64, read from `memory.peak`.
 
 The time of the claim of an outbox row is not measured, because the stack does not load `pg_stat_statements`.
 

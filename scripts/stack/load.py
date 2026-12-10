@@ -13,6 +13,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+import samples as taken
 import traffic as base
 
 SCENARIOS = ("top_up", "payment", "remittance")
@@ -146,6 +147,7 @@ def render(report):
             lines.append(f"at {step['rate']:g} a second: {count} answered {name}")
         for name, count in sorted(step.get("unnamed", {}).items()):
             lines.append(f"at {step['rate']:g} a second: {count} answers of {name}")
+        lines.extend(taken.told(step))
     lines.append(f"money after the run: {'the wallets and the ledger agree' if report['money']['ok'] else 'THE WALLETS AND THE LEDGER DO NOT AGREE'}, {report['money']['detail']}")
     return "\n".join(lines)
 
@@ -302,7 +304,16 @@ class Load:
         watched = [name for name in compose(self.args.compose_file, "ps", "--format", "{{.Name}}").split() if name]
         kills_before = kills_of(watched)
         sent = []
-        with Containers() as containers, concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        postgres = compose(self.args.compose_file, "ps", "-q", "postgres").strip()
+        image = subprocess.run(["docker", "inspect", "--format", "{{.Config.Image}}", postgres], capture_output=True, text=True, check=False).stdout.strip()
+        ids = {}
+        for name in watched:
+            if any(service in name for service in SERVICES) or name.endswith("postgres-1"):
+                found = subprocess.run(["docker", "inspect", "--format", "{{.Id}}", name], capture_output=True, text=True, check=False).stdout.strip()
+                if found:
+                    ids[found] = name
+        once_before = self.once()
+        with Containers() as containers, taken.watched_activity(postgres) as activity, taken.watched_machine(image, list(ids)) as machine, concurrent.futures.ThreadPoolExecutor(max_workers=WORKERS) as pool:
             begun = time.monotonic()
             for index, offset in enumerate(offsets(rate, duration)):
                 time.sleep(max(0, begun + offset - time.monotonic()))
@@ -337,8 +348,71 @@ class Load:
         kills = {name: count - kills_before.get(name, 0) for name, count in kills_of(watched).items()}
         result["evidence"] = self.evidence(containers, kills, window, commits_before, ended - begun)
         result["saturated"] = saturated(result["evidence"], rate)
+        done = [sample["done"] for sample in samples if sample["outcome"] == "completed" and sample["done"] is not None]
+        result["falls"] = taken.falls(done, rate, duration)
+        result["samples"] = self.sampled(activity.lines, machine.lines, begun, duration, ids, result["falls"], once_before, window)
         self.traffic.log(f"{result['completedRate']:g} completed a second, p95 {result['p95']}, {result['failed']} failed, {result['unfinished']} unfinished, {result['notTaken']} not taken")
         return result
+
+    def once(self):
+        found = {}
+        for name, sql in taken.ONCE_A_STEP.items():
+            try:
+                values = rows(self.args.compose_file, "postgres", sql)[0]
+                found[name] = dict(zip(taken.ONCE_A_STEP_NAMES[name], (float(value) for value in values)))
+            except (base.ConfigError, IndexError, ValueError):
+                found[name] = {}
+        try:
+            parts = rows(self.args.compose_file, "money", "SELECT name, coalesce(lease_token::text, ''), applied, failures FROM outlast_projection ORDER BY name")
+            found["reader"] = {name: {"lease": lease, "applied": float(applied), "failures": float(failures)} for name, lease, applied, failures in parts}
+        except (base.ConfigError, ValueError):
+            found["reader"] = {}
+        return found
+
+    def sampled(self, activity_lines, machine_lines, begun, duration, ids, falls, once_before, window):
+        activity = [sample for sample in taken.activity_samples(activity_lines, begun) if 0 <= sample["at"] <= duration]
+        pressure, memory = taken.machine_samples(machine_lines, begun, ids)
+        pressure = [sample for sample in pressure if 0 <= sample["at"] <= duration]
+        silent = taken.gaps([sample["at"] for sample in activity])
+        once_after = self.once()
+        prometheus = self.args.prometheus.rstrip("/")
+        chosen = "|".join(SERVICES)
+        ask = lambda query: measured(prometheus, query)
+        reader = {}
+        for name, part in once_after["reader"].items():
+            before = once_before["reader"].get(name, part)
+            reader[name] = {"applied": part["applied"] - before["applied"], "failures": part["failures"] - before["failures"], "takenOver": before["lease"] not in ("", part["lease"])}
+        found = {
+            "postgresSamples": len(activity),
+            "postgresSilent": silent,
+            "postgresBusiest": taken.busiest(activity),
+            "postgres": {name: taken.difference(once_before[name], once_after[name]) for name in taken.ONCE_A_STEP},
+            "pressureMs": {name: round(value / 1000, 1) for name, value in taken.difference(pressure[0], pressure[-1]).items() if name != "at"} if pressure else {},
+            "memory": {name: taken.highest(found) for name, found in memory.items() if found},
+            "service": {
+                "workAtOnce": ask(f'max by (service) (max_over_time(http_work_at_once{{service=~"{chosen}"}}[{window}s]))'),
+                "refused": ask(f'sum by (service) (increase({{__name__=~"http_work_refused(_total)?",service=~"{chosen}"}}[{window}s]))'),
+                "idleConnections": ask(f'min by (service) (min_over_time(db_pool_connections_idle{{service=~"{chosen}"}}[{window}s]))'),
+                "waitForAConnectionP99": ask(f'histogram_quantile(0.99, sum by (service, le) (increase(db_pool_wait_seconds_bucket{{service=~"{chosen}"}}[{window}s])))'),
+            },
+            "reader": {
+                "parts": reader,
+                "eventsBehind": ask(f'max by (service) (max_over_time(jaypay_recharge_notice_events_behind[{window}s]))'),
+                "oldestEventSeconds": ask(f'max by (service) (max_over_time(jaypay_recharge_notice_oldest_event_age_seconds[{window}s]))'),
+            },
+        }
+        kept = [(fall["from"], fall["seconds"]) for fall in falls] + [(gap["from"], gap["seconds"]) for gap in silent]
+        if kept:
+            start = min(at for at, _ in kept)
+            seconds = max(at + length for at, length in kept) - start
+            found["around"] = {
+                "from": start,
+                "seconds": seconds,
+                "postgres": taken.around(activity, start, seconds),
+                "pressure": taken.around(pressure, start, seconds),
+                "memory": {name: taken.around(found, start, seconds) for name, found in memory.items()},
+            }
+        return found
 
     def money(self):
         status, ledger = self.traffic.internal("/ledger/reconciliation")
