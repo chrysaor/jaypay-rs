@@ -1364,15 +1364,17 @@ impl LedgerSide {
 pub enum ComparisonOutcome {
     StatementNotReconciled,
     BankingDidNotAnswer,
+    LedgerNotRead,
     Agrees,
     Explained,
     DifferenceFound,
 }
 
 impl ComparisonOutcome {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::StatementNotReconciled,
         Self::BankingDidNotAnswer,
+        Self::LedgerNotRead,
         Self::Agrees,
         Self::Explained,
         Self::DifferenceFound,
@@ -1382,6 +1384,7 @@ impl ComparisonOutcome {
         match self {
             Self::StatementNotReconciled => "STATEMENT_NOT_RECONCILED",
             Self::BankingDidNotAnswer => "BANKING_DID_NOT_ANSWER",
+            Self::LedgerNotRead => "LEDGER_NOT_READ",
             Self::Agrees => "AGREES",
             Self::Explained => "EXPLAINED",
             Self::DifferenceFound => "DIFFERENCE_FOUND",

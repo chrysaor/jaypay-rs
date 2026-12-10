@@ -1183,7 +1183,7 @@ Response body: `object`
 | `comparisons[].lastTriedAt` | `instant` |
 | `comparisons[].ledgerBalance` | `int64` |
 | `comparisons[].openingBalances` | `int64` |
-| `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
+| `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, LEDGER_NOT_READ, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
 | `comparisons[].payoutsInFlight` | `int64` |
 | `comparisons[].remittancesInFlight` | `int64` |
 | `comparisons[].statementDifferences` | `int64` |

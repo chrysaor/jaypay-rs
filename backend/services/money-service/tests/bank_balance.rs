@@ -3,6 +3,7 @@ mod support;
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use axum::{
@@ -14,7 +15,7 @@ use axum::{
 };
 use jaypay_common::{database::Database, http_client::Url, metrics::Metrics};
 use money_service::{
-    Balances, DEADLINE_ATTEMPTS, Settings,
+    BALANCE_READS_THE_LEDGER_FOR_AT_MOST, Balances, DEADLINE_ATTEMPTS, Settings,
     adapter::{metrics::BankBalanceGauges, web},
 };
 use serde_json::{Value, json};
@@ -136,11 +137,26 @@ impl Books {
     }
 
     fn balances_on(database: &Database, settings: &Settings, metrics: &Metrics) -> Balances {
+        Self::balances_reading_for(
+            database,
+            settings,
+            metrics,
+            BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
+        )
+    }
+
+    fn balances_reading_for(
+        database: &Database,
+        settings: &Settings,
+        metrics: &Metrics,
+        at_most: Duration,
+    ) -> Balances {
         money_service::bank_balances(
             database.clone(),
             settings,
             BankBalanceGauges::new(metrics),
             metrics.clone(),
+            at_most,
         )
         .unwrap()
     }
@@ -561,5 +577,119 @@ async fn two_instances_comparing_at_once_compare_a_day_once() {
     assert_eq!(
         books.changes(&all[0]["differenceId"]).await,
         changes(&[("FOUND", "SYSTEM")])
+    );
+}
+
+#[tokio::test]
+async fn a_comparison_adds_what_came_since_the_sum_of_the_one_before_and_does_not_read_that_again()
+{
+    let books = Books::start().await;
+    books
+        .banking
+        .answer("", reconciled("2026-01-10", 1500, [0, 0, 1500], [0, 0]));
+    books
+        .booked_into_the_bank("top-up-old", "2026-01-05T10:00:00Z", 1000)
+        .await;
+    books
+        .entry(
+            "recharge-9-held",
+            "2026-01-06T10:00:00Z",
+            &[("BANK", "", 300), ("RECHARGE_SUSPENSE", "recharge-9", -300)],
+        )
+        .await;
+    books
+        .booked_into_the_bank("top-up-1", "2026-01-10T10:00:00Z", 500)
+        .await;
+
+    books.compare().await;
+    books
+        .sql("DELETE FROM ledger_line WHERE entry_key = 'top-up-old'")
+        .await;
+    books.banking.answer(
+        "2026-01-10",
+        reconciled("2026-01-11", 1700, [0, 0, 1700], [0, 0]),
+    );
+    books
+        .entry(
+            "recharge-9-released",
+            "2026-01-11T09:00:00Z",
+            &[("RECHARGE_SUSPENSE", "recharge-9", 300), ("BANK", "", -300)],
+        )
+        .await;
+    books
+        .booked_into_the_bank("top-up-2", "2026-01-11T10:00:00Z", 200)
+        .await;
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared[1]["outcome"], "EXPLAINED", "{compared:?}");
+    assert_eq!(compared[1]["ledgerBalance"], 1800);
+    assert_eq!(compared[1]["topUpsInFlight"], 300);
+    assert_eq!(compared[0]["outcome"], "AGREES", "{compared:?}");
+    assert_eq!(compared[0]["ledgerBalance"], 1700);
+    assert_eq!(compared[0]["topUpsInFlight"], 0);
+    let summed: Vec<(String, i64, i64)> = sqlx::query_as(
+        "SELECT summed_until::text, other_summed, recharges_held_summed \
+         FROM bank_balance_comparison ORDER BY day",
+    )
+    .fetch_all(books.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        summed,
+        [
+            ("2026-01-08 15:00:00+00".to_owned(), 1300, 300),
+            ("2026-01-09 15:00:00+00".to_owned(), 1300, 300)
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_comparison_that_does_not_read_the_ledger_in_time_is_kept_as_not_compared_and_tried_again()
+ {
+    let books = Books::start().await;
+    books.banking.answer(
+        "",
+        reconciled("2026-01-10", 100_000, [0, 0, 100_000], [0, 0]),
+    );
+    books
+        .sql(
+            "INSERT INTO ledger_entry (entry_key, recorded_at) \
+             SELECT 'top-up-' || n, '2026-01-10T10:00:00Z'::timestamptz FROM generate_series(1, 100000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'top-up-' || n, 'BANK', '', 1 FROM generate_series(1, 100000) n; \
+             INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+             SELECT 'top-up-' || n, 'WALLET', '7', -1 FROM generate_series(1, 100000) n",
+        )
+        .await;
+    let hurried = Books::balances_reading_for(
+        &books.database,
+        &books.settings,
+        &books.metrics,
+        Duration::from_millis(1),
+    );
+
+    let in_a_hurry = hurried.compare_due_days().await;
+
+    assert!(in_a_hurry.is_err());
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 1, "{compared:?}");
+    assert_eq!(compared[0]["day"], "2026-01-10");
+    assert_eq!(compared[0]["outcome"], "LEDGER_NOT_READ");
+    assert_eq!(compared[0]["attempts"], 1);
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_days_not_compared"),
+        "jaypay_bank_balance_days_not_compared 1.0"
+    );
+
+    books.compare().await;
+
+    let compared = books.comparisons().await;
+    assert_eq!(compared.len(), 1, "{compared:?}");
+    assert_eq!(compared[0]["outcome"], "AGREES");
+    assert_eq!(compared[0]["attempts"], 2);
+    assert_eq!(
+        books.gauge("jaypay_bank_balance_days_not_compared"),
+        "jaypay_bank_balance_days_not_compared 0.0"
     );
 }

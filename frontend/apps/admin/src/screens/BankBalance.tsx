@@ -16,6 +16,7 @@ import { differenceStates } from './differenceStates'
 const outcomes: Record<string, string> = {
   STATEMENT_NOT_RECONCILED: 'Statement not reconciled yet',
   BANKING_DID_NOT_ANSWER: 'banking-service did not answer',
+  LEDGER_NOT_READ: 'The ledger was not read in time',
   AGREES: 'Agrees',
   EXPLAINED: 'Explained by work in flight',
   DIFFERENCE_FOUND: 'Difference found',

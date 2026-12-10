@@ -1641,6 +1641,12 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
     }
 
     pub async fn compare_due_days(&self) -> Result<Vec<BalanceComparison>, StoreFailed> {
+        let compared = self.compare_each_due_day().await;
+        self.store.recount().await?;
+        compared
+    }
+
+    async fn compare_each_due_day(&self) -> Result<Vec<BalanceComparison>, StoreFailed> {
         let mut compared = Vec::new();
         for _ in 0..DAYS_COMPARED_AT_ONCE {
             let last = self.store.last_compared().await?;
@@ -1663,7 +1669,6 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
                 }
             }
         }
-        self.store.recount().await?;
         Ok(compared)
     }
 
