@@ -20,6 +20,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Fixed
 
+- `GET /ledger/merchants` of money-service no longer reads every line of the ledger with a regular expression, so settlement no longer skips its runs while the ledger is large or under load. The number an entry is counted up to is kept in `ledger_entry.counted_up_to`. On a ledger of 714,385 lines the read went from 11.3 seconds to 0.2 seconds ([#451](https://github.com/chrysaor/jaypay-rs/issues/451))
 - The comparison of the bank balance with the ledger no longer runs for many minutes on a large ledger and no longer stops the outbox of money-service. It keeps the sums it reached and reads only what was recorded since, and a comparison that takes more than 30 seconds is stopped, listed as `LEDGER_NOT_READ` on the Bank statement page and tried again ([#457](https://github.com/chrysaor/jaypay-rs/issues/457))
 - PostgreSQL is no longer killed at its memory limit under load. It runs with `jit=off` in Compose, in the charts and in the Aurora module, because a backend that compiled one query kept about 20 MiB for as long as a pool kept the connection. 80 payments a second now run without a killed process, where 20 to 80 killed PostgreSQL three times ([#448](https://github.com/chrysaor/jaypay-rs/issues/448))
 
