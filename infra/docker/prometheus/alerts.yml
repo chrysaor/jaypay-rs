@@ -367,6 +367,26 @@ groups:
         expr: sum by (namespace, service) (increase(db_deadlocks_total{job="jaypay"}[10m])) > 0
         annotations:
           summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} transactions of {{ $labels.service }} in the last 10 minutes to break a deadlock, so two transactions take the same rows in opposite order'
+      - alert: DatabaseStatementTimedOut
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(db_statement_timeouts_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} statements of {{ $labels.service }} in the last 10 minutes because they ran longer than the time limit of a statement, so what they belonged to failed'
+      - alert: DatabaseTransactionOpenLong
+        expr: max by (namespace, service) (db_oldest_transaction_seconds{job="jaypay"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A transaction in the database of {{ $labels.service }} has been open for {{ $value | humanizeDuration }}, so PostgreSQL removes no dead row that is younger than it, in any table of that database'
+      - alert: QueueTableDeadRows
+        expr: max by (namespace, service, table) (db_queue_dead_rows{job="jaypay"}) > 100000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.table }} of {{ $labels.service }} has held more than 100000 dead rows for 10 minutes, {{ $value | printf "%.0f" }} now, so each claim of a row passes them and the queue slows down'
       - alert: SettlementReadModelNotAnswering
         labels:
           severity: warning

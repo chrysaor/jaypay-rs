@@ -223,6 +223,11 @@ impl Default for Metrics {
             "Transactions that PostgreSQL ended to break a deadlock",
             database::deadlocks(),
         );
+        registry.register(
+            "db_statement_timeouts",
+            "Statements that PostgreSQL ended because they ran longer than the time limit of a statement",
+            database::statement_timeouts(),
+        );
         Self {
             registry: Arc::new(Mutex::new(registry)),
             server,
@@ -275,14 +280,25 @@ impl Metrics {
 
     pub(crate) fn watch(&self, database: &Database) {
         if self.database.set(database.clone()).is_ok() {
-            self.registry
+            let mut registry = self
+                .registry
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .register(
-                    "db_pool_wait_seconds",
-                    "Time a caller waited for a database connection, for a connection or a transaction it asked the pool for",
-                    database.waits(),
-                );
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            registry.register(
+                "db_pool_wait_seconds",
+                "Time a caller waited for a database connection, for a connection or a transaction it asked the pool for",
+                database.waits(),
+            );
+            registry.register(
+                "db_oldest_transaction_seconds",
+                "Age of the oldest transaction that is open in the database of the service, 0 without one",
+                database.oldest_transaction(),
+            );
+            registry.register(
+                "db_queue_dead_rows",
+                "Dead rows that PostgreSQL has not removed from a queue table yet",
+                database.dead_rows(),
+            );
         }
     }
 

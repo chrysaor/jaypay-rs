@@ -20,6 +20,7 @@ FOLLOWED_SHARE = 0.95
 BUSY_SHARE = 0.9
 BACKLOG_SECONDS = 5
 CALLERS_WAITING = 2
+OPEN_SECONDS = 30
 FULL_SHARE = 0.95
 WORKERS = 512
 SAMPLE_SECONDS = 3
@@ -96,6 +97,9 @@ def saturated(evidence, rate):
             found.append(f"the CPU of {name}: {container['cpu']:g}% of {container['cores']:g} cores")
         if container.get("killed") or container.get("memory", 0) >= FULL_SHARE * 100:
             found.append(f"the memory limit of {name}: {container.get('memory', 0):g}% of it used{', and a process of it was killed or it started again' if container.get('killed') else ''}")
+    for service, seconds in sorted(evidence.get("oldestTransaction", {}).items()):
+        if seconds >= OPEN_SECONDS:
+            found.append(f"a transaction in the database of {service} was open for {seconds:g} seconds, so dead rows stayed")
     backlog = evidence.get("outbox", 0)
     if backlog >= BACKLOG_SECONDS * rate:
         found.append(f"the senders of the outbox of money-service: {backlog:g} messages waited at once, more than the requests of {BACKLOG_SECONDS} seconds")
@@ -325,6 +329,7 @@ class Load:
         most = measured(prometheus, f'max by (service) (db_pool_connections_max{{service=~"{chosen}"}})')
         timeouts = measured(prometheus, f'sum by (service) (increase({{__name__=~"db_pool_timeouts(_total)?",service=~"{chosen}"}}[{window}s]))')
         backlog = measured(prometheus, f'max by (service) (max_over_time(jaypay_outbox_messages{{service="money-service"}}[{window}s]))')
+        oldest = measured(prometheus, f'max by (service) (max_over_time(db_oldest_transaction_seconds{{service=~"{chosen}"}}[{window}s]))')
         names = [name for name in busiest if name.startswith("jaypay-")]
         cores = cores_of(names)
         after = self.commits()
@@ -337,6 +342,7 @@ class Load:
                 if name in sorted(names, key=lambda name: -busiest[name])[:8] or fullest.get(name, 0.0) >= FULL_SHARE * 100 or kills.get(name, 0) > 0
             },
             "outbox": backlog.get("money-service", 0),
+            "oldestTransaction": {service: round(seconds, 1) for service, seconds in sorted(oldest.items())},
             "commitsASecond": {name: round((after.get(name, 0) - before) / seconds, 1) for name, before in commits_before.items()},
             "outboxDeadRows": int(dead[0][0]) if dead else None,
         }

@@ -74,6 +74,11 @@ class LoadTest(unittest.TestCase):
         self.assertIn("the senders of the outbox", saturated({**idle, "outbox": 50}, 10)[0])
         self.assertEqual(saturated({**idle, "outbox": 49}, 10), [])
 
+    def test_a_transaction_open_for_thirty_seconds_is_named(self):
+        idle = {"pools": {}, "containers": {}, "outbox": 0}
+        found = saturated({**idle, "oldestTransaction": {"money-service": 41.5, "payment-service": 29.9}}, 10)
+        self.assertEqual(found, ["a transaction in the database of money-service was open for 41.5 seconds, so dead rows stayed"])
+
     def test_the_report_shows_each_step_and_the_highest_rate_followed(self):
         report = {
             "run": "r1",
