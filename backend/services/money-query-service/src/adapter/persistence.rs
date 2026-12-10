@@ -1,7 +1,7 @@
 use std::time::Duration;
 
-use durably::inbox::Receipt;
 use jaypay_common::database::Database;
+use outlast::inbox::Receipt;
 use sqlx::{Connection, migrate::Migrator};
 use tracing::{debug, error, info, warn};
 
@@ -111,7 +111,7 @@ impl RegionTotals for PgRegionTotals {
             return Ok(());
         }
         let receipt =
-            durably::inbox::receive(&mut *transaction, INBOX_CONSUMER, recharge.message_id)
+            outlast::inbox::receive(&mut *transaction, INBOX_CONSUMER, recharge.message_id)
                 .await
                 .map_err(failed)?;
         if receipt == Receipt::AlreadyProcessed {
@@ -178,7 +178,7 @@ impl RegionTotals for PgRegionTotals {
             "INSERT INTO recharge_waiting_for_address \
              (message_id, recharging_request_id, membership_id, amount, recharged_at, reason) \
              SELECT $1, $2, $3, $4, $5, $6 WHERE NOT EXISTS \
-             (SELECT 1 FROM durably_inbox WHERE consumer = $7 AND message_id = $1) \
+             (SELECT 1 FROM outlast_inbox WHERE consumer = $7 AND message_id = $1) \
              ON CONFLICT (message_id) DO NOTHING",
         )
         .bind(recharge.message_id)

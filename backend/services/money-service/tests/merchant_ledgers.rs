@@ -176,3 +176,42 @@ async fn refuses_a_page_or_a_payment_it_cannot_read() {
         assert_eq!(body["error"], error, "{query} {body}");
     }
 }
+
+#[tokio::test]
+async fn an_entry_keeps_the_number_it_is_counted_up_to() {
+    let money = Money::start().await;
+    let keys = [
+        ("payment-21-decrease", Some(21)),
+        ("payout:22", Some(22)),
+        ("confirmed:payout:23", Some(23)),
+        ("opening:payment:24", Some(24)),
+        ("refund:25", Some(25)),
+        ("refund:26:2", Some(26)),
+        ("payment-27-decrease-void", None),
+        ("remittance-28-decrease", None),
+        ("top-up-29", None),
+    ];
+    for (key, _) in keys {
+        sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+            .bind(key)
+            .execute(money.database.pool())
+            .await
+            .unwrap();
+    }
+
+    let kept: Vec<(String, Option<i64>)> = sqlx::query_as(
+        "SELECT entry_key, counted_up_to FROM ledger_entry WHERE entry_key = ANY($1)",
+    )
+    .bind(keys.map(|(key, _)| key.to_owned()).to_vec())
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+
+    for (key, counted_up_to) in keys {
+        assert!(
+            kept.contains(&(key.to_owned(), counted_up_to)),
+            "{key}: {kept:?}"
+        );
+    }
+    assert_eq!(kept.len(), keys.len());
+}

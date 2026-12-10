@@ -14,6 +14,8 @@ const DEBIT_SUFFIX: &str = "-decrease";
 const PAYOUT_PREFIX: &str = "payout:";
 const CONFIRMED_PREFIX: &str = "confirmed:";
 const NOT_PAID_PREFIX: &str = "not-paid:";
+const PAID_AGAIN_BY: &str = ":again:";
+const RECOVERED_PREFIX: &str = "recovered:";
 const REFUND_PREFIX: &str = "refund:";
 
 pub fn well_formed_request_id(value: &str) -> bool {
@@ -63,6 +65,8 @@ impl ChangeType {
     }
 }
 
+pub const CHARGE_REFUSED_BUT_MOVED: &str = "CHARGE_REFUSED_BUT_MOVED";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeStatus {
     Pending,
@@ -70,6 +74,7 @@ pub enum ChangeStatus {
     Failed,
     RollbackUnconfirmed,
     Voided,
+    ChargeRefusedButMoved,
 }
 
 impl ChangeStatus {
@@ -80,6 +85,7 @@ impl ChangeStatus {
             Self::Failed => 2,
             Self::RollbackUnconfirmed => 3,
             Self::Voided => 4,
+            Self::ChargeRefusedButMoved => 5,
         }
     }
 
@@ -90,6 +96,7 @@ impl ChangeStatus {
             Self::Failed => "FAILED",
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
             Self::Voided => "VOIDED",
+            Self::ChargeRefusedButMoved => CHARGE_REFUSED_BUT_MOVED,
         }
     }
 
@@ -100,6 +107,7 @@ impl ChangeStatus {
             Self::Failed,
             Self::RollbackUnconfirmed,
             Self::Voided,
+            Self::ChargeRefusedButMoved,
         ]
         .into_iter()
         .find(|status| status.name() == name)
@@ -156,7 +164,9 @@ impl Voiding {
             ChangeStatus::Voided => Self::Voided,
             ChangeStatus::Failed => Self::Failed,
             ChangeStatus::Succeeded => Self::Applied,
-            ChangeStatus::Pending | ChangeStatus::RollbackUnconfirmed => Self::NotSettled,
+            ChangeStatus::Pending
+            | ChangeStatus::RollbackUnconfirmed
+            | ChangeStatus::ChargeRefusedButMoved => Self::NotSettled,
         }
     }
 
@@ -703,6 +713,33 @@ impl Entry {
         )
     }
 
+    pub fn paid_twice(payment_id: &str, debit_request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!(
+                "{CONFIRMED_PREFIX}{PAYOUT_PREFIX}{payment_id}{PAID_AGAIN_BY}{debit_request_id}"
+            ),
+            [
+                debit(Account::paid_ahead_of_bank(debit_request_id), amount),
+                credit(Account::bank(), amount),
+            ],
+        )
+    }
+
+    pub fn recovered(debit_request_id: &str, amount: i64) -> Self {
+        Self::of(
+            &format!("{RECOVERED_PREFIX}{debit_request_id}"),
+            [
+                debit(Account::bank(), amount),
+                credit(Account::paid_ahead_of_bank(debit_request_id), amount),
+            ],
+        )
+    }
+
+    pub fn pays(&self, merchant_id: &str) -> bool {
+        let payables = Account::merchant_payables(merchant_id);
+        self.lines.iter().any(|line| line.account == payables)
+    }
+
     pub fn not_paid_by_the_bank(debit_request_id: &str, amount: i64) -> Self {
         Self::of(
             &format!("{NOT_PAID_PREFIX}{debit_request_id}"),
@@ -758,6 +795,20 @@ pub struct WalletMismatch {
     pub membership_id: String,
     pub wallet_balance: i64,
     pub ledger_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EventsAndJournal {
+    pub membership_id: String,
+    pub event_balance: i64,
+    pub journal_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct WalletEventMismatches {
+    pub not_matching_the_wallet: i64,
+    pub not_matching_the_journal_count: i64,
+    pub not_matching_the_journal: Vec<EventsAndJournal>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -988,18 +1039,21 @@ pub struct Review {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReviewState {
     RollbackUnconfirmed,
+    ChargeRefusedButMoved,
     DeadlineFailed,
 }
 
 impl ReviewState {
-    pub const ALL: [ReviewState; 2] = [
+    pub const ALL: [ReviewState; 3] = [
         ReviewState::RollbackUnconfirmed,
+        ReviewState::ChargeRefusedButMoved,
         ReviewState::DeadlineFailed,
     ];
 
     pub fn name(self) -> &'static str {
         match self {
             Self::RollbackUnconfirmed => "ROLLBACK_UNCONFIRMED",
+            Self::ChargeRefusedButMoved => CHARGE_REFUSED_BUT_MOVED,
             Self::DeadlineFailed => "DEADLINE_FAILED",
         }
     }
@@ -1046,10 +1100,41 @@ pub struct LateMessage {
     pub waited: Duration,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SetAsideMessage {
+    pub message_id: String,
+    pub request_id: String,
+    pub membership_id: String,
+    pub attempts: u32,
+    pub last_error: Option<String>,
+    pub set_aside: Duration,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LateWork {
     pub deadlines: Vec<LateDeadline>,
     pub messages: Vec<LateMessage>,
+    pub set_aside: Vec<SetAsideMessage>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MessageNamed {
+    pub message_id: String,
+    pub request_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageSetAside {
+    SetAside(MessageNamed),
+    NotWaiting,
+    BeingSent,
+    NoNotice,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MessageSentAgain {
+    Waiting(MessageNamed),
+    NotSetAside,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1057,6 +1142,7 @@ pub enum ClaimStatus {
     Open,
     Settled,
     Recoverable,
+    Recovered,
 }
 
 impl ClaimStatus {
@@ -1065,13 +1151,19 @@ impl ClaimStatus {
             Self::Open => "OPEN",
             Self::Settled => "SETTLED",
             Self::Recoverable => "RECOVERABLE",
+            Self::Recovered => "RECOVERED",
         }
     }
 
     pub fn named(name: &str) -> Option<Self> {
-        [Self::Open, Self::Settled, Self::Recoverable]
-            .into_iter()
-            .find(|status| status.name() == name)
+        [
+            Self::Open,
+            Self::Settled,
+            Self::Recoverable,
+            Self::Recovered,
+        ]
+        .into_iter()
+        .find(|status| status.name() == name)
     }
 
     pub fn answered(bank_paid: bool) -> Self {
@@ -1084,12 +1176,40 @@ impl ClaimStatus {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ClaimOf {
+    RefundAheadOfBank {
+        refund_request_id: String,
+        membership_id: String,
+    },
+    PayoutPaidTwice {
+        payment_id: String,
+        merchant_id: String,
+    },
+}
+
+impl ClaimOf {
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::RefundAheadOfBank { .. } => "REFUND_AHEAD_OF_BANK",
+            Self::PayoutPaidTwice { .. } => "PAYOUT_PAID_TWICE",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BankClaim {
     pub debit_request_id: String,
-    pub refund_request_id: String,
-    pub membership_id: String,
+    pub of: ClaimOf,
     pub amount: i64,
     pub status: ClaimStatus,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PaidTwice {
+    pub payment_id: String,
+    pub debit_request_id: String,
+    pub merchant_id: String,
+    pub amount: i64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1147,6 +1267,9 @@ pub enum ReviewActionKind {
     Resolve,
     RunDeadlineAgain,
     CancelMessage,
+    SetMessageAside,
+    SendMessageAgain,
+    RecoverBankClaim,
 }
 
 impl ReviewActionKind {
@@ -1156,6 +1279,9 @@ impl ReviewActionKind {
             Self::Resolve => "RESOLVE",
             Self::RunDeadlineAgain => "RUN_DEADLINE_AGAIN",
             Self::CancelMessage => "CANCEL_MESSAGE",
+            Self::SetMessageAside => "SET_MESSAGE_ASIDE",
+            Self::SendMessageAgain => "SEND_MESSAGE_AGAIN",
+            Self::RecoverBankClaim => "RECOVER_BANK_CLAIM",
         }
     }
 }
@@ -1252,15 +1378,17 @@ impl LedgerSide {
 pub enum ComparisonOutcome {
     StatementNotReconciled,
     BankingDidNotAnswer,
+    LedgerNotRead,
     Agrees,
     Explained,
     DifferenceFound,
 }
 
 impl ComparisonOutcome {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::StatementNotReconciled,
         Self::BankingDidNotAnswer,
+        Self::LedgerNotRead,
         Self::Agrees,
         Self::Explained,
         Self::DifferenceFound,
@@ -1270,6 +1398,7 @@ impl ComparisonOutcome {
         match self {
             Self::StatementNotReconciled => "STATEMENT_NOT_RECONCILED",
             Self::BankingDidNotAnswer => "BANKING_DID_NOT_ANSWER",
+            Self::LedgerNotRead => "LEDGER_NOT_READ",
             Self::Agrees => "AGREES",
             Self::Explained => "EXPLAINED",
             Self::DifferenceFound => "DIFFERENCE_FOUND",

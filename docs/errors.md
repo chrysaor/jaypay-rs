@@ -28,12 +28,16 @@ Send a request that moves money again under the same request id. A repeat then m
 | `BANK_ANSWERED` | 409 | payment-service | The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed. | Read the record again before another attempt. Nothing changed. |
 | `BANK_ANSWER_UNKNOWN` | 409 | remittance-service | The bank still processes the transfer, or the inquiry did not reach it, so the sender is not refunded. The sweep asks the bank again, and the review list says what it answered. | Read the record again before another attempt. Nothing changed. |
 | `BANK_CLAIM_ANSWERED_OTHERWISE` | 409 | money-service | The claim was already answered as …, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `BANK_CLAIM_NOT_RECOVERABLE` | 409 | money-service | The claim is …, and only a claim the bank paid can be recovered. | Read the record again before another attempt. Nothing changed. |
+| `BANK_CLAIM_NOT_RECOVERED` | 503 | payment-service, remittance-service | The ledger did not record the claim … as recovered, so the … is not acknowledged. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CALLER_NOT_ALLOWED` | 403 | every service | The calling service may not call this route. | Do not send it again as the same caller. |
 | `CANCEL_BY_ANOTHER` | 403 | every service | Only the staff member who made the request cancels it. Refuse it instead. | Do not send it again as the same caller. |
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
+| `CLEARING_ITEM_NOT_OPEN` | 409 | money-service | No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up. | Read the record again before another attempt. Nothing changed. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `DATABASE_UNAVAILABLE` | 503 | every service | The database gave the service no connection in time. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `DEADLINE_NAMES_NO_TOP_UP` | 409 | money-service | This deadline names no top-up, so another run would fail the same way. Nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `DEADLINE_NOT_FAILED` | 409 | money-service | No deadline with this id is failed, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `DEBIT_NOT_CONFIRMED` | 409 | remittance-service | Nobody knows whether the sender was debited, so there is nothing to refund yet. Try the remittance again instead. | Read the record again before another attempt. Nothing changed. |
@@ -48,6 +52,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `IDEMPOTENCY_KEY_REQUIRED` | 400 | payment-service | Send an Idempotency-Key header of 1 to 255 visible characters, the same for each try of one refund. | Change the request. The same request gets the same answer. |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | payment-service | This Idempotency-Key was sent with another refund. Send a new key for a new refund. | Read the record again before another attempt. Nothing changed. |
 | `INVALID_ADJUSTMENT` | 400 | money-service | Send the incident, 1 to 200 characters, and 2 to 20 lines of accountType, accountOwner and a whole amount other than 0 that add up to 0. A debit is positive. | Change the request. The same request gets the same answer. |
+| `INVALID_AGE` | 400 | money-service | Send olderThanSeconds once, as a whole number of seconds from 0. | Change the request. The same request gets the same answer. |
 | `INVALID_ALONE_ACTION` | 400 | money-service | Send the staff, service, action, subject, amount and limit of the action taken alone. | Change the request. The same request gets the same answer. |
 | `INVALID_AMOUNT` | 400 | banking-service, money-service, payment-service, remittance-service | Send a moneyAmount that is a whole number from 1 to …. | Change the request. The same request gets the same answer. |
 | `INVALID_API_KEY` | 401 | payment-service | Send an API key of the merchant that is not revoked as Authorization: Bearer <key>. | Send a valid key or sign in again. |
@@ -96,6 +101,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `MERCHANT_NOT_FOUND` | 404 | payment-service | The merchantId names no merchant. | Check the id. |
 | `MERCHANT_SUSPENDED` | 400 | payment-service | The merchant is switched off and takes no payments. | Change the request. The same request gets the same answer. |
 | `MESSAGE_BEING_SENT` | 409 | money-service | A sender has this message right now, so it was not cancelled. Send the request again in a minute. | Read the record again before another attempt. Nothing changed. |
+| `MESSAGE_IS_NO_NOTICE` | 409 | money-service | Only the notice of a credited top-up on its way to Kafka is set aside. Cancel a call of a top-up instead. Nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `MESSAGE_NOT_SET_ASIDE` | 409 | money-service | No notice with this id is set aside, or it waits to be sent again already, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `MESSAGE_IS_NO_CALL` | 409 | money-service | Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `MESSAGE_NOT_WAITING` | 409 | money-service | No message with this id waits to be sent, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `MONEY_SUM_NOT_CONFIRMED` | 503 | money-aggregation-service | A service the sum is read from did not answer. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
@@ -103,6 +110,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `NAME_TOO_LONG` | 400 | membership-service | Send a name of at most 255 characters. | Change the request. The same request gets the same answer. |
 | `NOT_IN_REVIEW` | 409 | money-service, payment-service, remittance-service | No top-up with this requestId waits for review, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `NOT_REFUNDABLE` | 409 | money-service | The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed. | Read the record again before another attempt. Nothing changed. |
+| `NOT_THE_AMOUNT_OF_THE_PAYOUT` | 409 | money-service | The amount is not what the payout of this payment sent to the bank. | Read the record again before another attempt. Nothing changed. |
+| `NOT_THE_MERCHANT_OF_THE_PAYOUT` | 409 | money-service | The payout of this payment went to another merchant. | Read the record again before another attempt. Nothing changed. |
 | `NOT_YOUR_MEMBERSHIP` | 403 | every service | You are signed in as another member. | Do not send it again as the same caller. |
 | `NOT_YOUR_MERCHANT` | 403 | payment-service | The API key belongs to another merchant. | Do not send it again as the same caller. |
 | `NO_BANK_CLAIM` | 409 | money-service | No refund ahead of the bank waits for the answer of this transfer. | Read the record again before another attempt. Nothing changed. |
@@ -126,6 +135,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `PAYOUTS_ALREADY_STOPPED` | 409 | payment-service | A stop of these payouts is in force, so nothing changed. Lift it first to stop them for another reason. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUTS_NOT_STOPPED` | 409 | payment-service | Settlement pays out, so there is no stop to lift. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUTS_STOPPED` | 409 | payment-service | Settlement pays nothing out until a settlement manager lifts the payout stop, so the bank was not asked. | Read the record again before another attempt. Nothing changed. |
+| `PAYOUT_NOT_CONFIRMED` | 409 | money-service | The ledger holds no confirmed payout of this payment, so a second transfer is not booked yet. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUT_NOT_PAID` | 409 | payment-service | The bank has not paid this payment out, so only the settlement run settles it. | Read the record again before another attempt. Nothing changed. |
 | `PAYOUT_NOT_RECORDED` | 409, 503 | money-service, payment-service | The payout of this paymentId was not recorded, so nothing was confirmed. Record it first. | Read the record again on 409. Send the same request again on 503. |
 | `PAYOUT_NOT_WAITING` | 409 | payment-service | No payout with this id waits in the state this action takes, so nothing changed. | Read the record again before another attempt. Nothing changed. |
@@ -163,6 +173,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `REVIEW_REASON_CODE_UNKNOWN` | 400 | every service | Send the reasonCode SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST or OTHER. | Change the request. The same request gets the same answer. |
 | `REVIEW_REASON_REQUIRED` | 400 | every service | Send the reason for this action, 1 to 1000 characters. | Change the request. The same request gets the same answer. |
 | `REVIEW_REFERENCE_REQUIRED` | 400 | every service, payment-service, remittance-service | Send the reference of the evidence, 1 to 200 characters. An action on money without the bank needs it at every amount. | Change the request. The same request gets the same answer. |
+| `SERVICE_BUSY` | 503 | every service | The service works on as many requests as it does at once. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `SERVICE_KEYS_NOT_READ` | 503 | every service | This service could not read the signing keys of the cluster. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `SERVICE_NAME_MISMATCH` | 403 | every service | X-JayPay-Service names another service than the token of the caller. | Do not send it again as the same caller. |
 | `SERVICE_NOT_NAMED` | 403 | every service | Name the calling service in X-JayPay-Service, or act through the admin console, the settlement site or the customer site. | Do not send it again as the same caller. |
@@ -172,6 +183,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `SESSION_EXPIRED` | 409 | payment-service | The checkout session expired before it was approved. The merchant opens another one. | Read the record again before another attempt. Nothing changed. |
 | `SESSION_MISMATCH` | 409 | shop-server | This is not the checkout session of the order. The order is not completed. | Read the record again before another attempt. Nothing changed. |
 | `SESSION_NOT_FOUND` | 404 | payment-service | No checkout session has this id. | Check the id. |
+| `SETTLEMENT_OUTCOME_UNKNOWN` | 400 | money-service | Send the outcome RECEIVED_BY_THE_BANK, when the statement of the bank shows the money, or WRITTEN_OFF, when the money never came. | Change the request. The same request gets the same answer. |
 | `SIGN_UP_IN_PROGRESS` | 409 | membership-service | Another sign-up with this email address went on at the same moment. Sign in, or send the request again. | Read the record again before another attempt. Nothing changed. |
 | `SITE_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway marks a request of the customer site and names its member. | Do not send it again as the same caller. |
 | `STAFF_HEADER_NOT_FROM_GATEWAY` | 403 | every service | Only the gateway names a staff member, their roles and their groups. | Do not send it again as the same caller. |

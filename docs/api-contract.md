@@ -18,9 +18,11 @@ The endpoints of the Java version 0.9.0, which `make contract` generated from it
 
 The contract does not say which fields may be missing or null, and it leaves out status codes, error bodies and headers.
 
-Every endpoint of a service that uses PostgreSQL can answer 503 with `{"error": "DATABASE_BUSY", "message": "..."}` and `Retry-After: 1`: every connection of the service was in use and the request got none within the wait of the pool, 3 seconds unless `DATABASE_POOL_WAIT_MS` says otherwise. The caller sends the request again, with the same request id where the endpoint takes one.
+Every endpoint of a service that uses PostgreSQL can answer 503 with `{"error": "DATABASE_BUSY", "message": "..."}` and `Retry-After: 1`: every connection of the service was in use and the request got none within the wait of the pool, 3 seconds unless `DATABASE_POOL_WAIT_MS` says otherwise. The caller sends the request again, with the same request id where the endpoint takes one. The same endpoints answer 503 with `{"error": "DATABASE_UNAVAILABLE", "message": "..."}` and `Retry-After: 1` when the request got no connection within that wait while the pool was not full, which is a PostgreSQL that does not answer. The caller sends that request again the same way.
 
 Every such endpoint can also answer 503 with `{"error": "RECORD_BUSY", "message": "..."}` and `Retry-After: 1`: another request held a record this one needed for longer than the service waits for a lock, 1 second unless set, or PostgreSQL ended the transaction to break a deadlock. The request changed nothing, and the same request can be sent again.
+
+Every endpoint of every service can answer 503 with `{"error": "SERVICE_BUSY", "message": "..."}` and `Retry-After: 1`: the service worked on as many requests as it does at once, 64 unless `WORK_AT_ONCE` says otherwise, and refused this one before it read it. The request changed nothing, and the same request can be sent again.
 
 A request body is a JSON object, and each field is read only in its own JSON type: a `string` is a JSON string, an amount and any other number is a JSON integer, and a `boolean` is `true` or `false`. A number sent as a string, a string sent as a number, an amount with a fraction or an exponent such as `1000.0` or `1e3`, and `"true"` or `1` for a boolean are refused with 400, like a body that is not JSON. A field the endpoint does not name is ignored, and a field name sent twice makes the body unreadable. The Java version 0.9.0 took these looser forms, see decision 0099.
 
@@ -71,6 +73,7 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/ledger/bank-balance/comparisons` |
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
+| money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/money/approvals` |
@@ -79,6 +82,9 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustments` |
 | money-service | POST | `/ledger/bank-claims/answer` |
+| money-service | POST | `/ledger/bank-claims/paid-twice` |
+| money-service | POST | `/ledger/bank-claims/recover` |
+| money-service | POST | `/ledger/clearing/direct-top-ups/{requestId}/settle` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/payouts` |
@@ -98,6 +104,8 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | POST | `/money/increase/void` |
 | money-service | POST | `/money/late-work/deadlines/{deadlineId}/run-again` |
 | money-service | POST | `/money/late-work/messages/{messageId}/cancel` |
+| money-service | POST | `/money/late-work/messages/{messageId}/set-aside` |
+| money-service | POST | `/money/late-work/set-aside/{messageId}/send-again` |
 | money-service | POST | `/money/member-money` |
 | money-service | POST | `/money/refund` |
 | money-service | POST | `/money/reviews/{requestId}/ask-again` |
@@ -516,7 +524,7 @@ Response body: `object`
 
 ### POST `/banking/firmbanking/recharge`
 
-`POST /banking/firmbanking/recharge` takes `rechargeRequestId`, `fromBankName`, `fromBankAccountNumber` and `moneyAmount`, sends the charge of a top-up into the company account under `recharge-<rechargeRequestId>`, and answers the company account with `status` `0` when the bank confirmed it, `1` when the bank refused it or a rollback came first, and `2` when the bank did not answer. The same request sent again answers the stored result, and another charge under the same id answers 409 `REQUEST_ID_REUSED`. `rechargeRequestId` is 1 to 48 letters, digits, `-` or `_`, so that the refund id fits in 64.
+`POST /banking/firmbanking/recharge` takes `rechargeRequestId`, `fromBankName`, `fromBankAccountNumber` and `moneyAmount`, sends the charge of a top-up into the company account under `recharge-<rechargeRequestId>`, and answers the company account with `status` `0` when the bank confirmed it, `1` when the bank refused it or a rollback came first, and `2` when the bank did not answer. `bankDecision`, `moneyMoved`, `refusalCode` and `refusalMessage` say what the bank answered, and are `null` while it has not. A charge an inquiry found refused although the money moved answers `status` `0` with `bankDecision` `REFUSED` and `moneyMoved` `true`, which money-service does not add to the balance, decision [0112](decisions/0112-a-top-up-asks-the-bank-about-a-charge-it-did-not-confirm-and-one-refused-although-the-money-moved-waits-for-a-person.md). The same request sent again answers the stored result, and another charge under the same id answers 409 `REQUEST_ID_REUSED`. `rechargeRequestId` is 1 to 48 letters, digits, `-` or `_`, so that the refund id fits in 64.
 
 Request body: `object`
 
@@ -531,8 +539,12 @@ Response body: `object`
 
 | Field | Type |
 | --- | --- |
+| `bankDecision` | `one of ACCEPTED, REFUSED, null` |
 | `moneyAmount` | `int64` |
+| `moneyMoved` | `boolean, null` |
 | `rechargeRequestId` | `string` |
+| `refusalCode` | `string, null` |
+| `refusalMessage` | `string, null` |
 | `status` | `int32` |
 | `toBankAccountNumber` | `string` |
 | `toBankName` | `string` |
@@ -1173,7 +1185,7 @@ Response body: `object`
 | `comparisons[].lastTriedAt` | `instant` |
 | `comparisons[].ledgerBalance` | `int64` |
 | `comparisons[].openingBalances` | `int64` |
-| `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
+| `comparisons[].outcome` | `one of STATEMENT_NOT_RECONCILED, BANKING_DID_NOT_ANSWER, LEDGER_NOT_READ, AGREES, EXPLAINED, DIFFERENCE_FOUND` |
 | `comparisons[].payoutsInFlight` | `int64` |
 | `comparisons[].remittancesInFlight` | `int64` |
 | `comparisons[].statementDifferences` | `int64` |
@@ -1237,6 +1249,20 @@ Response body: `object`
 | `changes[].stateAfter` | `one of OPEN, INVESTIGATING, RESOLVED` |
 | `changes[].stateBefore` | `one of OPEN, INVESTIGATING` |
 | `nextBefore` | `int64` |
+
+### GET `/ledger/clearing/direct-top-ups`
+
+`GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and anything but one whole number from 0 answers 400 `INVALID_AGE`. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
+
+Response body: `list of object`
+
+| Field | Type |
+| --- | --- |
+| `[].ageSeconds` | `int64` |
+| `[].amount` | `int64` |
+| `[].membershipId` | `string, null` |
+| `[].openedAt` | `string` |
+| `[].requestId` | `string` |
 
 ### GET `/ledger/merchants`
 
@@ -1344,7 +1370,7 @@ Response body: `list of object`
 
 ### GET `/money/late-work`
 
-`GET /money/late-work` answers `{"deadlines":[…],"messages":[…]}`: the rows of `durably_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `durably_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. The admin console routes it for every staff role.
+`GET /money/late-work` answers `{"deadlines":[…],"messages":[…],"setAside":[…]}`: the rows of `outlast_deadline` that were first due more than `LATE_AFTER`, 60 seconds, ago or are failed, and the rows of `outlast_outbox` that were published as long ago, the oldest first and at most `LATE_WORK_SHOWN`, 100, of each. A deadline has `deadlineId`, `requestId`, the top-up it belongs to, `kind`, `attempts`, `lastError`, `dueAt`, the time it was first due, `ageSeconds` and `failed`. A message has `messageId`, `requestId`, `kind`, the call of the step or `wallet-recharged`, `attempts`, `lastError`, `publishedAt` and `ageSeconds`. `requestId` is `null` for a row that names no top-up. `setAside` lists every row of `wallet_recharged_set_aside` that was not sent again, the oldest first and at most 100, each with `messageId`, the id the message was first published with, `requestId`, `membershipId`, `attempts` and `lastError` as they were when it was set aside, `setAsideAt` and `ageSeconds`. The admin console routes it for every staff role.
 
 Request body: none
 
@@ -1367,10 +1393,17 @@ Response body: `object`
 | `messages[].messageId` | `string` |
 | `messages[].publishedAt` | `instant` |
 | `messages[].requestId` | `string` |
+| `setAside[].ageSeconds` | `int64` |
+| `setAside[].attempts` | `int32` |
+| `setAside[].lastError` | `string` |
+| `setAside[].membershipId` | `string` |
+| `setAside[].messageId` | `string` |
+| `setAside[].requestId` | `string` |
+| `setAside[].setAsideAt` | `instant` |
 
 ### GET `/money/reviews`
 
-`GET /money/reviews` lists the top-ups that need review, oldest first, each with `requestId`, `membershipId`, `amount`, `state`, `reviewNeededAt`, `ageSeconds`, `attempts`, `lastError` and `deadlineId`. The state `ROLLBACK_UNCONFIRMED` is a top-up stored so with `review_needed_at` set: `attempts` are the rollbacks sent so far, `lastError` is what the bank last answered and `deadlineId` is `null`. The state `DEADLINE_FAILED` is a top-up whose deadline in `durably_deadline` is marked failed, whatever `wallet_change.status` says: `reviewNeededAt` is the time the deadline failed, `attempts` and `lastError` are those of the deadline, and `deadlineId` is the one to run again. The two actions below answer 409 `NOT_IN_REVIEW` for it. `POST /money/reviews/{requestId}/ask-again` takes `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, sends the rollback to banking-service once more and answers `{"requestId":…,"outcome":…}`: `REFUNDED` settles the top-up as failed and releases its amount from `RECHARGE_SUSPENSE`, and `UNCONFIRMED`, `REFUSED` and `NOT_ANSWERED` leave it in the list with that answer. `POST /money/reviews/{requestId}/resolve` takes `outcome`, `REFUNDED` or `CHARGED`, with the same three fields: `REFUNDED` does the same without asking the bank, and `CHARGED` releases the amount, records the entry of a top-up that succeeded, raises the balance, stores the wallet change as `1` and writes the top-up to `jaypay.wallet.recharged`. Both take the staff member from the `X-JayPay-Staff` header, which the gateway fills, and answer 403 `STAFF_NOT_NAMED` without it, 400 `REVIEW_REASON_REQUIRED` without a reason, 400 `REVIEW_REASON_CODE_UNKNOWN` without a known code, 400 `REVIEW_OUTCOME_UNKNOWN` for another outcome and 409 `NOT_IN_REVIEW` for a top-up that does not wait for review. Each action writes a row to `review_action` with the action, its outcome, the reason code, the reason, the reference and the staff member in the transaction of the change, so neither exists without the other, and a trigger refuses updates and deletes of the table. The admin console routes the list for every staff role and the actions for an operator or an admin. See decisions [0049](decisions/archive/0001-0050/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) and [0052](decisions/0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md).
+`GET /money/reviews` lists the top-ups that need review, oldest first, each with `requestId`, `membershipId`, `amount`, `state`, `reviewNeededAt`, `ageSeconds`, `attempts`, `lastError` and `deadlineId`. The state `ROLLBACK_UNCONFIRMED` is a top-up stored so with `review_needed_at` set: `attempts` are the rollbacks sent so far, `lastError` is what the bank last answered and `deadlineId` is `null`. The state `CHARGE_REFUSED_BUT_MOVED` is a top-up whose charge the bank refused although the money moved: its amount is in `RECHARGE_SUSPENSE`, the balance is unchanged, no rollback was sent, `attempts` is 0 and `lastError` is `CHARGE_REFUSED_BUT_MOVED`. Resolving it as `CHARGED` adds the amount to the balance, and asking again sends the charge back through the bank. The state `DEADLINE_FAILED` is a top-up whose deadline in `outlast_deadline` is marked failed, whatever `wallet_change.status` says: `reviewNeededAt` is the time the deadline failed, `attempts` and `lastError` are those of the deadline, and `deadlineId` is the one to run again. The two actions below answer 409 `NOT_IN_REVIEW` for it. `POST /money/reviews/{requestId}/ask-again` takes `reasonCode`, one of `SYSTEM_FAULT`, `CONFIRMED_WITH_THE_OTHER_SIDE`, `CUSTOMER_REQUEST` and `OTHER`, `reason`, 1 to 1000 characters, and an optional `reference` of up to 200 characters, sends the rollback to banking-service once more and answers `{"requestId":…,"outcome":…}`: `REFUNDED` settles the top-up as failed and releases its amount from `RECHARGE_SUSPENSE`, and `UNCONFIRMED`, `REFUSED` and `NOT_ANSWERED` leave it in the list with that answer. `POST /money/reviews/{requestId}/resolve` takes `outcome`, `REFUNDED` or `CHARGED`, with the same three fields: `REFUNDED` does the same without asking the bank, and `CHARGED` releases the amount, records the entry of a top-up that succeeded, raises the balance, stores the wallet change as `1` and writes the top-up to `jaypay.wallet.recharged`. Both take the staff member from the `X-JayPay-Staff` header, which the gateway fills, and answer 403 `STAFF_NOT_NAMED` without it, 400 `REVIEW_REASON_REQUIRED` without a reason, 400 `REVIEW_REASON_CODE_UNKNOWN` without a known code, 400 `REVIEW_OUTCOME_UNKNOWN` for another outcome and 409 `NOT_IN_REVIEW` for a top-up that does not wait for review. Each action writes a row to `review_action` with the action, its outcome, the reason code, the reason, the reference and the staff member in the transaction of the change, so neither exists without the other, and a trigger refuses updates and deletes of the table. The admin console routes the list for every staff role and the actions for an operator or an admin. See decisions [0049](decisions/archive/0001-0050/0049-an-operator-settles-a-recharge-that-needs-review-with-a-reason-and-an-audit-row.md) and [0052](decisions/0052-an-action-on-a-recharge-in-review-carries-a-reason-code-and-its-audit-row-is-kept.md).
 
 Request body: none
 
@@ -1386,13 +1419,13 @@ Response body: `list of object`
 | `[].membershipId` | `string` |
 | `[].requestId` | `string` |
 | `[].reviewNeededAt` | `instant` |
-| `[].state` | `one of ROLLBACK_UNCONFIRMED, DEADLINE_FAILED` |
+| `[].state` | `one of ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED, DEADLINE_FAILED` |
 
 ### GET `/money/top-ups/{membershipId}`
 
 `GET /money/top-ups/{membershipId}` returns the newest top-ups of a member.
 
-`GET /money/top-ups/{membershipId}` returns the newest 50 top-ups of the member, newest first, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED` or `ROLLBACK_UNCONFIRMED`) and `requestedAt`. A top-up is an increase that is no refund, that is not void and whose request id does not start with `remittance-`, the prefix of the credit of a remittance. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
+`GET /money/top-ups/{membershipId}` returns the newest 50 top-ups of the member, newest first, each with `requestId`, `amount`, `status` (`PENDING`, `SUCCEEDED`, `FAILED`, `ROLLBACK_UNCONFIRMED` or `CHARGE_REFUSED_BUT_MOVED`) and `requestedAt`. A top-up is an increase that is no refund, that is not void and whose request id does not start with `remittance-`, the prefix of the credit of a remittance. It answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site names another member or no member, and a request without the mark of the site passes.
 
 Request body: none
 
@@ -1403,7 +1436,7 @@ Response body: `list of object`
 | `[].amount` | `int64` |
 | `[].requestId` | `string` |
 | `[].requestedAt` | `instant` |
-| `[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED` |
+| `[].status` | `one of PENDING, SUCCEEDED, FAILED, ROLLBACK_UNCONFIRMED, CHARGE_REFUSED_BUT_MOVED` |
 
 ### POST `/ledger/adjustments`
 
@@ -1455,6 +1488,47 @@ Response body: `object`
 | `requestId` | `string` |
 | `status` | `one of SETTLED, RECOVERABLE` |
 
+### POST `/ledger/bank-claims/paid-twice`
+
+`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise. Only payment-service calls it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `amount` | `int64` |
+| `merchantId` | `string` |
+| `paymentId` | `string` |
+| `requestId` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+| `status` | `one of RECOVERABLE, RECOVERED` |
+
+### POST `/ledger/bank-claims/recover`
+
+`POST /ledger/bank-claims/recover` marks a `RECOVERABLE` claim as `RECOVERED`, once, with an entry that moves its amount from `PAID_AHEAD_OF_BANK` to `BANK`, and keeps the staff member, the reason and the evidence in `reference`, which it requires. It answers 409 `NO_BANK_CLAIM` without a claim and `BANK_CLAIM_NOT_RECOVERABLE` for a claim the bank did not pay. payment-service and remittance-service call it.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `string` |
+| `reference` | `string` |
+| `requestId` | `string` |
+| `staff` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `requestId` | `string` |
+| `status` | `RECOVERED` |
+
 ### POST `/ledger/bank-balance/differences/{differenceId}/investigate`
 
 `POST /ledger/bank-balance/differences/{differenceId}/investigate` and `/resolve` move a balance difference on with `reasonCode`, `reason` and, to resolve, the evidence in `reference`, and the staff member from `X-JayPay-Staff`.
@@ -1502,6 +1576,30 @@ Response body: `object`
 | `resolution` | `one of CLOSED_BY_A_LATER_DAY, RESOLVED_BY_STAFF` |
 | `resolvedAt` | `instant` |
 | `state` | `one of OPEN, INVESTIGATING, RESOLVED` |
+
+### POST `/ledger/clearing/direct-top-ups/{requestId}/settle`
+
+`POST /ledger/clearing/direct-top-ups/{requestId}/settle` closes an open direct top-up once, with `outcome`, `reasonCode`, `reason` and the evidence in `reference`, and the staff member from `X-JayPay-Staff`. `RECEIVED_BY_THE_BANK` debits `BANK` and `WRITTEN_OFF` debits `ADJUSTMENTS`, and both credit `DIRECT_TOP_UP_CLEARING` of that top-up with the open amount, under the entry `direct-top-up-settlement:<requestId>`, with a row of `ledger_adjustment`. The balance of the member does not change. It waits for approval by the open amount like an adjustment and then answers 202 with the approval. It answers 400 `SETTLEMENT_OUTCOME_UNKNOWN` for another outcome, 400 `EVIDENCE_REQUIRED` without `reference`, 409 `CLEARING_ITEM_NOT_OPEN` when no positive amount is open under that request id, and 409 `APPROVAL_ALREADY_OPEN` while a settlement of it waits. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `outcome` | `one of RECEIVED_BY_THE_BANK, WRITTEN_OFF` |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `adjustmentId` | `int64` |
+| `amount` | `int64` |
+| `approvalId` | `int64, null` |
+| `entryKey` | `string` |
+| `outcome` | `one of RECEIVED_BY_THE_BANK, WRITTEN_OFF` |
+| `requestId` | `string` |
 
 ### POST `/ledger/payouts`
 
@@ -1895,7 +1993,7 @@ Response body: `object`
 
 ### POST `/money/late-work/deadlines/{deadlineId}/run-again`
 
-`POST /money/late-work/deadlines/{deadlineId}/run-again` makes a failed deadline due at once with all its attempts and answers `{"deadlineId":…,"requestId":…,"outcome":"SCHEDULED"}`. It answers 409 `DEADLINE_NOT_FAILED` for a deadline that is not failed or does not exist, so a second call changes nothing, and 409 `DEADLINE_NAMES_NO_TOP_UP` for a deadline whose payload is no request id. `POST /money/late-work/messages/{messageId}/cancel` deletes a call of a top-up from `durably_outbox`, one of the kinds `check-membership`, `check-registered-bank-account`, `request-firm-banking` and `rollback-firm-banking`, and answers `{"messageId":…,"requestId":…,"outcome":"CANCELLED"}`. The later calls of the top-up go on, the saga is not moved, and its deadline ends the top-up: as failed in the checks, as failed with a rollback at the bank in the charge, with the next rollback or the review in a rollback. It answers 409 and changes nothing with `MESSAGE_NOT_WAITING` for an id that no message has, `MESSAGE_IS_NO_CALL` for `wallet-recharged`, which nothing else would tell, `MESSAGE_BEING_SENT` while a sender holds the message, because a charge in flight could reach the bank after its rollback, and `TOP_UP_HAS_NO_DEADLINE` when the saga runs without a deadline. Both read `reasonCode`, `reason` and an optional `reference` and the `X-JayPay-Staff` header and refuse as the actions of a review do, and write a row to `review_action` in the transaction of the action, with `RUN_DEADLINE_AGAIN` or `CANCEL_MESSAGE` as the action and the deadline, or the message and its kind, in the column `subject`. The admin console routes both for an operator or an admin. See decision [0061](decisions/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md).
+`POST /money/late-work/deadlines/{deadlineId}/run-again` makes a failed deadline due at once with all its attempts and answers `{"deadlineId":…,"requestId":…,"outcome":"SCHEDULED"}`. It answers 409 `DEADLINE_NOT_FAILED` for a deadline that is not failed or does not exist, so a second call changes nothing, and 409 `DEADLINE_NAMES_NO_TOP_UP` for a deadline whose payload is no request id. `POST /money/late-work/messages/{messageId}/cancel` deletes a call of a top-up from `outlast_outbox`, one of the kinds `check-membership`, `check-registered-bank-account`, `request-firm-banking` and `rollback-firm-banking`, and answers `{"messageId":…,"requestId":…,"outcome":"CANCELLED"}`. The later calls of the top-up go on, the saga is not moved, and its deadline ends the top-up: as failed in the checks, as failed with a rollback at the bank in the charge, with the next rollback or the review in a rollback. It answers 409 and changes nothing with `MESSAGE_NOT_WAITING` for an id that no message has, `MESSAGE_IS_NO_CALL` for `wallet-recharged`, which nothing else would tell, `MESSAGE_BEING_SENT` while a sender holds the message, because a charge in flight could reach the bank after its rollback, and `TOP_UP_HAS_NO_DEADLINE` when the saga runs without a deadline. Both read `reasonCode`, `reason` and an optional `reference` and the `X-JayPay-Staff` header and refuse as the actions of a review do, and write a row to `review_action` in the transaction of the action, with `RUN_DEADLINE_AGAIN` or `CANCEL_MESSAGE` as the action and the deadline, or the message and its kind, in the column `subject`. The admin console routes both for an operator or an admin. See decision [0061](decisions/0061-a-deadline-of-a-top-up-fails-after-ten-attempts-and-a-person-acts-on-late-work.md).
 
 Request body: `object`
 
@@ -1929,6 +2027,46 @@ Response body: `object`
 | --- | --- |
 | `messageId` | `string` |
 | `outcome` | `one of CANCELLED` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/messages/{messageId}/set-aside`
+
+`POST /money/late-work/messages/{messageId}/set-aside` moves a `wallet-recharged` message that waits in `outlast_outbox` to `wallet_recharged_set_aside`, so that the later messages of its member are sent, and answers `{"messageId":…,"requestId":…,"outcome":"SET_ASIDE"}` with the id the message was first published with. It answers 409 `MESSAGE_NOT_WAITING` for an id that does not wait, 409 `MESSAGE_BEING_SENT` while a sender has the message, and 409 `MESSAGE_IS_NO_NOTICE` for a call of a top-up or a payload it cannot read. It takes the reason like the other actions on late work, records `SET_MESSAGE_ASIDE` in `review_action`, and the admin console routes it for an operator.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `outcome` | `one of SET_ASIDE` |
+| `requestId` | `string` |
+
+### POST `/money/late-work/set-aside/{messageId}/send-again`
+
+`POST /money/late-work/set-aside/{messageId}/send-again` publishes a message that was set aside again and answers `{"messageId":…,"requestId":…,"outcome":"WAITING"}`. The record on `jaypay.wallet.recharged` carries the `messageId` the message was first published with, so a reader that got the first one drops this one, and it comes after the later top-ups of the member. It answers 409 `MESSAGE_NOT_SET_ASIDE` for an id that is not set aside or waits to be sent again already. It records `SEND_MESSAGE_AGAIN` in `review_action`, and the admin console routes it for an operator.
+
+Request body: `object`
+
+| Field | Type |
+| --- | --- |
+| `reason` | `string` |
+| `reasonCode` | `one of SYSTEM_FAULT, CONFIRMED_WITH_THE_OTHER_SIDE, CUSTOMER_REQUEST, OTHER` |
+| `reference` | `string` |
+
+Response body: `object`
+
+| Field | Type |
+| --- | --- |
+| `messageId` | `string` |
+| `outcome` | `one of WAITING` |
 | `requestId` | `string` |
 
 ### POST `/money/member-money`
@@ -4448,7 +4586,7 @@ Response body: `object`
 
 ### POST `/remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid`
 
-`POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` records that a person claimed back the money of a remittance listed as `REFUNDED_BUT_PAID`, with the evidence in `reference`, which it requires. It changes no money and no status, and the remittance leaves the list. Every other action answers 409 `ACTION_DOES_NOT_FIT` for such a remittance, and this action does for every other one.
+`POST /remittance/reviews/{remittanceId}/acknowledge-refunded-but-paid` records that a person claimed back the money of a remittance listed as `REFUNDED_BUT_PAID`, with the evidence in `reference`, which it requires. It first asks money-service to mark the claim of the transfer `RECOVERED` through `POST /ledger/bank-claims/recover`, and answers 503 `BANK_CLAIM_NOT_RECOVERED` and records nothing while money-service has not. The status of the remittance stays, and it leaves the list. Every other action answers 409 `ACTION_DOES_NOT_FIT` for such a remittance, and this action does for every other one.
 
 Request body: `object`
 

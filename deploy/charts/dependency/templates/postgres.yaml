@@ -9,7 +9,7 @@
 {{ include "dependency.statefulSet" . }}
       containers:
         - {{- include "dependency.container" . | nindent 10 }}
-          args: [-c, max_connections={{ .Values.maxConnections }}]
+          args: [-c, max_connections={{ .Values.maxConnections }}, -c, jit=off]
           ports:
             - name: postgres
               containerPort: 5432

@@ -202,6 +202,7 @@ impl Bank {
                 .route("/banking/account/{membershipId}", get(account))
                 .route("/banking/info", post(info))
                 .route("/banking/firmbanking/recharge", post(charge))
+                .route("/banking/firmbanking/inquire", post(inquire))
                 .route("/banking/firmbanking/recharge/rollback", post(roll_back))
                 .with_state(self.clone()),
         )
@@ -320,6 +321,23 @@ async fn charge(State(bank): State<Bank>, Json(request): Json<Value>) -> Respons
     .into_response()
 }
 
+async fn inquire(State(bank): State<Bank>, Json(request): Json<Value>) -> Response {
+    let asked = request["requestId"].as_str().unwrap_or_default().to_owned();
+    let id = asked.trim_start_matches("recharge-").to_owned();
+    let charged = bank.with(|books| {
+        books
+            .transfers
+            .get(&id)
+            .and_then(|transfer| transfer.charged)
+    });
+    let outcome = match charged {
+        Some(true) => "APPLIED",
+        Some(false) => "REFUSED",
+        None => "STILL_PROCESSING",
+    };
+    Json(json!({ "requestId": asked, "outcome": outcome })).into_response()
+}
+
 async fn roll_back(State(bank): State<Bank>, Json(request): Json<Value>) -> Response {
     let id = recharge_of(&request);
     bank.park(Held::BeforeTheBankActs).await;
@@ -394,9 +412,9 @@ struct Drawn {
 struct Orders;
 
 fn points_of_a_step() -> Vec<&'static str> {
-    durably::outbox::failpoints::ALL
+    outlast::outbox::failpoints::ALL
         .iter()
-        .chain(durably::saga::failpoints::ALL)
+        .chain(outlast::saga::failpoints::ALL)
         .chain(OF_A_RECHARGE_STEP)
         .copied()
         .collect()
@@ -517,7 +535,7 @@ impl ReferenceStateMachine for Orders {
             (4, Just(Event::DeadlinesPass).boxed()),
             (
                 2,
-                select(durably::saga::failpoints::ALL)
+                select(outlast::saga::failpoints::ALL)
                     .prop_map(|at| Event::DeadlineWorkerDies { at })
                     .boxed(),
             ),
@@ -661,9 +679,9 @@ impl Stack {
         self.money
             .execute(
                 "DELETE FROM review_action; DELETE FROM ledger_line; DELETE FROM ledger_entry; \
-                 DELETE FROM durably_outbox; DELETE FROM durably_inbox; \
-                 DELETE FROM durably_deadline; DELETE FROM durably_saga; \
-                 DELETE FROM durably_event; DELETE FROM wallet_change; DELETE FROM wallet",
+                 DELETE FROM outlast_outbox; DELETE FROM outlast_inbox; \
+                 DELETE FROM outlast_deadline; DELETE FROM outlast_saga; \
+                 DELETE FROM outlast_event; DELETE FROM wallet_change; DELETE FROM wallet",
             )
             .await;
         self.bank.opens_again();
@@ -704,22 +722,22 @@ impl Stack {
     async fn leases_expire(&self) {
         self.money
             .execute(
-                "UPDATE durably_outbox SET lease_until = now() - interval '1 minute'; \
-                 UPDATE durably_deadline SET lease_until = now() - interval '1 minute'",
+                "UPDATE outlast_outbox SET lease_until = now() - interval '1 minute'; \
+                 UPDATE outlast_deadline SET lease_until = now() - interval '1 minute'",
             )
             .await;
     }
 
     async fn retries_are_due(&self) {
         self.money
-            .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
             .await;
     }
 
     async fn deadlines_are_due(&self) {
         self.money
             .execute(
-                "UPDATE durably_deadline SET due_at = now() - interval '1 minute' \
+                "UPDATE outlast_deadline SET due_at = now() - interval '1 minute' \
                  WHERE failed_at IS NULL",
             )
             .await;
@@ -768,11 +786,11 @@ impl Stack {
         for _ in 0..STEPS_BEFORE_THE_BANK {
             self.money.new_steps_are_due().await;
             let next: Option<String> = sqlx::query_scalar(
-                "SELECT h.kind FROM durably_outbox h \
+                "SELECT h.kind FROM outlast_outbox h \
                  WHERE h.kind <> 'wallet-recharged' AND h.available_at <= now() \
                    AND (h.lease_until IS NULL OR h.lease_until <= now()) \
                    AND NOT EXISTS ( \
-                       SELECT 1 FROM durably_outbox e WHERE e.key = h.key AND e.id < h.id) \
+                       SELECT 1 FROM outlast_outbox e WHERE e.key = h.key AND e.id < h.id) \
                  ORDER BY h.id LIMIT 1",
             )
             .fetch_optional(self.pool())
@@ -849,8 +867,8 @@ impl Stack {
 
     async fn sagas_wait(&self) -> bool {
         sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM durably_saga WHERE ended_at IS NULL) \
-             OR EXISTS (SELECT 1 FROM durably_outbox WHERE kind <> 'wallet-recharged')",
+            "SELECT EXISTS (SELECT 1 FROM outlast_saga WHERE ended_at IS NULL) \
+             OR EXISTS (SELECT 1 FROM outlast_outbox WHERE kind <> 'wallet-recharged')",
         )
         .fetch_one(self.pool())
         .await
@@ -892,12 +910,12 @@ impl Stack {
                 "SELECT format('%s is %s%s', id, COALESCE(state #>> '{}', \
                  (SELECT min(name) FROM jsonb_object_keys(state) AS name)), \
                  CASE WHEN ended_at IS NULL THEN '' ELSE ' and ended' END) \
-                 FROM durably_saga ORDER BY started_at, id",
+                 FROM outlast_saga ORDER BY started_at, id",
             ),
             (
                 "steps that wait",
                 "SELECT format('%s %s after %s attempts: %s', key, kind, attempts, last_error) \
-                 FROM durably_outbox ORDER BY id",
+                 FROM outlast_outbox ORDER BY id",
             ),
         ] {
             let _ = writeln!(text, "{title}:");
@@ -977,6 +995,9 @@ async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
     let status = answer.status();
     let text = answer.text().await.unwrap_or_default();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status == StatusCode::SERVICE_UNAVAILABLE && body["error"] == "RECORD_BUSY" {
+        return Answer::Lost;
+    }
     match (status, body["moneyChangingResultStatus"].as_i64()) {
         (StatusCode::OK, Some(1)) => Answer::Debited,
         (StatusCode::OK, Some(2)) => Answer::Refused,
@@ -1213,11 +1234,11 @@ impl Run<'_> {
         let stack = self.stack;
         let waiting = stack
             .lines(
-                "SELECT format('the saga %s has not ended', id) FROM durably_saga \
+                "SELECT format('the saga %s has not ended', id) FROM outlast_saga \
                  WHERE ended_at IS NULL \
                  UNION ALL \
                  SELECT format('the step %s of %s was never sent: %s', kind, key, last_error) \
-                 FROM durably_outbox WHERE kind <> 'wallet-recharged'",
+                 FROM outlast_outbox WHERE kind <> 'wallet-recharged'",
             )
             .await;
         holds(EVERY_SAGA_ENDS, waiting.is_empty(), || waiting.join("\n"))?;
@@ -1227,15 +1248,15 @@ impl Run<'_> {
         for top_up in &self.top_ups {
             let stored: Option<(String, bool, bool, i64, i64, i64)> = sqlx::query_as(
                 "SELECT c.status, c.review_needed_at IS NOT NULL, \
-                 EXISTS (SELECT 1 FROM durably_saga s \
+                 EXISTS (SELECT 1 FROM outlast_saga s \
                          WHERE s.kind = 'recharge' AND s.id = c.request_id \
                            AND s.ended_at IS NOT NULL), \
                  (SELECT COALESCE(-sum(amount), 0)::bigint FROM ledger_line \
                   WHERE entry_key = c.request_id AND account_type = 'WALLET'), \
                  (SELECT COALESCE(-sum(amount), 0)::bigint FROM ledger_line \
                   WHERE account_type = 'RECHARGE_SUSPENSE' AND account_owner = c.request_id), \
-                 (SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
-                  AND payload ->> 'rechargingRequestId' = c.request_id) \
+                 (SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+                  AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = c.request_id) \
                  FROM wallet_change c WHERE c.request_id = $1",
             )
             .bind(&top_up.id)

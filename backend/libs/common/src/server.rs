@@ -19,11 +19,13 @@ use tracing::{Instrument, error, field::Empty, info, info_span};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use crate::{
+    config,
     database::{self, Busy, Database},
     error::{Refusal, default_error},
     metrics::Metrics,
     observability,
     service_identity::{self, Guard},
+    work::{self, Limit, WORK_AT_ONCE},
 };
 
 pub const SERVICE_PORT: u16 = 8080;
@@ -90,11 +92,16 @@ pub fn run(
     let served = runtime.block_on(async {
         let metrics = Metrics::default();
         let guard = Guard::from_env(service, &metrics)?;
-        let app = app(metrics).await?;
+        let work_at_once = config::count_or("WORK_AT_ONCE", WORK_AT_ONCE)?;
+        let app = app(metrics.clone()).await?;
         serve(
             service,
             App {
-                service: service_identity::guard(app.service, guard),
+                service: at_most(
+                    service_identity::guard(app.service, guard),
+                    work_at_once,
+                    &metrics,
+                ),
                 management: app.management,
             },
         )
@@ -192,6 +199,7 @@ async fn observe(
     let response = match busy {
         Some(busy) if response.status().is_server_error() => try_again(match busy {
             Busy::Pool => DATABASE_BUSY,
+            Busy::Unanswered => DATABASE_UNAVAILABLE,
             Busy::Record => RECORD_BUSY,
         }),
         _ => response,
@@ -216,6 +224,16 @@ async fn observe(
 const DATABASE_BUSY: Refusal = Refusal {
     error: "DATABASE_BUSY",
     message: "Every database connection of the service was in use. Send the request again.",
+};
+
+const DATABASE_UNAVAILABLE: Refusal = Refusal {
+    error: "DATABASE_UNAVAILABLE",
+    message: "The database gave the service no connection in time. Send the request again.",
+};
+
+const SERVICE_BUSY: Refusal = Refusal {
+    error: "SERVICE_BUSY",
+    message: "The service works on as many requests as it does at once. Send the request again.",
 };
 
 const RECORD_BUSY: Refusal = Refusal {
@@ -263,4 +281,15 @@ async fn prometheus(State(metrics): State<Metrics>) -> Response {
         metrics.encode(),
     )
         .into_response()
+}
+
+pub fn at_most(service: Router, work_at_once: u32, metrics: &Metrics) -> Router {
+    service.layer(from_fn_with_state(Limit::new(work_at_once, metrics), admit))
+}
+
+async fn admit(State(limit): State<Limit>, request: Request, next: Next) -> Response {
+    match limit.place() {
+        Some(place) => work::keeping(Some(place), next.run(request)).await,
+        None => try_again(SERVICE_BUSY),
+    }
 }

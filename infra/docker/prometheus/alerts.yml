@@ -156,6 +156,13 @@ groups:
         expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="BANK_TRANSFER_CLEARING"}) > 3600
         annotations:
           summary: A payout or a bank transfer has waited {{ $value | humanizeDuration }} for the bank to confirm it, so nobody knows whether the money left
+      - alert: DirectTopUpNotCleared
+        labels:
+          severity: warning
+          service: money-service
+        expr: max by (namespace) (jaypay_ledger_clearing_oldest_item_age_seconds{account="DIRECT_TOP_UP_CLEARING"}) > 3600
+        annotations:
+          summary: A top-up that no bank transfer brought has been open for {{ $value | humanizeDuration }} in DIRECT_TOP_UP_CLEARING, and nothing closes it until a person settles it
       - alert: RechargeHeldInSuspense
         labels:
           severity: warning
@@ -178,13 +185,26 @@ groups:
           service: money-service
         expr: max by (namespace) (jaypay_recharges_needing_review) > 0
         annotations:
-          summary: '{{ $value }} top-ups are still unknown after the bank was asked for the last time, so a person has to settle them'
+          summary: '{{ $value }} top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved'
       - alert: OutboxMessageWaits
         labels:
           severity: warning
         expr: max by (namespace, service) (jaypay_outbox_oldest_message_age_seconds) > 300
         annotations:
-          summary: A message of {{ $labels.service }} has waited {{ $value | humanizeDuration }} in durably_outbox, so a step of a saga or an event is not delivered
+          summary: A message of {{ $labels.service }} has waited {{ $value | humanizeDuration }} in outlast_outbox, so a step of a saga or an event is not delivered
+      - alert: RechargeNoticesWait
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_recharge_notice_oldest_event_age_seconds) > 300
+        annotations:
+          summary: A wallet event of {{ $labels.service }} has waited {{ $value | humanizeDuration }} to be read for the recharge notices, so the other services do not know of the top-ups since then
+      - alert: RechargeNoticesStopped
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_recharge_notice_parts_stopped) > 0
+        for: 5m
+        annotations:
+          summary: '{{ $value }} parts of the recharge notices of {{ $labels.service }} failed their last read, so the notices of their members wait'
       - alert: DeadlineOverdue
         labels:
           severity: warning
@@ -197,6 +217,13 @@ groups:
         expr: max by (namespace, service) (jaypay_deadlines_failed) > 0
         annotations:
           summary: '{{ $value }} deadlines of {{ $labels.service }} used all their attempts and wait for a person to run them again'
+      - alert: WalletRechargedSetAside
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_wallet_recharged_set_aside) > 0
+        for: 1h
+        annotations:
+          summary: '{{ $value }} credited top-ups of {{ $labels.service }} were set aside more than an hour ago and not sent again, so the other services do not know of them'
       - alert: RemittanceSweepGaveUp
         labels:
           severity: warning
@@ -315,7 +342,7 @@ groups:
         expr: max by (namespace) (jaypay_bank_balance_days_not_compared) > 0
         for: 6h
         annotations:
-          summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer'
+          summary: '{{ $value }} days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time'
       - alert: FlowStepsDropped
         labels:
           severity: warning
@@ -335,6 +362,12 @@ groups:
           severity: warning
         annotations:
           summary: '{{ $labels.service }} has had every one of its {{ $value | printf "%.0f" }} database connections in use for 2 minutes, so its next requests wait for one'
+      - alert: ServiceRefusedWork
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(http_work_refused_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: '{{ $labels.service }} refused about {{ $value | printf "%.0f" }} requests in the last 10 minutes because it worked on as many as it does at once'
       - alert: DatabaseConnectionNotGiven
         labels:
           severity: warning
@@ -353,6 +386,26 @@ groups:
         expr: sum by (namespace, service) (increase(db_deadlocks_total{job="jaypay"}[10m])) > 0
         annotations:
           summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} transactions of {{ $labels.service }} in the last 10 minutes to break a deadlock, so two transactions take the same rows in opposite order'
+      - alert: DatabaseStatementTimedOut
+        labels:
+          severity: warning
+        expr: sum by (namespace, service) (increase(db_statement_timeouts_total{job="jaypay"}[10m])) > 0
+        annotations:
+          summary: 'PostgreSQL ended about {{ $value | printf "%.0f" }} statements of {{ $labels.service }} in the last 10 minutes because they ran longer than the time limit of a statement, so what they belonged to failed'
+      - alert: DatabaseTransactionOpenLong
+        expr: max by (namespace, service) (db_oldest_transaction_seconds{job="jaypay"}) > 60
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: 'A transaction in the database of {{ $labels.service }} has been open for {{ $value | humanizeDuration }}, so PostgreSQL removes no dead row that is younger than it, in any table of that database'
+      - alert: QueueTableDeadRows
+        expr: max by (namespace, service, table) (db_queue_dead_rows{job="jaypay"}) > 100000
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: '{{ $labels.table }} of {{ $labels.service }} has held more than 100000 dead rows for 10 minutes, {{ $value | printf "%.0f" }} now, so each claim of a row passes them and the queue slows down'
       - alert: SettlementReadModelNotAnswering
         labels:
           severity: warning

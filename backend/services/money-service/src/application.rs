@@ -5,11 +5,12 @@ use tracing::{info, warn};
 
 use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
-    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimStatus, ComparedDay,
+    BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, NotRefundable, Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation,
-    RefundAsked, RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction,
-    ReviewActionKind, TopUp, Voiding, Wallet, WalletChange, WalletEvent, debit_of_the_remittance,
+    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotRefundable, PaidTwice,
+    Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
+    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
+    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
 
 pub const MISMATCHES_SHOWN: i64 = 50;
@@ -18,6 +19,9 @@ pub const LATE_AFTER: Duration = Duration::from_secs(60);
 pub const LATE_WORK_SHOWN: u32 = 100;
 pub const DEADLINE_SCHEDULED: &str = "SCHEDULED";
 pub const MESSAGE_CANCELLED: &str = "CANCELLED";
+pub const MESSAGE_SET_ASIDE: &str = "SET_ASIDE";
+pub const MESSAGE_WAITING: &str = "WAITING";
+pub const NOTICE_OF_A_TOP_UP: &str = "wallet-recharged";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
@@ -153,6 +157,20 @@ pub enum ClaimFailed {
     StoreFailed,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PaidTwiceFailed {
+    PayoutNotConfirmed,
+    NotTheAmount,
+    NotTheMerchant,
+    StoreFailed,
+}
+
+impl From<StoreFailed> for PaidTwiceFailed {
+    fn from(_: StoreFailed) -> Self {
+        Self::StoreFailed
+    }
+}
+
 impl From<StoreFailed> for ClaimFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
@@ -172,6 +190,8 @@ pub enum LateWorkFailed {
     MessageNotWaiting,
     MessageBeingSent,
     MessageIsNoCall,
+    MessageIsNoNotice,
+    MessageNotSetAside,
     TopUpHasNoDeadline,
     StoreFailed,
 }
@@ -257,7 +277,10 @@ pub trait Store: Send + Sync {
         mismatches_shown: i64,
     ) -> impl Future<Output = Result<Reconciliation, StoreFailed>> + Send;
 
-    fn wallets_not_matching_events(&self) -> impl Future<Output = Result<i64, StoreFailed>> + Send;
+    fn wallets_not_matching_events(
+        &self,
+        shown: i64,
+    ) -> impl Future<Output = Result<WalletEventMismatches, StoreFailed>> + Send;
 
     fn merchant_ledgers(
         &self,
@@ -276,11 +299,6 @@ pub trait Work: Send {
         account: &RegisteredAccount,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
-    fn tell_recharged(
-        &mut self,
-        change: &WalletChange,
-    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
-
     fn run_deadline_again(
         &mut self,
         deadline_id: &str,
@@ -290,6 +308,16 @@ pub trait Work: Send {
         &mut self,
         message_id: &str,
     ) -> impl Future<Output = Result<MessageCancelled, StoreFailed>> + Send;
+
+    fn set_message_aside(
+        &mut self,
+        message_id: &str,
+    ) -> impl Future<Output = Result<MessageSetAside, StoreFailed>> + Send;
+
+    fn send_message_again(
+        &mut self,
+        message_id: &str,
+    ) -> impl Future<Output = Result<MessageSentAgain, StoreFailed>> + Send;
 
     fn commit(self) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 }
@@ -377,6 +405,11 @@ pub trait Books: Send {
         &mut self,
         debit_request_id: &str,
         status: ClaimStatus,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
+    fn recover_bank_claim(
+        &mut self,
+        debit_request_id: &str,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
     fn approval_carried_out(
@@ -753,8 +786,10 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 books
                     .open_bank_claim(&BankClaim {
                         debit_request_id: refunded.request_id.clone(),
-                        refund_request_id: request_id.to_owned(),
-                        membership_id: pending.membership_id.clone(),
+                        of: ClaimOf::RefundAheadOfBank {
+                            refund_request_id: request_id.to_owned(),
+                            membership_id: pending.membership_id.clone(),
+                        },
                         amount: pending.amount,
                         status: ClaimStatus::Open,
                     })
@@ -968,6 +1003,104 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         work.commit().await
     }
 
+    pub async fn claim_payout_paid_twice(
+        &self,
+        paid: &PaidTwice,
+    ) -> Result<ClaimStatus, PaidTwiceFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        if let Some(claim) = books.bank_claim_for_update(&paid.debit_request_id).await? {
+            work.commit().await?;
+            return Ok(claim.status);
+        }
+        let payout_key = Entry::payout_key(&paid.payment_id);
+        let payout = books
+            .find_entry(&payout_key)
+            .await?
+            .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
+        let confirmed = payout
+            .confirmed_by_the_bank()
+            .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
+        if books.find_entry(&confirmed.key).await?.is_none() {
+            return Err(PaidTwiceFailed::PayoutNotConfirmed);
+        }
+        if !payout.pays(&paid.merchant_id) {
+            return Err(PaidTwiceFailed::NotTheMerchant);
+        }
+        if payout.sent_to_the_bank() != paid.amount {
+            return Err(PaidTwiceFailed::NotTheAmount);
+        }
+        books
+            .record(&Entry::paid_twice(
+                &paid.payment_id,
+                &paid.debit_request_id,
+                paid.amount,
+            ))
+            .await?;
+        books
+            .open_bank_claim(&BankClaim {
+                debit_request_id: paid.debit_request_id.clone(),
+                of: ClaimOf::PayoutPaidTwice {
+                    payment_id: paid.payment_id.clone(),
+                    merchant_id: paid.merchant_id.clone(),
+                },
+                amount: paid.amount,
+                status: ClaimStatus::Recoverable,
+            })
+            .await?;
+        work.commit().await?;
+        warn!(
+            payment_id = paid.payment_id,
+            merchant_id = paid.merchant_id,
+            debit_request_id = paid.debit_request_id,
+            amount = paid.amount,
+            "The bank paid a payout twice, so the second transfer is a claim on the merchant"
+        );
+        Ok(ClaimStatus::Recoverable)
+    }
+
+    pub async fn recover_bank_claim(
+        &self,
+        debit_request_id: &str,
+        reason: &Reason,
+    ) -> Result<ClaimStatus, ClaimFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        let claim = books
+            .bank_claim_for_update(debit_request_id)
+            .await?
+            .ok_or(ClaimFailed::NotFound)?;
+        match claim.status {
+            ClaimStatus::Recoverable => {}
+            ClaimStatus::Recovered => {
+                work.commit().await?;
+                return Ok(ClaimStatus::Recovered);
+            }
+            status => return Err(ClaimFailed::AnsweredOtherwise(status)),
+        }
+        books
+            .record(&Entry::recovered(debit_request_id, claim.amount))
+            .await?;
+        books.recover_bank_claim(debit_request_id).await?;
+        books
+            .audit(&ReviewAction {
+                request_id: debit_request_id.to_owned(),
+                action: ReviewActionKind::RecoverBankClaim,
+                outcome: ClaimStatus::Recovered.name(),
+                reason: reason.clone(),
+                subject: Some(claim.of.name().to_owned()),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            debit_request_id,
+            staff = reason.staff,
+            amount = claim.amount,
+            "A staff member marked a claim as recovered"
+        );
+        Ok(ClaimStatus::Recovered)
+    }
+
     pub async fn answer_bank_claim(
         &self,
         debit_request_id: &str,
@@ -1122,12 +1255,74 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         Ok(request_id)
     }
 
+    pub async fn set_message_aside(
+        &self,
+        message_id: &str,
+        reason: &Reason,
+    ) -> Result<MessageNamed, LateWorkFailed> {
+        let mut work = self.store.begin().await?;
+        let named = match work.set_message_aside(message_id).await? {
+            MessageSetAside::SetAside(named) => named,
+            MessageSetAside::NotWaiting => return Err(LateWorkFailed::MessageNotWaiting),
+            MessageSetAside::BeingSent => return Err(LateWorkFailed::MessageBeingSent),
+            MessageSetAside::NoNotice => return Err(LateWorkFailed::MessageIsNoNotice),
+        };
+        work.books()
+            .audit(&ReviewAction {
+                request_id: named.request_id.clone(),
+                action: ReviewActionKind::SetMessageAside,
+                outcome: MESSAGE_SET_ASIDE,
+                reason: reason.clone(),
+                subject: Some(format!("message {} {NOTICE_OF_A_TOP_UP}", named.message_id)),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            request_id = named.request_id,
+            message_id = named.message_id,
+            staff = reason.staff,
+            "The notice of a credited top-up was set aside, and the later ones of its member go on"
+        );
+        Ok(named)
+    }
+
+    pub async fn send_message_again(
+        &self,
+        message_id: &str,
+        reason: &Reason,
+    ) -> Result<MessageNamed, LateWorkFailed> {
+        let mut work = self.store.begin().await?;
+        let named = match work.send_message_again(message_id).await? {
+            MessageSentAgain::Waiting(named) => named,
+            MessageSentAgain::NotSetAside => return Err(LateWorkFailed::MessageNotSetAside),
+        };
+        work.books()
+            .audit(&ReviewAction {
+                request_id: named.request_id.clone(),
+                action: ReviewActionKind::SendMessageAgain,
+                outcome: MESSAGE_WAITING,
+                reason: reason.clone(),
+                subject: Some(format!("message {} {NOTICE_OF_A_TOP_UP}", named.message_id)),
+            })
+            .await?;
+        work.commit().await?;
+        info!(
+            request_id = named.request_id,
+            message_id = named.message_id,
+            staff = reason.staff,
+            "The notice of a credited top-up that was set aside waits to be sent again"
+        );
+        Ok(named)
+    }
+
     pub async fn reconcile(&self) -> Result<Reconciliation, StoreFailed> {
         self.store.reconcile(MISMATCHES_SHOWN).await
     }
 
-    pub async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
-        self.store.wallets_not_matching_events().await
+    pub async fn wallets_not_matching_events(&self) -> Result<WalletEventMismatches, StoreFailed> {
+        self.store
+            .wallets_not_matching_events(MISMATCHES_SHOWN)
+            .await
     }
 
     fn recorded_payout(&self, as_asked: bool) -> Result<(), PayoutFailed> {
@@ -1210,10 +1405,9 @@ async fn settle_review<W: Work>(
                     change.amount,
                 ))
                 .await?;
-            let settled = books
+            books
                 .settle(&change.request_id, ChangeStatus::Succeeded)
                 .await?;
-            work.tell_recharged(&settled).await?;
         }
     }
     Ok(())
@@ -1316,6 +1510,27 @@ pub async fn hold_in_suspense<B: Books>(
             .await?;
     }
     Ok(())
+}
+
+pub async fn hold_refused_charge<B: Books>(
+    books: &mut B,
+    request_id: &str,
+) -> Result<Option<WalletChange>, StoreFailed> {
+    match books.find_for_update(request_id).await? {
+        Some(change) if change.status == ChangeStatus::Pending => {
+            books
+                .record(&Entry::recharge_held(request_id, change.amount))
+                .await?;
+            let held = books
+                .settle(request_id, ChangeStatus::ChargeRefusedButMoved)
+                .await?;
+            books
+                .need_review(request_id, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED)
+                .await?;
+            Ok(Some(held))
+        }
+        _ => Ok(None),
+    }
 }
 
 pub async fn release_from_suspense<B: Books>(
@@ -1425,6 +1640,12 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
     }
 
     pub async fn compare_due_days(&self) -> Result<Vec<BalanceComparison>, StoreFailed> {
+        let compared = self.compare_each_due_day().await;
+        self.store.recount().await?;
+        compared
+    }
+
+    async fn compare_each_due_day(&self) -> Result<Vec<BalanceComparison>, StoreFailed> {
         let mut compared = Vec::new();
         for _ in 0..DAYS_COMPARED_AT_ONCE {
             let last = self.store.last_compared().await?;
@@ -1447,7 +1668,6 @@ impl<S: BalanceBooks, B: BankBalanceSource> BankBalances<S, B> {
                 }
             }
         }
-        self.store.recount().await?;
         Ok(compared)
     }
 

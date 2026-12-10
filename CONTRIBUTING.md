@@ -33,7 +33,7 @@ Docker must be running for `make verify`. The terraform, terraform-docs, actionl
 
 | Path | What it holds |
 | --- | --- |
-| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [durably](https://github.com/chrysaor/durably) on crates.io, at the version `backend/Cargo.toml` names |
+| `backend/` | Cargo workspace: the Rust services and the crates they share, on the toolchain of `rust-toolchain.toml`. It holds the eight services in `services/` and the crate every service shares, `libs/common`. The services take the outbox, the inbox, the deadlines, the sagas and the event store on PostgreSQL from the crate [outlast](https://github.com/chrysaor/outlast) on crates.io, at the version `backend/Cargo.toml` names |
 | `frontend/` | npm workspace with the three sites and their shared packages, see [frontend/README.md](frontend/README.md) |
 | `infra/docker/` | `compose.yaml`, `service-images.yaml` and the configuration of every container, see [infra/docker/README.md](infra/docker/README.md) |
 | `infra/terraform/` | The Terraform modules and examples, see [infra/terraform/README.md](infra/terraform/README.md) |
@@ -109,7 +109,7 @@ Restoring a database to an earlier state is a matter of backup and recovery. The
 
 ### Migrations
 
-A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration. A durably crate keeps its SQL in `backend/libs/<crate>/migrations` under the same names, exposes it as `MIGRATIONS`, and follows the same rules.
+A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration. The crate `outlast` holds the SQL of its tables as `MIGRATIONS`, and the migration files of a service hold the same text, which tests compare.
 
 The rules per stage:
 
@@ -121,7 +121,7 @@ The rules per stage:
 
 ## Events
 
-An event in `durably_event` is never rewritten or deleted, so a service reads every format it ever wrote.
+An event in `outlast_event` is never rewritten or deleted, so a service reads every format it ever wrote.
 
 - A new fact is a new event name. A name that a release contains keeps its meaning for good.
 - A field may be added to an event when the code reads the events without it. A field is never renamed, removed or given another meaning: write a new event name.
@@ -185,7 +185,7 @@ make down
 | Command | What it does |
 | --- | --- |
 | `make images` | Builds the eight services, the three sites and the gateway |
-| `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy |
+| `make up` | Writes `infra/docker/.env` with random secrets the first time, starts the Compose project `jaypay` and waits until every container is healthy. `make up STACK=top-up` starts only the workloads the top-ups of `make load` use, see [docs/load.md](docs/load.md) |
 | `make seed` | Stops the stack, deletes its databases and the Kafka log, starts it again and fills it with the customers, the merchant, the bank accounts, the top-ups, the remittances and the payments of `scripts/stack/seed.json`, through the customer site. The operator account of `infra/docker/.env` makes the merchant corporate through the admin console. Everything else that the stack held is gone. It prints every address it seeds with its balance |
 | `make smoke` | Drives the stack end to end through both sites: sign-up, bank account, top-ups through the saga, a payment, the staff roles, and the logs, traces and metrics. It prints the cause and exits non-zero on the first failure |
 | `make down` | Stops the stack and keeps its volumes |

@@ -74,7 +74,7 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
 async fn outliving_its_caller<T: Send + 'static>(
     work: impl Future<Output = T> + Send + 'static,
 ) -> T {
-    match tokio::spawn(work.in_current_span()).await {
+    match jaypay_common::database::on_a_task_of_its_own(work.in_current_span()).await {
         Ok(done) => done,
         Err(stopped) => match stopped.try_into_panic() {
             Ok(panic) => resume_unwind(panic),
@@ -727,6 +727,8 @@ struct ChargeResponse<'a> {
     to_bank_account_number: Option<&'a str>,
     money_amount: i64,
     status: u8,
+    #[serde(flatten)]
+    answer: BankAnswerDetail<'a>,
 }
 
 #[derive(Deserialize)]
@@ -791,6 +793,7 @@ async fn charge<B: Bank + 'static>(
             to_bank_account_number: charge.transfer.to_bank_account_number.as_deref(),
             money_amount: charge.transfer.amount,
             status: charge.status.code(),
+            answer: BankAnswerDetail::from(Some(&charge.settlement)),
         })
         .into_response(),
         Err(failed) => transfer_failed(failed, uri.path()),

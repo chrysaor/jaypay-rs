@@ -1,11 +1,11 @@
 mod support;
 
-use durably::deadline::Outcome;
+use outlast::deadline::Outcome;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
     Money, Process, TEST_TIMEOUT,
-    banking::{Banking, Charge, Refund},
+    banking::{Banking, Charge, Inquiry, Refund},
     change_body, new_request_id,
 };
 
@@ -20,6 +20,32 @@ struct Stack {
 }
 
 impl Stack {
+    async fn asked(charge: Charge, inquiry: Inquiry) -> Self {
+        let banking = Banking::default();
+        let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
+        let process = money.process().await;
+        let member = money.member_with_balance(0).await;
+        let stack = Self {
+            money,
+            banking,
+            process,
+            member,
+            id: new_request_id(),
+        };
+        stack.banking.charge(charge);
+        stack.banking.inquiry(inquiry);
+        let (status, body) = stack
+            .money
+            .post_json(
+                "/money/increase-eda",
+                &change_body(&stack.id, &stack.member, "700"),
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        stack.money.settle(&stack.process).await;
+        stack
+    }
+
     async fn with_a_recharge_that_needs_review() -> Self {
         let banking = Banking::default();
         let money = Money::start_recharging(&banking, TEST_TIMEOUT).await;
@@ -51,7 +77,7 @@ impl Stack {
 
     async fn pass_time(&self) {
         self.money
-            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
             .await;
         while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
             assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
@@ -125,8 +151,8 @@ impl Stack {
 
     async fn told_recharged(&self) -> i64 {
         sqlx::query_scalar(
-            "SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
-             AND payload ->> 'rechargingRequestId' = $1",
+            "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+             AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
         )
         .bind(&self.id)
         .fetch_one(self.money.database.pool())
@@ -440,4 +466,110 @@ async fn an_action_on_a_recharge_that_is_not_in_review_is_refused() {
 
     assert_eq!(unknown.status(), StatusCode::CONFLICT);
     assert_eq!(stack.actions().await, []);
+}
+
+async fn settles_as_charged_once(stack: &Stack) {
+    let listed = stack.reviews().await;
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert_eq!(listed[0]["state"], "CHARGE_REFUSED_BUT_MOVED");
+    assert_eq!(listed[0]["lastError"], "CHARGE_REFUSED_BUT_MOVED");
+    assert_eq!(stack.status().await, "CHARGE_REFUSED_BUT_MOVED");
+    assert_eq!(stack.suspense().await, 700);
+    assert_eq!(stack.money.balance_of(&stack.member).await, 0);
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), 0);
+
+    let resolution = json!({"outcome": "CHARGED", "reason": "The statement shows the charge"});
+    let (first, body) = stack.act("resolve", Some(STAFF), resolution.clone()).await;
+    let (again, _) = stack.act("resolve", Some(STAFF), resolution).await;
+
+    assert_eq!(first, StatusCode::OK, "{body}");
+    assert_eq!(again, StatusCode::CONFLICT);
+    assert_eq!(stack.status().await, "SUCCEEDED");
+    assert_eq!(stack.money.balance_of(&stack.member).await, 700);
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.told_recharged().await, 1);
+    assert_eq!(stack.reviews().await.len(), 0);
+    assert_eq!(
+        stack.actions().await,
+        [action(
+            "RESOLVE",
+            "CHARGED",
+            "The statement shows the charge"
+        )]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_the_bank_does_not_confirm_is_asked_about_and_one_it_refused_although_the_money_moved_is_listed_and_settled_once()
+ {
+    let stack = Stack::asked(Charge::Unconfirmed, Inquiry::RefusedButMoved).await;
+    assert_eq!(stack.banking.inquiries_of(&stack.id), 0);
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.banking.inquiries_of(&stack.id), 1);
+    settles_as_charged_once(&stack).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_answered_as_refused_although_the_money_moved_is_not_credited_and_is_listed_and_settled_once()
+ {
+    let stack = Stack::asked(Charge::RefusedButMoved, Inquiry::StillProcessing).await;
+
+    settles_as_charged_once(&stack).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_refused_although_the_money_moved_is_refunded_through_the_bank_when_a_person_asks_again()
+ {
+    let stack = Stack::asked(Charge::RefusedButMoved, Inquiry::StillProcessing).await;
+
+    let (status, body) = stack
+        .act("ask-again", Some(STAFF), json!({"reason": "Send it back"}))
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), 1);
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.money.balance_of(&stack.member).await, 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_the_bank_does_not_confirm_that_landed_is_credited_when_the_bank_is_asked_and_is_not_rolled_back()
+ {
+    let stack = Stack::asked(Charge::Unconfirmed, Inquiry::Applied).await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await, "SUCCEEDED");
+    assert_eq!(stack.money.balance_of(&stack.member).await, 700);
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_the_bank_refused_without_moving_money_fails_as_before_and_the_bank_is_not_asked()
+{
+    let stack = Stack::asked(Charge::Refused, Inquiry::RefusedButMoved).await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.banking.inquiries_of(&stack.id), 0);
+    assert_eq!(stack.suspense().await, 0);
+    assert_eq!(stack.reviews().await.len(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_charge_the_bank_still_processes_when_asked_fails_and_is_rolled_back_as_before() {
+    let stack = Stack::asked(Charge::Unconfirmed, Inquiry::StillProcessing).await;
+
+    stack.pass_time().await;
+
+    assert_eq!(stack.banking.inquiries_of(&stack.id), 1);
+    assert_eq!(stack.status().await, "FAILED");
+    assert_eq!(stack.banking.rollbacks_of(&stack.id), 1);
+    assert_eq!(stack.reviews().await.len(), 0);
 }

@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-pub use durably::outbox::Panics;
+pub use outlast::outbox::Panics;
 use prometheus_client::{
     collector::Collector,
     encoding::{DescriptorEncoder, EncodeMetric},

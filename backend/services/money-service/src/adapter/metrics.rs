@@ -4,8 +4,9 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use durably::deadline::Overdue;
-use durably::outbox::Waiting;
+use outlast::deadline::Overdue;
+use outlast::outbox::Waiting;
+use outlast::projection::{Part, status};
 
 use jaypay_common::metrics::Metrics;
 use prometheus_client::{
@@ -16,7 +17,10 @@ use prometheus_client::{
 
 use sqlx::PgPool;
 
-use crate::domain::{Clearing, Reconciliation};
+use crate::{
+    adapter::notices::{NOTICES, WORKERS_OF_THE_NOTICES},
+    domain::{Clearing, Reconciliation},
+};
 
 type Latest = Arc<Mutex<Option<(Reconciliation, SystemTime)>>>;
 
@@ -169,8 +173,30 @@ impl Collector for BankBalanceGauges {
 struct GaveUp {
     rollbacks_unconfirmed: i64,
     needing_review: i64,
+    set_aside: i64,
+    notices: NoticesBehind,
     outbox: Waiting,
     deadlines: Overdue,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct NoticesBehind {
+    events: u64,
+    oldest: Option<Duration>,
+    parts_stopped: u64,
+}
+
+async fn notices_behind(pool: &PgPool) -> Result<NoticesBehind, sqlx::Error> {
+    let mut behind = NoticesBehind::default();
+    for part in Part::every(WORKERS_OF_THE_NOTICES.len() as u32) {
+        let Some(status) = status(pool, &part.name_of(NOTICES)).await? else {
+            continue;
+        };
+        behind.events = behind.events.max(status.lag_events);
+        behind.oldest = behind.oldest.max(status.lag);
+        behind.parts_stopped += u64::from(status.failed_event.is_some());
+    }
+    Ok(behind)
 }
 
 #[derive(Clone, Debug, Default)]
@@ -191,15 +217,23 @@ impl GaveUpGauges {
         .await?;
         let needing_review = sqlx::query_scalar(
             "SELECT count(*) FROM wallet_change \
-             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL",
+             WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NOT NULL",
+        )
+        .fetch_one(pool)
+        .await?;
+        let set_aside = sqlx::query_scalar(
+            "SELECT count(*) FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL",
         )
         .fetch_one(pool)
         .await?;
         let found = GaveUp {
             rollbacks_unconfirmed,
             needing_review,
-            outbox: durably::outbox::waiting(pool).await?,
-            deadlines: durably::deadline::overdue(pool).await?,
+            set_aside,
+            notices: notices_behind(pool).await?,
+            outbox: outlast::outbox::waiting(pool).await?,
+            deadlines: outlast::deadline::overdue(pool).await?,
         };
         *self
             .0
@@ -236,20 +270,44 @@ impl Collector for GaveUpGauges {
         )?;
         gauge(
             &mut encoder,
+            "jaypay_wallet_recharged_set_aside",
+            "Notices of a credited top-up that a person set aside and that were not sent again, so the other services do not know of the top-up",
+            found.set_aside as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_notice_events_behind",
+            "Wallet events that the part of the recharge notices that is furthest behind has not read yet",
+            found.notices.events as f64,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_notice_oldest_event_age_seconds",
+            "Age of the oldest wallet event that a part of the recharge notices has not read yet, 0 when every part has read every event",
+            seconds(found.notices.oldest),
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_recharge_notice_parts_stopped",
+            "Parts of the recharge notices whose last read failed, so the notices of their members wait",
+            found.notices.parts_stopped as f64,
+        )?;
+        gauge(
+            &mut encoder,
             "jaypay_outbox_messages",
-            "Messages in durably_outbox that are not sent yet",
+            "Messages in outlast_outbox that are not sent yet",
             found.outbox.messages as f64,
         )?;
         gauge(
             &mut encoder,
             "jaypay_outbox_oldest_message_age_seconds",
-            "Time since the oldest message in durably_outbox was published, 0 when it is empty",
+            "Time since the oldest message in outlast_outbox was published, 0 when it is empty",
             seconds(found.outbox.oldest),
         )?;
         gauge(
             &mut encoder,
             "jaypay_deadlines_failed",
-            "Deadlines in durably_deadline that used all their attempts and never run again",
+            "Deadlines in outlast_deadline that used all their attempts and never run again",
             found.deadlines.failed as f64,
         )?;
         gauge(

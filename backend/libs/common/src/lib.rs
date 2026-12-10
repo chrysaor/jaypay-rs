@@ -20,4 +20,5 @@ pub mod server;
 pub mod service_identity;
 pub mod staff;
 pub mod trace_context;
+pub mod work;
 pub mod workers;

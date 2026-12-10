@@ -4,6 +4,7 @@ pub mod banking;
 pub mod flow;
 pub mod membership;
 pub mod metrics;
+pub mod notices;
 pub mod persistence;
 pub mod recharge;
 pub mod web;

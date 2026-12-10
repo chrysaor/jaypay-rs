@@ -1246,6 +1246,11 @@ fn action_refused(refused: ActionRefused, not_waiting: Answer, path: &str) -> Re
             message: "The reconciliation of the ledger could not be read, so the bank was not asked. Send the same request again.",
         }
         .answer(StatusCode::SERVICE_UNAVAILABLE),
+        ActionRefused::BankClaimNotRecovered => Answer {
+            error: "BANK_CLAIM_NOT_RECOVERED",
+            message: "The ledger did not record the claim for the payout paid twice as recovered, so the payout is not acknowledged. Send the same request again.",
+        }
+        .answer(StatusCode::SERVICE_UNAVAILABLE),
         ActionRefused::BankAnswered => Answer {
             error: "BANK_ANSWERED",
             message: "The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed.",

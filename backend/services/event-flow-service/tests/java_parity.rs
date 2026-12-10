@@ -1,6 +1,5 @@
 mod support;
 
-use event_flow_service::GROUP;
 use jaypay_common::consumer::Consumer;
 use jaypay_common::metrics::Metrics;
 use reqwest::StatusCode;
@@ -683,25 +682,20 @@ async fn eventually_answers(client: &reqwest::Client, base: &str, paths: &[Strin
     panic!("{base} did not answer {paths:?} within 120 seconds");
 }
 
-async fn read_through(flows: &EventFlow, records: i64) {
-    for _ in 0..1200 {
-        let read = flows
-            .rows("SELECT coalesce(sum(next_offset), 0)::bigint FROM kafka_consumer_offset")
-            .await;
-        if read == records {
-            return;
-        }
-        sleep(Duration::from_millis(100)).await;
-    }
-    panic!("the consumer did not read {records} records within 120 seconds");
+async fn read_through(kafka: &Kafka, group: &'static str, records: i64) {
+    support::group::read_through(&kafka.from_host, group, TOPIC, records).await;
 }
 
-fn consume(flows: &EventFlow, kafka: &Kafka) -> Consumer {
-    event_flow_service::consume(
+const GROUP_A: &str = "event-flow-rust-a";
+const GROUP_B: &str = "event-flow-rust-b";
+
+fn consume(flows: &EventFlow, kafka: &Kafka, group: &'static str) -> Consumer {
+    jaypay_common::flow::consume_steps(
+        group,
         &kafka.from_host,
         flows.database.clone(),
         &Metrics::default(),
-        flows.flows.clone(),
+        event_flow_service::adapter::kafka::FlowStepRecords::new(flows.flows.clone()),
     )
 }
 
@@ -740,9 +734,9 @@ async fn records_and_answers_like_the_java_service_takes_over_its_database_and_h
         java_0_9_0(&network, &java_first, &inside),
         EventFlow::start_on(postgres_b)
     );
-    let consumer_b = consume(&rust_b, &kafka);
+    let consumer_b = consume(&rust_b, &kafka, GROUP_B);
     eventually_answers(&client, &java.url, &first_sentinels).await;
-    read_through(&rust_b, topic.produced).await;
+    read_through(&kafka, GROUP_B, topic.produced).await;
     let from_java = answers(&client, &java.url, &paths).await;
     assert_same(&answers(&client, &rust_b.service, &paths).await, &from_java);
     let no_route: Vec<String> = NO_ROUTE.map(String::from).to_vec();
@@ -754,8 +748,8 @@ async fn records_and_answers_like_the_java_service_takes_over_its_database_and_h
 
     let rust_a = EventFlow::start_on(postgres_a).await;
     let steps_java_kept = rust_a.rows("SELECT count(*) FROM flow_step").await;
-    let consumer_a = consume(&rust_a, &kafka);
-    read_through(&rust_a, topic.produced).await;
+    let consumer_a = consume(&rust_a, &kafka, GROUP_A);
+    read_through(&kafka, GROUP_A, topic.produced).await;
     assert_same(&answers(&client, &rust_a.service, &paths).await, &from_java);
     assert_eq!(
         rust_a.rows("SELECT count(*) FROM flow_step").await,
@@ -765,14 +759,14 @@ async fn records_and_answers_like_the_java_service_takes_over_its_database_and_h
     for (partition, values) in second_batch() {
         topic.produce(partition, &values).await;
     }
-    read_through(&rust_a, topic.produced).await;
+    read_through(&kafka, GROUP_A, topic.produced).await;
     consumer_a.stop();
-    let consumer_a = consume(&rust_a, &kafka);
+    let consumer_a = consume(&rust_a, &kafka, GROUP_A);
     for (partition, values) in third_batch() {
         topic.produce(partition, &values).await;
     }
-    read_through(&rust_a, topic.produced).await;
-    read_through(&rust_b, topic.produced).await;
+    read_through(&kafka, GROUP_A, topic.produced).await;
+    read_through(&kafka, GROUP_B, topic.produced).await;
     consumer_a.stop();
     consumer_b.stop();
     assert_same(
@@ -819,11 +813,7 @@ async fn records_and_answers_like_the_java_service_takes_over_its_database_and_h
         Vec::<String>::new()
     );
     assert_eq!(
-        scalar_texts(
-            &rust_b,
-            "SELECT DISTINCT consumer_group FROM kafka_consumer_offset"
-        )
-        .await,
-        [GROUP]
+        scalar_texts(&rust_b, "SELECT to_regclass('kafka_consumer_offset')::text").await,
+        ["kafka_consumer_offset"]
     );
 }

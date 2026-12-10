@@ -11,6 +11,7 @@ CHART_REVISION ?=
 VERSION ?=
 STEPS ?=
 TRAFFIC_ARGS ?=
+LOAD_ARGS ?=
 
 TRIVY_IMAGE := aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
@@ -21,7 +22,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic shop-key k8s-admission-check
+.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -41,10 +42,12 @@ help:
 	@echo "make deploy-dev ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin dev in the environment repository to the digests of <rc>"
 	@echo "make promote-prod ENV_REPO_DIR=<clone>  copy the charts and digests of dev to prod in the environment repository"
 	@echo "make up | down                 start or stop the local stack in infra/docker"
+	@echo "make up STACK=top-up           start only the workloads the top-ups of make load use"
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
 	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
 	@echo "make smoke                     drive the running stack end to end"
 	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/stack/traffic.json, then check the money"
+	@echo "make load [LOAD_ARGS=...]      start one flow at a rate that goes up step by step and report what the stack completed"
 	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
 	@echo "make k8s-up | k8s-down         start or delete the local kind cluster jaypay"
 	@echo "make k8s-smoke                 drive the cluster end to end through its gateway"
@@ -150,9 +153,18 @@ promote-prod:
 infra/docker/.env: infra/docker/.env.example
 	python3 scripts/stack/init-env.py
 
+STACK_top-up := gateway membership-service banking-service money-service prometheus
+STACK_NAMES := top-up
+
 up: infra/docker/.env
+ifeq ($(STACK),)
 	cd infra/docker && docker compose up -d --build --wait --remove-orphans
 	scripts/stack/wait-for-gateway.sh
+else ifneq ($(filter $(STACK),$(STACK_NAMES)),)
+	cd infra/docker && docker compose up -d --build --wait $(STACK_$(STACK))
+else
+	@echo "STACK=$(STACK) is not a set of workloads. The sets: $(STACK_NAMES)" >&2; exit 2
+endif
 
 SEED_VOLUMES := postgres-18-data kafka-data clickhouse-data
 
@@ -171,6 +183,9 @@ smoke:
 
 traffic:
 	python3 scripts/stack/traffic.py --env-file infra/docker/.env $(TRAFFIC_ARGS)
+
+load:
+	python3 scripts/stack/load.py --env-file infra/docker/.env $(LOAD_ARGS)
 
 e2e: $(FRONTEND_DEPS)
 	scripts/stack/e2e.sh

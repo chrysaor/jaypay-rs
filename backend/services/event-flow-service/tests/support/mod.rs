@@ -1,5 +1,8 @@
 #![allow(dead_code)]
 
+#[path = "../../../../libs/common/tests/support/group.rs"]
+pub mod group;
+
 use jaypay_common::instant::text;
 use sqlx::migrate::Migrator;
 use std::{net::SocketAddr, ops::RangeInclusive, sync::Arc, time::Duration};

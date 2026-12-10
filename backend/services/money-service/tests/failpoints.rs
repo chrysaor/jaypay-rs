@@ -2,11 +2,11 @@ mod support;
 
 use std::sync::Arc;
 
-use durably::outbox::failpoints::{AFTER_DELETE, AFTER_SEND, BEFORE_CLAIM, BEFORE_SEND};
 use money_service::failpoints::{
     FailPointRegistry, MONEY_AFTER_COMMIT, MONEY_BEFORE_COMMIT, OF_A_RECHARGE_STEP, OF_A_REQUEST,
     RECHARGE_AFTER_CALL, RECHARGE_AFTER_COMMIT, RECHARGE_BEFORE_CALL, RECHARGE_BEFORE_COMMIT,
 };
+use outlast::outbox::failpoints::{AFTER_DELETE, AFTER_SEND, BEFORE_CLAIM, BEFORE_SEND};
 use reqwest::StatusCode;
 use support::{
     Money, TEST_TIMEOUT,
@@ -81,7 +81,7 @@ impl Stack {
         loop {
             self.money.new_steps_are_due().await;
             let next: Option<String> = sqlx::query_scalar(
-                "SELECT kind FROM durably_outbox WHERE key = $1 ORDER BY id LIMIT 1",
+                "SELECT kind FROM outlast_outbox WHERE key = $1 ORDER BY id LIMIT 1",
             )
             .bind(&recharge.id)
             .fetch_optional(self.money.database.pool())
@@ -100,7 +100,7 @@ impl Stack {
     async fn deadlines_are_due_and_free(&self) {
         self.money
             .execute(
-                "UPDATE durably_deadline SET due_at = now() - interval '1 minute', \
+                "UPDATE outlast_deadline SET due_at = now() - interval '1 minute', \
                      lease_until = now() - interval '1 minute' WHERE failed_at IS NULL",
             )
             .await;
@@ -137,7 +137,7 @@ impl Stack {
 
     async fn another_process_sends_what_is_left(&self) {
         self.money
-            .execute("UPDATE durably_outbox SET lease_until = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET lease_until = now() - interval '1 minute'")
             .await;
         self.money.settle(&self.money.process().await).await;
     }
@@ -152,7 +152,7 @@ impl Stack {
                 .unwrap(),
             balance: self.money.balance_of(&recharge.member).await,
             saga_ended: sqlx::query_scalar(
-                "SELECT ended_at IS NOT NULL FROM durably_saga \
+                "SELECT ended_at IS NOT NULL FROM outlast_saga \
                  WHERE kind = 'recharge' AND id = $1",
             )
             .bind(&recharge.id)
@@ -169,8 +169,8 @@ impl Stack {
             told_recharged: self
                 .money
                 .count(
-                    "SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
-                     AND payload ->> 'rechargingRequestId' = $1",
+                    "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+                     AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
                     &recharge.id,
                 )
                 .await,
@@ -191,7 +191,7 @@ fn points_of_a_step() -> Vec<(&'static str, usize)> {
     let before_the_call = [BEFORE_CLAIM, BEFORE_SEND, RECHARGE_BEFORE_CALL];
     let after_the_call = [RECHARGE_AFTER_CALL]
         .into_iter()
-        .chain(durably::saga::failpoints::ALL.iter().copied())
+        .chain(outlast::saga::failpoints::ALL.iter().copied())
         .chain([RECHARGE_BEFORE_COMMIT, RECHARGE_AFTER_COMMIT, AFTER_SEND]);
     let points: Vec<_> = before_the_call
         .into_iter()
@@ -201,7 +201,7 @@ fn points_of_a_step() -> Vec<(&'static str, usize)> {
         .collect();
     for point in OF_A_RECHARGE_STEP
         .iter()
-        .chain(durably::saga::failpoints::ALL)
+        .chain(outlast::saga::failpoints::ALL)
     {
         assert!(points.iter().any(|(named, _)| named == point), "{point}");
     }
@@ -265,7 +265,7 @@ async fn a_deadline_whose_process_dies_at_any_point_of_its_step_fails_the_rechar
  {
     let stack = Stack::start().await;
     stack.banking.charge(Charge::Unconfirmed);
-    for point in durably::saga::failpoints::ALL {
+    for point in outlast::saga::failpoints::ALL {
         let recharge = stack.requested().await;
         stack.another_process_sends_what_is_left().await;
 

@@ -4,14 +4,19 @@ use std::{
     io::{self, ErrorKind},
     sync::{
         Arc, LazyLock,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicI64, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
 
-use prometheus_client::metrics::{
-    counter::Counter,
-    histogram::{Histogram, exponential_buckets},
+use prometheus_client::{
+    encoding::EncodeLabelSet,
+    metrics::{
+        counter::Counter,
+        family::Family,
+        gauge::Gauge,
+        histogram::{Histogram, exponential_buckets},
+    },
 };
 use sqlx::{
     Connection, PgConnection, PgPool, Postgres, Transaction,
@@ -28,6 +33,7 @@ use tracing::{info, warn};
 use crate::{
     config::{self, ConfigError},
     metrics::Metrics,
+    work,
 };
 
 pub const POOL_SIZE: u32 = 10;
@@ -37,6 +43,11 @@ pub const LOCK_WAIT: Duration = Duration::from_secs(1);
 const LOCK_WAIT_MS: u32 = 1000;
 pub const IDLE_TRANSACTION: Duration = Duration::from_secs(10);
 const IDLE_TRANSACTION_MS: u32 = 10_000;
+pub const STATEMENT: Duration = Duration::from_secs(10);
+const STATEMENT_MS: u32 = 10_000;
+pub const MEASURED_EVERY: Duration = Duration::from_secs(15);
+pub const QUEUE_TABLES: [&str; 3] = ["outlast_outbox", "outlast_deadline", "outlast_inbox"];
+const STATEMENT_ENDED: &str = "57014";
 const LOCK_NOT_GIVEN: &str = "55P03";
 const DEADLOCK: &str = "40P01";
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(2);
@@ -50,10 +61,20 @@ const FIRST_ID: i64 = 1;
 static TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
 static LOCK_TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
 static DEADLOCKS: LazyLock<Counter> = LazyLock::new(Counter::default);
+static STATEMENT_TIMEOUTS: LazyLock<Counter> = LazyLock::new(Counter::default);
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq, EncodeLabelSet)]
+pub(crate) struct Table {
+    table: String,
+}
+
+pub(crate) type OldestTransaction = Gauge<f64, AtomicU64>;
+pub(crate) type DeadRows = Family<Table, Gauge>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Busy {
     Pool,
+    Unanswered,
     Record,
 }
 
@@ -71,13 +92,21 @@ pub fn noted(failure: &sqlx::Error) {
         sqlx::Error::PoolTimedOut => {
             TIMEOUTS.inc();
             let _ = ASKED.try_with(|asked| {
-                if asked.database.as_ref().is_some_and(Database::full) {
-                    asked.busy.set(Some(Busy::Pool));
+                if let Some(database) = asked.database.as_ref() {
+                    asked.busy.set(Some(if database.full() {
+                        Busy::Pool
+                    } else {
+                        Busy::Unanswered
+                    }));
                 }
             });
         }
         sqlx::Error::Database(refused) => {
             let counter = match refused.code().as_deref() {
+                Some(STATEMENT_ENDED) => {
+                    STATEMENT_TIMEOUTS.inc();
+                    return;
+                }
                 Some(LOCK_NOT_GIVEN) => &LOCK_TIMEOUTS,
                 Some(DEADLOCK) => &DEADLOCKS,
                 _ => return,
@@ -101,6 +130,10 @@ pub(crate) fn deadlocks() -> Counter {
     DEADLOCKS.clone()
 }
 
+pub(crate) fn statement_timeouts() -> Counter {
+    STATEMENT_TIMEOUTS.clone()
+}
+
 pub(crate) async fn telling_busy<F: Future>(
     database: Option<Database>,
     work: F,
@@ -117,12 +150,28 @@ pub(crate) async fn telling_busy<F: Future>(
         .await
 }
 
+pub async fn on_a_task_of_its_own<T: Send + 'static>(
+    work: impl Future<Output = T> + Send + 'static,
+) -> Result<T, tokio::task::JoinError> {
+    let database = ASKED
+        .try_with(|asked| asked.database.clone())
+        .ok()
+        .flatten();
+    let (done, busy) =
+        tokio::spawn(work::keeping(work::kept(), telling_busy(database, work))).await?;
+    if let Some(busy) = busy {
+        let _ = ASKED.try_with(|asked| asked.busy.set(Some(busy)));
+    }
+    Ok(done)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Pool {
     pub size: u32,
     pub wait: Duration,
     pub lock_wait: Duration,
     pub idle_transaction: Duration,
+    pub statement: Duration,
 }
 
 impl Default for Pool {
@@ -132,6 +181,7 @@ impl Default for Pool {
             wait: POOL_WAIT,
             lock_wait: LOCK_WAIT,
             idle_transaction: IDLE_TRANSACTION,
+            statement: STATEMENT,
         }
     }
 }
@@ -152,6 +202,10 @@ impl Pool {
                 "DATABASE_IDLE_TRANSACTION_MS",
                 IDLE_TRANSACTION_MS,
             )?)),
+            statement: Duration::from_millis(u64::from(config::count_or(
+                "DATABASE_STATEMENT_MS",
+                STATEMENT_MS,
+            )?)),
         })
     }
 }
@@ -162,6 +216,23 @@ pub struct Database {
     pending: Arc<AtomicI64>,
     size: u32,
     waits: Histogram,
+    oldest_transaction: OldestTransaction,
+    dead_rows: DeadRows,
+}
+
+struct Waiting(Arc<AtomicI64>);
+
+impl Waiting {
+    fn among(pending: &Arc<AtomicI64>) -> Self {
+        pending.fetch_add(1, Ordering::Relaxed);
+        Self(pending.clone())
+    }
+}
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,7 +248,41 @@ impl Database {
         let url = config::required("DATABASE_URL")?;
         let password = config::required("DATABASE_PASSWORD")?;
         let pool = Pool::from_env()?;
-        Ok(Self::connect_sized(&url, Some(&password), metrics, START_WAIT, pool).await?)
+        let database =
+            Self::connect_sized(&url, Some(&password), metrics, START_WAIT, pool).await?;
+        tokio::spawn(database.clone().measured_every(MEASURED_EVERY));
+        Ok(database)
+    }
+
+    async fn measured_every(self, pause: Duration) {
+        loop {
+            sleep(pause).await;
+            if let Err(failure) = self.measure().await {
+                warn!(%failure, "Could not measure the oldest transaction and the dead rows of the queue tables");
+            }
+        }
+    }
+
+    pub async fn measure(&self) -> Result<(), sqlx::Error> {
+        let mut connection = self.pool.acquire().await?;
+        let oldest: f64 = sqlx::query_scalar(
+            "SELECT COALESCE(EXTRACT(EPOCH FROM now() - min(xact_start)), 0)::float8 \
+             FROM pg_stat_activity \
+             WHERE datname = current_database() AND pid <> pg_backend_pid()",
+        )
+        .fetch_one(&mut *connection)
+        .await?;
+        let dead: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT relname::text, n_dead_tup FROM pg_stat_user_tables WHERE relname = ANY($1)",
+        )
+        .bind(QUEUE_TABLES.map(str::to_owned).to_vec())
+        .fetch_all(&mut *connection)
+        .await?;
+        self.oldest_transaction.set(oldest);
+        for (table, rows) in dead {
+            self.dead_rows.get_or_create(&Table { table }).set(rows);
+        }
+        Ok(())
     }
 
     pub async fn connect(
@@ -215,6 +320,7 @@ impl Database {
                 "idle_in_transaction_session_timeout",
                 sized.idle_transaction.as_millis(),
             ),
+            ("statement_timeout", sized.statement.as_millis()),
         ]);
         let pool = PgPoolOptions::new()
             .max_connections(sized.size)
@@ -226,6 +332,8 @@ impl Database {
             pending: Arc::default(),
             size: sized.size,
             waits: Histogram::new(exponential_buckets(0.001, 2.0, 14)),
+            oldest_transaction: OldestTransaction::default(),
+            dead_rows: DeadRows::default(),
         };
         metrics.watch(&database);
         Ok(database)
@@ -237,31 +345,40 @@ impl Database {
         sqlx::query("SET lock_timeout = 0")
             .execute(&mut *connection)
             .await?;
+        sqlx::query("SET statement_timeout = 0")
+            .execute(&mut *connection)
+            .await?;
         let migrated = migrator.run(&mut *connection).await;
         connection.close().await?;
         migrated
     }
 
     pub async fn acquire(&self) -> Result<PoolConnection<Postgres>, sqlx::Error> {
-        self.pending.fetch_add(1, Ordering::Relaxed);
+        let _waiting = Waiting::among(&self.pending);
         let started = Instant::now();
         let connection = self.pool.acquire().await;
         self.waits.observe(started.elapsed().as_secs_f64());
-        self.pending.fetch_sub(1, Ordering::Relaxed);
         connection
     }
 
     pub async fn begin(&self) -> Result<Transaction<'static, Postgres>, sqlx::Error> {
-        self.pending.fetch_add(1, Ordering::Relaxed);
+        let _waiting = Waiting::among(&self.pending);
         let started = Instant::now();
         let transaction = self.pool.begin().await;
         self.waits.observe(started.elapsed().as_secs_f64());
-        self.pending.fetch_sub(1, Ordering::Relaxed);
         transaction
     }
 
     pub(crate) fn waits(&self) -> Histogram {
         self.waits.clone()
+    }
+
+    pub(crate) fn oldest_transaction(&self) -> OldestTransaction {
+        self.oldest_transaction.clone()
+    }
+
+    pub(crate) fn dead_rows(&self) -> DeadRows {
+        self.dead_rows.clone()
     }
 
     pub async fn is_up(&self) -> bool {

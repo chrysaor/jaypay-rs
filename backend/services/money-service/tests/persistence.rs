@@ -83,11 +83,18 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
             "ledger_adjustment",
             "ledger_entry",
             "ledger_line",
+            "outlast_deadline",
+            "outlast_event",
+            "outlast_inbox",
+            "outlast_outbox",
+            "outlast_projection",
+            "outlast_saga",
             "payment_refund",
             "review_action",
             "staff_alone_action",
             "wallet",
             "wallet_change",
+            "wallet_recharged_set_aside",
         ]
     );
 }

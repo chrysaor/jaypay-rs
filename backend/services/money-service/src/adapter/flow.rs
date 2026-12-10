@@ -11,6 +11,9 @@ use crate::{
     domain::{RechargeFailure, WalletChange},
 };
 
+const REFUSED_BUT_MOVED: &str =
+    "The bank refused the charge although the money moved, so a person settles it";
+
 #[derive(Clone)]
 pub struct Flow {
     events: FlowEvents,
@@ -77,6 +80,7 @@ impl Flow {
                 FlowOutcome::Failed,
                 Some(RechargeFailure::ChargeRefused.reason()),
             ),
+            ChargeAnswer::RefusedButMoved => (FlowOutcome::InProgress, Some(REFUSED_BUT_MOVED)),
         };
         self.publish(of_order(order), "BANK_CHARGED", outcome, reason);
     }

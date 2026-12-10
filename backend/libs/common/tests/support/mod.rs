@@ -52,6 +52,7 @@ pub async fn kafka() -> (ContainerAsync<GenericImage>, String) {
         .with_env_var("KAFKA_CONTROLLER_LISTENER_NAMES", "CONTROLLER")
         .with_env_var("KAFKA_CONTROLLER_QUORUM_VOTERS", "1@localhost:9093")
         .with_env_var("KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "1")
+        .with_env_var("KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "0")
         .with_env_var("KAFKA_NUM_PARTITIONS", "3")
         .with_env_var("KAFKA_HEAP_OPTS", "-Xms256m -Xmx256m")
         .with_startup_timeout(Duration::from_secs(120))
@@ -173,3 +174,7 @@ pub fn free_port() -> u16 {
 
 const FIRST_PORT: u16 = 20000;
 const PORTS: u32 = 12768;
+
+mod group;
+#[allow(unused_imports)]
+pub use group::{commits, committed};

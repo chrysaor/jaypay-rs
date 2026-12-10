@@ -945,6 +945,10 @@ spec:
         - method: POST
           path:
             type: RegularExpression
+            value: /api/money/ledger/clearing/direct-top-ups/[^/]+/settle
+        - method: POST
+          path:
+            type: RegularExpression
             value: /api/money/money/approvals/[0-9]+/approve
         - method: POST
           path:
@@ -962,6 +966,14 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/late-work/messages/[^/]+/cancel
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/messages/[^/]+/set-aside
+        - method: POST
+          path:
+            type: RegularExpression
+            value: /api/money/money/late-work/set-aside/[^/]+/send-again
         - method: POST
           path:
             type: RegularExpression
@@ -1296,6 +1308,10 @@ spec:
           path:
             type: RegularExpression
             value: /api/money/money/late-work
+        - method: GET
+          path:
+            type: RegularExpression
+            value: /api/money/ledger/clearing/direct-top-ups
         - method: GET
           path:
             type: RegularExpression

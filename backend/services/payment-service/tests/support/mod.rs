@@ -334,6 +334,20 @@ impl Payment {
     }
 
     pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let mut copy = request.try_clone();
+        let mut answer = self.send_once(request).await;
+        for _ in 0..SENT_AGAIN_WHILE_BUSY {
+            if !told_to_send_again(&answer) {
+                break;
+            }
+            let Some(request) = copy else { break };
+            copy = request.try_clone();
+            answer = self.send_once(request).await;
+        }
+        answer
+    }
+
+    pub async fn send_once(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
         let (client, request) = request.build_split();
         let mut request = request.unwrap();
         if request.url().path().starts_with("/settlement/")
@@ -495,12 +509,18 @@ impl Payment {
     }
 
     async fn requested(&self, shift: &'static str) {
+        let mut waiting = self.database.begin().await.unwrap();
+        sqlx::query("SET LOCAL lock_timeout = 0")
+            .execute(&mut *waiting)
+            .await
+            .unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
             "UPDATE payment SET requested_at = requested_at {shift}"
         )))
-        .execute(self.database.pool())
+        .execute(&mut *waiting)
         .await
         .unwrap();
+        waiting.commit().await.unwrap();
     }
 
     pub async fn settle(&self) {
@@ -691,3 +711,9 @@ pub fn free_port() -> u16 {
 
 const FIRST_PORT: u16 = 20000;
 const PORTS: u32 = 12768;
+
+const SENT_AGAIN_WHILE_BUSY: usize = 200;
+
+fn told_to_send_again(answer: &(StatusCode, Value)) -> bool {
+    answer.0 == StatusCode::SERVICE_UNAVAILABLE && answer.1["error"] == "RECORD_BUSY"
+}

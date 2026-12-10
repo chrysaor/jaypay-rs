@@ -493,9 +493,32 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: 1 top-ups are still unknown after the bank was asked for the last time, so a person has to settle them
+              summary: 1 top-ups wait for a person, because their refund is still unknown after the bank was asked for the last time or the bank refused their charge although the money moved
       - eval_time: 18m
         alertname: RechargeNeedsReview
+        exp_alerts: []
+
+  - name: a direct top-up that stays open in its clearing account for more than an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="DIRECT_TOP_UP_CLEARING", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '3000+60x20'
+      - series: 'jaypay_ledger_clearing_oldest_item_age_seconds{account="RECHARGE_SUSPENSE", instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x20'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DirectTopUpNotCleared
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: DirectTopUpNotCleared
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A top-up that no bank transfer brought has been open for 1h 1m 0s in DIRECT_TOP_UP_CLEARING, and nothing closes it until a person settles it
+      - eval_time: 11m
+        alertname: RechargeHeldInSuspense
         exp_alerts: []
 
   - name: an amount held in the recharge suspense account for more than an hour raises the alert
@@ -537,7 +560,43 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: A message of money-service has waited 6m 0s in durably_outbox, so a step of a saga or an event is not delivered
+              summary: A message of money-service has waited 6m 0s in outlast_outbox, so a step of a saga or an event is not delivered
+
+  - name: a wallet event that waits more than five minutes for the recharge notices raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_notice_oldest_event_age_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0+60x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: RechargeNoticesWait
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: RechargeNoticesWait
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A wallet event of money-service has waited 6m 0s to be read for the recharge notices, so the other services do not know of the top-ups since then
+
+  - name: a part of the recharge notices that fails its reads for five minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_recharge_notice_parts_stopped{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0 0 2x10'
+    alert_rule_test:
+      - eval_time: 6m
+        alertname: RechargeNoticesStopped
+        exp_alerts: []
+      - eval_time: 8m
+        alertname: RechargeNoticesStopped
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 parts of the recharge notices of money-service failed their last read, so the notices of their members wait
 
   - name: a deadline that was first due more than five minutes ago raises the alert
     interval: 1m
@@ -574,6 +633,24 @@ tests:
               service: money-service
             exp_annotations:
               summary: 1 deadlines of money-service used all their attempts and wait for a person to run them again
+
+  - name: a credited top-up that stays set aside for an hour raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_wallet_recharged_set_aside{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x90'
+    alert_rule_test:
+      - eval_time: 60m
+        alertname: WalletRechargedSetAside
+        exp_alerts: []
+      - eval_time: 70m
+        alertname: WalletRechargedSetAside
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: 2 credited top-ups of money-service were set aside more than an hour ago and not sent again, so the other services do not know of them
 
   - name: a remittance the sweep gave up raises the alert
     interval: 1m
@@ -848,7 +925,7 @@ tests:
               severity: warning
               service: money-service
             exp_annotations:
-              summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled or banking-service did not answer
+              summary: 1 days have no comparison of the BANK account with the balance of the bank for 6 hours, because their statement is not reconciled, banking-service did not answer or the ledger was not read in time
 
   - name: dropped flow steps raise the alert for ten minutes after the last drop
     interval: 1m
@@ -1421,6 +1498,29 @@ tests:
         alertname: DatabaseConnectionNotGiven
         exp_alerts: []
 
+  - name: a service that refuses requests at its limit raises the alert
+    interval: 1m
+    input_series:
+      - series: 'http_work_refused_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'http_work_refused_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ServiceRefusedWork
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ServiceRefusedWork
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: money-service refused about 4 requests in the last 10 minutes because it worked on as many as it does at once
+      - eval_time: 30m
+        alertname: ServiceRefusedWork
+        exp_alerts: []
+
   - name: a statement that got no lock in time raises the alert
     interval: 1m
     input_series:
@@ -1465,6 +1565,76 @@ tests:
               summary: PostgreSQL ended about 4 transactions of money-service in the last 10 minutes to break a deadlock, so two transactions take the same rows in opposite order
       - eval_time: 30m
         alertname: DatabaseDeadlock
+        exp_alerts: []
+
+  - name: a statement that ran longer than its time limit raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_statement_timeouts_total{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x10 0+1x4 4x30'
+      - series: 'db_statement_timeouts_total{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '0x45'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseStatementTimedOut
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: DatabaseStatementTimedOut
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: PostgreSQL ended about 4 statements of money-service in the last 10 minutes because they ran longer than the time limit of a statement, so what they belonged to failed
+      - eval_time: 30m
+        alertname: DatabaseStatementTimedOut
+        exp_alerts: []
+
+  - name: a transaction that stays open for five minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_oldest_transaction_seconds{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 90+60x10 0x10'
+      - series: 'db_oldest_transaction_seconds{instance="payment-service:9080", job="jaypay", service="payment-service"}'
+        values: '2x26'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: DatabaseTransactionOpenLong
+        exp_alerts: []
+      - eval_time: 12m
+        alertname: DatabaseTransactionOpenLong
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+            exp_annotations:
+              summary: A transaction in the database of money-service has been open for 7m 30s, so PostgreSQL removes no dead row that is younger than it, in any table of that database
+      - eval_time: 20m
+        alertname: DatabaseTransactionOpenLong
+        exp_alerts: []
+
+  - name: a queue table that keeps its dead rows for ten minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'db_queue_dead_rows{instance="money-service:9080", job="jaypay", service="money-service", table="outlast_outbox"}'
+        values: '2000x5 150000x15 100x10'
+      - series: 'db_queue_dead_rows{instance="money-service:9080", job="jaypay", service="money-service", table="outlast_inbox"}'
+        values: '8x31'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: QueueTableDeadRows
+        exp_alerts: []
+      - eval_time: 17m
+        alertname: QueueTableDeadRows
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              service: money-service
+              table: outlast_outbox
+            exp_annotations:
+              summary: outlast_outbox of money-service has held more than 100000 dead rows for 10 minutes, 150000 now, so each claim of a row passes them and the queue slows down
+      - eval_time: 25m
+        alertname: QueueTableDeadRows
         exp_alerts: []
 
   - name: a service Prometheus cannot scrape for two minutes raises the alert

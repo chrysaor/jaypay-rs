@@ -10,10 +10,10 @@ use banking_service::{
     application::{Bank, BankAnswer},
     domain::{BankLookup, BankTransfer, ExternalBankingInfo, charge_request_id, refund_request_id},
 };
-use durably::deadline::Outcome;
-use durably::outbox::Outcome as Sent;
 use jaypay_common::{database::Database, metrics::Metrics};
 use money_service::{DEADLINE_ATTEMPTS, Settings};
+use outlast::deadline::Outcome;
+use outlast::outbox::Outcome as Sent;
 use reqwest::StatusCode;
 use serde_json::json;
 use sqlx::{Connection, PgConnection};
@@ -179,7 +179,7 @@ impl Stack {
         loop {
             self.money.new_steps_are_due().await;
             let next: Option<String> =
-                sqlx::query_scalar("SELECT kind FROM durably_outbox ORDER BY id LIMIT 1")
+                sqlx::query_scalar("SELECT kind FROM outlast_outbox ORDER BY id LIMIT 1")
                     .fetch_optional(self.money.database.pool())
                     .await
                     .unwrap();
@@ -205,7 +205,7 @@ impl Stack {
 
     async fn failed_sends_are_due(&self) {
         self.money
-            .execute("UPDATE durably_outbox SET available_at = now() - interval '1 minute'")
+            .execute("UPDATE outlast_outbox SET available_at = now() - interval '1 minute'")
             .await;
     }
 
@@ -216,16 +216,21 @@ impl Stack {
 
     async fn the_deadline_passes(&self) {
         self.money
-            .execute("UPDATE durably_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
+            .execute("UPDATE outlast_deadline SET due_at = now() - interval '1 minute' WHERE failed_at IS NULL")
             .await;
         while let Some(outcome) = self.process.deadlines.run_once().await.unwrap() {
             assert!(matches!(outcome, Outcome::Completed(_)), "{outcome:?}");
         }
     }
 
+    async fn the_top_up_gives_up(&self) {
+        self.the_deadline_passes().await;
+        self.the_deadline_passes().await;
+    }
+
     async fn failure_of_the_last_send(&self) -> String {
         let failure: String = sqlx::query_scalar(
-            "SELECT last_error FROM durably_outbox WHERE last_error IS NOT NULL",
+            "SELECT last_error FROM outlast_outbox WHERE last_error IS NOT NULL",
         )
         .fetch_one(self.money.database.pool())
         .await
@@ -243,7 +248,7 @@ impl Stack {
 
     async fn saga_ended(&self) -> bool {
         sqlx::query_scalar(
-            "SELECT ended_at IS NOT NULL FROM durably_saga WHERE kind = 'recharge' AND id = $1",
+            "SELECT ended_at IS NOT NULL FROM outlast_saga WHERE kind = 'recharge' AND id = $1",
         )
         .bind(&self.id)
         .fetch_one(self.money.database.pool())
@@ -254,7 +259,7 @@ impl Stack {
     async fn credits(&self) -> i64 {
         self.money
             .count(
-                "SELECT count(*) FROM durably_event WHERE stream_kind = 'wallet' \
+                "SELECT count(*) FROM outlast_event WHERE stream_kind = 'wallet' \
                  AND event_type = 'wallet-charged-from-bank' AND payload ->> 'requestId' = $1",
                 &self.id,
             )
@@ -264,8 +269,8 @@ impl Stack {
     async fn told_that_the_wallet_was_recharged(&self) -> i64 {
         self.money
             .count(
-                "SELECT count(*) FROM durably_outbox WHERE kind = 'wallet-recharged' \
-                 AND payload ->> 'rechargingRequestId' = $1",
+                "SELECT count(*) FROM outlast_event WHERE event_type = 'wallet-charged-from-bank' \
+                 AND metadata ->> 'toldFrom' = 'events' AND payload ->> 'requestId' = $1",
                 &self.id,
             )
             .await
@@ -415,7 +420,7 @@ async fn a_charge_and_then_its_rollback_whose_answers_the_network_loses_are_sent
 
     stack.network.add(Toxic::AnswersAreLost).await;
     let charge = stack.send_next().await;
-    stack.the_deadline_passes().await;
+    stack.the_top_up_gives_up().await;
     let while_the_charge_is_lost = (
         stack.status().await,
         stack.times_the_bank_was_asked_to_charge(),
@@ -423,6 +428,7 @@ async fn a_charge_and_then_its_rollback_whose_answers_the_network_loses_are_sent
     );
     stack.network.remove(Toxic::AnswersAreLost).await;
     let charge_again = stack.send_the_failed_again().await;
+    let inquiry = stack.send_next().await;
     stack.network.add(Toxic::AnswersAreLost).await;
     let rollback = stack.send_next().await;
     let while_the_rollback_is_lost = (
@@ -438,13 +444,14 @@ async fn a_charge_and_then_its_rollback_whose_answers_the_network_loses_are_sent
         matches!(charge_again, Sent::Delivered(_)),
         "{charge_again:?}"
     );
+    assert!(matches!(inquiry, Sent::Delivered(_)), "{inquiry:?}");
     assert!(failed_for_the_first_time(&rollback), "{rollback:?}");
     assert_eq!(while_the_rollback_is_lost, (1, false));
     stack.ended_refunded_once().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_charge_whose_answer_the_network_delivers_after_the_deadline_is_refunded_once_and_credits_nothing()
+async fn a_charge_whose_answer_the_network_delivers_after_the_top_up_gave_up_is_refunded_once_and_credits_nothing()
  {
     let stack = Stack::start_with(LONGER_THAN_THE_TEST).await;
     stack.recharge().await;
@@ -453,7 +460,7 @@ async fn a_charge_whose_answer_the_network_delivers_after_the_deadline_is_refund
     stack.network.add(Toxic::AnswersAreLate).await;
     let (sent, at_the_deadline) = tokio::join!(stack.send_next(), async {
         stack.until_the_bank_was_charged().await;
-        stack.the_deadline_passes().await;
+        stack.the_top_up_gives_up().await;
         let seen = (
             stack.status().await,
             stack.times_the_bank_was_asked_to_refund(),

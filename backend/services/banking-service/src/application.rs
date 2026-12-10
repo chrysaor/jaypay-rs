@@ -201,6 +201,7 @@ pub struct Recharge {
 pub struct Charge {
     pub transfer: BankTransfer,
     pub status: ChargeStatus,
+    pub settlement: Settlement,
 }
 
 pub struct BankingService<S, B, M> {
@@ -555,6 +556,7 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         Ok(Charge {
             transfer,
             status: ChargeStatus::of(recorded.status()),
+            settlement: recorded.settlement,
         })
     }
 

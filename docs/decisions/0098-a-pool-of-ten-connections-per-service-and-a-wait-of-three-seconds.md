@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+accepted. [0127](0127-a-request-that-got-no-connection-from-a-database-that-does-not-answer-is-told-to-come-again.md) changes the answer of a request that got no connection while the pool was not full, from 500 to 503 `DATABASE_UNAVAILABLE`.
 
 ## Context
 

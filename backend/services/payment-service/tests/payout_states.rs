@@ -794,6 +794,108 @@ async fn a_payout_closed_without_the_bank_is_asked_about_until_the_bank_says_it_
     reconciles(&service).await;
 }
 
+async fn paid_twice() -> (Payment, i64, i64) {
+    let (service, one) = closed_without_the_bank().await;
+    service.jaypay.with(|ledger| {
+        ledger.silent_accounts.clear();
+        ledger.inquiries_unanswered = false;
+    });
+    service.settle().await;
+    the_bank_ends(&service, one, "", "SUCCEEDED");
+    let first = sqlx::query_scalar::<_, i64>(
+        "SELECT payout_id FROM payout_payment WHERE payment_id = $1 AND attempt = 1",
+    )
+    .bind(one)
+    .fetch_one(service.database.pool())
+    .await
+    .unwrap();
+    (service, one, first)
+}
+
+#[tokio::test]
+async fn a_payout_paid_twice_is_a_claim_on_the_merchant_in_the_ledger_once_and_acknowledging_it_marks_it_recovered()
+ {
+    let (service, one, first) = paid_twice().await;
+    service.jaypay.with(|ledger| ledger.claims_lost = 1);
+
+    service.settle().await;
+    assert!(service.jaypay.with(|ledger| ledger.claims.is_empty()));
+    service.settle().await;
+    service.settle().await;
+
+    let merchant = payout_of(&service, one).await["merchant_id"]
+        .as_i64()
+        .unwrap();
+    assert_eq!(
+        service.jaypay.with(|ledger| ledger.claims.clone()),
+        [json!({
+            "requestId": format!("settlement-{one}"),
+            "paymentId": one.to_string(),
+            "merchantId": merchant.to_string(),
+            "amount": 9700
+        })]
+    );
+    service.jaypay.with(|ledger| ledger.recoveries_lost = 1);
+    let path = format!("/settlement/payouts/{first}/acknowledge-closed-but-paid");
+
+    let (lost, body) = act(&service, &path).await;
+
+    assert_eq!(lost, StatusCode::SERVICE_UNAVAILABLE, "{body}");
+    assert_eq!(
+        to_handle(&service, "CLOSED_BUT_PAID").await.as_deref(),
+        Some("1")
+    );
+    let (status, body) = act(&service, &path).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let recoveries = service.jaypay.with(|ledger| ledger.recoveries.clone());
+    assert_eq!(recoveries.len(), 1, "{recoveries:?}");
+    assert_eq!(
+        (
+            &recoveries[0]["requestId"],
+            &recoveries[0]["staff"],
+            &recoveries[0]["reference"]
+        ),
+        (
+            &json!(format!("settlement-{one}")),
+            &json!(STAFF),
+            &json!("BANK-STATEMENT-279")
+        ),
+        "{recoveries:?}"
+    );
+    let acknowledged: bool =
+        sqlx::query_scalar("SELECT acknowledged_at IS NOT NULL FROM payout WHERE payout_id = $1")
+            .bind(first)
+            .fetch_one(service.database.pool())
+            .await
+            .unwrap();
+    assert!(acknowledged);
+}
+
+#[tokio::test]
+async fn a_payout_the_bank_paid_once_after_its_close_is_no_claim_and_acknowledging_it_asks_the_ledger_nothing()
+ {
+    let (service, one) = closed_without_the_bank().await;
+    the_bank_ends(&service, one, "", "SUCCEEDED");
+    service.settle().await;
+    service.settle().await;
+    let payout = payout_of(&service, one).await["payout_id"]
+        .as_i64()
+        .unwrap();
+
+    let (status, body) = act(
+        &service,
+        &format!("/settlement/payouts/{payout}/acknowledge-closed-but-paid"),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        service
+            .jaypay
+            .with(|ledger| ledger.claims.is_empty() && ledger.recoveries.is_empty())
+    );
+}
+
 #[tokio::test]
 async fn acknowledging_a_payout_closed_but_paid_needs_the_reference_of_the_evidence() {
     let (service, one) = closed_without_the_bank().await;

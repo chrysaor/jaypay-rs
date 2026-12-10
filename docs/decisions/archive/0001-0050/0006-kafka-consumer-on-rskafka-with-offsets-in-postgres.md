@@ -6,7 +6,7 @@
 
 ## Status
 
-accepted
+superseded by [0114](../../0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md)
 
 ## Context
 

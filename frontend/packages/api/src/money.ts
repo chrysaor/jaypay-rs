@@ -9,7 +9,13 @@ export const memberMoneySchema = z.object({
 export const topUpSchema = z.object({
   requestId: z.string(),
   amount: z.number(),
-  status: z.enum(['PENDING', 'SUCCEEDED', 'FAILED', 'ROLLBACK_UNCONFIRMED']),
+  status: z.enum([
+    'PENDING',
+    'SUCCEEDED',
+    'FAILED',
+    'ROLLBACK_UNCONFIRMED',
+    'CHARGE_REFUSED_BUT_MOVED',
+  ]),
   requestedAt: z.union([z.string(), z.number()]),
 })
 

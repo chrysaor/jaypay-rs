@@ -2,7 +2,7 @@
 macro_rules! failpoint {
     ($recharge:expr, $name:ident) => {
         fail_parallel::fail_point!(
-            durably::saga::Saga::failpoints(&$recharge),
+            outlast::saga::Saga::failpoints(&$recharge),
             $crate::failpoints::$name
         )
     };
@@ -41,9 +41,6 @@ pub mod failpoints {
 use std::{error::Error, future::pending, sync::Arc, time::Duration};
 
 use axum::Router;
-use durably::deadline::{Backoff, DeadlineWorker, WorkerConfig};
-use durably::outbox::{Dispatcher, DispatcherConfig};
-use durably::saga::{Timeouts, forget_ended};
 use jaypay_common::{
     approval::Tiers,
     approval_book::{ApprovalBook, ApprovalGauges, Approvals},
@@ -55,6 +52,10 @@ use jaypay_common::{
     server::App,
     workers::{RESTART_AFTER, Workers},
 };
+use outlast::deadline::{Backoff, DeadlineWorker, WorkerConfig};
+use outlast::outbox::{Dispatcher, DispatcherConfig, Wake};
+use outlast::relay::{Part, Runner, RunnerConfig};
+use outlast::saga::{Timeouts, forget_ended};
 use sqlx::PgPool;
 use tokio::time::sleep;
 
@@ -66,6 +67,7 @@ use crate::{
         flow::Flow,
         membership::MembershipService,
         metrics::{BankBalanceGauges, GaveUpGauges, LedgerGauges},
+        notices::{NOTICES, NOTICES_OF_A_READ, RechargeNotices, WORKERS_OF_THE_NOTICES},
         persistence::{PgMoney, migrations},
         recharge::{Calls, Recharge, RechargeTiming, WalletRecharges},
         web,
@@ -83,7 +85,8 @@ pub const FORGET_EVERY: Duration = Duration::from_secs(60 * 60);
 const FORGET_AT_ONCE: u32 = 1000;
 pub const SWEEP_EVERY: Duration = Duration::from_secs(30);
 pub const DEADLINE_ATTEMPTS: u32 = 10;
-pub const STEP_SENDERS: usize = 4;
+pub const STEPS_AT_ONCE: usize = 16;
+pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
 
@@ -128,25 +131,38 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let database = Database::from_env(&metrics).await?;
     database.migrate(migrations()).await?;
     let flow = FlowEvents::start(&kafka, &metrics);
+    let pool = database.pool().clone();
+    let workers = Workers::new(&metrics);
+    let steps = Arc::new(recharge_steps(
+        pool.clone(),
+        &settings,
+        flow.clone(),
+        metrics.clone(),
+        DispatcherConfig {
+            concurrency: STEPS_AT_ONCE,
+            ..DispatcherConfig::default()
+        },
+    )?);
     let money = Arc::new(money(
         database.clone(),
         &settings,
         flow.clone(),
         metrics.clone(),
+        Some(steps.wake()),
     )?);
-    let pool = database.pool().clone();
-    let workers = Workers::new(&metrics);
-    for _ in 0..STEP_SENDERS {
-        let steps = Arc::new(recharge_steps(
-            pool.clone(),
-            &settings,
-            flow.clone(),
-            metrics.clone(),
-            DispatcherConfig::default(),
-        )?);
-        workers.start_counted("recharge-steps", steps.panics(), RESTART_AFTER, move || {
-            let steps = steps.clone();
-            async move { steps.run(pending()).await }
+    workers.start_counted("recharge-steps", steps.panics(), RESTART_AFTER, move || {
+        let steps = steps.clone();
+        async move { steps.run(pending()).await }
+    });
+    for (worker, notices) in
+        WORKERS_OF_THE_NOTICES
+            .into_iter()
+            .zip(recharge_notices(pool.clone(), &kafka, &metrics))
+    {
+        let notices = Arc::new(notices);
+        workers.start_counted(worker, notices.panics(), RESTART_AFTER, move || {
+            let notices = notices.clone();
+            async move { notices.run(pending()).await }
         });
     }
     let relay = Arc::new(wallet_recharges(pool.clone(), &kafka, &metrics));
@@ -179,6 +195,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         &settings,
         BankBalanceGauges::new(&metrics),
         metrics.clone(),
+        BALANCE_READS_THE_LEDGER_FOR_AT_MOST,
     )?);
     let comparing = balances.clone();
     workers.start("compare-bank-balance", RESTART_AFTER, move || {
@@ -209,11 +226,12 @@ pub fn money(
     settings: &Settings,
     flow: FlowEvents,
     metrics: Metrics,
+    steps: Option<Wake>,
 ) -> Result<Money, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database, recharge(settings, flow.clone())),
+        PgMoney::new(database, recharge(settings, flow.clone()), steps),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
@@ -225,10 +243,11 @@ pub fn bank_balances(
     settings: &Settings,
     gauges: BankBalanceGauges,
     metrics: Metrics,
+    reads_the_ledger_for_at_most: Duration,
 ) -> Result<Balances, reqwest::Error> {
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     Ok(BankBalances::new(
-        PgBalances::new(database, gauges),
+        PgBalances::new(database, gauges, reads_the_ledger_for_at_most),
         BankingService::new(client, settings.banking.clone()),
     ))
 }
@@ -288,6 +307,28 @@ pub fn recharge_deadlines(
     )
 }
 
+pub fn recharge_notices(
+    pool: PgPool,
+    bootstrap_servers: &str,
+    metrics: &Metrics,
+) -> Vec<Runner<RechargeNotices>> {
+    Part::every(WORKERS_OF_THE_NOTICES.len() as u32)
+        .into_iter()
+        .map(|part| {
+            Runner::of_part(
+                pool.clone(),
+                NOTICES,
+                part,
+                RechargeNotices::new(bootstrap_servers, metrics),
+                RunnerConfig {
+                    batch: NOTICES_OF_A_READ,
+                    ..RunnerConfig::default()
+                },
+            )
+        })
+        .collect()
+}
+
 pub fn wallet_recharges(
     pool: PgPool,
     bootstrap_servers: &str,
@@ -296,7 +337,10 @@ pub fn wallet_recharges(
     Dispatcher::new(
         pool,
         WalletRecharges::new(bootstrap_servers, metrics),
-        DispatcherConfig::default(),
+        DispatcherConfig {
+            concurrency: STEPS_AT_ONCE,
+            ..DispatcherConfig::default()
+        },
     )
 }
 
@@ -363,7 +407,7 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
 pub async fn forget_ended_recharges(
     pool: &PgPool,
     older_than: Duration,
-) -> Result<u64, durably::saga::Error> {
+) -> Result<u64, outlast::saga::Error> {
     let mut conn = pool.acquire().await?;
     let mut forgotten = 0;
     loop {

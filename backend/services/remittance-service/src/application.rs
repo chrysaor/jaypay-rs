@@ -161,6 +161,7 @@ pub enum ReviewRefused {
     LedgerNotConfirmed,
     TransferNeverSent,
     RefundNotConfirmed,
+    BankClaimNotRecovered,
     StoreFailed,
 }
 
@@ -244,6 +245,12 @@ pub trait Wallet {
         &self,
         debit_request_id: &str,
         bank_paid: bool,
+    ) -> impl Future<Output = bool> + Send;
+
+    fn recover_bank_claim(
+        &self,
+        debit_request_id: &str,
+        reason: &Reason,
     ) -> impl Future<Output = bool> + Send;
 
     fn confirm_transfer(&self, debit_request_id: &str) -> impl Future<Output = bool> + Send;
@@ -911,6 +918,14 @@ where
             | ReviewActionKind::AcknowledgeRefundedButPaid
             | ReviewActionKind::CloseRefusedRefund => None,
         };
+        if kind == ReviewActionKind::AcknowledgeRefundedButPaid
+            && !self
+                .wallet
+                .recover_bank_claim(&waiting.debit_request_id(), &reason)
+                .await
+        {
+            return Err(ReviewRefused::BankClaimNotRecovered);
+        }
         let asks_the_ledger = kind == ReviewActionKind::CloseRefusedRefund;
         let mut action = ReviewAction {
             remittance_id: id,

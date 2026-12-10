@@ -6,6 +6,7 @@ import { renderApp, signedInAs } from '../test/render'
 
 const reviews = {
   'GET /api/money/money/reviews': { body: [] },
+  'GET /api/money/ledger/clearing/direct-top-ups': { body: [] },
   'GET /api/remittance/remittance/reviews': { body: [] },
   'GET /api/payment/payment/reviews': { body: [] },
   'GET /api/membership/memberships/pending-accounts': { body: [] },
@@ -44,6 +45,7 @@ describe('late work of the top-ups', () => {
         body: {
           deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: null, attempts: 5, failed: true }],
           messages: [message],
+          setAside: [],
         },
       },
     })
@@ -62,7 +64,7 @@ describe('late work of the top-ups', () => {
   })
 
   test('says when no deadline is late and no message waits', async () => {
-    fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [] } } })
+    fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [], setAside: [] } } })
     renderApp('/reviews')
 
     expect(await screen.findByText('No deadline of a top-up is late.')).toBeInTheDocument()
@@ -73,7 +75,7 @@ describe('late work of the top-ups', () => {
     const received = fakeRoutes({
       ...signedInAs('OPERATOR'),
       ...reviews,
-      [listRoute]: { body: { deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: 'r-9', failed: true }], messages: [] } },
+      [listRoute]: { body: { deadlines: [deadline, { ...deadline, deadlineId: 'd-2', requestId: 'r-9', failed: true }], messages: [], setAside: [] } },
       [runAgainRoute]: { body: { deadlineId: 'd-2', requestId: 'r-9', outcome: 'SCHEDULED' } },
     })
     renderApp('/reviews')
@@ -91,11 +93,11 @@ describe('late work of the top-ups', () => {
     expect(jsonBody(sent)).toEqual({ reason: 'The books are open again', reasonCode: 'SYSTEM_FAULT', reference: 'CASE-7' })
   })
 
-  test('an operator cancels a call with a reason, and a credited top-up on its way to Kafka has no action', async () => {
+  test('an operator cancels a call with a reason, and a credited top-up on its way to Kafka is not cancelled', async () => {
     const received = fakeRoutes({
       ...signedInAs('ADMIN'),
       ...reviews,
-      [listRoute]: { body: { deadlines: [], messages: [message, { ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }] } },
+      [listRoute]: { body: { deadlines: [], messages: [message, { ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }], setAside: [] } },
       [cancelRoute]: { body: { messageId: message.messageId, requestId: 'r-2', outcome: 'CANCELLED' } },
     })
     renderApp('/reviews')
@@ -113,11 +115,54 @@ describe('late work of the top-ups', () => {
     expect(jsonBody(sent)).toEqual({ reason: 'The bank never got it', reasonCode: 'CONFIRMED_WITH_THE_OTHER_SIDE' })
   })
 
+  test('an operator sets a credited top-up that Kafka does not take aside and sends one that was set aside again', async () => {
+    const setAsideRoute = 'POST /api/money/money/late-work/messages/m-2/set-aside'
+    const sendAgainRoute = 'POST /api/money/money/late-work/set-aside/m-7/send-again'
+    const aside = {
+      messageId: 'm-7',
+      requestId: 'r-7',
+      membershipId: '42',
+      attempts: 31,
+      lastError: 'the record is too large',
+      setAsideAt: '2026-12-06T01:00:00.000Z',
+      ageSeconds: 3600,
+    }
+    const received = fakeRoutes({
+      ...signedInAs('ADMIN'),
+      ...reviews,
+      [listRoute]: {
+        body: {
+          deadlines: [],
+          messages: [{ ...message, messageId: 'm-2', requestId: 'r-3', kind: 'wallet-recharged' }],
+          setAside: [aside],
+        },
+      },
+      [setAsideRoute]: { body: { messageId: 'm-2', requestId: 'r-3', outcome: 'SET_ASIDE' } },
+      [sendAgainRoute]: { body: { messageId: 'm-7', requestId: 'r-7', outcome: 'WAITING' } },
+    })
+    renderApp('/reviews')
+    const user = userEvent.setup()
+
+    const row = within(await screen.findByRole('row', { name: /r-7/ }))
+    expect(row.getByText('31 times')).toBeInTheDocument()
+    expect(row.getByText('the record is too large')).toBeInTheDocument()
+    await user.type(screen.getByLabelText('Reason for wallet-recharged of r-3'), 'Kafka refuses its size')
+    await user.click(screen.getByRole('button', { name: 'Set aside' }))
+    expect(await screen.findByRole('status')).toHaveTextContent('wallet-recharged of r-3 is set aside')
+    await user.type(screen.getByLabelText('Reason for the set aside wallet-recharged of r-7'), 'The limit was raised')
+    await user.click(screen.getByRole('button', { name: 'Send again' }))
+
+    expect(await screen.findByRole('status')).toHaveTextContent('wallet-recharged of r-7 waits to be sent again')
+    const sent = (route: string) => jsonBody(received.find((request) => `${request.method} ${request.url}` === route))
+    expect(sent(setAsideRoute)).toEqual({ reason: 'Kafka refuses its size', reasonCode: 'SYSTEM_FAULT' })
+    expect(sent(sendAgainRoute)).toEqual({ reason: 'The limit was raised', reasonCode: 'SYSTEM_FAULT' })
+  })
+
   test('a viewer gets no action', async () => {
     fakeRoutes({
       ...signedInAs('VIEWER'),
       ...reviews,
-      [listRoute]: { body: { deadlines: [{ ...deadline, failed: true }], messages: [message] } },
+      [listRoute]: { body: { deadlines: [{ ...deadline, failed: true }], messages: [message], setAside: [] } },
     })
     renderApp('/reviews')
 
@@ -128,7 +173,7 @@ describe('late work of the top-ups', () => {
   })
 
   test('Refresh reads the late work again', async () => {
-    const received = fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [] } } })
+    const received = fakeRoutes({ ...signedInAs(), ...reviews, [listRoute]: { body: { deadlines: [], messages: [], setAside: [] } } })
     renderApp('/reviews')
     const user = userEvent.setup()
     await screen.findByText('No deadline of a top-up is late.')

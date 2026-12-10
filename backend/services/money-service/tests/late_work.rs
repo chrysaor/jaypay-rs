@@ -1,8 +1,8 @@
 mod support;
 
-use durably::deadline::Outcome;
 use jaypay_common::metrics::Metrics;
 use money_service::adapter::metrics::GaveUpGauges;
+use outlast::deadline::Outcome;
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use support::{
@@ -82,7 +82,7 @@ impl Stack {
     async fn the_deadline_is_due(&self) {
         self.money
             .execute(
-                "UPDATE durably_deadline SET due_at = now() - interval '1 second' \
+                "UPDATE outlast_deadline SET due_at = now() - interval '1 second' \
                  WHERE failed_at IS NULL",
             )
             .await;
@@ -167,13 +167,18 @@ impl Stack {
             .await;
         assert_eq!(status, StatusCode::OK, "{body}");
         self.money.settle(&self.process).await;
+        if self.money.balance_of(&self.member).await == 700 {
+            self.money
+                .tell_as_the_release_before_did(&self.id, &self.member, 700)
+                .await;
+        }
     }
 
     async fn two_minutes_pass(&self) {
         self.money
             .execute(
-                "UPDATE durably_outbox SET published_at = published_at - interval '2 minutes'; \
-                 UPDATE durably_deadline SET due_at = due_at - interval '2 minutes', \
+                "UPDATE outlast_outbox SET published_at = published_at - interval '2 minutes'; \
+                 UPDATE outlast_deadline SET due_at = due_at - interval '2 minutes', \
                  first_due_at = first_due_at - interval '2 minutes'",
             )
             .await;
@@ -314,7 +319,7 @@ async fn running_a_deadline_again_is_refused_when_it_did_not_fail_or_nobody_is_n
     stack
         .money
         .execute(
-            "INSERT INTO durably_deadline (id, kind, payload, due_at, first_due_at, failed_at) \
+            "INSERT INTO outlast_deadline (id, kind, payload, due_at, first_due_at, failed_at) \
              VALUES ('5f0f3f2e-1d55-4f0a-9d0b-0a4e3c1f7b01', 'durably-saga:recharge', \
              '{\"not\": \"a request id\"}', now(), now(), now())",
         )
@@ -474,14 +479,14 @@ async fn cancelling_a_message_is_refused_when_nothing_else_would_finish_its_work
     let nobody = stack.act(&cancel, None).await;
     stack
         .money
-        .execute("UPDATE durably_outbox SET lease_until = now() + interval '1 minute'")
+        .execute("UPDATE outlast_outbox SET lease_until = now() + interval '1 minute'")
         .await;
     let being_sent = stack.act(&cancel, Some(STAFF)).await;
     stack
         .money
         .execute(
-            "UPDATE durably_outbox SET lease_until = NULL; \
-             UPDATE durably_saga SET deadline_id = NULL; DELETE FROM durably_deadline",
+            "UPDATE outlast_outbox SET lease_until = NULL; \
+             UPDATE outlast_saga SET deadline_id = NULL; DELETE FROM outlast_deadline",
         )
         .await;
     let without_a_deadline = stack.act(&cancel, Some(STAFF)).await;
@@ -566,4 +571,107 @@ async fn a_credited_top_up_that_kafka_did_not_take_is_listed_by_its_request_id()
     assert_eq!(message["kind"], "wallet-recharged", "{message}");
     assert_eq!(message["attempts"], 0, "{message}");
     assert_eq!(message["lastError"], Value::Null, "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_a_notice_aside_is_recorded_with_who_asked_and_counted_until_it_is_sent_again() {
+    let stack = Stack::start().await;
+    stack.recharge().await;
+    stack.two_minutes_pass().await;
+    let message = stack.waiting_message().await;
+    let (metrics, gauges) = stack.gauges();
+
+    let (status, body) = stack
+        .act(
+            &format!("/money/late-work/messages/{message}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    gauges.read(stack.money.database.pool()).await.unwrap();
+    let aside = value(&metrics.encode(), "jaypay_wallet_recharged_set_aside ");
+    let (deadlines, messages) = stack.late_work().await;
+    let (again, answer) = stack
+        .act(
+            &format!("/money/late-work/set-aside/{message}/send-again"),
+            Some(STAFF),
+        )
+        .await;
+    gauges.read(stack.money.database.pool()).await.unwrap();
+    let sent_again = value(&metrics.encode(), "jaypay_wallet_recharged_set_aside ");
+
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(again, StatusCode::OK, "{answer}");
+    assert_eq!((aside, sent_again), (1.0, 0.0));
+    assert_eq!((deadlines, messages), (Vec::new(), Vec::new()));
+    let actions = stack.actions().await;
+    assert_eq!(
+        actions,
+        vec![
+            Action {
+                request_id: stack.id.clone(),
+                action: "SET_MESSAGE_ASIDE".to_owned(),
+                outcome: "SET_ASIDE".to_owned(),
+                reason: REASON.to_owned(),
+                staff: STAFF.to_owned(),
+                reason_code: "SYSTEM_FAULT".to_owned(),
+                reference: Some("CASE-7".to_owned()),
+                subject: Some(format!("message {message} wallet-recharged")),
+            },
+            Action {
+                request_id: stack.id.clone(),
+                action: "SEND_MESSAGE_AGAIN".to_owned(),
+                outcome: "WAITING".to_owned(),
+                reason: REASON.to_owned(),
+                staff: STAFF.to_owned(),
+                reason_code: "SYSTEM_FAULT".to_owned(),
+                reference: Some("CASE-7".to_owned()),
+                subject: Some(format!("message {message} wallet-recharged")),
+            },
+        ]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn setting_aside_and_sending_again_are_refused_when_they_would_lose_or_repeat_something() {
+    let stack = Stack::start().await;
+    stack.money.members.unanswered(&stack.member);
+    stack.recharge().await;
+    stack.two_minutes_pass().await;
+    let call = stack.waiting_message().await;
+    let unknown = uuid::Uuid::new_v4();
+
+    let (a_call, no_notice) = stack
+        .act(
+            &format!("/money/late-work/messages/{call}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    let (nothing, not_waiting) = stack
+        .act(
+            &format!("/money/late-work/messages/{unknown}/set-aside"),
+            Some(STAFF),
+        )
+        .await;
+    let (nobody, _) = stack
+        .act(&format!("/money/late-work/messages/{call}/set-aside"), None)
+        .await;
+    let (never_aside, not_set_aside) = stack
+        .act(
+            &format!("/money/late-work/set-aside/{call}/send-again"),
+            Some(STAFF),
+        )
+        .await;
+
+    assert_eq!(a_call, StatusCode::CONFLICT, "{no_notice}");
+    assert_eq!(no_notice["error"], "MESSAGE_IS_NO_NOTICE", "{no_notice}");
+    assert_eq!(nothing, StatusCode::CONFLICT, "{not_waiting}");
+    assert_eq!(not_waiting["error"], "MESSAGE_NOT_WAITING", "{not_waiting}");
+    assert_eq!(nobody, StatusCode::FORBIDDEN);
+    assert_eq!(never_aside, StatusCode::CONFLICT, "{not_set_aside}");
+    assert_eq!(
+        not_set_aside["error"], "MESSAGE_NOT_SET_ASIDE",
+        "{not_set_aside}"
+    );
+    assert_eq!(stack.waiting_message().await, call);
+    assert_eq!(stack.actions().await, Vec::new());
 }

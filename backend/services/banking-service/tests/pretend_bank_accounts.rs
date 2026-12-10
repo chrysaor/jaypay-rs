@@ -159,6 +159,33 @@ async fn an_account_that_is_refused_but_moved_stays_unanswered_until_the_inquiry
 }
 
 #[tokio::test]
+async fn a_charge_the_bank_refused_although_the_money_moved_says_so_in_its_answer_once_the_bank_was_asked()
+ {
+    let postgres = Postgres::start().await;
+    let stack = Stack::start(&postgres).await;
+    let recharge = new_request_id();
+    let charge = json!({
+        "rechargeRequestId": recharge,
+        "fromBankName": "pretend",
+        "fromBankAccountNumber": format!("7{REFUSED_BUT_MOVED_ACCOUNT_SUFFIX}"),
+        "moneyAmount": 700,
+    });
+
+    let (_, sent) = stack
+        .post("/banking/firmbanking/recharge", charge.clone())
+        .await;
+    let inquired = stack.inquired(&format!("recharge-{recharge}")).await;
+    let (_, repeated) = stack.post("/banking/firmbanking/recharge", charge).await;
+
+    assert_eq!(sent["status"], 2, "{sent}");
+    assert_eq!(sent["moneyMoved"], Value::Null, "{sent}");
+    assert_eq!(inquired["outcome"], "REFUSED_BUT_MOVED", "{inquired}");
+    assert_eq!(repeated["status"], 0, "{repeated}");
+    assert_eq!(repeated["bankDecision"], "REFUSED", "{repeated}");
+    assert_eq!(repeated["moneyMoved"], true, "{repeated}");
+}
+
+#[tokio::test]
 async fn an_account_that_pays_late_ignores_the_cancel_and_lands_after_a_person_closed_it() {
     let postgres = Postgres::start().await;
     let stack = Stack::start(&postgres).await;

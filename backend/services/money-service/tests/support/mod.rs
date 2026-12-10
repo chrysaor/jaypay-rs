@@ -22,9 +22,6 @@ use axum::{
     response::{IntoResponse, Response},
     routing::get,
 };
-use durably::deadline::DeadlineWorker;
-use durably::outbox::{Backoff, Dispatcher, DispatcherConfig};
-use durably::saga::Timeouts;
 use jaypay_common::{
     approval::Tiers,
     approval_book::Approvals,
@@ -43,6 +40,9 @@ use money_service::{
         recharge::{Calls, Recharge, RechargeTiming},
     },
 };
+use outlast::deadline::DeadlineWorker;
+use outlast::outbox::{Backoff, Dispatcher, DispatcherConfig};
+use outlast::saga::Timeouts;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use testcontainers::{
@@ -354,15 +354,68 @@ impl Money {
     }
 
     pub async fn start_wired(postgres: Postgres, members: Members, settings: Settings) -> Self {
+        Self::start_woken(postgres, members, settings, None).await.0
+    }
+
+    pub async fn start_recharging_with_steps_that_poll_every(
+        banking: &banking::Banking,
+        poll_interval: Duration,
+    ) -> (Self, Dispatcher<Calls>) {
+        let members = Members::default();
+        let settings = Settings {
+            membership: members.start().await,
+            banking: banking.start().await,
+            request_timeout: TEST_TIMEOUT,
+            recharge: RECHARGE_TIMING,
+            deadline_attempts: DEADLINE_ATTEMPTS,
+            tiers: owner_tiers(),
+            approval_waits_at_most: APPROVAL_WAITS_AT_MOST,
+            failpoints: Arc::default(),
+        };
+        let (money, steps) = Self::start_woken(
+            Postgres::start().await,
+            members,
+            settings,
+            Some(poll_interval),
+        )
+        .await;
+        (money, steps.unwrap())
+    }
+
+    async fn start_woken(
+        postgres: Postgres,
+        members: Members,
+        settings: Settings,
+        steps_poll_every: Option<Duration>,
+    ) -> (Self, Option<Dispatcher<Calls>>) {
         let metrics = Metrics::default();
         let database = Database::connect(&postgres.url, None, &metrics)
             .await
             .unwrap();
         database.migrate(postgres.migrations()).await.unwrap();
         let (flow, waiting_steps) = FlowEvents::waiting_on(&metrics);
+        let steps = steps_poll_every.map(|poll_interval| {
+            money_service::recharge_steps(
+                database.pool().clone(),
+                &settings,
+                flow.clone(),
+                Metrics::default(),
+                DispatcherConfig {
+                    poll_interval,
+                    ..DispatcherConfig::default()
+                },
+            )
+            .unwrap()
+        });
         let money = Arc::new(
-            money_service::money(database.clone(), &settings, flow.clone(), metrics.clone())
-                .unwrap(),
+            money_service::money(
+                database.clone(),
+                &settings,
+                flow.clone(),
+                metrics.clone(),
+                steps.as_ref().map(Dispatcher::wake),
+            )
+            .unwrap(),
         );
         tokio::spawn(money_service::reconcile_every(
             money.clone(),
@@ -375,7 +428,7 @@ impl Money {
             metrics,
             database.clone(),
         );
-        Self {
+        let money = Self {
             service: format!("http://{}", serve(app.service).await),
             management: format!("http://{}", serve(app.management).await),
             database,
@@ -387,7 +440,8 @@ impl Money {
             waiting_steps: Mutex::new(waiting_steps),
             steps: Mutex::default(),
             client: reqwest::Client::new(),
-        }
+        };
+        (money, steps)
     }
 
     pub async fn process(&self) -> Process {
@@ -405,6 +459,7 @@ impl Money {
                         first: Duration::from_secs(600),
                         max: Duration::from_secs(600),
                     },
+                    concurrency: 1,
                 },
             )
             .unwrap(),
@@ -414,7 +469,7 @@ impl Money {
 
     pub async fn new_steps_are_due(&self) {
         self.execute(
-            "UPDATE durably_outbox SET available_at = now() - interval '1 minute' \
+            "UPDATE outlast_outbox SET available_at = now() - interval '1 minute' \
              WHERE attempts = 0 AND available_at > now() - interval '1 minute'",
         )
         .await;
@@ -458,6 +513,20 @@ impl Money {
     }
 
     pub async fn send(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
+        let mut copy = request.try_clone();
+        let mut answer = self.send_once(request).await;
+        for _ in 0..SENT_AGAIN_WHILE_BUSY {
+            if !told_to_send_again(&answer) {
+                break;
+            }
+            let Some(request) = copy else { break };
+            copy = request.try_clone();
+            answer = self.send_once(request).await;
+        }
+        answer
+    }
+
+    pub async fn send_once(&self, request: reqwest::RequestBuilder) -> (StatusCode, Value) {
         let response = request.send().await.unwrap();
         let status = response.status();
         let text = response.text().await.unwrap();
@@ -572,6 +641,25 @@ impl Money {
         let (status, body) = self.get("/ledger/reconciliation").await;
         assert_eq!(status, StatusCode::OK, "{body}");
         body
+    }
+
+    pub async fn tell_as_the_release_before_did(&self, id: &str, member: &str, amount: i64) {
+        let mut transaction = self.database.pool().begin().await.unwrap();
+        outlast::outbox::publish(
+            &mut *transaction,
+            &money_service::adapter::recharge::key_of_the_notices(member),
+            money_service::adapter::recharge::WALLET_RECHARGED,
+            &money_service::adapter::recharge::WalletRecharged {
+                recharging_request_id: id.to_owned(),
+                membership_id: member.to_owned(),
+                amount,
+                recharged_at: "2026-12-10T00:00:00.000Z".to_owned(),
+                message_id: None,
+            },
+        )
+        .await
+        .unwrap();
+        transaction.commit().await.unwrap();
     }
 
     pub async fn count(&self, sql: &'static str, bound: &str) -> i64 {
@@ -763,3 +851,9 @@ pub fn free_port() -> u16 {
 
 const FIRST_PORT: u16 = 20000;
 const PORTS: u32 = 12768;
+
+const SENT_AGAIN_WHILE_BUSY: usize = 200;
+
+fn told_to_send_again(answer: &(StatusCode, Value)) -> bool {
+    answer.0 == StatusCode::SERVICE_UNAVAILABLE && answer.1["error"] == "RECORD_BUSY"
+}

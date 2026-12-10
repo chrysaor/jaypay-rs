@@ -23,7 +23,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::default_error,
     paging::Page,
-    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, service_named, staff_reason},
+    staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -41,15 +41,16 @@ use crate::{
     },
     application::{
         BalanceActFailed, BankBalances, ChangeFailed, ClaimFailed, DEADLINE_SCHEDULED,
-        LateWorkFailed, MESSAGE_CANCELLED, MoneyService, PayoutFailed, PayoutRequest, RefundFailed,
-        ReviewFailed, StoreFailed, VoidFailed,
+        LateWorkFailed, MESSAGE_CANCELLED, MESSAGE_SET_ASIDE, MESSAGE_WAITING, MoneyService,
+        PaidTwiceFailed, PayoutFailed, PayoutRequest, RefundFailed, ReviewFailed, StoreFailed,
+        VoidFailed,
     },
     domain::{
         BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange, ChangeType, Clearing,
         ComparedDay, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, Payee, PaymentRefund, Reason, ReasonCode,
-        Reconciliation, RefundMismatch, Resolution, Review, TopUp, Wallet, WalletChange,
-        WalletMismatch, well_formed_number, well_formed_request_id,
+        MerchantLedgerPage, MerchantLedgers, PaidTwice, Payee, PaymentRefund, Reason, ReasonCode,
+        Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp, Wallet,
+        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -84,6 +85,14 @@ pub fn routes(money: Arc<Money>) -> Router {
         .route(
             "/money/late-work/messages/{messageId}/cancel",
             post(cancel_message),
+        )
+        .route(
+            "/money/late-work/messages/{messageId}/set-aside",
+            post(set_message_aside),
+        )
+        .route(
+            "/money/late-work/set-aside/{messageId}/send-again",
+            post(send_message_again),
         )
         .route("/money/reviews/{requestId}/ask-again", post(ask_again))
         .route("/ledger/payouts", post(record_payout))
@@ -268,6 +277,14 @@ impl From<LateWorkFailed> for Refused {
             LateWorkFailed::MessageIsNoCall => (
                 "MESSAGE_IS_NO_CALL",
                 "Only a call of a top-up to membership-service or banking-service is cancelled, because the deadline of the top-up finishes its work. Nothing else would tell what this message tells, so nothing changed.",
+            ),
+            LateWorkFailed::MessageIsNoNotice => (
+                "MESSAGE_IS_NO_NOTICE",
+                "Only the notice of a credited top-up on its way to Kafka is set aside. Cancel a call of a top-up instead. Nothing changed.",
+            ),
+            LateWorkFailed::MessageNotSetAside => (
+                "MESSAGE_NOT_SET_ASIDE",
+                "No notice with this id is set aside, or it waits to be sent again already, so nothing changed.",
             ),
             LateWorkFailed::TopUpHasNoDeadline => (
                 "TOP_UP_HAS_NO_DEADLINE",
@@ -825,9 +842,37 @@ struct LateMessageDetail {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetAsideDetail {
+    message_id: String,
+    request_id: String,
+    membership_id: String,
+    attempts: u32,
+    last_error: Option<String>,
+    set_aside_at: String,
+    age_seconds: u64,
+}
+
+impl From<SetAsideMessage> for SetAsideDetail {
+    fn from(message: SetAsideMessage) -> Self {
+        Self {
+            message_id: message.message_id,
+            request_id: message.request_id,
+            membership_id: message.membership_id,
+            attempts: message.attempts,
+            last_error: message.last_error,
+            set_aside_at: ago(message.set_aside),
+            age_seconds: message.set_aside.as_secs(),
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LateWorkDetail {
     deadlines: Vec<LateDeadlineDetail>,
     messages: Vec<LateMessageDetail>,
+    set_aside: Vec<SetAsideDetail>,
 }
 
 fn ago(age: Duration) -> String {
@@ -869,6 +914,7 @@ impl From<LateWork> for LateWorkDetail {
         Self {
             deadlines: work.deadlines.into_iter().map(Into::into).collect(),
             messages: work.messages.into_iter().map(Into::into).collect(),
+            set_aside: work.set_aside.into_iter().map(Into::into).collect(),
         }
     }
 }
@@ -1037,8 +1083,15 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
     Router::new()
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
+        .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
+        .route(
+            "/ledger/clearing/direct-top-ups/{requestId}/settle",
+            post(settle_direct_top_up),
+        )
         .route(ALONE_ROUTE, post(record_alone))
         .route("/ledger/bank-claims/answer", post(answer_bank_claim))
+        .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
+        .route("/ledger/bank-claims/recover", post(recover_bank_claim))
         .with_state(staff)
 }
 
@@ -1079,6 +1132,116 @@ fn staff_reason_of(reason: &Reason) -> StaffReason {
         note: reason.note.clone(),
         reference: reason.reference.clone(),
         staff: reason.staff.clone(),
+    }
+}
+
+fn clearing_item_not_open() -> Refused {
+    Refused::Conflict(Rejection::new(
+        "CLEARING_ITEM_NOT_OPEN",
+        "No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up.",
+    ))
+}
+
+fn store_failed(failure: sqlx::Error) -> Refused {
+    jaypay_common::database::noted(&failure);
+    Refused::Failed
+}
+
+async fn open_direct_top_ups(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let older_than = match single(&pairs, "olderThanSeconds") {
+            Ok(None) => Ok(0),
+            Ok(Some(seconds)) => seconds.parse::<u32>().map(i64::from).map_err(|_| ()),
+            Err(()) => Err(()),
+        }
+        .map_err(|()| {
+            Refused::from(Rejection::new(
+                "INVALID_AGE",
+                "Send olderThanSeconds once, as a whole number of seconds from 0.",
+            ))
+        })?;
+        approvals::open_direct_top_ups(staff.money.store().pool(), older_than)
+            .await
+            .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn settle_direct_top_up(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let outcome = acting
+            .sent
+            .outcome
+            .read()?
+            .as_deref()
+            .and_then(approvals::ClearingOutcome::named)
+            .ok_or_else(|| {
+                Rejection::new(
+                    "SETTLEMENT_OUTCOME_UNKNOWN",
+                    "Send the outcome RECEIVED_BY_THE_BANK, when the statement of the bank shows the money, or WRITTEN_OFF, when the money never came.",
+                )
+            })?;
+        if acting.reason.reference.is_none() {
+            return Ok(Err(evidence_required()));
+        }
+        let open = async {
+            let mut connection = pool.acquire().await?;
+            approvals::open_amount_of_direct_top_up(&mut connection, &request_id).await
+        };
+        let Some(amount) = open.await.map_err(store_failed)? else {
+            return Err(clearing_item_not_open());
+        };
+        let by = staff_reason_of(&acting.reason);
+        let subject = format!("money:direct-top-up:{request_id}");
+        let action = AloneAction {
+            staff: &by.staff,
+            amount,
+            service: approvals::SERVICE,
+            action: approvals::SETTLE_DIRECT_TOP_UP,
+            subject: &subject,
+        };
+        if let Some(waiting) = gated(&staff, action, |needed, why| NewApproval {
+            action: approvals::SETTLE_DIRECT_TOP_UP,
+            subject: subject.clone(),
+            amount,
+            needed,
+            why,
+            reason: by.clone(),
+            detail: json!({"requestId": request_id, "outcome": outcome.name()}),
+        })
+        .await
+        {
+            return Ok(Err(waiting));
+        }
+        let written = async {
+            let mut transaction = pool.begin().await?;
+            let settled =
+                approvals::settle_direct_top_up(&mut transaction, &request_id, outcome, &by, None)
+                    .await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(settled)
+        };
+        match written.await.map_err(store_failed)? {
+            Some(settled) => Ok(Ok(settled)),
+            None => Err(clearing_item_not_open()),
+        }
+    };
+    match answer.await {
+        Ok(Ok(settled)) => Json(settled).into_response(),
+        Ok(Err(waiting)) => waiting,
+        Err(refused) => refused.answer(uri.path()),
     }
 }
 
@@ -1242,6 +1405,112 @@ async fn answer_bank_claim(
     answered(uri.path(), answer.await)
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PaidTwiceSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    payment_id: Sent<String>,
+    #[serde(default)]
+    merchant_id: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+}
+
+async fn claim_paid_twice(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let sent: PaidTwiceSent = body::read(&headers, &body)?;
+        let paid = PaidTwice {
+            debit_request_id: request_id(sent.request_id.read()?)?,
+            payment_id: payment_id(sent.payment_id.read()?)?,
+            merchant_id: member_number(sent.merchant_id.read()?, "merchantId")?,
+            amount: amount(sent.amount.read()?)?,
+        };
+        let refused = |error: &'static str, message: &'static str| {
+            Err(Refused::Conflict(Rejection::new(error, message)))
+        };
+        match staff.money.claim_payout_paid_twice(&paid).await {
+            Ok(status) => Ok(ClaimAnswered {
+                request_id: paid.debit_request_id,
+                status: status.name(),
+            }),
+            Err(PaidTwiceFailed::PayoutNotConfirmed) => refused(
+                "PAYOUT_NOT_CONFIRMED",
+                "The ledger holds no confirmed payout of this payment, so a second transfer is not booked yet.",
+            ),
+            Err(PaidTwiceFailed::NotTheAmount) => refused(
+                "NOT_THE_AMOUNT_OF_THE_PAYOUT",
+                "The amount is not what the payout of this payment sent to the bank.",
+            ),
+            Err(PaidTwiceFailed::NotTheMerchant) => refused(
+                "NOT_THE_MERCHANT_OF_THE_PAYOUT",
+                "The payout of this payment went to another merchant.",
+            ),
+            Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RecoveredSent {
+    #[serde(default)]
+    request_id: Sent<String>,
+    #[serde(default)]
+    staff: Sent<String>,
+    #[serde(flatten)]
+    reason: ReasonSent,
+}
+
+async fn recover_bank_claim(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let sent: RecoveredSent = body::read(&headers, &body)?;
+        let debit = request_id(sent.request_id.read()?)?;
+        let named = sent.staff.read().ok().flatten();
+        let reason = reason_of(sent.reason, named.as_deref()).map_err(Refused::Answered)?;
+        if reason.reference.is_none() {
+            return Err(Refused::Answered(Box::new(evidence_required())));
+        }
+        let reason = Reason {
+            code: ReasonCode::named(reason.code).ok_or(Refused::Failed)?,
+            note: reason.note,
+            reference: reason.reference,
+            staff: reason.staff,
+        };
+        match staff.money.recover_bank_claim(&debit, &reason).await {
+            Ok(status) => Ok(ClaimAnswered {
+                request_id: debit,
+                status: status.name(),
+            }),
+            Err(ClaimFailed::NotFound) => Err(Refused::Conflict(Rejection::new(
+                "NO_BANK_CLAIM",
+                "No claim is kept for this transfer.",
+            ))),
+            Err(ClaimFailed::AnsweredOtherwise(status)) => Err(Refused::Conflict(Rejection::new(
+                "BANK_CLAIM_NOT_RECOVERABLE",
+                format!(
+                    "The claim is {}, and only a claim the bank paid can be recovered.",
+                    status.name()
+                ),
+            ))),
+            Err(ClaimFailed::StoreFailed) => Err(Refused::Failed),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn resolve_review(
     State(staff): Staff,
     uri: Uri,
@@ -1358,6 +1627,46 @@ async fn cancel_message(
             message_id,
             request_id,
             outcome: MESSAGE_CANCELLED,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn set_message_aside(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let named = money.set_message_aside(&message_id, &acting.reason).await?;
+        Ok(MessageCancelled {
+            message_id: named.message_id,
+            request_id: named.request_id,
+            outcome: MESSAGE_SET_ASIDE,
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn send_message_again(
+    State(money): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(message_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let named = money
+            .send_message_again(&message_id, &acting.reason)
+            .await?;
+        Ok(MessageCancelled {
+            message_id: named.message_id,
+            request_id: named.request_id,
+            outcome: MESSAGE_WAITING,
         })
     };
     answered(uri.path(), answer.await)
@@ -1623,14 +1932,35 @@ impl From<Reconciliation> for ReconciliationDetail {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct WalletEventMismatches {
+struct WalletEventMismatchesAnswer {
     mismatched_wallet_count: i64,
+    wallets_not_matching_the_journal_count: i64,
+    wallets_not_matching_the_journal: Vec<EventsAndJournalAnswer>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EventsAndJournalAnswer {
+    membership_id: String,
+    event_balance: i64,
+    journal_balance: i64,
 }
 
 async fn wallet_event_mismatches(State(money): Service, uri: Uri) -> Response {
     let answer = async {
-        Ok(WalletEventMismatches {
-            mismatched_wallet_count: money.wallets_not_matching_events().await?,
+        let found = money.wallets_not_matching_events().await?;
+        Ok(WalletEventMismatchesAnswer {
+            mismatched_wallet_count: found.not_matching_the_wallet,
+            wallets_not_matching_the_journal_count: found.not_matching_the_journal_count,
+            wallets_not_matching_the_journal: found
+                .not_matching_the_journal
+                .into_iter()
+                .map(|wallet| EventsAndJournalAnswer {
+                    membership_id: wallet.membership_id,
+                    event_balance: wallet.event_balance,
+                    journal_balance: wallet.journal_balance,
+                })
+                .collect(),
         })
     };
     answered(uri.path(), answer.await)

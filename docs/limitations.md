@@ -123,7 +123,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A member who holds the id of a session can end it as `FAILED` by sending `POST /payment/request` with that id for another merchant or amount. It costs that member the payment and pays the session nothing.
 - Nothing calls the merchant when a session is paid. The merchant reads the session, and the webhook is a later step of #201.
 - The rows of `merchant_api_key` and `checkout_session` are never deleted.
-- A merchant can receive a webhook event more than once, and the events of one merchant can arrive out of order while an earlier one waits for a retry. An endpoint that keeps failing stays `ENABLED`, and nothing disables it on its own. A new `PAYMENT_WEBHOOK_ENCRYPTION_KEY` cannot open the signing secrets sealed with the old one, so every endpoint then needs a rotation. The rows of the webhook tables and of `durably_outbox` are never deleted. The console of staff does not show the endpoints, the deliveries or the statement yet.
+- A merchant can receive a webhook event more than once, and the events of one merchant can arrive out of order while an earlier one waits for a retry. An endpoint that keeps failing stays `ENABLED`, and nothing disables it on its own. A new `PAYMENT_WEBHOOK_ENCRYPTION_KEY` cannot open the signing secrets sealed with the old one, so every endpoint then needs a rotation. The rows of the webhook tables and of `outlast_outbox` are never deleted. The console of staff does not show the endpoints, the deliveries or the statement yet.
 - A merchant does not see since when and why it is switched off, only that it is: payment-service does not store it.
 - The summary and the lists put a payment in the period of its request, not of its approval or its payout, so a payment the sweep finished after midnight counts on the day it was requested.
 - The customer site routes the reads of a merchant for every signed-in member, and a member that is not a merchant reads empty lists and zeros of its own number.
@@ -148,7 +148,9 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A request that is refused and then sent again under the same request id keeps the first, failed copy of its first step.
 - A flow whose records were lost while Kafka was down shows fewer steps or stays in progress.
 - A settlement waiting for a merchant account sends its first step again on every run until the account appears. The service keeps the first copy, so the flow shows when the wait began.
-- Every instance reads every partition, because the offsets are not in a Kafka consumer group, so more than one replica does the same work twice. The step table keeps it correct.
+- A record is handled at least once. When a partition moves to another instance, or an instance stops before its last commit, the records since the last commit of at most a second before are handled again. The step table and the inbox keep it correct.
+- When a new member joins the group, the readers of the partitions that move are stopped in the middle of a record, and the new owner handles that record again.
+- The services still write to Kafka with the client `rskafka`, so a service that reads and writes carries two Kafka clients.
 - The first start on a database of the Java version reads the whole topic again, because the Java version kept its offsets in Kafka. Each step it already holds stays as it was.
 - The retention period is a constant in `backend/services/event-flow-service/src/lib.rs`, so changing it takes a new image. The Java version read it from `FLOW_RETENTION_PERIOD`.
 - A record is read only in the shape the producers write: an amount that is a string or a fraction, or a time that is a number, makes it parked.

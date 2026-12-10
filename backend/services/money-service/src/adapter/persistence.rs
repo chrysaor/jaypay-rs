@@ -1,10 +1,11 @@
-use durably::deadline::DeadlineId;
-use durably::events::{Appended, Expected, NewEvent, Stream, append};
-use durably::saga::Saga;
 use jaypay_common::{approval_book::carried_out_in, database::Database, trace_context::carried};
+use outlast::deadline::DeadlineId;
+use outlast::events::{Appended, Expected, NewEvent, Stream, append};
+use outlast::outbox::Wake;
+use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator};
+use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator, types::Json};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
@@ -14,17 +15,19 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
+    adapter::notices::{THE_EVENTS, TOLD_FROM},
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
-        WALLET_RECHARGED, WalletRecharged, tell_recharged,
+        WALLET_RECHARGED, WalletRecharged, key_of_the_notices,
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimStatus, DeadlineRunAgain,
-        Entry, LateDeadline, LateMessage, LateWork, Line, MerchantLedger, MerchantLedgerPage,
-        MerchantLedgers, MessageCancelled, OpenItems, PaymentRefund, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, ReviewState, TopUp, Wallet, WalletChange,
-        WalletEvent, WalletMismatch,
+        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
+        DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, LateWork, Line,
+        MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
+        MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
+        RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
+        WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
 };
 
@@ -34,15 +37,14 @@ pub fn migrations() -> Migrator {
 
 macro_rules! counted {
     () => {
-        "($1::bigint IS NULL OR coalesce(substring(entry_key FROM \
-         '^(?:payment-|payout:|confirmed:payout:|opening:payment:|refund:)([0-9]{1,18})(?:-decrease|:[0-9]{1,18})?$')::bigint \
-         <= $1, true))"
+        "($1::bigint IS NULL OR entry.counted_up_to IS NULL OR entry.counted_up_to <= $1)"
     };
 }
 
 pub struct PgMoney {
     database: Database,
     recharge: Recharge,
+    steps: Option<Wake>,
 }
 
 #[derive(FromRow)]
@@ -56,8 +58,12 @@ struct MerchantLedgerRow {
 }
 
 impl PgMoney {
-    pub fn new(database: Database, recharge: Recharge) -> Self {
-        Self { database, recharge }
+    pub fn new(database: Database, recharge: Recharge, steps: Option<Wake>) -> Self {
+        Self {
+            database,
+            recharge,
+            steps,
+        }
     }
 
     pub fn pool(&self) -> &sqlx::PgPool {
@@ -68,6 +74,8 @@ impl PgMoney {
 pub struct PgWork {
     transaction: Transaction<'static, Postgres>,
     recharge: Recharge,
+    steps: Option<Wake>,
+    started_a_recharge: bool,
 }
 
 #[derive(FromRow)]
@@ -165,7 +173,7 @@ const WALLET_STREAM: &str = "wallet";
 
 const WALLETS_NOT_MATCHING_EVENTS: &str = "\
     WITH imported AS ( \
-        SELECT stream_id, max(version) AS version FROM durably_event \
+        SELECT stream_id, max(version) AS version FROM outlast_event \
         WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-imported' GROUP BY stream_id \
     ), folded AS ( \
         SELECT event.stream_id, sum(CASE \
@@ -175,12 +183,39 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
             WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
-        FROM durably_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
+        FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
         WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(imported.version, 0) \
         GROUP BY event.stream_id \
     ) \
     SELECT count(*) FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
     WHERE wallet.recorded_balance IS NOT NULL AND wallet.recorded_balance <> coalesce(folded.balance, 0)";
+
+const EVENTS_NOT_MATCHING_THE_JOURNAL: &str = "\
+    WITH imported AS ( \
+        SELECT stream_id, max(version) AS version FROM outlast_event \
+        WHERE stream_kind = 'wallet' AND event_type = 'wallet-balance-imported' GROUP BY stream_id \
+    ), folded AS ( \
+        SELECT event.stream_id, sum(CASE \
+            WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
+            WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
+                THEN (event.payload->>'amount')::bigint \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+                THEN -(event.payload->>'amount')::bigint \
+            ELSE 0 END)::bigint AS balance \
+        FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
+        WHERE event.stream_kind = 'wallet' AND event.version >= coalesce(imported.version, 0) \
+        GROUP BY event.stream_id \
+    ), journal AS ( \
+        SELECT account_owner AS membership_id, -sum(amount) AS balance FROM ledger_line \
+        WHERE account_type = 'WALLET' GROUP BY account_owner \
+    ) \
+    SELECT wallet.membership_id::text, coalesce(folded.balance, 0)::bigint, \
+           coalesce(journal.balance, 0)::bigint, count(*) OVER () \
+    FROM wallet LEFT JOIN folded ON folded.stream_id = wallet.membership_id::text \
+         LEFT JOIN journal ON journal.membership_id = wallet.membership_id::text \
+    WHERE wallet.recorded_balance IS NOT NULL \
+      AND coalesce(folded.balance, 0) <> coalesce(journal.balance, 0) \
+    ORDER BY 1 LIMIT $1";
 
 fn payload_of(event: &WalletEvent) -> Value {
     match event {
@@ -270,13 +305,14 @@ async fn record_wallet_events(
     membership_id: &str,
     events: &[WalletEvent],
 ) -> Result<(), StoreFailed> {
-    let trace = carried();
+    let mut known = carried();
+    known.insert(TOLD_FROM.to_owned(), THE_EVENTS.to_owned());
     let events = events
         .iter()
         .map(|event| {
             NewEvent::new(event.name(), &payload_of(event)).and_then(|new| {
                 new.with_id(event_id(membership_id, event))
-                    .with_metadata(&trace)
+                    .with_metadata(&known)
             })
         })
         .collect::<Result<Vec<_>, _>>()
@@ -326,6 +362,8 @@ impl Store for PgMoney {
         Ok(PgWork {
             transaction,
             recharge: self.recharge.clone(),
+            steps: self.steps.clone(),
+            started_a_recharge: false,
         })
     }
 
@@ -365,13 +403,14 @@ impl Store for PgMoney {
     async fn reviews(&self) -> Result<Vec<Review>, StoreFailed> {
         let rows = sqlx::query_as::<_, ReviewRow>(
             "SELECT request_id, membership_id::text AS membership_id, amount, \
-             'ROLLBACK_UNCONFIRMED' AS state, review_needed_at, review_attempts, review_error, \
+             status AS state, review_needed_at, review_attempts, review_error, \
              NULL::uuid AS deadline_id FROM wallet_change \
-             WHERE status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL \
+             WHERE status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NOT NULL \
              UNION ALL \
              SELECT change.request_id, change.membership_id::text, change.amount, \
              'DEADLINE_FAILED', deadline.failed_at, deadline.attempts, deadline.last_error, \
-             deadline.id FROM durably_deadline deadline \
+             deadline.id FROM outlast_deadline deadline \
              JOIN wallet_change change ON change.request_id = deadline.payload #>> '{}' \
              WHERE deadline.failed_at IS NOT NULL \
              ORDER BY review_needed_at, request_id",
@@ -397,13 +436,36 @@ impl Store for PgMoney {
 
     async fn late_work(&self, longer_than: Duration, shown: u32) -> Result<LateWork, StoreFailed> {
         let pool = self.database.pool();
-        let deadlines = durably::deadline::late(pool, longer_than, shown)
+        let deadlines = outlast::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = durably::outbox::late(pool, longer_than, shown)
+        let messages = outlast::outbox::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
+        let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
+            "SELECT message_id, request_id, membership_id, attempts, last_error, \
+                    extract(epoch FROM now() - set_aside_at)::float8 \
+             FROM wallet_recharged_set_aside WHERE sent_again_at IS NULL \
+             ORDER BY set_aside_at, message_id LIMIT $1",
+        )
+        .bind(i64::from(shown))
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
         Ok(LateWork {
+            set_aside: set_aside
+                .into_iter()
+                .map(
+                    |(id, request_id, membership_id, attempts, last_error, age)| SetAsideMessage {
+                        message_id: id.to_string(),
+                        request_id,
+                        membership_id,
+                        attempts: attempts.unsigned_abs(),
+                        last_error,
+                        set_aside: Duration::from_secs_f64(age.max(0.0)),
+                    },
+                )
+                .collect(),
             deadlines: deadlines
                 .into_iter()
                 .map(|deadline| LateDeadline {
@@ -572,8 +634,9 @@ impl Store for PgMoney {
             .await
             .map_err(failed)?;
         let fee_revenue: i64 = sqlx::query_scalar(concat!(
-            "SELECT coalesce(-sum(amount), 0)::bigint FROM ledger_line \
-             WHERE account_type = 'FEE_REVENUE' AND ",
+            "SELECT coalesce(-sum(line.amount), 0)::bigint FROM ledger_line line \
+             JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+             WHERE line.account_type = 'FEE_REVENUE' AND ",
             counted!()
         ))
         .bind(page.up_to)
@@ -582,7 +645,9 @@ impl Store for PgMoney {
         .map_err(failed)?;
         let mut merchants = sqlx::query_as::<_, MerchantLedgerRow>(concat!(
             "WITH counted AS ( \
-                 SELECT account_type, account_owner, entry_key, amount FROM ledger_line WHERE ",
+                 SELECT line.account_type, line.account_owner, line.entry_key, line.amount \
+                 FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+                 WHERE line.account_type IN ('MERCHANT_PAYABLES', 'MERCHANT_RECEIVABLES', 'BANK_TRANSFER_CLEARING') AND ",
             counted!(),
             " ), merchants AS ( \
                  SELECT account_owner AS merchant_id, -sum(amount) AS payables FROM counted \
@@ -659,11 +724,33 @@ impl Store for PgMoney {
         })
     }
 
-    async fn wallets_not_matching_events(&self) -> Result<i64, StoreFailed> {
-        sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
+    async fn wallets_not_matching_events(
+        &self,
+        shown: i64,
+    ) -> Result<WalletEventMismatches, StoreFailed> {
+        let not_matching_the_wallet = sqlx::query_scalar(WALLETS_NOT_MATCHING_EVENTS)
             .fetch_one(self.database.pool())
             .await
-            .map_err(failed)
+            .map_err(failed)?;
+        let rows: Vec<(String, i64, i64, i64)> = sqlx::query_as(EVENTS_NOT_MATCHING_THE_JOURNAL)
+            .bind(shown)
+            .fetch_all(self.database.pool())
+            .await
+            .map_err(failed)?;
+        Ok(WalletEventMismatches {
+            not_matching_the_wallet,
+            not_matching_the_journal_count: rows.first().map_or(0, |row| row.3),
+            not_matching_the_journal: rows
+                .into_iter()
+                .map(
+                    |(membership_id, event_balance, journal_balance, _)| EventsAndJournal {
+                        membership_id,
+                        event_balance,
+                        journal_balance,
+                    },
+                )
+                .collect(),
+        })
     }
 }
 
@@ -685,13 +772,9 @@ impl Work for PgWork {
             .map_err(|failure| {
                 error!(error = %failure, "The recharge saga could not start");
                 StoreFailed
-            })
-    }
-
-    async fn tell_recharged(&mut self, change: &WalletChange) -> Result<(), StoreFailed> {
-        tell_recharged(&mut self.transaction, change)
-            .await
-            .map_err(failed)
+            })?;
+        self.started_a_recharge = true;
+        Ok(())
     }
 
     async fn run_deadline_again(
@@ -702,7 +785,7 @@ impl Work for PgWork {
             return Ok(DeadlineRunAgain::NotFailed);
         };
         let payload: Option<Value> = sqlx::query_scalar(
-            "SELECT payload FROM durably_deadline \
+            "SELECT payload FROM outlast_deadline \
              WHERE id = $1 AND failed_at IS NOT NULL FOR UPDATE",
         )
         .bind(id)
@@ -716,7 +799,7 @@ impl Work for PgWork {
             return Ok(DeadlineRunAgain::NamesNoTopUp);
         };
         Ok(
-            if durably::deadline::run_again(&mut *self.transaction, DeadlineId(id))
+            if outlast::deadline::run_again(&mut *self.transaction, DeadlineId(id))
                 .await
                 .map_err(failed)?
             {
@@ -735,7 +818,7 @@ impl Work for PgWork {
         };
         let waiting: Option<(String, String, bool)> = sqlx::query_as(
             "SELECT key, kind, lease_until IS NOT NULL AND lease_until > now() \
-             FROM durably_outbox WHERE message_id = $1 FOR UPDATE",
+             FROM outlast_outbox WHERE message_id = $1 FOR UPDATE",
         )
         .bind(id)
         .fetch_optional(&mut *self.transaction)
@@ -752,8 +835,8 @@ impl Work for PgWork {
         }
         let ends_without_the_call: Option<bool> = sqlx::query_scalar(
             "SELECT saga.ended_at IS NOT NULL OR EXISTS ( \
-                 SELECT 1 FROM durably_deadline deadline WHERE deadline.id = saga.deadline_id) \
-             FROM durably_saga saga WHERE saga.kind = $1 AND saga.id = $2 FOR UPDATE OF saga",
+                 SELECT 1 FROM outlast_deadline deadline WHERE deadline.id = saga.deadline_id) \
+             FROM outlast_saga saga WHERE saga.kind = $1 AND saga.id = $2 FOR UPDATE OF saga",
         )
         .bind(Recharge::KIND)
         .bind(&request_id)
@@ -764,7 +847,7 @@ impl Work for PgWork {
             return Ok(MessageCancelled::TopUpHasNoDeadline);
         }
         Ok(
-            if durably::outbox::cancel(&mut *self.transaction, id)
+            if outlast::outbox::cancel(&mut *self.transaction, id)
                 .await
                 .map_err(failed)?
             {
@@ -775,10 +858,115 @@ impl Work for PgWork {
         )
     }
 
+    async fn set_message_aside(
+        &mut self,
+        message_id: &str,
+    ) -> Result<MessageSetAside, StoreFailed> {
+        let Ok(id) = Uuid::parse_str(message_id) else {
+            return Ok(MessageSetAside::NotWaiting);
+        };
+        let waiting: Option<(String, Value, i32, Option<String>, bool)> = sqlx::query_as(
+            "SELECT kind, payload, attempts, last_error, \
+                    lease_until IS NOT NULL AND lease_until > now() \
+             FROM outlast_outbox WHERE message_id = $1 FOR UPDATE",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        let Some((kind, payload, attempts, last_error, being_sent)) = waiting else {
+            return Ok(MessageSetAside::NotWaiting);
+        };
+        if kind != WALLET_RECHARGED {
+            return Ok(MessageSetAside::NoNotice);
+        }
+        if being_sent {
+            return Ok(MessageSetAside::BeingSent);
+        }
+        let Ok(recharged) = serde_json::from_value::<WalletRecharged>(payload.clone()) else {
+            return Ok(MessageSetAside::NoNotice);
+        };
+        let first_published_as = recharged
+            .message_id
+            .as_deref()
+            .and_then(|carried| Uuid::parse_str(carried).ok())
+            .unwrap_or(id);
+        sqlx::query(
+            "INSERT INTO wallet_recharged_set_aside \
+                 (message_id, request_id, membership_id, payload, attempts, last_error) \
+             VALUES ($1, $2, $3, $4, $5, $6) \
+             ON CONFLICT (message_id) DO UPDATE SET attempts = excluded.attempts, \
+                 last_error = excluded.last_error, set_aside_at = now(), sent_again_at = NULL",
+        )
+        .bind(first_published_as)
+        .bind(&recharged.recharging_request_id)
+        .bind(&recharged.membership_id)
+        .bind(&payload)
+        .bind(attempts)
+        .bind(&last_error)
+        .execute(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        Ok(
+            if outlast::outbox::cancel(&mut *self.transaction, id)
+                .await
+                .map_err(failed)?
+            {
+                MessageSetAside::SetAside(MessageNamed {
+                    message_id: first_published_as.to_string(),
+                    request_id: recharged.recharging_request_id,
+                })
+            } else {
+                MessageSetAside::BeingSent
+            },
+        )
+    }
+
+    async fn send_message_again(
+        &mut self,
+        message_id: &str,
+    ) -> Result<MessageSentAgain, StoreFailed> {
+        let Ok(id) = Uuid::parse_str(message_id) else {
+            return Ok(MessageSentAgain::NotSetAside);
+        };
+        let set_aside: Option<(Json<WalletRecharged>,)> = sqlx::query_as(
+            "UPDATE wallet_recharged_set_aside SET sent_again_at = now() \
+             WHERE message_id = $1 AND sent_again_at IS NULL RETURNING payload",
+        )
+        .bind(id)
+        .fetch_optional(&mut *self.transaction)
+        .await
+        .map_err(failed)?;
+        let Some((Json(recharged),)) = set_aside else {
+            return Ok(MessageSentAgain::NotSetAside);
+        };
+        let recharged = WalletRecharged {
+            message_id: Some(id.to_string()),
+            ..recharged
+        };
+        outlast::outbox::publish(
+            &mut *self.transaction,
+            &key_of_the_notices(&recharged.membership_id),
+            WALLET_RECHARGED,
+            &recharged,
+        )
+        .await
+        .map_err(failed)?;
+        Ok(MessageSentAgain::Waiting(MessageNamed {
+            message_id: id.to_string(),
+            request_id: recharged.recharging_request_id,
+        }))
+    }
+
     async fn commit(self) -> Result<(), StoreFailed> {
         failpoint!(self.recharge, MONEY_BEFORE_COMMIT);
         self.transaction.commit().await.map_err(failed)?;
         failpoint!(self.recharge, MONEY_AFTER_COMMIT);
+        if self.started_a_recharge
+            && let Some(steps) = &self.steps
+        {
+            steps.wake();
+        }
         Ok(())
     }
 }
@@ -860,7 +1048,8 @@ impl Books for PgConnection {
     ) -> Result<(), StoreFailed> {
         sqlx::query(
             "UPDATE wallet_change SET review_needed_at = now(), review_attempts = $2, review_error = $3 \
-             WHERE request_id = $1 AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NULL",
+             WHERE request_id = $1 AND status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NULL",
         )
         .bind(request_id)
         .bind(i32::try_from(attempts).unwrap_or(i32::MAX))
@@ -874,7 +1063,8 @@ impl Books for PgConnection {
     async fn in_review(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $1 \
-             AND status = 'ROLLBACK_UNCONFIRMED' AND review_needed_at IS NOT NULL)",
+             AND status IN ('ROLLBACK_UNCONFIRMED', 'CHARGE_REFUSED_BUT_MOVED') \
+             AND review_needed_at IS NOT NULL)",
         )
         .bind(request_id)
         .fetch_one(&mut *self)
@@ -1061,13 +1251,27 @@ impl Books for PgConnection {
     }
 
     async fn open_bank_claim(&mut self, claim: &BankClaim) -> Result<(), StoreFailed> {
+        let (refund_request_id, membership_id, payment_id, merchant_id) = match &claim.of {
+            ClaimOf::RefundAheadOfBank {
+                refund_request_id,
+                membership_id,
+            } => (Some(refund_request_id), Some(membership_id), None, None),
+            ClaimOf::PayoutPaidTwice {
+                payment_id,
+                merchant_id,
+            } => (None, None, Some(payment_id), Some(merchant_id)),
+        };
         sqlx::query(
-            "INSERT INTO bank_claim (debit_request_id, refund_request_id, membership_id, amount, status) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO bank_claim \
+             (debit_request_id, refund_request_id, membership_id, payment_id, merchant_id, kind, amount, status) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(&claim.debit_request_id)
-        .bind(&claim.refund_request_id)
-        .bind(&claim.membership_id)
+        .bind(refund_request_id)
+        .bind(membership_id)
+        .bind(payment_id)
+        .bind(merchant_id)
+        .bind(claim.of.name())
         .bind(claim.amount)
         .bind(claim.status.name())
         .execute(&mut *self)
@@ -1080,8 +1284,17 @@ impl Books for PgConnection {
         &mut self,
         debit_request_id: &str,
     ) -> Result<Option<BankClaim>, StoreFailed> {
-        let row = sqlx::query_as::<_, (String, String, String, i64, String)>(
-            "SELECT debit_request_id, refund_request_id, membership_id, amount, status \
+        type Row = (
+            String,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            i64,
+            String,
+        );
+        let row = sqlx::query_as::<_, Row>(
+            "SELECT debit_request_id, refund_request_id, membership_id, payment_id, merchant_id, amount, status \
              FROM bank_claim WHERE debit_request_id = $1 FOR UPDATE",
         )
         .bind(debit_request_id)
@@ -1089,11 +1302,37 @@ impl Books for PgConnection {
         .await
         .map_err(failed)?;
         row.map(
-            |(debit_request_id, refund_request_id, membership_id, amount, status)| {
+            |(
+                debit_request_id,
+                refund_request_id,
+                membership_id,
+                payment_id,
+                merchant_id,
+                amount,
+                status,
+            )| {
+                let of = match (refund_request_id, membership_id, payment_id, merchant_id) {
+                    (Some(refund_request_id), Some(membership_id), ..) => {
+                        ClaimOf::RefundAheadOfBank {
+                            refund_request_id,
+                            membership_id,
+                        }
+                    }
+                    (.., Some(payment_id), Some(merchant_id)) => ClaimOf::PayoutPaidTwice {
+                        payment_id,
+                        merchant_id,
+                    },
+                    _ => {
+                        error!(
+                            debit_request_id,
+                            "A claim on the bank names neither a refund nor a payout"
+                        );
+                        return Err(StoreFailed);
+                    }
+                };
                 Ok(BankClaim {
                     debit_request_id,
-                    refund_request_id,
-                    membership_id,
+                    of,
                     amount,
                     status: ClaimStatus::named(&status).ok_or_else(|| {
                         error!(status, "A claim on the bank holds an unknown status");
@@ -1115,6 +1354,17 @@ impl Books for PgConnection {
         )
         .bind(debit_request_id)
         .bind(status.name())
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    async fn recover_bank_claim(&mut self, debit_request_id: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "UPDATE bank_claim SET status = 'RECOVERED', recovered_at = now() WHERE debit_request_id = $1",
+        )
+        .bind(debit_request_id)
         .execute(&mut *self)
         .await
         .map_err(failed)?;

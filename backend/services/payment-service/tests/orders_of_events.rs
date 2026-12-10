@@ -214,6 +214,8 @@ struct Books {
     debits: BTreeMap<String, Debit>,
     recorded: BTreeMap<String, Recorded>,
     confirmed: BTreeSet<String>,
+    claimed: BTreeSet<String>,
+    recovered: BTreeSet<String>,
     refunds: BTreeMap<String, Refunded>,
     transfers: BTreeMap<String, Transfer>,
     landings: Vec<Landing>,
@@ -489,6 +491,8 @@ impl World {
                 .route("/money/decrease", post(decrease))
                 .route("/ledger/payouts", post(record_payout))
                 .route("/ledger/payouts/confirm", post(confirm_payout))
+                .route("/ledger/bank-claims/paid-twice", post(claim_paid_twice))
+                .route("/ledger/bank-claims/recover", post(recover_claim))
                 .route("/ledger/staff-alone-actions", post(acted_alone))
                 .route("/ledger/refunds", post(record_refund))
                 .route("/ledger/reconciliation", get(reconciliation))
@@ -691,6 +695,23 @@ async fn confirm_payout(State(world): State<World>, Json(request): Json<Value>) 
             return unavailable();
         }
         Json(json!({ "paymentId": payment })).into_response()
+    })
+}
+
+async fn claim_paid_twice(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let claim = text(&request["requestId"]);
+    world.with(|books| books.claimed.insert(claim.clone()));
+    Json(json!({"requestId": claim, "status": "RECOVERABLE"})).into_response()
+}
+
+async fn recover_claim(State(world): State<World>, Json(request): Json<Value>) -> Response {
+    let claim = text(&request["requestId"]);
+    world.with(|books| {
+        if !books.claimed.contains(&claim) {
+            return refused(StatusCode::CONFLICT, "NO_BANK_CLAIM");
+        }
+        books.recovered.insert(claim.clone());
+        Json(json!({"requestId": claim, "status": "RECOVERED"})).into_response()
     })
 }
 
@@ -1505,6 +1526,9 @@ async fn answer_of(request: reqwest::RequestBuilder) -> Answer {
     let status = answer.status();
     let text = answer.text().await.unwrap_or_default();
     let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+    if status == StatusCode::SERVICE_UNAVAILABLE && body["error"] == "RECORD_BUSY" {
+        return Answer::Lost;
+    }
     let said = body["paymentStatus"]
         .as_str()
         .or(body["error"].as_str())
@@ -2248,6 +2272,9 @@ impl Run<'_> {
             };
             let refund_status = body["refundStatus"].as_str().unwrap_or_default();
             let error = body["error"].as_str().unwrap_or_default();
+            if status == StatusCode::SERVICE_UNAVAILABLE && error == "RECORD_BUSY" {
+                continue;
+            }
             let expected = match status {
                 StatusCode::CREATED => matches!(refund_status, "SUCCEEDED" | "REQUESTED"),
                 StatusCode::CONFLICT => matches!(

@@ -50,6 +50,10 @@ async fn the_recharge_charge_moves_the_member_money_into_the_company_account_onc
                 "toBankAccountNumber": COMPANY_BANK_ACCOUNT_NUMBER,
                 "moneyAmount": 3000,
                 "status": SUCCEEDED,
+                "bankDecision": "ACCEPTED",
+                "moneyMoved": true,
+                "refusalCode": null,
+                "refusalMessage": null,
             })
         );
     }

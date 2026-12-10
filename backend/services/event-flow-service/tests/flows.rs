@@ -906,7 +906,7 @@ async fn records_a_step_only_after_the_step_of_the_same_flow_that_is_being_recor
 }
 
 #[tokio::test]
-async fn asks_for_the_record_again_while_the_database_is_down_and_answers_a_server_error() {
+async fn asks_for_the_record_again_while_the_database_is_down_and_tells_a_reader_to_come_again() {
     let flows = EventFlow::start().await;
     let id = flow_id();
     flows.postgres.container.stop().await.unwrap();
@@ -926,10 +926,8 @@ async fn asks_for_the_record_again_while_the_database_is_down_and_answers_a_serv
     );
     for path in ["/flows".to_owned(), format!("/flows/RECHARGE/{id}")] {
         let (status, body) = flows.get(&path).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{path}");
-        assert_eq!(body["status"], 500);
-        assert_eq!(body["error"], "Internal Server Error");
-        assert_eq!(body["path"], path.as_str());
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{path}");
+        assert_eq!(body["error"], "DATABASE_UNAVAILABLE");
     }
 }
 
