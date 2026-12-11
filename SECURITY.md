@@ -60,6 +60,16 @@ From the release after 0.18.0, each image of a release candidate carries an atte
 gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0 --repo chrysaor/jaypay-rs --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml
 ```
 
+Each platform of an image also carries two lists of what it holds, one in CycloneDX and one in SPDX, written by Trivy and attested the same way. A service is built with `cargo auditable build`, which writes its crates into the binary, so the lists and the image scan name them. A list belongs to the digest of a platform, not to the digest a tag names, so read that digest first:
+
+```
+docker buildx imagetools inspect ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://cyclonedx.org/bom
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://spdx.dev/Document/v2.3
+```
+
+`make sboms IMAGE=<repository>@<digest> NAME=<file name>` writes both lists of an image to `build/sbom`.
+
 The cluster does not check it yet. See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
 
 ## Image findings

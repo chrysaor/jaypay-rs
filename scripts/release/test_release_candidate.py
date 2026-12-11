@@ -121,6 +121,9 @@ class FakeRegistry:
             raise release_candidate.ReleaseError(f"{ref}: not found")
         return self.tags[ref]
 
+    def platforms(self, ref):
+        return {architecture: f"{ref.split('@')[1]}-{architecture}" for architecture in ("amd64", "arm64")}
+
     def tag(self, source, target):
         repository, digest = source.split("@")
         self.created.append(target)
@@ -197,13 +200,35 @@ class PromoteTest(unittest.TestCase):
         )
 
         self.assertEqual(subjects, [
-            {"image": "money-service", "name": "ghcr.io/test/jaypay-rs-money-service", "digest": "sha256:money"},
-            {"image": "frontend-web", "name": "ghcr.io/test/jaypay-rs-frontend-web", "digest": "sha256:web"},
+            {
+                "image": "money-service", "name": "ghcr.io/test/jaypay-rs-money-service", "digest": "sha256:money",
+                "platforms": {"amd64": "sha256:money-amd64", "arm64": "sha256:money-arm64"},
+            },
+            {
+                "image": "frontend-web", "name": "ghcr.io/test/jaypay-rs-frontend-web", "digest": "sha256:web",
+                "platforms": {"amd64": "sha256:web-amd64", "arm64": "sha256:web-arm64"},
+            },
         ])
+
 
     def test_a_tag_that_lands_on_another_digest_fails(self):
         with self.assertRaises(release_candidate.ReleaseError):
             self.promote(RebuildingRegistry(self.CANDIDATES))
+
+
+class PlatformsTest(unittest.TestCase):
+    def test_the_platforms_of_an_image_list_are_its_images_and_not_what_is_attached_to_them(self):
+        manifest = {"manifests": [
+            {"digest": "sha256:a", "platform": {"architecture": "amd64", "os": "linux"}},
+            {"digest": "sha256:b", "platform": {"architecture": "arm64", "os": "linux"}},
+            {"digest": "sha256:c", "platform": {"architecture": "unknown", "os": "unknown"}},
+        ]}
+
+        self.assertEqual(release_candidate.platforms_of("x:1", manifest), {"amd64": "sha256:a", "arm64": "sha256:b"})
+
+    def test_a_single_image_has_no_platforms_to_list(self):
+        with self.assertRaises(release_candidate.ReleaseError):
+            release_candidate.platforms_of("x:1", {"digest": "sha256:a"})
 
 
 if __name__ == "__main__":
