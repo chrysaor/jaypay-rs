@@ -85,6 +85,12 @@ impl Collector for LedgerGauges {
         )?;
         gauge(
             &mut encoder,
+            "jaypay_ledger_mismatched_account_balances",
+            "Accounts with a balance row whose booked amount differs from the sum of their lines in the ledger",
+            reconciliation.mismatched_account_balance_count as f64,
+        )?;
+        gauge(
+            &mut encoder,
             "jaypay_ledger_paid_ahead_of_bank",
             "Won refunded to members before the bank answered their transfer, open to claim from the bank or to recover",
             reconciliation.paid_ahead_of_bank as f64,

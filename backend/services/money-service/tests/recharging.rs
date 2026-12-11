@@ -271,3 +271,63 @@ async fn a_recharge_finished_in_a_transaction_that_rolls_back_leaves_no_trace() 
         Recharging::SettledNow(_)
     ));
 }
+
+async fn command_of(
+    money: &Money,
+    request_id: &str,
+) -> (Option<String>, String, String, Vec<String>) {
+    sqlx::query_as(
+        "SELECT caller, operation, result, entry_keys FROM ledger_command \
+         WHERE scope = 'CHANGE' AND business_id = $1",
+    )
+    .bind(request_id)
+    .fetch_one(money.database.pool())
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_top_up_has_one_record_of_its_command_that_follows_its_result_and_names_its_entries() {
+    let money = Money::start().await;
+    let member = new_member();
+    let credited = requested(&money, &member, 700).await;
+    let held = requested(&money, &member, 700).await;
+
+    finish(&money, &credited).await;
+    finish(&money, &credited).await;
+    fail(&money, &held).await;
+    let failed = command_of(&money, &held).await;
+    let mut transaction = money.database.pool().begin().await.unwrap();
+    hold_in_suspense(&mut *transaction, &held).await.unwrap();
+    transaction.commit().await.unwrap();
+    let in_suspense = command_of(&money, &held).await;
+    let mut transaction = money.database.pool().begin().await.unwrap();
+    release_from_suspense(&mut *transaction, &held)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+
+    let by_the_flow = Some("money-service".to_owned());
+    assert_eq!(
+        command_of(&money, &credited).await,
+        (
+            by_the_flow.clone(),
+            "TOP_UP".to_owned(),
+            "SUCCEEDED".to_owned(),
+            vec![credited.clone()]
+        )
+    );
+    assert_eq!(failed.2, "FAILED");
+    assert!(failed.3.is_empty());
+    assert_eq!(in_suspense.2, "ROLLBACK_UNCONFIRMED");
+    assert_eq!(in_suspense.3, vec![format!("{held}-held")]);
+    assert_eq!(
+        command_of(&money, &held).await,
+        (
+            by_the_flow,
+            "TOP_UP".to_owned(),
+            "FAILED".to_owned(),
+            vec![format!("{held}-held"), format!("{held}-released")]
+        )
+    );
+}

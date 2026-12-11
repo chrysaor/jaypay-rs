@@ -266,6 +266,8 @@ pub enum AccountType {
 }
 
 impl AccountType {
+    pub const WITH_A_BALANCE_ROW: [Self; 1] = [Self::MerchantPayables];
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Wallet => "WALLET",
@@ -430,6 +432,26 @@ pub struct Entry {
 }
 
 impl Entry {
+    pub fn changes_of_the_balance_rows(&self) -> Vec<(Account, i64)> {
+        let mut changes: Vec<(Account, i64)> = Vec::new();
+        for line in &self.lines {
+            if !AccountType::WITH_A_BALANCE_ROW.contains(&line.account.kind) {
+                continue;
+            }
+            match changes
+                .iter_mut()
+                .find(|(account, _)| *account == line.account)
+            {
+                Some((_, booked)) => *booked -= line.amount,
+                None => changes.push((line.account.clone(), -line.amount)),
+            }
+        }
+        changes.sort_by(|(one, _), (other, _)| {
+            (one.kind.name(), &one.owner).cmp(&(other.kind.name(), &other.owner))
+        });
+        changes
+    }
+
     pub fn found(key: &str, lines: Vec<Line>) -> Option<Self> {
         let balanced = lines
             .iter()
@@ -798,6 +820,15 @@ pub struct WalletMismatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountBalanceMismatch {
+    pub account_type: AccountType,
+    pub account_owner: String,
+    pub currency: String,
+    pub booked: i64,
+    pub ledger_balance: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventsAndJournal {
     pub membership_id: String,
     pub event_balance: i64,
@@ -830,6 +861,8 @@ pub struct Reconciliation {
     pub unbalanced_entries: i64,
     pub mismatched_wallet_count: i64,
     pub mismatched_wallets: Vec<WalletMismatch>,
+    pub mismatched_account_balance_count: i64,
+    pub mismatched_account_balances: Vec<AccountBalanceMismatch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -920,7 +953,20 @@ impl Reconciliation {
             unbalanced_entries,
             mismatched_wallet_count,
             mismatched_wallets,
+            mismatched_account_balance_count: 0,
+            mismatched_account_balances: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_account_balances(
+        mut self,
+        mismatched: i64,
+        shown: Vec<AccountBalanceMismatch>,
+    ) -> Self {
+        self.mismatched_account_balance_count = mismatched;
+        self.mismatched_account_balances = shown;
+        self
     }
 }
 

@@ -678,7 +678,8 @@ impl Stack {
     async fn starts_empty(&self, opening: &[i64]) {
         self.money
             .execute(
-                "DELETE FROM review_action; DELETE FROM ledger_line; DELETE FROM ledger_entry; \
+                "DELETE FROM review_action; DELETE FROM ledger_command; DELETE FROM account_balance; DELETE FROM account_balance_recount; DELETE FROM ledger_line; \
+                 DELETE FROM ledger_entry; \
                  DELETE FROM outlast_outbox; DELETE FROM outlast_inbox; \
                  DELETE FROM outlast_deadline; DELETE FROM outlast_saga; \
                  DELETE FROM outlast_event; DELETE FROM wallet_change; DELETE FROM wallet",

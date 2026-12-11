@@ -149,6 +149,8 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 
 const routesWithoutAScreenYet = [
   'POST /ledger/adjustments',
+  'GET /ledger/open-items',
+  'POST /ledger/account-balances/recount',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',
   'GET /merchants/[0-9]+/payouts',
@@ -225,6 +227,7 @@ describe('the admin console routes of the gateway', () => {
       'operator POST /money/reviews/[^/]+/resolve',
       'operator POST /ledger/adjustments',
       'operator POST /ledger/clearing/direct-top-ups/[^/]+/settle',
+      'operator POST /ledger/account-balances/recount',
       'operator POST /money/approvals/[0-9]+/approve',
       'admin POST /money/approvals/[0-9]+/approve-as-admin',
       'operator POST /money/approvals/[0-9]+/refuse',

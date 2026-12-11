@@ -1,0 +1,394 @@
+use sha2::{Digest, Sha256};
+
+use crate::domain::{ChangeType, PaidTwice, Payee, PaymentRefund};
+
+pub const FINGERPRINT_VERSION: i16 = 1;
+
+pub const TOP_UP_FLOW: &str = "money-service";
+
+pub fn staff_named(staff: &str) -> String {
+    format!("staff:{staff}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Operation {
+    TopUp,
+    Credit,
+    DebitToBank,
+    TransferToBank,
+    Payment,
+    Reversal,
+    Refund,
+    Payout,
+    PayoutConfirmation,
+    TransferConfirmation,
+    PaymentRefund,
+    BankClaimAnswer,
+    BankClaimPaidTwice,
+    BankClaimRecovery,
+    Adjustment,
+    DirectTopUpSettlement,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Change,
+    Reversal,
+    Payout,
+    PayoutConfirmation,
+    TransferConfirmation,
+    PaymentRefund,
+    BankClaimAnswer,
+    BankClaimPaidTwice,
+    BankClaimRecovery,
+    Adjustment,
+    DirectTopUpSettlement,
+}
+
+impl Scope {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Change => "CHANGE",
+            Self::Reversal => "REVERSAL",
+            Self::Payout => "PAYOUT",
+            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
+            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
+            Self::PaymentRefund => "PAYMENT_REFUND",
+            Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
+            Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
+            Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
+            Self::Adjustment => "ADJUSTMENT",
+            Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+        }
+    }
+}
+
+impl Operation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::TopUp => "TOP_UP",
+            Self::Credit => "CREDIT",
+            Self::DebitToBank => "DEBIT_TO_BANK",
+            Self::TransferToBank => "TRANSFER_TO_BANK",
+            Self::Payment => "PAYMENT",
+            Self::Reversal => "REVERSAL",
+            Self::Refund => "REFUND",
+            Self::Payout => "PAYOUT",
+            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
+            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
+            Self::PaymentRefund => "PAYMENT_REFUND",
+            Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
+            Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
+            Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
+            Self::Adjustment => "ADJUSTMENT",
+            Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+        }
+    }
+
+    pub fn scope(self) -> Scope {
+        match self {
+            Self::TopUp
+            | Self::Credit
+            | Self::DebitToBank
+            | Self::TransferToBank
+            | Self::Payment
+            | Self::Refund => Scope::Change,
+            Self::Reversal => Scope::Reversal,
+            Self::Payout => Scope::Payout,
+            Self::PayoutConfirmation => Scope::PayoutConfirmation,
+            Self::TransferConfirmation => Scope::TransferConfirmation,
+            Self::PaymentRefund => Scope::PaymentRefund,
+            Self::BankClaimAnswer => Scope::BankClaimAnswer,
+            Self::BankClaimPaidTwice => Scope::BankClaimPaidTwice,
+            Self::BankClaimRecovery => Scope::BankClaimRecovery,
+            Self::Adjustment => Scope::Adjustment,
+            Self::DirectTopUpSettlement => Scope::DirectTopUpSettlement,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Command {
+    caller: Option<String>,
+    operation: Operation,
+    business_id: String,
+    payload: Vec<(&'static str, String)>,
+}
+
+impl Command {
+    fn new(caller: Option<&str>, operation: Operation, business_id: &str) -> Self {
+        Self {
+            caller: caller.map(str::to_owned),
+            operation,
+            business_id: business_id.to_owned(),
+            payload: Vec::new(),
+        }
+    }
+
+    fn with(mut self, name: &'static str, value: impl ToString) -> Self {
+        self.payload.push((name, value.to_string()));
+        self
+    }
+
+    fn of_a_wallet(self, membership_id: &str, amount: i64) -> Self {
+        self.with("membershipId", membership_id)
+            .with("amount", amount)
+    }
+
+    pub fn top_up(request_id: &str, membership_id: &str, amount: i64) -> Self {
+        Self::new(Some(TOP_UP_FLOW), Operation::TopUp, request_id)
+            .of_a_wallet(membership_id, amount)
+    }
+
+    pub fn credit(
+        caller: Option<&str>,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Self {
+        Self::new(caller, Operation::Credit, request_id).of_a_wallet(membership_id, amount)
+    }
+
+    pub fn debit_to_bank(
+        caller: Option<&str>,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Self {
+        Self::new(caller, Operation::DebitToBank, request_id).of_a_wallet(membership_id, amount)
+    }
+
+    pub fn transfer_to_bank(
+        caller: Option<&str>,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Self {
+        Self::new(caller, Operation::TransferToBank, request_id).of_a_wallet(membership_id, amount)
+    }
+
+    pub fn payment(
+        caller: Option<&str>,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+        payee: &Payee,
+    ) -> Self {
+        Self::new(caller, Operation::Payment, request_id)
+            .of_a_wallet(membership_id, amount)
+            .with("merchantId", &payee.merchant_id)
+            .with("fee", payee.fee)
+    }
+
+    pub fn reversal(
+        caller: Option<&str>,
+        change_type: ChangeType,
+        request_id: &str,
+        membership_id: &str,
+        amount: i64,
+    ) -> Self {
+        Self::new(caller, Operation::Reversal, request_id)
+            .with("changeType", change_type.name())
+            .of_a_wallet(membership_id, amount)
+    }
+
+    pub fn refund(
+        caller: Option<&str>,
+        request_id: &str,
+        refunded_request_id: &str,
+        ahead_of_bank: bool,
+    ) -> Self {
+        Self::new(caller, Operation::Refund, request_id)
+            .with("refundedRequestId", refunded_request_id)
+            .with("aheadOfBank", ahead_of_bank)
+    }
+
+    pub fn payout(
+        caller: Option<&str>,
+        payment_id: &str,
+        debit_request_id: &str,
+        merchant_id: &str,
+        amount: i64,
+        offset: i64,
+    ) -> Self {
+        Self::new(caller, Operation::Payout, payment_id)
+            .with("debitRequestId", debit_request_id)
+            .with("merchantId", merchant_id)
+            .with("amount", amount)
+            .with("offset", offset)
+    }
+
+    pub fn payout_confirmation(caller: Option<&str>, payment_id: &str) -> Self {
+        Self::new(caller, Operation::PayoutConfirmation, payment_id)
+    }
+
+    pub fn transfer_confirmation(caller: Option<&str>, debit_request_id: &str) -> Self {
+        Self::new(caller, Operation::TransferConfirmation, debit_request_id)
+    }
+
+    pub fn payment_refund(caller: Option<&str>, refund: &PaymentRefund) -> Self {
+        Self::new(caller, Operation::PaymentRefund, &refund.key())
+            .with("debitRequestId", &refund.debit_request_id)
+            .with("payerId", &refund.payer_id)
+            .with("merchantId", &refund.merchant_id)
+            .with("amount", refund.amount)
+            .with("fee", refund.fee)
+            .with("afterPayout", refund.after_payout)
+    }
+
+    pub fn bank_claim_answer(
+        caller: Option<&str>,
+        debit_request_id: &str,
+        bank_paid: bool,
+    ) -> Self {
+        Self::new(caller, Operation::BankClaimAnswer, debit_request_id).with("bankPaid", bank_paid)
+    }
+
+    pub fn bank_claim_paid_twice(caller: Option<&str>, paid: &PaidTwice) -> Self {
+        Self::new(
+            caller,
+            Operation::BankClaimPaidTwice,
+            &paid.debit_request_id,
+        )
+        .with("paymentId", &paid.payment_id)
+        .with("merchantId", &paid.merchant_id)
+        .with("amount", paid.amount)
+    }
+
+    pub fn bank_claim_recovery(caller: Option<&str>, debit_request_id: &str) -> Self {
+        Self::new(caller, Operation::BankClaimRecovery, debit_request_id)
+    }
+
+    pub fn adjustment(
+        caller: Option<&str>,
+        entry_key: &str,
+        amount: i64,
+        incident: &str,
+        lines: &str,
+    ) -> Self {
+        Self::new(caller, Operation::Adjustment, entry_key)
+            .of_an_adjustment(amount, incident, lines)
+    }
+
+    pub fn direct_top_up_settlement(
+        caller: Option<&str>,
+        entry_key: &str,
+        amount: i64,
+        incident: &str,
+        lines: &str,
+    ) -> Self {
+        Self::new(caller, Operation::DirectTopUpSettlement, entry_key)
+            .of_an_adjustment(amount, incident, lines)
+    }
+
+    fn of_an_adjustment(self, amount: i64, incident: &str, lines: &str) -> Self {
+        self.with("amount", amount)
+            .with("incident", incident)
+            .with("lines", lines)
+    }
+
+    pub fn caller(&self) -> Option<&str> {
+        self.caller.as_deref()
+    }
+
+    pub fn operation(&self) -> Operation {
+        self.operation
+    }
+
+    pub fn business_id(&self) -> &str {
+        &self.business_id
+    }
+
+    pub fn fingerprint(&self) -> String {
+        let mut hash = Sha256::new();
+        let mut part = |text: &str| {
+            hash.update(u64::try_from(text.len()).unwrap_or(u64::MAX).to_be_bytes());
+            hash.update(text.as_bytes());
+        };
+        part(self.operation.name());
+        part(&self.business_id);
+        for (name, value) in &self.payload {
+            part(name);
+            part(value);
+        }
+        hash.finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    }
+
+    pub fn is(&self, recorded: &Recorded) -> Option<bool> {
+        (recorded.fingerprint_version == FINGERPRINT_VERSION)
+            .then(|| recorded.fingerprint == self.fingerprint())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Recorded {
+    pub fingerprint: String,
+    pub fingerprint_version: i16,
+    pub result: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn payee(merchant_id: &str, fee: i64) -> Payee {
+        Payee {
+            merchant_id: merchant_id.to_owned(),
+            fee,
+        }
+    }
+
+    #[test]
+    fn the_fingerprint_of_a_command_does_not_depend_on_its_caller() {
+        assert_eq!(
+            Command::credit(Some("payment-service"), "r-1", "7", 300).fingerprint(),
+            Command::credit(None, "r-1", "7", 300).fingerprint()
+        );
+    }
+
+    #[test]
+    fn every_field_of_a_command_changes_its_fingerprint() {
+        let command = Command::payment(None, "r-1", "7", 300, &payee("9", 3));
+        for other in [
+            Command::payment(None, "r-2", "7", 300, &payee("9", 3)),
+            Command::payment(None, "r-1", "8", 300, &payee("9", 3)),
+            Command::payment(None, "r-1", "7", 301, &payee("9", 3)),
+            Command::payment(None, "r-1", "7", 300, &payee("10", 3)),
+            Command::payment(None, "r-1", "7", 300, &payee("9", 4)),
+            Command::debit_to_bank(None, "r-1", "7", 300),
+            Command::transfer_to_bank(None, "r-1", "7", 300),
+        ] {
+            assert_ne!(command.fingerprint(), other.fingerprint(), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn two_fields_that_join_to_the_same_text_have_other_fingerprints() {
+        assert_ne!(
+            Command::credit(None, "r-1", "71", 2).fingerprint(),
+            Command::credit(None, "r-1", "7", 12).fingerprint()
+        );
+    }
+
+    #[test]
+    fn a_record_of_another_fingerprint_version_is_not_compared() {
+        let command = Command::credit(None, "r-1", "7", 300);
+        let recorded = Recorded {
+            fingerprint: command.fingerprint(),
+            fingerprint_version: FINGERPRINT_VERSION + 1,
+            result: "SUCCEEDED".to_owned(),
+        };
+        assert_eq!(command.is(&recorded), None);
+    }
+
+    #[test]
+    fn the_fingerprint_of_version_1_stays_what_it_was() {
+        assert_eq!(
+            Command::credit(None, "r-1", "7", 300).fingerprint(),
+            "c8d9f687d34de3ac9d74fc4a13b16a40c88d3395bf2479231f0632ca3ff7502d"
+        );
+    }
+}

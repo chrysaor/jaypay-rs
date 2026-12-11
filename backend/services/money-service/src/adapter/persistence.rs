@@ -5,7 +5,7 @@ use outlast::outbox::Wake;
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator, types::Json};
+use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, migrate::Migrator, types::Json};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
@@ -22,13 +22,14 @@ use crate::{
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, LateWork, Line,
-        MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
-        MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
+        Account, AccountBalanceMismatch, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf,
+        ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
+        LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
+        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
         RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
         WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
+    ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
 
 pub fn migrations() -> Migrator {
@@ -159,6 +160,16 @@ struct TopUpRow {
 struct MismatchRow {
     membership_id: String,
     wallet_balance: i64,
+    ledger_balance: i64,
+    mismatched: i64,
+}
+
+#[derive(FromRow)]
+struct AccountBalanceRow {
+    account_type: String,
+    account_owner: String,
+    currency: String,
+    booked: i64,
     ledger_balance: i64,
     mismatched: i64,
 }
@@ -375,6 +386,15 @@ impl Store for PgMoney {
             request_id,
         )
         .await
+    }
+
+    async fn command(
+        &self,
+        scope: Scope,
+        business_id: &str,
+    ) -> Result<Option<Recorded>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        Books::command(&mut *connection, scope, business_id).await
     }
 
     async fn wallets(&self, membership_ids: &[String]) -> Result<Vec<Wallet>, StoreFailed> {
@@ -604,8 +624,49 @@ impl Store for PgMoney {
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
+        let account_balances = sqlx::query_as::<_, AccountBalanceRow>(
+            "WITH ledger AS ( \
+                 SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
+                 WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency \
+             ) \
+             SELECT coalesce(b.account_type, l.account_type) AS account_type, \
+                    coalesce(b.account_owner, l.account_owner) AS account_owner, \
+                    coalesce(b.currency, l.currency) AS currency, \
+                    coalesce(b.booked, 0)::bigint AS booked, \
+                    coalesce(l.balance, 0)::bigint AS ledger_balance, \
+                    count(*) OVER () AS mismatched \
+             FROM account_balance b FULL JOIN ledger l \
+               ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
+              AND l.currency = b.currency \
+             WHERE coalesce(b.booked, 0) <> coalesce(l.balance, 0) \
+             ORDER BY 1, 2, 3 \
+             LIMIT $1",
+        )
+        .bind(mismatches_shown)
+        .bind(
+            AccountType::WITH_A_BALANCE_ROW
+                .iter()
+                .map(|kind| kind.name().to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         let mismatched_wallet_count = mismatches.first().map_or(0, |row| row.mismatched);
+        let mismatched_account_balances = account_balances.first().map_or(0, |row| row.mismatched);
+        let account_balances = account_balances
+            .into_iter()
+            .map(|row| {
+                Ok(AccountBalanceMismatch {
+                    account_type: account_type(&row.account_type)?,
+                    account_owner: row.account_owner,
+                    currency: row.currency,
+                    booked: row.booked,
+                    ledger_balance: row.ledger_balance,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
         Ok(Reconciliation::of(
             &debits,
             &open_items,
@@ -621,7 +682,8 @@ impl Store for PgMoney {
                     ledger_balance: row.ledger_balance,
                 })
                 .collect(),
-        ))
+        )
+        .with_account_balances(mismatched_account_balances, account_balances))
     }
 
     async fn merchant_ledgers(
@@ -1023,6 +1085,57 @@ impl Books for PgConnection {
         .await
     }
 
+    async fn command(
+        &mut self,
+        scope: Scope,
+        business_id: &str,
+    ) -> Result<Option<Recorded>, StoreFailed> {
+        let row = sqlx::query(
+            "SELECT fingerprint, fingerprint_version, result FROM ledger_command \
+             WHERE scope = $1 AND business_id = $2",
+        )
+        .bind(scope.name())
+        .bind(business_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(row.map(|row| Recorded {
+            fingerprint: row.get("fingerprint"),
+            fingerprint_version: row.get("fingerprint_version"),
+            result: row.get("result"),
+        }))
+    }
+
+    async fn record_command(
+        &mut self,
+        command: &Command,
+        result: &str,
+        entry_keys: &[&str],
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO ledger_command \
+             (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (scope, business_id) DO UPDATE SET result = EXCLUDED.result, result_at = now(), \
+             entry_keys = ledger_command.entry_keys || ARRAY(SELECT key FROM unnest($8::text[]) AS key \
+             WHERE key <> ALL (ledger_command.entry_keys)) \
+             WHERE ledger_command.fingerprint = EXCLUDED.fingerprint \
+             AND ledger_command.fingerprint_version = EXCLUDED.fingerprint_version",
+        )
+        .bind(command.operation().scope().name())
+        .bind(command.business_id())
+        .bind(command.operation().name())
+        .bind(command.caller())
+        .bind(command.fingerprint())
+        .bind(FINGERPRINT_VERSION)
+        .bind(result)
+        .bind(entry_keys)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn settle(
         &mut self,
         request_id: &str,
@@ -1202,6 +1315,19 @@ impl Books for PgConnection {
         .rows_affected();
         if claimed == 0 {
             return Ok(false);
+        }
+        for (account, booked) in entry.changes_of_the_balance_rows() {
+            sqlx::query(
+                "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
+                 ON CONFLICT (account_type, account_owner, currency) DO UPDATE \
+                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now()",
+            )
+            .bind(account.kind.name())
+            .bind(&account.owner)
+            .bind(booked)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
         }
         for line in &entry.lines {
             sqlx::query(

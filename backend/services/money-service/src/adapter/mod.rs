@@ -1,4 +1,5 @@
 pub mod approvals;
+pub mod balance_rows;
 pub mod bank_balance;
 pub mod banking;
 pub mod flow;

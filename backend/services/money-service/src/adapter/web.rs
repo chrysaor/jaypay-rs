@@ -33,6 +33,7 @@ use crate::{
     AMOUNT_MAX,
     adapter::{
         approvals::{self, Adjustment, AdjustmentLine, StaffActions},
+        balance_rows,
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
         flow::Flow,
@@ -46,13 +47,16 @@ use crate::{
         VoidFailed,
     },
     domain::{
-        BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange, ChangeType, Clearing,
-        ComparedDay, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, PaidTwice, Payee, PaymentRefund, Reason, ReasonCode,
-        Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
+        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, LateDeadline,
+        LateMessage, LateWork, MerchantLedger, MerchantLedgerPage, MerchantLedgers, PaidTwice,
+        Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution,
+        Review, SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
+        well_formed_request_id,
     },
 };
+
+const CURRENCY: &str = "KRW";
 
 pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
@@ -539,7 +543,12 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
         may_act_for(&headers, body.target_membership_id.as_deref())?;
         let command = body.command()?;
         let change = money
-            .increase(&command.request_id, &command.membership_id, command.amount)
+            .increase(
+                service_named(&headers),
+                &command.request_id,
+                &command.membership_id,
+                command.amount,
+            )
             .await?;
         Ok(ChangeDetail::from(change))
     };
@@ -583,6 +592,7 @@ async fn void(
         let command = body.command()?;
         let voiding = money
             .void(
+                service_named(&headers),
                 change_type,
                 &command.request_id,
                 &command.membership_id,
@@ -616,18 +626,23 @@ async fn decrease(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
         let command = body.command()?;
         let (request_id, membership_id, amount) =
             (&command.request_id, &command.membership_id, command.amount);
+        let caller = service_named(&headers);
         let change = match body.payee(&command)? {
             Some(payee) => {
                 money
-                    .pay_merchant(request_id, membership_id, amount, &payee)
+                    .pay_merchant(caller, request_id, membership_id, amount, &payee)
                     .await?
             }
             None if body.bank_transfer == Some(true) => {
                 money
-                    .transfer_to_bank_account(request_id, membership_id, amount)
+                    .transfer_to_bank_account(caller, request_id, membership_id, amount)
                     .await?
             }
-            None => money.decrease(request_id, membership_id, amount).await?,
+            None => {
+                money
+                    .decrease(caller, request_id, membership_id, amount)
+                    .await?
+            }
         };
         Ok(ChangeDetail::from(change))
     };
@@ -641,7 +656,12 @@ async fn refund(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes
         let refunded_request_id = self::request_id(sent.refunded_request_id.read()?)?;
         let ahead_of_bank = sent.ahead_of_bank.read()?.unwrap_or(false);
         let change = money
-            .refund(&request_id, &refunded_request_id, ahead_of_bank)
+            .refund(
+                service_named(&headers),
+                &request_id,
+                &refunded_request_id,
+                ahead_of_bank,
+            )
             .await?;
         Ok(ChangeDetail::from(change))
     };
@@ -946,6 +966,12 @@ struct ActingSent {
     lines: Sent<Vec<AdjustmentLine>>,
     #[serde(default)]
     outcome: Sent<String>,
+    #[serde(default, rename = "accountType")]
+    account_type: Sent<String>,
+    #[serde(default, rename = "accountOwner")]
+    account_owner: Sent<String>,
+    #[serde(default)]
+    currency: Sent<String>,
 }
 
 #[derive(Deserialize)]
@@ -1084,9 +1110,14 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
+        .route("/ledger/open-items", get(open_items))
         .route(
             "/ledger/clearing/direct-top-ups/{requestId}/settle",
             post(settle_direct_top_up),
+        )
+        .route(
+            "/ledger/account-balances/recount",
+            post(recount_balance_row),
         )
         .route(ALONE_ROUTE, post(record_alone))
         .route("/ledger/bank-claims/answer", post(answer_bank_claim))
@@ -1126,6 +1157,12 @@ async fn gated(
     })
 }
 
+fn asked_by(headers: &HeaderMap) -> Option<String> {
+    jaypay_common::staff::staff_named(headers)
+        .map(crate::ledger::staff_named)
+        .or_else(|| service_named(headers).map(str::to_owned))
+}
+
 fn staff_reason_of(reason: &Reason) -> StaffReason {
     StaffReason {
         code: reason.code.name(),
@@ -1147,26 +1184,103 @@ fn store_failed(failure: sqlx::Error) -> Refused {
     Refused::Failed
 }
 
+fn older_than(pairs: &[(String, String)]) -> Result<i64, Refused> {
+    match single(pairs, "olderThanSeconds") {
+        Ok(None) => Ok(0),
+        Ok(Some(seconds)) => seconds.parse::<u32>().map(i64::from).map_err(|_| ()),
+        Err(()) => Err(()),
+    }
+    .map_err(|()| {
+        Refused::from(Rejection::new(
+            "INVALID_AGE",
+            "Send olderThanSeconds once, as a whole number of seconds from 0.",
+        ))
+    })
+}
+
+async fn open_items(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let account = single(&pairs, "account")
+            .ok()
+            .flatten()
+            .and_then(AccountType::named)
+            .filter(|account| approvals::WITH_OPEN_ITEMS.contains(account))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_ACCOUNT_OF_OPEN_ITEMS",
+                    "Send account once, as BANK_TRANSFER_CLEARING, DIRECT_TOP_UP_CLEARING or RECHARGE_SUSPENSE.",
+                ))
+            })?;
+        let older_than = older_than(&pairs)?;
+        approvals::open_items(staff.money.store().pool(), account, older_than)
+            .await
+            .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn open_direct_top_ups(
     State(staff): Staff,
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
-        let older_than = match single(&pairs, "olderThanSeconds") {
-            Ok(None) => Ok(0),
-            Ok(Some(seconds)) => seconds.parse::<u32>().map(i64::from).map_err(|_| ()),
-            Err(()) => Err(()),
-        }
-        .map_err(|()| {
-            Refused::from(Rejection::new(
-                "INVALID_AGE",
-                "Send olderThanSeconds once, as a whole number of seconds from 0.",
-            ))
-        })?;
+        let older_than = older_than(&pairs)?;
         approvals::open_direct_top_ups(staff.money.store().pool(), older_than)
             .await
             .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn recount_balance_row(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let kind = acting.sent.account_type.read().ok().flatten();
+        let owner = acting.sent.account_owner.read().ok().flatten();
+        let currency = match acting.sent.currency.read() {
+            Ok(None) => Some(CURRENCY.to_owned()),
+            Ok(Some(currency)) => Some(currency),
+            Err(_) => None,
+        }
+        .filter(|currency| currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()));
+        let account = kind
+            .as_deref()
+            .and_then(AccountType::named)
+            .filter(|kind| AccountType::WITH_A_BALANCE_ROW.contains(kind))
+            .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
+        let (Some(account), Some(currency)) = (account, currency) else {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_ACCOUNT_TO_RECOUNT",
+                "Send the accountType MERCHANT_PAYABLES, the accountOwner, and the currency as three capital letters or not at all. Only an account with a balance row is counted again.",
+            )));
+        };
+        let by = staff_reason_of(&acting.reason);
+        let written = async {
+            let mut transaction = pool.begin().await?;
+            let recounted =
+                balance_rows::recount(&mut transaction, &account, &currency, &by).await?;
+            if recounted.is_some() {
+                transaction.commit().await?;
+            }
+            Ok::<_, sqlx::Error>(recounted)
+        };
+        written.await.map_err(store_failed)?.ok_or_else(|| {
+            Refused::Conflict(Rejection::new(
+                "ACCOUNT_BALANCE_NOT_DIFFERENT",
+                "The balance row of that account is equal to the sum of its lines. Nothing was changed.",
+            ))
+        })
     };
     answered(uri.path(), answer.await)
 }
@@ -1383,7 +1497,12 @@ async fn answer_bank_claim(
                 )));
             }
         };
-        match staff.money.answer_bank_claim(&debit, bank_paid).await {
+        let caller = asked_by(&headers);
+        match staff
+            .money
+            .answer_bank_claim(caller.as_deref(), &debit, bank_paid)
+            .await
+        {
             Ok(status) => Ok(ClaimAnswered {
                 request_id: debit,
                 status: status.name(),
@@ -1435,7 +1554,12 @@ async fn claim_paid_twice(
         let refused = |error: &'static str, message: &'static str| {
             Err(Refused::Conflict(Rejection::new(error, message)))
         };
-        match staff.money.claim_payout_paid_twice(&paid).await {
+        let caller = asked_by(&headers);
+        match staff
+            .money
+            .claim_payout_paid_twice(caller.as_deref(), &paid)
+            .await
+        {
             Ok(status) => Ok(ClaimAnswered {
                 request_id: paid.debit_request_id,
                 status: status.name(),
@@ -1451,6 +1575,10 @@ async fn claim_paid_twice(
             Err(PaidTwiceFailed::NotTheMerchant) => refused(
                 "NOT_THE_MERCHANT_OF_THE_PAYOUT",
                 "The payout of this payment went to another merchant.",
+            ),
+            Err(PaidTwiceFailed::RecordedOtherwise) => refused(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different transfer.",
             ),
             Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
         }
@@ -1705,7 +1833,7 @@ async fn record_payout(
             fee: payout_fee(fee)?,
             offset: payout_offset(offset.read()?, sent)?,
         };
-        money.record_payout(&asked).await?;
+        money.record_payout(service_named(&headers), &asked).await?;
         let PayoutRequest {
             payment_id,
             merchant_id,
@@ -1788,7 +1916,7 @@ async fn record_refund(
             fee: refund_fee(fields.fee.read()?, sent)?,
             after_payout: fields.after_payout.read()?.unwrap_or(false),
         };
-        money.record_refund(&asked).await?;
+        money.record_refund(service_named(&headers), &asked).await?;
         Ok(RefundDetail {
             entry_key: asked.key(),
             payment_id: asked.payment_id,
@@ -1816,7 +1944,9 @@ async fn confirm_payout(
         let sent = body::read::<ConfirmedSent>(&headers, &body)?
             .payment_id
             .read()?;
-        money.confirm_payout(&payment_id(sent.clone())?).await?;
+        money
+            .confirm_payout(service_named(&headers), &payment_id(sent.clone())?)
+            .await?;
         Ok(PayoutConfirmation { payment_id: sent })
     };
     answered(uri.path(), answer.await)
@@ -1838,7 +1968,9 @@ async fn confirm_transfer(
         let sent = body::read::<ConfirmedSent>(&headers, &body)?
             .request_id
             .read()?;
-        money.confirm_transfer(&request_id(sent.clone())?).await?;
+        money
+            .confirm_transfer(service_named(&headers), &request_id(sent.clone())?)
+            .await?;
         Ok(TransferConfirmation { request_id: sent })
     };
     answered(uri.path(), answer.await)
@@ -1858,6 +1990,28 @@ impl From<Clearing> for ClearingDetail {
             balance: clearing.balance,
             items: clearing.items,
             oldest_item_age_seconds: clearing.oldest_item_age_seconds,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountBalanceDetail {
+    account_type: &'static str,
+    account_owner: String,
+    currency: String,
+    booked: i64,
+    ledger_balance: i64,
+}
+
+impl From<AccountBalanceMismatch> for AccountBalanceDetail {
+    fn from(mismatch: AccountBalanceMismatch) -> Self {
+        Self {
+            account_type: mismatch.account_type.name(),
+            account_owner: mismatch.account_owner,
+            currency: mismatch.currency,
+            booked: mismatch.booked,
+            ledger_balance: mismatch.ledger_balance,
         }
     }
 }
@@ -1900,6 +2054,8 @@ struct ReconciliationDetail {
     adjustments: i64,
     bank_claims: i64,
     bank_claims_difference: i64,
+    mismatched_account_balance_count: i64,
+    mismatched_account_balances: Vec<AccountBalanceDetail>,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -1925,6 +2081,12 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .mismatched_wallets
                 .into_iter()
                 .map(MismatchDetail::from)
+                .collect(),
+            mismatched_account_balance_count: reconciliation.mismatched_account_balance_count,
+            mismatched_account_balances: reconciliation
+                .mismatched_account_balances
+                .into_iter()
+                .map(AccountBalanceDetail::from)
                 .collect(),
         }
     }

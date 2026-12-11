@@ -75,12 +75,14 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
+| money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
 | money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustments` |
+| money-service | POST | `/ledger/account-balances/recount` |
 | money-service | POST | `/ledger/bank-claims/answer` |
 | money-service | POST | `/ledger/bank-claims/paid-twice` |
 | money-service | POST | `/ledger/bank-claims/recover` |
@@ -1153,7 +1155,7 @@ Errors: 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN`, 403 `STAFF
 Every change of a balance takes a JSON body with `requestId`, `targetMembershipId` and `amount`, except a refund, which takes `requestId` and `refundedRequestId`.
 
 - `amount` is a whole number from 1 to 10000000. Any other amount answers 400 with `{"error":"INVALID_AMOUNT"}` and writes nothing.
-- `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id records a `wallet_change` row under it. A repeated request answers with the result of the first and changes nothing. A request that reuses an id for another member, direction or amount answers 409 with `{"error":"REQUEST_ID_REUSED"}`. A missing or malformed id answers 400 with `{"error":"INVALID_REQUEST_ID"}`.
+- `requestId` is 1 to 64 letters, digits, `-` or `_`, chosen by the caller. The first request with an id records a `wallet_change` row under it. A repeated request answers with the result of the first and changes nothing. A request that reuses an id for another member, direction or amount answers 409 with `{"error":"REQUEST_ID_REUSED"}`, and so does one that reuses it for another merchant or fee, for the other kind of debit, with or without `bankTransfer`, or for the refund of another debit, when the first was recorded in `ledger_command`. A missing or malformed id answers 400 with `{"error":"INVALID_REQUEST_ID"}`.
 - `wallet` holds one row per member, a unique `membership_id`, and a `bigint` balance that a check constraint keeps at or above 0. An increase is one `INSERT ... ON CONFLICT DO UPDATE` that adds the amount, so concurrent top-ups all count and a first top-up creates the only row. A decrease is one `UPDATE ... WHERE balance >= amount`, so it fails instead of going below 0.
 - The answer carries `moneyChangingRequestId`, the request id, `moneyChangingType` `1` for an increase or `2` for a decrease, `moneyChangingResultStatus` `1` for success, `2` for failure, `0` while a saga top-up is still running, or `3` for a saga top-up whose rollback banking-service never confirmed, and `amount`.
 
@@ -1294,11 +1296,26 @@ Response body: `object`
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
+### GET `/ledger/open-items`
+
+`GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
+
+Response body: `list of object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `amount` | integer | yes |
+| `openedAt` | string | yes |
+| `ageSeconds` | integer | yes |
+
 ### GET `/ledger/reconciliation`
 
 `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
 
-`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
+`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked` and `ledgerBalance`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
 Request body: none
 
@@ -1322,6 +1339,13 @@ Response body: `object`
 | `feeRevenue` | `int64` |
 | `merchantPayables` | `int64` |
 | `merchantReceivables` | `int64` |
+| `mismatchedAccountBalanceCount` | `int64` |
+| `mismatchedAccountBalances` | `list of object` |
+| `mismatchedAccountBalances[].accountOwner` | `string` |
+| `mismatchedAccountBalances[].accountType` | `string` |
+| `mismatchedAccountBalances[].booked` | `int64` |
+| `mismatchedAccountBalances[].currency` | `string` |
+| `mismatchedAccountBalances[].ledgerBalance` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |
@@ -1470,6 +1494,32 @@ Response body: `object`
 | `lines[].amount` | `int64` |
 | `proposedBy` | `string` |
 
+### POST `/ledger/account-balances/recount`
+
+`POST /ledger/account-balances/recount` sets the balance row of one account to the sum of its lines, with `accountType`, `accountOwner`, `reasonCode` and `reason`, and the staff member from `X-JayPay-Staff`. `currency` is three capital letters and `KRW` when it is not sent. Only an account with a balance row is counted again, which is `MERCHANT_PAYABLES`, and anything else answers 400 `INVALID_ACCOUNT_TO_RECOUNT`. It takes the row before it reads the lines, so it waits for an entry that is being written and counts its lines. No ledger entry is written and no money moves. A row of `account_balance_recount` keeps the amount before, `null` when the account had no row, the amount after, the staff member, the reason and the reference. A row that is equal to its lines answers 409 `ACCOUNT_BALANCE_NOT_DIFFERENT` and writes nothing. Decision [0129](decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md).
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | no |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `recountId` | integer | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `bookedBefore` | integer or null | yes |
+| `bookedAfter` | integer | yes |
+
 ### POST `/ledger/bank-claims/answer`
 
 `POST /ledger/bank-claims/answer` reads `requestId`, the request id of the debit of a remittance refunded ahead of the bank, and `bankPaid`, and settles its claim once. Only remittance-service calls it.
@@ -1490,7 +1540,7 @@ Response body: `object`
 
 ### POST `/ledger/bank-claims/paid-twice`
 
-`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise. Only payment-service calls it.
+`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise, and 409 `REQUEST_ID_REUSED` when the claim of that `requestId` was booked for another payment, merchant or amount. Only payment-service calls it.
 
 Request body: `object`
 

@@ -141,6 +141,14 @@ groups:
         expr: jaypay_ledger_unbalanced_entries != 0
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} entries whose lines do not add up to 0
+      - alert: AccountBalanceRowDiffersFromItsLines
+        labels:
+          severity: warning
+          service: money-service
+        expr: jaypay_ledger_mismatched_account_balances != 0
+        for: 10m
+        annotations:
+          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
       - alert: LedgerNotReconciled
         labels:
           severity: critical
