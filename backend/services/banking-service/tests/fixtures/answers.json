@@ -1,0 +1,950 @@
+[
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-1\",\"bankName\":\"KB bank\",\"membershipId\":\"1\",\"valid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-1",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "1",
+      "registeredBankAccountId": "1"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-2\",\"bankName\":\"KB bank\",\"membershipId\":\"2\",\"valid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-2",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "2",
+      "registeredBankAccountId": "2"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5000}",
+    "body": {
+      "bankDecision": "ACCEPTED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 5000,
+      "moneyMoved": true,
+      "refusalCode": null,
+      "refusalMessage": null,
+      "requestId": "answers-1",
+      "toBankAccountNumber": "222",
+      "toBankName": "KB bank",
+      "transferStatus": "SUCCEEDED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-2\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"x-refused\", \"moneyAmount\": 5000}",
+    "body": {
+      "bankDecision": "REFUSED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 5000,
+      "moneyMoved": false,
+      "refusalCode": "OTHER",
+      "refusalMessage": "The bank refused the transfer",
+      "requestId": "answers-2",
+      "toBankAccountNumber": "x-refused",
+      "toBankName": "KB bank",
+      "transferStatus": "FAILED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-3\",\"bankName\":\"KB bank\",\"membershipId\":\"1\",\"valid\":false}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-3",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": false,
+      "membershipId": "1",
+      "registeredBankAccountId": "3"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-4\",\"bankName\":\"KB bank\",\"membershipId\":\"2\",\"valid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-4",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "2",
+      "registeredBankAccountId": "4"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /banking/account/1",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-3",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": false,
+      "membershipId": "1",
+      "registeredBankAccountId": "3"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /banking/account/2",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-4",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "2",
+      "registeredBankAccountId": "4"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /banking/account/9",
+    "body": "",
+    "status": 404
+  },
+  {
+    "ask": "GET /banking/account/x",
+    "body": "",
+    "status": 404
+  },
+  {
+    "ask": "GET /banking/account/%20",
+    "body": "",
+    "status": 404
+  },
+  {
+    "ask": "GET /banking/account/",
+    "body": {
+      "error": "Not Found",
+      "path": "/banking/account/",
+      "status": 404,
+      "timestamp": "{time}"
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /banking/account/1/x",
+    "body": {
+      "error": "Not Found",
+      "path": "/banking/account/1/x",
+      "status": 404,
+      "timestamp": "{time}"
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /banking/info",
+    "body": {
+      "error": "Method Not Allowed",
+      "path": "/banking/info",
+      "status": 405,
+      "timestamp": "{time}"
+    },
+    "status": 405
+  },
+  {
+    "ask": "GET /banking/nowhere",
+    "body": {
+      "error": "Not Found",
+      "path": "/banking/nowhere",
+      "status": 404,
+      "timestamp": "{time}"
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /banking/account/1 x-jaypay-customer-site=true x-jaypay-member-id=1",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-3",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": false,
+      "membershipId": "1",
+      "registeredBankAccountId": "3"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /banking/account/2 x-jaypay-customer-site=true x-jaypay-member-id=1",
+    "body": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "status": 403
+  },
+  {
+    "ask": "GET /banking/account/1 x-jaypay-customer-site=true",
+    "body": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "status": 403
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5000}",
+    "body": {
+      "bankDecision": "ACCEPTED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 5000,
+      "moneyMoved": true,
+      "refusalCode": null,
+      "refusalMessage": null,
+      "requestId": "answers-1",
+      "toBankAccountNumber": "222",
+      "toBankName": "KB bank",
+      "transferStatus": "SUCCEEDED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-2\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"x-refused\", \"moneyAmount\": 5000}",
+    "body": {
+      "bankDecision": "REFUSED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 5000,
+      "moneyMoved": false,
+      "refusalCode": "OTHER",
+      "refusalMessage": "The bank refused the transfer",
+      "requestId": "answers-2",
+      "toBankAccountNumber": "x-refused",
+      "toBankName": "KB bank",
+      "transferStatus": "FAILED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"222\", \"moneyAmount\": 5001}",
+    "body": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different transfer."
+    },
+    "status": 409
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\": \"answers-1\", \"toBankName\": \"KB bank\", \"toBankAccountNumber\": \"223\", \"moneyAmount\": 5000}",
+    "body": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different transfer."
+    },
+    "status": 409
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-0\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":100}",
+    "body": {
+      "bankDecision": "ACCEPTED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 100,
+      "moneyMoved": true,
+      "refusalCode": null,
+      "refusalMessage": null,
+      "requestId": "answers-transfer-0",
+      "toBankAccountNumber": "1",
+      "toBankName": "KB",
+      "transferStatus": "SUCCEEDED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-1\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":10000000}",
+    "body": {
+      "bankDecision": "ACCEPTED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 10000000,
+      "moneyMoved": true,
+      "refusalCode": null,
+      "refusalMessage": null,
+      "requestId": "answers-transfer-1",
+      "toBankAccountNumber": "1",
+      "toBankName": "KB",
+      "transferStatus": "SUCCEEDED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-2\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":null}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-3\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":0}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-4\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":-1}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-5\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":10000001}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-6\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1.5}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-7\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1e30}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a moneyAmount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-8\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":true}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-9\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":[1]}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-10\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":{}}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-11\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"0x10\"}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-12\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"NaN\"}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-13\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":\"1e99999999999\"}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-14\",\"toBankName\":\" \",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "body": {
+      "error": "INVALID_BANK_ACCOUNT",
+      "message": "Send the bank name and account number of the receiving account."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-15\",\"toBankName\":\"KB\",\"moneyAmount\":1}",
+    "body": {
+      "error": "INVALID_BANK_ACCOUNT",
+      "message": "Send the bank name and account number of the receiving account."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-16\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"x-refused\",\"moneyAmount\":1}",
+    "body": {
+      "bankDecision": "REFUSED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 1,
+      "moneyMoved": false,
+      "refusalCode": "OTHER",
+      "refusalMessage": "The bank refused the transfer",
+      "requestId": "answers-transfer-16",
+      "toBankAccountNumber": "x-refused",
+      "toBankName": "KB",
+      "transferStatus": "FAILED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-17\",\"fromBankName\":\"jaypay\",\"fromBankAccountNumber\":\"7\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":2}",
+    "body": {
+      "bankDecision": "ACCEPTED",
+      "fromBankAccountNumber": "123-333-9999",
+      "fromBankName": "jaypay-company",
+      "moneyAmount": 2,
+      "moneyMoved": true,
+      "refusalCode": null,
+      "refusalMessage": null,
+      "requestId": "answers-transfer-17",
+      "toBankAccountNumber": "1",
+      "toBankName": "KB",
+      "transferStatus": "SUCCEEDED"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"has space\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"\",\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"toBankName\":\"KB\",\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"requestId\":\"answers-transfer-21\",\"toBankName\":{},\"toBankAccountNumber\":\"1\",\"moneyAmount\":1}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json ",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json ",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json ",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register-eda",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json ",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json not json",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json not json",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json not json",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register-eda",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json not json",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json null",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json null",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json null",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register-eda",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json null",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json []",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json []",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json []",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register-eda",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json []",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json \"x\"",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json \"x\"",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json \"x\"",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register-eda",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json \"x\"",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/firmbanking/request application/json {\"bankName\":\"KB\",}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, both bank accounts and moneyAmount."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankName\":\"KB\",}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json {\"bankName\":\"KB\",}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register-eda",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankName\":\"KB\",}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"1\",\"valid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "1",
+      "registeredBankAccountId": "5"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"1\",\"valid\":true}",
+    "body": {
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"3\",\"valid\":true}",
+    "body": {
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"404\",\"valid\":true}",
+    "body": {
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"5\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_NOT_CONFIRMED",
+      "message": "The member could not be checked, so nothing was registered. Send the same request again."
+    },
+    "status": 503
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"5\",\"valid\":true}",
+    "body": {
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"7\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_NOT_CONFIRMED",
+      "message": "The member could not be checked, so nothing was registered. Send the same request again."
+    },
+    "status": 503
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"7\",\"valid\":true}",
+    "body": {
+      "bankAccountNumber": "100-6",
+      "bankName": "KB bank",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"membershipId\":\"12\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"valid\":true,\"unknown\":[1]}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "1",
+      "bankName": "KB",
+      "linkedStatusIsValid": true,
+      "membershipId": "12",
+      "registeredBankAccountId": "6"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/info application/json {\"membershipId\":\"12\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"valid\":true,\"unknown\":[1]}",
+    "body": {
+      "bankAccountNumber": "1",
+      "bankName": "KB",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"membershipId\":\"1\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"isValid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "1",
+      "bankName": "KB",
+      "linkedStatusIsValid": false,
+      "membershipId": "1",
+      "registeredBankAccountId": "7"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/info application/json {\"membershipId\":\"1\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"isValid\":true}",
+    "body": {
+      "bankAccountNumber": "1",
+      "bankName": "KB",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"membershipId\":\"1\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"valid\":\"maybe\"}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json {\"membershipId\":\"1\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"valid\":\"maybe\"}",
+    "body": {
+      "bankAccountNumber": "1",
+      "bankName": "KB",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"membershipId\":\"1\",\"bankName\":{\"x\":1}}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/account/register",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json {\"membershipId\":\"1\",\"bankName\":{\"x\":1}}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/banking/info",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /banking/info application/json {\"bankName\":\"KB\",\"bankAccountNumber\":\"1\"}",
+    "body": {
+      "bankAccountNumber": "1",
+      "bankName": "KB",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/info application/json {}",
+    "body": {
+      "bankAccountNumber": null,
+      "bankName": null,
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register x-jaypay-customer-site=true x-jaypay-member-id=1 application/json {\"bankAccountNumber\":\"100-5\",\"bankName\":\"KB bank\",\"membershipId\":\"1\",\"valid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-5",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "1",
+      "registeredBankAccountId": "8"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register x-jaypay-customer-site=true x-jaypay-member-id=1 application/json {\"bankAccountNumber\":\"100-5\",\"bankName\":\"KB bank\",\"membershipId\":\"2\",\"valid\":true}",
+    "body": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "status": 403
+  },
+  {
+    "ask": "POST /banking/account/register x-jaypay-customer-site=true x-jaypay-member-id=1 application/json {\"bankName\":\"KB\"}",
+    "body": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "status": 403
+  },
+  {
+    "ask": "POST /banking/firmbanking/request text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/banking/firmbanking/request",
+      "status": 415,
+      "timestamp": "{time}"
+    },
+    "status": 415
+  },
+  {
+    "ask": "POST /banking/account/register text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/banking/account/register",
+      "status": 415,
+      "timestamp": "{time}"
+    },
+    "status": 415
+  },
+  {
+    "ask": "POST /banking/account/register-eda text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/banking/account/register-eda",
+      "status": 415,
+      "timestamp": "{time}"
+    },
+    "status": 415
+  },
+  {
+    "ask": "POST /banking/info text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/banking/info",
+      "status": 415,
+      "timestamp": "{time}"
+    },
+    "status": 415
+  },
+  {
+    "ask": "POST /banking/account/register-eda application/json {\"bankAccountNumber\":\"100-12\",\"bankName\":\"KB bank\",\"membershipId\":\"12\",\"valid\":true}",
+    "body": "",
+    "status": 200
+  },
+  {
+    "ask": "GET /banking/account/1",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-5",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "1",
+      "registeredBankAccountId": "8"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /banking/account/12",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-12",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "12",
+      "registeredBankAccountId": "9"
+    },
+    "status": 200
+  }
+]
