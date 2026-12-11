@@ -60,6 +60,16 @@ From the release after 0.18.0, each image of a release candidate carries an atte
 gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0 --repo chrysaor/jaypay-rs --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml
 ```
 
+Each platform of an image also carries two lists of what it holds, one in CycloneDX and one in SPDX, written by Trivy and attested the same way. A service is built with `cargo auditable build`, which writes its crates into the binary, so the lists and the image scan name them. A list belongs to the digest of a platform, not to the digest a tag names, so read that digest first:
+
+```
+docker buildx imagetools inspect ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://cyclonedx.org/bom
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service@sha256:<digest of the platform> --repo chrysaor/jaypay-rs --predicate-type https://spdx.dev/Document/v2.3
+```
+
+`make sboms IMAGE=<repository>@<digest> NAME=<file name>` writes both lists of an image to `build/sbom`.
+
 The cluster does not check it yet. See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
 
 ## Image findings
@@ -79,7 +89,7 @@ Fix a finding by moving to an image that has the fix, the next release of the up
 
 ## Admin console access
 
-The admin console requires a staff account in the Keycloak realm `staff`. Keycloak stores the passwords, signs staff in with the Authorization Code flow and PKCE, and locks an account for a minute after 5 wrong passwords in a row, longer with each further failure up to 15 minutes. The gateway checks the Keycloak token's signature, issuer, audience and expiry, and the role of the route, before it forwards an `/api` request. The roles viewer, operator and admin, the decision table and the password policy are described in [infra/docker/README.md](infra/docker/README.md#staff-accounts) and [docs/architecture.md](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md#admin-console-sign-in-through-keycloak).
+The admin console requires a staff account in the Keycloak realm `staff`. Keycloak stores the passwords, signs staff in with the Authorization Code flow and PKCE, and locks an account for a minute after 5 wrong passwords in a row, longer with each further failure up to 15 minutes. The gateway checks the Keycloak token's signature, issuer, audience and expiry, and the role of the route, before it forwards an `/api` request. The roles viewer, operator and admin, the decision table and the password policy are described in [infra/docker/README.md](infra/docker/README.md#staff-accounts) and [docs/system-reference.md](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/system-reference.md#admin-console-sign-in-through-keycloak).
 
 The realm file `infra/docker/keycloak/import/staff.json` holds no password or secret. The first three accounts and their passwords come from `STAFF_*` keys in `infra/docker/.env`, and the Keycloak `admin` password from `KEYCLOAK_ADMIN_PASSWORD`. `scripts/stack/init-env.py` generates them and git ignores the file. The repository holds no default username or password. The Keycloak admin console listens on `127.0.0.1:8092` only and is not proxied by the admin site.
 

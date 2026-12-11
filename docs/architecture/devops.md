@@ -1,0 +1,75 @@
+# DevOps
+
+How a change is checked, built, released, deployed and taken back. The detail is in [CONTRIBUTING](../../CONTRIBUTING.md), the [deployment guide](../../deploy/README.md) and the Automated checks of [SECURITY](../../SECURITY.md#automated-checks). What an environment runs today and the history of its deployments are in the private environment repository, not here.
+
+## Current Architecture
+
+```mermaid
+flowchart LR
+  pr[Pull request] -->|gate and security checks| develop
+  develop -->|whole stack smoke test| release[release/X.Y.Z]
+  release -->|build once, scan, publish| candidate[Candidate images and charts]
+  candidate -->|tag: same digests, new name| version[vX.Y.Z]
+  version -->|pull request in the environment repository| argo[Argo CD]
+  argo --> cluster[Cluster]
+```
+
+Current.
+
+| Stage | What runs | What it stops |
+| --- | --- | --- |
+| A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
+| Pull request | `ci.yml` runs the steps of the gate for the parts that changed, `security.yml` the security jobs behind one check | Broken code, a vulnerable dependency, a committed secret |
+| Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
+| Push to `release/**` | `release.yml` runs the smoke test, builds for amd64 and arm64, runs the gate, scans and publishes the images and the charts as a candidate | An image that was not checked |
+| Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
+| Every day | `images.yml` scans the images of others and of the newest release, and a digest of the open alerts goes to a channel | A vulnerability published after a release |
+
+- **Branches**: `master` holds released code and `develop` integrates. Every change arrives through a pull request, and a merge into `master` and a tag wait for the word of the owner.
+- **Deployment**: Argo CD reads the environment repository and syncs by itself, prunes and heals. A deployment is a pull request there that pins the chart version and the digest of every workload. `make deploy-dev` writes it from a candidate, and `make promote-prod` copies what `dev` runs.
+- **Taking a release back**: a revert of that pull request. The schema is never reverted, which is why the previous release must run on it.
+- **Environments**: `local` is a kind cluster that runs the working tree, and `dev` is on AWS. `staging` and `prod` hold no workload.
+
+## Assessment
+
+| Capability | State | Evidence and scope |
+| --- | --- | --- |
+| CI and a machine run the same gate | Implemented | `ci.yml` calls `make verify` |
+| The gate catches what it claims to catch | Verified | `make verify-selftest` plants a fault for each check, and CI runs it when a check can change, [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| A release is the candidate that was checked | Implemented | `scripts/release/release_candidate.py` and its tests. The workflow itself runs only on a release branch, so a change of it first runs at the next release |
+| An image names the workflow and the commit that built it | Implemented | An attestation for each image, and the tag refuses a candidate without one, [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
+| An image carries the list of what is in it | Implemented | Two lists for each platform, CycloneDX and SPDX, attested to the digest. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). The first run is the candidate of 0.19.0 |
+| The cluster refuses an image without a valid attestation | Not Implemented | No issue yet |
+| A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
+| A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
+| A deployment is checked after the sync | Partial | `make k8s-smoke` exists and a person runs it |
+| A rollout goes to a part of the traffic first and stops by itself | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
+| An environment like production is tried before production | Not Implemented | `staging` is empty, and `prod` has values and no cluster |
+| How often and how fast changes go out is measured | Not Implemented | No issue yet |
+
+## Target Architecture
+
+- The environment repository holds the Argo CD configuration, and the charts go out by version, [#194](https://github.com/chrysaor/jaypay-rs/issues/194).
+- A release candidate is published in half the time: one run of the gate and images built once, [#396](https://github.com/chrysaor/jaypay-rs/issues/396).
+- The environments on AWS refuse a pod that breaks a rule, [#386](https://github.com/chrysaor/jaypay-rs/issues/386).
+- Proposed, not decided: a candidate opens the deployment pull request for `dev` by itself, the smoke test runs after the sync, and a record in the environment repository names the commit of each repository and the digest of each workload of a deployment.
+
+## Architecture Evolution
+
+| Release | Change | Record |
+| --- | --- | --- |
+| 0.10.0 | One Dockerfile builds every service as a static binary on distroless | [0002](../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
+| 0.10.0 | The local cluster runs on kind | [0016](../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
+| 0.14.0 | The environments are local, dev, staging and prod, and a candidate publishes its charts by version | [0043](../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
+| 0.15.0 | The stacks scan the images of others | [0084](../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.16.0 | CI runs the self-test when the checks can change, and the backend tests in three jobs | [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.19.0 (unreleased) | The security jobs run by what changed behind one gate, and notices go to two channels | [0130](../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+
+## Next Steps
+
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): the check of the provenance before a deployment.
+- [#493](https://github.com/chrysaor/jaypay-rs/issues/493): a scan of the gateway of a running stack for each candidate.
+- [#396](https://github.com/chrysaor/jaypay-rs/issues/396): a faster candidate.
+- [#194](https://github.com/chrysaor/jaypay-rs/issues/194) and [#129](https://github.com/chrysaor/jaypay-rs/issues/129): the environment repository.
+- [#32](https://github.com/chrysaor/jaypay-rs/issues/32): a rollout that is judged.

@@ -1,0 +1,70 @@
+# 데이터와 이벤트
+
+돈의 기록이 어디에 있고, 누가 어떤 데이터를 갖고, 메시지가 무엇을 보장하는지를 다룹니다. 세부 내용은 [메시지 보장](../../message-guarantees.md), [이벤트](../../events.md), [변경 기록](../../change-records.md), [흐름별 상태](../../flow-states.md#ledger)의 Ledger 절에 있습니다.
+
+## 현재 구조
+
+```mermaid
+flowchart LR
+  request[id가 붙은 요청] --> tx[한 트랜잭션: 상태, 원장 기록, 메시지]
+  tx --> outbox[(PostgreSQL의 outbox와 이벤트)]
+  outbox -->|적어도 한 번| kafka[(Kafka)]
+  kafka --> inbox[inbox가 있는 독자]
+  inbox --> readmodel[(조회 모델)]
+  tx -.->|최선을 다해| steps[관리자 콘솔용 흐름 단계]
+```
+
+현재 모습입니다.
+
+- **소유**: 서비스는 자기 데이터베이스만 읽고 씁니다. 다른 서비스는 HTTP로 묻거나 이벤트를 따라갑니다.
+- **원장**: money-service가 복식부기 분개장을 갖고 있고, 모든 잔액의 기준은 분개장입니다. 지갑은 잔액이 바뀐 이유마다 이벤트도 남깁니다.
+- **변경의 식별자**: 돈을 바꾸는 모든 변경에는 요청 id가 있고, 이 id는 행을 지우지 않는 테이블의 키입니다. 그래서 얼마나 오래 뒤에 다시 와도 아무것도 움직이지 않습니다. 원장에 보낸 명령은 내용의 지문과 함께 저장되고, 같은 id에 다른 내용이 오면 거절합니다.
+- **두 가지 보장**: 잃으면 돈이 달라지는 메시지는 같은 트랜잭션에서 쓴 테이블에서 기다리다가 적어도 한 번 보내집니다. 흐름 단계는 일어난 일을 보여 줄 뿐이어서 Kafka가 받지 않으면 버립니다.
+- **독자**: 독자는 inbox로 두 번째 사본을 거절하고, 읽을 수 없는 레코드는 테이블에 따로 세워 두고 계속 갑니다.
+- **이벤트**: 버전이 있는 봉투 하나를 씁니다. 스키마는 이 저장소의 파일이고, 레지스트리 서버는 없습니다.
+- **스키마**: 변경은 앞으로만 가고, 이전 릴리스가 새 릴리스가 남긴 스키마에서 돌아야 합니다. 규칙은 모두 서비스 코드에 있고 트리거는 없습니다.
+- **누가 바꿨는가**: 사람이 한 변경은 그 변경의 트랜잭션 안에서 사람, 사유, 증거와 함께 저장됩니다.
+- **보관 기간**: 끝난 saga와 처리한 메시지 30일, 브로커 7일, 금융 명령의 식별자는 그 기록이 남아 있는 동안.
+
+## 평가
+
+| 능력 | 상태 | 근거와 범위 |
+| --- | --- | --- |
+| 요청, 반복, 백그라운드 작업이 어떤 순서로 와도 잔액, 원장, 상대편 장부가 맞는다 | Verified | money-service, remittance-service, payment-service의 `tests/orders_of_events.rs`: PostgreSQL과 다른 서비스의 대역을 상대로 한 속성 테스트 |
+| 반복된 메시지는 얼마나 오래됐든 돈을 움직이지 않는다 | Verified | [메시지 보장](../../message-guarantees.md)에 적힌 테스트. 행을 지우기도 하는 수신자에 대한 것입니다 |
+| 장부와 원장이 어긋난 가맹점만 지급이 멈춘다 | Verified | payment-service의 `tests/merchant_reconciliation.rs`와 `tests/settlement.rs` |
+| inbox는 브로커가 레코드를 보관하는 기간보다 오래 메시지를 기억한다 | Verified | 브로커에 보관 기간이 없거나 그 기간이 더 짧지 않으면 gate가 실패합니다 |
+| 이벤트 스키마가 발행자가 쓰는 내용과 맞는다 | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, 그리고 `docs` 단계의 `scripts/verify/events.py` |
+| 원장을 은행 잔액과 비교한다 | Implemented | [0080](../../decisions/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). 원장 전체를 읽습니다. [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| 모든 이벤트가 봉투에 담겨 쓰인다 | Partial | 독자는 두 모양을 모두 읽습니다. 발행자가 어디까지 왔는지는 [이벤트](../../events.md)에 있습니다. [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
+| 릴리스된 마이그레이션은 바뀌지 않는다 | Verified | gate의 `migrations` 단계 |
+| 이전 릴리스가 새 스키마에서 돈다 | Implemented | [CONTRIBUTING](../../../CONTRIBUTING.md#schema-changes)의 규칙입니다. 이전 이미지를 새 스키마에서 띄워 보는 검사는 없습니다 |
+| 원장이 발행한 이벤트를 독자가 빠짐없이 반영했다 | Planned | [0116](../../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md)에서 결정. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
+| 데이터베이스를 특정 시점으로 복구한다 | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240). 지금은 데이터 볼륨을 복사하는 것이 없습니다. [클러스터 상태](../../cluster-state.md#gaps) 참고 |
+
+## 목표 구조
+
+- 원장은 기록한 것을 사실로 발행하고, 명령의 결과를 그 식별자로 답합니다. [#359](https://github.com/chrysaor/jaypay-rs/issues/359)
+- projection runner가 위치 하나, lease, 중단 없는 재구축으로 이벤트를 따라가고([#219](https://github.com/chrysaor/jaypay-rs/issues/219)), 회원은 자기 돈을 움직인 모든 것을 그 조회 모델에서 한 목록으로 봅니다([#218](https://github.com/chrysaor/jaypay-rs/issues/218)).
+- 원장이 발행한 id와 각 독자가 반영한 id를 비교하는 검사를 둡니다. [#453](https://github.com/chrysaor/jaypay-rs/issues/453)
+- 제안 단계이고 결정되지 않은 것: 메시지를 outbox worker가 나를지 change data capture가 나를지. [#417](https://github.com/chrysaor/jaypay-rs/issues/417)
+
+## 변화 이력
+
+| 릴리스 | 변경 | 기록 |
+| --- | --- | --- |
+| 0.10.0 | 입금된 충전이 outbox를 거쳐 적어도 한 번 Kafka에 닿고, 독자는 inbox로 한 번만 셈 | [0013](../../decisions/archive/0001-0050/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md), [0014](../../decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
+| 0.13.0 | 상태를 이벤트로 저장하고, 이벤트 저장소는 PostgreSQL 위에 직접 만듦 | [0034](../../decisions/archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
+| 0.16.0 | 원장의 분개장이 기준이 됨 | [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.16.0 | 버전이 있는 봉투 하나, 파일로 둔 스키마, 따로 세워 두는 레코드, 보관 기간 검사 | [0108](../../decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md), [0109](../../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md), [0106](../../decisions/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md), [0107](../../decisions/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
+| 0.17.0 | 서비스의 독자들이 Kafka consumer group이 됨 | [0114](../../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
+| 0.17.0 | 금융 명령의 식별자와 결과를 기록이 남아 있는 동안 보관함 | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
+| 0.18.0 | 원장에 보낸 명령에 지문이 붙고, 가맹점의 잔액 행을 코드가 관리함 | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
+
+## 다음 단계
+
+- [#357](https://github.com/chrysaor/jaypay-rs/issues/357), [#358](https://github.com/chrysaor/jaypay-rs/issues/358), [#359](https://github.com/chrysaor/jaypay-rs/issues/359), [#453](https://github.com/chrysaor/jaypay-rs/issues/453): 0.19.0의 원장 단계들.
+- [#413](https://github.com/chrysaor/jaypay-rs/issues/413): 발행자가 봉투를 씁니다.
+- [#219](https://github.com/chrysaor/jaypay-rs/issues/219), [#218](https://github.com/chrysaor/jaypay-rs/issues/218): projection runner와 회원의 목록.
+- [#457](https://github.com/chrysaor/jaypay-rs/issues/457), [#465](https://github.com/chrysaor/jaypay-rs/issues/465): 실행할 때마다 테이블 전체를 읽는 비교 작업.
+- [#240](https://github.com/chrysaor/jaypay-rs/issues/240): 복구를 실제로 해 보고, 그 뒤에 돈을 확인합니다.
