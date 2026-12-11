@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- The documents say what each service does in its own terms and no longer by comparison with the Java version, `docs/java-to-rust.md` is gone, and the size, memory and start of a service as measured at 0.10.0 are in `docs/architecture.md` ([#410](https://github.com/chrysaor/jaypay-rs/issues/410))
+
 ### Security
 
 - `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))
