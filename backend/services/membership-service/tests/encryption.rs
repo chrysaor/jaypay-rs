@@ -24,7 +24,7 @@ fn a_key_of_16_24_or_32_bytes_seals_an_email_that_only_it_opens() {
 }
 
 #[test]
-fn a_key_of_another_length_is_refused_as_java_refuses_it() {
+fn a_key_of_another_length_is_refused() {
     for (key, bytes) in [
         (generated(15), 15),
         (generated(33), 33),

@@ -88,7 +88,7 @@ async fn a_sign_up_stores_the_member_with_the_email_sealed_by_the_vault_key_befo
 }
 
 #[tokio::test]
-async fn members_get_ids_in_a_row_from_the_sequence_the_java_image_reads() {
+async fn members_get_ids_in_a_row_from_the_sequence() {
     let service = Membership::start().await;
 
     let mut ids = Vec::new();
@@ -103,8 +103,7 @@ async fn members_get_ids_in_a_row_from_the_sequence_the_java_image_reads() {
 }
 
 #[tokio::test]
-async fn a_sign_up_is_checked_field_by_field_in_the_order_java_checks_it_and_stores_nothing_it_refuses()
- {
+async fn a_sign_up_is_checked_field_by_field_in_one_order_and_stores_nothing_it_refuses() {
     let service = Membership::start().await;
     let long = "x".repeat(256);
     let blank = " ";

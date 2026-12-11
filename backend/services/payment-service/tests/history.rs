@@ -78,7 +78,7 @@ async fn a_member_reads_their_payments_newest_first() {
 }
 
 #[tokio::test]
-async fn writes_every_field_of_a_payment_the_way_the_java_service_did() {
+async fn answers_the_history_with_every_field_in_its_order() {
     let service = Payment::start().await;
     let (member, merchant) = (
         service.jaypay.member_with_balance(0),
