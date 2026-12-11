@@ -33,6 +33,7 @@ use crate::{
     AMOUNT_MAX,
     adapter::{
         approvals::{self, Adjustment, AdjustmentLine, StaffActions},
+        balance_rows,
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
         flow::Flow,
@@ -46,7 +47,7 @@ use crate::{
         VoidFailed,
     },
     domain::{
-        AccountBalanceMismatch, BalanceDifference, BalanceDifferenceAction,
+        Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
         BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, LateDeadline,
         LateMessage, LateWork, MerchantLedger, MerchantLedgerPage, MerchantLedgers, PaidTwice,
         Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution,
@@ -54,6 +55,8 @@ use crate::{
         well_formed_request_id,
     },
 };
+
+const CURRENCY: &str = "KRW";
 
 pub type Money = MoneyService<PgMoney, MembershipService, BankingService, Flow>;
 
@@ -963,6 +966,12 @@ struct ActingSent {
     lines: Sent<Vec<AdjustmentLine>>,
     #[serde(default)]
     outcome: Sent<String>,
+    #[serde(default, rename = "accountType")]
+    account_type: Sent<String>,
+    #[serde(default, rename = "accountOwner")]
+    account_owner: Sent<String>,
+    #[serde(default)]
+    currency: Sent<String>,
 }
 
 #[derive(Deserialize)]
@@ -1101,9 +1110,14 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/money/reviews/{requestId}/resolve", post(resolve_review))
         .route("/ledger/adjustments", post(adjust))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
+        .route("/ledger/open-items", get(open_items))
         .route(
             "/ledger/clearing/direct-top-ups/{requestId}/settle",
             post(settle_direct_top_up),
+        )
+        .route(
+            "/ledger/account-balances/recount",
+            post(recount_balance_row),
         )
         .route(ALONE_ROUTE, post(record_alone))
         .route("/ledger/bank-claims/answer", post(answer_bank_claim))
@@ -1170,26 +1184,103 @@ fn store_failed(failure: sqlx::Error) -> Refused {
     Refused::Failed
 }
 
+fn older_than(pairs: &[(String, String)]) -> Result<i64, Refused> {
+    match single(pairs, "olderThanSeconds") {
+        Ok(None) => Ok(0),
+        Ok(Some(seconds)) => seconds.parse::<u32>().map(i64::from).map_err(|_| ()),
+        Err(()) => Err(()),
+    }
+    .map_err(|()| {
+        Refused::from(Rejection::new(
+            "INVALID_AGE",
+            "Send olderThanSeconds once, as a whole number of seconds from 0.",
+        ))
+    })
+}
+
+async fn open_items(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let account = single(&pairs, "account")
+            .ok()
+            .flatten()
+            .and_then(AccountType::named)
+            .filter(|account| approvals::WITH_OPEN_ITEMS.contains(account))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_ACCOUNT_OF_OPEN_ITEMS",
+                    "Send account once, as BANK_TRANSFER_CLEARING, DIRECT_TOP_UP_CLEARING or RECHARGE_SUSPENSE.",
+                ))
+            })?;
+        let older_than = older_than(&pairs)?;
+        approvals::open_items(staff.money.store().pool(), account, older_than)
+            .await
+            .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn open_direct_top_ups(
     State(staff): Staff,
     uri: Uri,
     Query(pairs): Query<Vec<(String, String)>>,
 ) -> Response {
     let answer = async {
-        let older_than = match single(&pairs, "olderThanSeconds") {
-            Ok(None) => Ok(0),
-            Ok(Some(seconds)) => seconds.parse::<u32>().map(i64::from).map_err(|_| ()),
-            Err(()) => Err(()),
-        }
-        .map_err(|()| {
-            Refused::from(Rejection::new(
-                "INVALID_AGE",
-                "Send olderThanSeconds once, as a whole number of seconds from 0.",
-            ))
-        })?;
+        let older_than = older_than(&pairs)?;
         approvals::open_direct_top_ups(staff.money.store().pool(), older_than)
             .await
             .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn recount_balance_row(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let pool = staff.money.store().pool();
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let kind = acting.sent.account_type.read().ok().flatten();
+        let owner = acting.sent.account_owner.read().ok().flatten();
+        let currency = match acting.sent.currency.read() {
+            Ok(None) => Some(CURRENCY.to_owned()),
+            Ok(Some(currency)) => Some(currency),
+            Err(_) => None,
+        }
+        .filter(|currency| currency.len() == 3 && currency.bytes().all(|b| b.is_ascii_uppercase()));
+        let account = kind
+            .as_deref()
+            .and_then(AccountType::named)
+            .filter(|kind| AccountType::WITH_A_BALANCE_ROW.contains(kind))
+            .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
+        let (Some(account), Some(currency)) = (account, currency) else {
+            return Err(Refused::Rejected(Rejection::new(
+                "INVALID_ACCOUNT_TO_RECOUNT",
+                "Send the accountType MERCHANT_PAYABLES, the accountOwner, and the currency as three capital letters or not at all. Only an account with a balance row is counted again.",
+            )));
+        };
+        let by = staff_reason_of(&acting.reason);
+        let written = async {
+            let mut transaction = pool.begin().await?;
+            let recounted =
+                balance_rows::recount(&mut transaction, &account, &currency, &by).await?;
+            if recounted.is_some() {
+                transaction.commit().await?;
+            }
+            Ok::<_, sqlx::Error>(recounted)
+        };
+        written.await.map_err(store_failed)?.ok_or_else(|| {
+            Refused::Conflict(Rejection::new(
+                "ACCOUNT_BALANCE_NOT_DIFFERENT",
+                "The balance row of that account is equal to the sum of its lines. Nothing was changed.",
+            ))
+        })
     };
     answered(uri.path(), answer.await)
 }

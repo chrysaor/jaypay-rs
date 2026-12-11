@@ -75,12 +75,14 @@ The two endpoints under `/banking/firmbanking/recharge` exist only in the Rust v
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
+| money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
 | money-service | GET | `/money/reviews` |
 | money-service | GET | `/money/top-ups/{membershipId}` |
 | money-service | POST | `/ledger/adjustments` |
+| money-service | POST | `/ledger/account-balances/recount` |
 | money-service | POST | `/ledger/bank-claims/answer` |
 | money-service | POST | `/ledger/bank-claims/paid-twice` |
 | money-service | POST | `/ledger/bank-claims/recover` |
@@ -1294,6 +1296,21 @@ Response body: `object`
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
+### GET `/ledger/open-items`
+
+`GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
+
+Response body: `list of object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `amount` | integer | yes |
+| `openedAt` | string | yes |
+| `ageSeconds` | integer | yes |
+
 ### GET `/ledger/reconciliation`
 
 `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
@@ -1476,6 +1493,32 @@ Response body: `object`
 | `lines[].accountType` | `string` |
 | `lines[].amount` | `int64` |
 | `proposedBy` | `string` |
+
+### POST `/ledger/account-balances/recount`
+
+`POST /ledger/account-balances/recount` sets the balance row of one account to the sum of its lines, with `accountType`, `accountOwner`, `reasonCode` and `reason`, and the staff member from `X-JayPay-Staff`. `currency` is three capital letters and `KRW` when it is not sent. Only an account with a balance row is counted again, which is `MERCHANT_PAYABLES`, and anything else answers 400 `INVALID_ACCOUNT_TO_RECOUNT`. It takes the row before it reads the lines, so it waits for an entry that is being written and counts its lines. No ledger entry is written and no money moves. A row of `account_balance_recount` keeps the amount before, `null` when the account had no row, the amount after, the staff member, the reason and the reference. A row that is equal to its lines answers 409 `ACCOUNT_BALANCE_NOT_DIFFERENT` and writes nothing. Decision [0129](decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md).
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | no |
+| `reasonCode` | string | yes |
+| `reason` | string | yes |
+| `reference` | string | no |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `recountId` | integer | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `bookedBefore` | integer or null | yes |
+| `bookedAfter` | integer | yes |
 
 ### POST `/ledger/bank-claims/answer`
 
