@@ -109,12 +109,18 @@
   },
   {
     "ask": "GET /memberships/7",
-    "body": "",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id 7."
+    },
     "status": 404
   },
   {
     "ask": "GET /memberships/x",
-    "body": "",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id x."
+    },
     "status": 404
   },
   {
@@ -516,8 +522,8 @@
   {
     "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {}",
     "body": {
-      "error": "MEMBERSHIP_ID_REQUIRED",
-      "message": "Send the id of the membership to change."
+      "error": "NAME_REQUIRED",
+      "message": "Send a name that is not blank."
     },
     "status": 400
   },
@@ -532,8 +538,8 @@
   {
     "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"membershipId\":\" \",\"name\":\"Kim\"}",
     "body": {
-      "error": "MEMBERSHIP_ID_REQUIRED",
-      "message": "Send the id of the membership to change."
+      "error": "MEMBERSHIP_ID_MISMATCH",
+      "message": "The body names another membership than the path. Send the id of the path, or none."
     },
     "status": 400
   },
@@ -652,20 +658,16 @@
   {
     "ask": "POST /memberships application/json {\"address\":\" \",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":false}",
     "body": {
-      "address": " ",
-      "corp": false,
-      "email": "kim@example.com",
-      "membershipId": "5",
-      "name": "Kim",
-      "valid": true
+      "error": "ADDRESS_REQUIRED",
+      "message": "Send an address that is not blank."
     },
-    "status": 200
+    "status": 400
   },
   {
     "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"address\":\" \",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":false}",
     "body": {
-      "error": "MEMBERSHIP_MUST_STAY_VALID",
-      "message": "A membership cannot be made invalid, so nothing changed."
+      "error": "ADDRESS_REQUIRED",
+      "message": "Send an address that is not blank."
     },
     "status": 400
   },
@@ -940,12 +942,60 @@
     "status": 400
   },
   {
+    "ask": "PUT /memberships/999 x-jaypay-staff=operator-kim application/json {\"address\":\"Seoul\",\"email\":\"kim@example.com\",\"membershipId\":\"999\",\"name\":\"Kim\",\"reason\":\"The member asked for it\",\"reasonCode\":\"CUSTOMER_REQUEST\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id 999."
+    },
+    "status": 404
+  },
+  {
+    "ask": "PUT /memberships/x1 x-jaypay-staff=operator-kim application/json {\"address\":\"Seoul\",\"email\":\"kim@example.com\",\"membershipId\":\"x1\",\"name\":\"Kim\",\"reason\":\"The member asked for it\",\"reasonCode\":\"CUSTOMER_REQUEST\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id x1."
+    },
+    "status": 404
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"address\":\"Seoul\",\"email\":\"kim@example.com\",\"membershipId\":\"x1\",\"name\":\"Kim\",\"reason\":\"The member asked for it\",\"reasonCode\":\"CUSTOMER_REQUEST\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_ID_MISMATCH",
+      "message": "The body names another membership than the path. Send the id of the path, or none."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/2 x-jaypay-staff=operator-kim application/json {\"address\":\"Seoul\",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"reason\":\"The member asked for it\",\"reasonCode\":\"CUSTOMER_REQUEST\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_ID_MISMATCH",
+      "message": "The body names another membership than the path. Send the id of the path, or none."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/merchants x-jaypay-staff=operator-kim application/json {\"address\":\"Seoul\",\"email\":\"kim@example.com\",\"membershipId\":\"x1\",\"name\":\"Kim\",\"reason\":\"The member asked for it\",\"reasonCode\":\"CUSTOMER_REQUEST\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_ID_REQUIRED",
+      "message": "Send the id of the membership to change."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/merchants x-jaypay-staff=operator-kim application/json {\"address\":\"Seoul\",\"email\":\"kim@example.com\",\"membershipId\":null,\"name\":\"Kim\",\"reason\":\"The member asked for it\",\"reasonCode\":\"CUSTOMER_REQUEST\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_ID_REQUIRED",
+      "message": "Send the id of the membership to change."
+    },
+    "status": 400
+  },
+  {
     "ask": "POST /memberships application/json {\"name\":\"Kim\",\"email\":\"kim@example.com\",\"password\":\"{generated}\",\"address\":\"Seoul\",\"corp\":true,\"isCorp\":false,\"unknown\":[1]}",
     "body": {
       "address": "Seoul",
       "corp": true,
       "email": "kim@example.com",
-      "membershipId": "6",
+      "membershipId": "5",
       "name": "Kim",
       "valid": true
     },
@@ -957,7 +1007,7 @@
       "address": "Seoul",
       "corp": false,
       "email": "kim@example.com",
-      "membershipId": "7",
+      "membershipId": "6",
       "name": "Kim",
       "valid": true
     },
@@ -969,7 +1019,7 @@
       "address": "Seoul",
       "corp": false,
       "email": "kim@example.com",
-      "membershipId": "8",
+      "membershipId": "7",
       "name": "Kim",
       "valid": true
     },
@@ -981,7 +1031,7 @@
       "address": "Seoul",
       "corp": true,
       "email": "kim@example.com",
-      "membershipId": "9",
+      "membershipId": "8",
       "name": "Kim",
       "valid": true
     },
@@ -1013,12 +1063,6 @@
       "members": [
         {
           "corp": true,
-          "membershipId": "9",
-          "name": "Kim",
-          "valid": true
-        },
-        {
-          "corp": false,
           "membershipId": "8",
           "name": "Kim",
           "valid": true
@@ -1030,13 +1074,13 @@
           "valid": true
         },
         {
-          "corp": true,
+          "corp": false,
           "membershipId": "6",
           "name": "Kim",
           "valid": true
         },
         {
-          "corp": false,
+          "corp": true,
           "membershipId": "5",
           "name": "Kim",
           "valid": true
@@ -1068,7 +1112,7 @@
       ],
       "page": 0,
       "size": 20,
-      "total": 9
+      "total": 8
     },
     "status": 200
   }
