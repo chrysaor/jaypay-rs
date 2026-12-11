@@ -3,7 +3,7 @@ use reqwest::StatusCode;
 use serde::Deserialize;
 use tracing::warn;
 
-use crate::application::{Members, MembershipNotConfirmed};
+use crate::application::{Member, Members, MembershipNotConfirmed};
 
 pub struct MembershipService {
     client: HttpClient,
@@ -23,8 +23,7 @@ impl MembershipService {
 }
 
 impl Members for MembershipService {
-    async fn is_valid(&self, membership_id: Option<&str>) -> Result<bool, MembershipNotConfirmed> {
-        let membership_id = membership_id.unwrap_or("null");
+    async fn find(&self, membership_id: &str) -> Result<Member, MembershipNotConfirmed> {
         let reply = self
             .client
             .get::<Membership>(&self.base, "/memberships/{membershipId}", &[membership_id])
@@ -34,10 +33,11 @@ impl Members for MembershipService {
                 MembershipNotConfirmed
             })?;
         if reply.status == StatusCode::NOT_FOUND {
-            return Ok(false);
+            return Ok(Member::NotFound);
         }
         match reply.body {
-            Some(membership) => Ok(membership.valid),
+            Some(membership) if membership.valid => Ok(Member::Valid),
+            Some(_) => Ok(Member::NotValid),
             None => {
                 warn!(
                     membership_id,

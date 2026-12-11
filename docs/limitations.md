@@ -62,7 +62,6 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - A request whose caller left is not waited for when banking-service shuts down. It ends as a process that stopped does, with a `PENDING` row and a lease.
 - The bank is asked a second time under the same id when a request stops after the bank answered and before the answer is committed, or when a process stalls for longer than the 30 seconds between the wait for the bank and the end of the lease. Only the bank's deduplication by request id keeps the money from moving twice then.
 - `asks` counts a request that took the lease and stopped before it reached the bank as an ask, so a `PENDING` row with `asks` above 0 says that the bank may have been asked, not that it was.
-- `POST /banking/account/register` answers 200 with an empty body when the member is not valid or the fake bank does not confirm the account.
 
 ### money-service
 
