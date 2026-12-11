@@ -532,7 +532,7 @@ impl Membership {
         corp: bool,
     ) {
         sqlx::query(
-            "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token) VALUES ($1, $2, NULL, $3, $4, $5, '')",
+            "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp) VALUES ($1, $2, NULL, $3, $4, $5)",
         )
         .bind(id)
         .bind(name)

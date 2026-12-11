@@ -49,7 +49,7 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - When the sweep finds no account while Keycloak still works on a request for it that started more than 5 minutes before, the sign-up is undone and that account stays without a member once Keycloak finishes it. Two replicas may check the same member at once, and both record their check.
 - When a lookup finds no account while Keycloak still works on the request that timed out, that account stays without a member once Keycloak finishes it.
 - When the account of an edit was changed and the member then cannot be stored, the two differ until the same edit is sent again.
-- The column `refresh_token` is no longer written and is not removed yet, decision [0041](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0041-schema-changes-only-go-forward.md).
+- The column `refresh_token` of `membership` is no longer written and is not removed yet, because the release before writes it, [#535](https://github.com/chrysaor/jaypay-rs/issues/535).
 - A search of `GET /memberships` by name reads the whole table, because no index covers a part of the name.
 
 ### banking-service
@@ -116,10 +116,6 @@ JayPay is not safe to run with real money or real users: the bank is a fake insi
 - The reconciliation of each merchant holds the payouts of a merchant from the first reconciliation that sees a mismatch. A payment whose id was taken before the books were read and that commits after it can show as a mismatch for one reconciliation, and then the payouts of that merchant leave one settlement run later. It reads the whole `payment` table and every merchant of the ledger, in each settlement run and on its own schedule, in every instance. A mismatch smaller than a payment in flight hides until that payment moves on. `SALES` holds by itself while the check constraint `payment_fee_and_payout_make_the_price` holds, so only a change of the schema breaks it. A `SETTLED` payment without an attempt, such as one that `POST /payment/finish-settlement` or a payment-service before 0.8.0 settled, is a `SETTLED_PAYOUTS` mismatch, and a payout the ledger recorded with an opening entry, `opening:payment:<paymentId>`, is a `FEES` mismatch, because the fee of its payment never entered the fee revenue. The ledger is not compared with what banking-service sent ([#279](https://github.com/chrysaor/jaypay-rs/issues/279)), and no admin console screen shows the mismatches yet ([#288](https://github.com/chrysaor/jaypay-rs/issues/288)). See decision [0068](decisions/0068-the-payments-of-each-merchant-are-reconciled-against-the-ledger-and-the-payouts.md).
 - The price limit, the default fee rate, the lifetime of a checkout session and the timing of the sweep and the settlement are constants in `backend/services/payment-service/src/lib.rs`, so changing them takes a new image.
 - The reports of the settlement site read whole copies that ClickHouse makes again every minute, each table at its own moment, so a report can be a minute behind PostgreSQL and a report over two copies can show a payment without the payout of the same minute. A restart of `settlement-clickhouse` empties the copies until the first refresh. The connection from ClickHouse to PostgreSQL is not encrypted. Decision [0088](decisions/0088-the-reports-of-the-settlement-site-read-copies-that-a-clickhouse-of-their-own-makes-from-postgresql.md).
-
-### money-aggregation-service
-
-- PostgreSQL still creates the database `money_aggregation`, which no service uses.
 
 ### money-query-service
 
