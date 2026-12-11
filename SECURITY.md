@@ -8,9 +8,9 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 | Check | Workflow | Runs on |
 | --- | --- | --- |
-| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`). `.github/codeql/codeql-config.yml` leaves the Rust test code under `backend/**/tests/` out, because a test key and test values in assertion messages are no findings. | `security.yml` | PR, push to a long-lived branch, weekly |
+| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`, `actions` for the workflows). `.github/codeql/codeql-config.yml` leaves the Rust test code under `backend/**/tests/` out, because a test key and test values in assertion messages are no findings. | `security.yml` | Push to a long-lived branch and weekly: every language. PR: the language of what it changes, `frontend/`, `backend/` or `.github/`, and none for a PR that changes nothing of these |
 | Dependency review | `security.yml` | PR |
-| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. | `security.yml` | PR, push to a long-lived branch, weekly |
+| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. The findings under `frontend/` are uploaded as the category `trivy-frontend` and all others as `trivy-backend`. | `security.yml` | Push to a long-lived branch and weekly. PR that changes `backend/`, `frontend/`, `infra/`, `deploy/`, `.trivyignore.yaml` or the scan |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
@@ -18,9 +18,12 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
 | `npm audit` on `frontend/package-lock.json`: the advisories npm knows for a package of the lock file, development packages included | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
+| zizmor on `.github/workflows`, beside actionlint: what a workflow may be made to do, such as a credential a checkout leaves behind, an expression of a pull request inside a script, or a cache a release reads. `.github/zizmor.yml` turns off the rule `self-repository`, because actionlint 1.7.12 refuses the syntax it asks for. | `ci.yml`, the `actionlint` step of `make verify` | PR and push to a long-lived branch |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, dependencies, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
 Long-lived branches are `master`, `develop` and `release/**`.
+
+In `security.yml` a job that has nothing to check is skipped, never the workflow, and the job `security` runs always and fails when a job before it failed or was cancelled. It is the one check of this workflow a branch has to require, see decision [0130](docs/decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md). Dependabot labels its pull requests of cargo `backend` and those of npm `frontend`.
 
 The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
 

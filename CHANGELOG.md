@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Security
+
+- `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))
+
 ## [0.18.0] - 2026-12-11
 
 ### Added

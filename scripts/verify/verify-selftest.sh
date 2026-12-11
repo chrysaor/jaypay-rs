@@ -362,6 +362,14 @@ dir=$(copy_repo actionlint)
 printf 'on: push\njobs:\n  broken:\n    steps:\n      - run: "true"\n' >"$dir/.github/workflows/broken.yml"
 expect actionlint fail "$dir" broken.yml
 
+dir=$(copy_repo zizmor)
+printf 'on: pull_request\npermissions: {}\njobs:\n  kept:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1\n' >"$dir/.github/workflows/kept.yml"
+expect actionlint fail "$dir" artipacked
+
+dir=$(copy_repo security-gate)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("trivy, gitleaks]", "trivy]"))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "the job security does not need gitleaks"
+
 dir=$(copy_repo charts-schema)
 perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
 expect_later charts fail "$dir" containerPorts
