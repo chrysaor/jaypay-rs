@@ -16,8 +16,9 @@ What each fault is answered with, and the test that shows it. The sections below
 | Every connection of the pool is in use | 503 `DATABASE_BUSY` with `Retry-After` after the wait, and 503 `DATABASE_UNAVAILABLE` when the database gives no connection | `backend/libs/common/tests/database_pool.rs`, `tests/pool.rs` of membership-service, `tests/history.rs` of payment-service and remittance-service, `tests/flows.rs` of event-flow-service | yes |
 | Another transaction holds a row, an advisory lock or a table | 503 `RECORD_BUSY` within the limit, and the connection goes back to the pool | `backend/libs/common/tests/database_locks.rs`, `tests/locks.rs` of five services | yes |
 | Kafka delivers a record again or a record cannot be read | The read model counts each record once and skips the unreadable one | `tests/kafka.rs` of money-query-service and event-flow-service, `backend/libs/common/tests/consumer.rs` | yes |
-| A release runs on the schema the Java version 0.9.0 left | Both versions read and write the same rows | `tests/java_schema.rs` of four services, `tests/java_parity.rs` of event-flow-service | yes |
+| A release runs on the schema the Java version 0.9.0 left | Both versions read and write the same rows | `tests/java_schema.rs` of three services, `tests/java_parity.rs` of event-flow-service | yes |
 | A read, a request sent again or a malformed request reaches money-service | The status and the body written for each of 268 requests in `tests/fixtures/answers.json` | `tests/answers.rs` of money-service | yes |
+| A read, a request sent again or a malformed request reaches remittance-service | The status and the body written for each of 39 requests in `tests/fixtures/answers.json` | `tests/answers.rs` of remittance-service | yes |
 | A whole stack under traffic with faults of the bank | The money check of `make traffic` finds every leftover explained | `scripts/stack/traffic.py`, see [traffic.md](traffic.md) | partly: `make traffic` runs by hand, no workflow runs it |
 | A deadlock between two transactions | It is counted and answered with 503, and the alert `DatabaseDeadlock` fires | `backend/libs/common/tests/database_locks.rs` | partly: nothing checks the order of the locks by itself |
 | Load at the limit of the pool and of the locks | The sizes of the pool and the waits hold | issue [#344](https://github.com/chrysaor/jaypay-rs/issues/344) | planned |
@@ -36,7 +37,7 @@ What each fault is answered with, and the test that shows it. The sections below
 
 ## remittance-service
 
-The tests in `backend/services/remittance-service/tests` run against PostgreSQL in a container started by Testcontainers. `java_schema.rs` starts the Java image of 0.9.0 on the same database to show that each version runs on the schema the other left, and that both answer the same history and the same refusals. The Java image runs there without the migration that drops what only the Java version read, because it does not start on a database without those tables, and a test that applies every migration checks that they are gone.
+The tests in `backend/services/remittance-service/tests` run against PostgreSQL in a container started by Testcontainers. `answers.rs` sends two remittances, a repeated request, the history of each member and 32 malformed requests, and compares the status and the body of each answer with `tests/fixtures/answers.json`. `WRITE_ANSWERS=<path>` makes it write what it read, for a change of an answer on purpose.
 
 `tests/failpoints.rs` names the place where a process dies. With the Cargo feature `failpoints`, which only the tests turn on and no image is built with, the `fail-parallel` crate stops the process at the fail points of `remittance_service::failpoints`:
 

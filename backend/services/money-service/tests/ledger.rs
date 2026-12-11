@@ -1086,7 +1086,7 @@ async fn an_entry_whose_lines_do_not_add_up_is_counted() {
 }
 
 #[tokio::test]
-async fn the_reconciliation_answers_the_fields_of_the_java_record_in_its_order_and_then_its_own() {
+async fn the_reconciliation_answers_its_fields_in_one_order() {
     let money = Money::start().await;
     let response = money
         .client()

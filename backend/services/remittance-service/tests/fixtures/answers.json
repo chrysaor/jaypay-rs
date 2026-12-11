@@ -1,0 +1,385 @@
+[
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"answers-member\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "amount": 1000,
+      "fromMembershipId": "9001",
+      "remittanceId": "{remittanceId}",
+      "remittanceStatus": "COMPLETED",
+      "remittanceType": 0,
+      "requestId": "answers-member",
+      "toBankAccountNumber": null,
+      "toBankName": null,
+      "toMembershipId": "9002"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"answers-bank\",\"fromMembershipId\":\"9001\",\"toBankName\":\"Jay Bank\",\"toBankAccountNumber\":\"1002-9001\",\"remittanceType\":1,\"amount\":2000}",
+    "body": {
+      "amount": 2000,
+      "fromMembershipId": "9001",
+      "remittanceId": "{remittanceId}",
+      "remittanceStatus": "COMPLETED",
+      "remittanceType": 1,
+      "requestId": "answers-bank",
+      "toBankAccountNumber": "1002-9001",
+      "toBankName": "Jay Bank",
+      "toMembershipId": null
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"answers-member\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "amount": 1000,
+      "fromMembershipId": "9001",
+      "remittanceId": "{remittanceId}",
+      "remittanceStatus": "COMPLETED",
+      "remittanceType": 0,
+      "requestId": "answers-member",
+      "toBankAccountNumber": null,
+      "toBankName": null,
+      "toMembershipId": "9002"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /remittance/9001",
+    "body": [
+      {
+        "amount": 2000,
+        "fromMembershipId": "9001",
+        "remittanceId": "{remittanceId}",
+        "remittanceStatus": "COMPLETED",
+        "remittanceType": 1,
+        "requestId": "answers-bank",
+        "toBankAccountNumber": "1002-9001",
+        "toBankName": "Jay Bank",
+        "toMembershipId": null
+      },
+      {
+        "amount": 1000,
+        "fromMembershipId": "9001",
+        "remittanceId": "{remittanceId}",
+        "remittanceStatus": "COMPLETED",
+        "remittanceType": 0,
+        "requestId": "answers-member",
+        "toBankAccountNumber": null,
+        "toBankName": null,
+        "toMembershipId": "9002"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /remittance/9002",
+    "body": [
+      {
+        "amount": 1000,
+        "fromMembershipId": "9001",
+        "remittanceId": "{remittanceId}",
+        "remittanceStatus": "COMPLETED",
+        "remittanceType": 0,
+        "requestId": "answers-member",
+        "toBankAccountNumber": null,
+        "toBankName": null,
+        "toMembershipId": "9002"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /remittance/not-a-number",
+    "body": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json ",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json null",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json []",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json \"text\"",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":-1000}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":0}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":10000001}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1.5}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":\"ten\"}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":null}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":9223372036854775808}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":true}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":{}}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":2,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REMITTANCE_TYPE",
+      "message": "Send a remittanceType of 0 for a member or 1 for a bank account."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":-1,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REMITTANCE_TYPE",
+      "message": "Send a remittanceType of 0 for a member or 1 for a bank account."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":null,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REMITTANCE_TYPE",
+      "message": "Send a remittanceType of 0 for a member or 1 for a bank account."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":\"bank\",\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":4294967296,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":true,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":[0],\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"has spaces\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":[\"r\"],\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9001\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_RECEIVER",
+      "message": "Send the money to a member other than the sender."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"-1\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_SENDER",
+      "message": "Send the fromMembershipId as a member number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"not-a-number\",\"remittanceType\":0,\"amount\":1000}",
+    "body": {
+      "error": "INVALID_RECEIVER",
+      "message": "Send the toMembershipId as a member number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"remittanceType\":1,\"toBankName\":\" \",\"toBankAccountNumber\":\"1002\",\"amount\":1000}",
+    "body": {
+      "error": "INVALID_BANK_ACCOUNT",
+      "message": "Send a toBankName and a toBankAccountNumber of 1 to 64 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"remittanceType\":1,\"toBankName\":\"Jay Bank\",\"toBankAccountNumber\":\"11111111111111111111111111111111111111111111111111111111111111111\",\"amount\":1000}",
+    "body": {
+      "error": "INVALID_BANK_ACCOUNT",
+      "message": "Send a toBankName and a toBankAccountNumber of 1 to 64 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request application/json {\"requestId\":\"refused-1\",\"fromMembershipId\":\"9001\",\"toMembershipId\":\"9002\",\"remittanceType\":0,\"amount\":0,\"unknown\":1}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /remittance/request text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/remittance/request",
+      "status": 415
+    },
+    "status": 415
+  },
+  {
+    "ask": "GET /remittance/9001",
+    "body": [
+      {
+        "amount": 2000,
+        "fromMembershipId": "9001",
+        "remittanceId": "{remittanceId}",
+        "remittanceStatus": "COMPLETED",
+        "remittanceType": 1,
+        "requestId": "answers-bank",
+        "toBankAccountNumber": "1002-9001",
+        "toBankName": "Jay Bank",
+        "toMembershipId": null
+      },
+      {
+        "amount": 1000,
+        "fromMembershipId": "9001",
+        "remittanceId": "{remittanceId}",
+        "remittanceStatus": "COMPLETED",
+        "remittanceType": 0,
+        "requestId": "answers-member",
+        "toBankAccountNumber": null,
+        "toBankName": null,
+        "toMembershipId": "9002"
+      }
+    ],
+    "status": 200
+  }
+]
