@@ -198,9 +198,9 @@ impl Members for PgMembers {
         let id = MembershipId::new(self.ids.next(&self.database).await.map_err(failed)?);
         let mut transaction = self.database.begin().await.map_err(failed)?;
         let since: OffsetDateTime = sqlx::query_scalar(
-            "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, refresh_token, \
+            "INSERT INTO membership (membership_id, name, email, address, is_valid, is_corp, \
              account_state, account_pending_since) \
-             VALUES ($1, $2, $3, $4, $5, $6, '', 'PENDING', now()) RETURNING account_pending_since",
+             VALUES ($1, $2, $3, $4, $5, $6, 'PENDING', now()) RETURNING account_pending_since",
         )
         .bind(id.number())
         .bind(&member.name)
@@ -269,7 +269,7 @@ impl Members for PgMembers {
         let valid = before.is_valid;
         let changes = changes_from(&Membership::from(before));
         sqlx::query(
-            "UPDATE membership SET name = $2, email = $3, address = $4, is_corp = $5, refresh_token = '' \
+            "UPDATE membership SET name = $2, email = $3, address = $4, is_corp = $5 \
              WHERE membership_id = $1",
         )
         .bind(id.number())

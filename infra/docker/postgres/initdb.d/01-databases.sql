@@ -3,7 +3,6 @@ CREATE DATABASE banking;
 CREATE DATABASE money;
 CREATE DATABASE remittance;
 CREATE DATABASE payment;
-CREATE DATABASE money_aggregation;
 CREATE DATABASE money_query;
 CREATE DATABASE settlement;
 CREATE DATABASE event_flow;

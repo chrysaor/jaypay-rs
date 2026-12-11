@@ -12,6 +12,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `docs/limitations.md` no longer lists what stopped being true: that a paid payment cannot be refunded, the tables and the rows of the versions before 0.10.0, and five limits it named twice ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - `docs/load.md` keeps the newest measurement of each flow and what is still open. The top-ups of 2026-12-09 and 2026-12-10, which the measurement of 2026-12-11 replaced, are no longer in it ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - `docs/testing.md` lists what a property test checks as items in place of one paragraph of up to 6,000 characters, and says once what the test files of every service share ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
+- A new PostgreSQL volume no longer gets the database `money_aggregation`, which no service used, and membership-service no longer writes the column `refresh_token`, which nothing read. A volume that has the database keeps it ([#534](https://github.com/chrysaor/jaypay-rs/issues/534))
 
 ### Security
 

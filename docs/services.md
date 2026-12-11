@@ -147,7 +147,7 @@ money-aggregation-service calls membership-service to list the members at an add
 - **Interface**: one endpoint, under [money-aggregation-service](api-contract.md#money-aggregation-service) in the contract.
 - **Guarantees**: the sum is of the balances as money-service answers them at that moment.
 - **When something fails**: the request answers 503 when either service it calls does not answer or answers what it cannot read.
-- **Read more**: [observability.md](observability.md#logs-traces-and-metrics-of-a-service), [limitations.md](limitations.md#money-aggregation-service).
+- **Read more**: [observability.md](observability.md#logs-traces-and-metrics-of-a-service).
 
 ## money-query-service
 
