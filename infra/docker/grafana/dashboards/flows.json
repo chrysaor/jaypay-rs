@@ -1051,7 +1051,7 @@
       "id": 21,
       "type": "table",
       "title": "Calls without an answer, by caller and route",
-      "description": "The calls of money-service, payment-service and remittance-service in the time range that got no answer: a failed connection, a timeout or an answer cut off. The Lost answer column of the failure path table in docs/architecture.md.",
+      "description": "The calls of money-service, payment-service and remittance-service in the time range that got no answer: a failed connection, a timeout or an answer cut off. The Lost answer column of the failure path table in docs/system-reference.md.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1109,7 +1109,7 @@
       "id": 22,
       "type": "table",
       "title": "Calls answered 5xx, by caller and route",
-      "description": "The calls of money-service, payment-service and remittance-service in the time range that the other service answered with 5xx. The 5xx column of the failure path table in docs/architecture.md.",
+      "description": "The calls of money-service, payment-service and remittance-service in the time range that the other service answered with 5xx. The 5xx column of the failure path table in docs/system-reference.md.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"
@@ -1220,7 +1220,7 @@
       "id": 24,
       "type": "table",
       "title": "Requests received again, by service, request and answer",
-      "description": "The requests that money-service, payment-service and remittance-service received again in the time range under a request id they already held. SAME_REQUEST was answered from the earlier row, OTHER_CONTENT was refused because its content differs. The repeat column of the failure path table in docs/architecture.md.",
+      "description": "The requests that money-service, payment-service and remittance-service received again in the time range under a request id they already held. SAME_REQUEST was answered from the earlier row, OTHER_CONTENT was refused because its content differs. The repeat column of the failure path table in docs/system-reference.md.",
       "datasource": {
         "type": "prometheus",
         "uid": "prometheus"

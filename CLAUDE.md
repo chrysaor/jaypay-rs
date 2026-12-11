@@ -48,6 +48,7 @@ Merging into `master` and creating a `vX.Y.Z` tag need the user's explicit confi
 - One fact has one home. Link to it instead of writing it again.
 - `docs/services.md` holds a short profile of each workload and nothing longer.
 - The homes: rules of a request or an answer `docs/api-contract.md`, error codes `docs/errors.md`, states and recovery `docs/flow-states.md`, procedures of an operator `docs/runbooks/`, tests `docs/testing.md`, metrics and logs `docs/observability.md`, limits `docs/limitations.md`.
+- `docs/architecture/` holds eight views and their index, and no ninth. A PR that changes what a view describes changes that view and its translations in `ko/` and `ja/` in the same PR. The English file is the original. `make verify STEPS=docs` compares the files, sections, states and links of the three.
 - Decision records, retrospectives, `CHANGELOG.md` and `docs/news.md` are history. Do not shorten them.
 - Move before you delete, and list in the PR what was deleted without a new home and why.
 
@@ -58,4 +59,4 @@ Merging into `master` and creating a `vX.Y.Z` tag need the user's explicit confi
 
 ## Language
 
-Code, commit messages, PR descriptions and docs in this repository are written in English.
+Code, commit messages, PR descriptions and docs in this repository are written in English. The one exception is the translations of the architecture views in `docs/architecture/ko/` and `docs/architecture/ja/`.
