@@ -663,7 +663,7 @@ log "member $membership_id"
 
 log "register a bank account"
 account='{"membershipId":"'$membership_id'","bankName":"Jay Bank","bankAccountNumber":"1002-'$run'","valid":true}'
-request "bank account registration" POST "$banking/banking/account/register-eda" "$(hex 16)" "$account"
+request "bank account registration" POST "$banking/banking/account/register" "$(hex 16)" "$account"
 eventually 60 "the bank account never got an aggregate" bank_account_registered "$membership_id"
 
 log "open a wallet"
@@ -800,9 +800,6 @@ wallet_balance_is "$refused_member" 0 || fail "a refused saga top-up moved the w
 
 log "a saga top-up of a member that membership-service does not know ends as FAILED and leaves the wallet alone"
 unknown_member="9$run"
-request "bank account registration of an unknown member" POST "$banking/banking/account/register-eda" "$(hex 16)" \
-  '{"membershipId":"'$unknown_member'","bankName":"Jay Bank","bankAccountNumber":"6002-'$run'","valid":true}'
-eventually 60 "the bank account of the unknown member never got an aggregate" bank_account_registered "$unknown_member"
 unknown_top_up='{"requestId":"smoke-unknown-'$run'","targetMembershipId":"'$unknown_member'","amount":6000}'
 request "saga top-up of an unknown member" POST "$money/money/increase-eda" "$(hex 16)" "$unknown_top_up"
 eventually 90 "the saga top-up of the unknown member never ended as FAILED" recharge_failed "$unknown_top_up"

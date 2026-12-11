@@ -29,6 +29,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - Each image of a release candidate carries a provenance attestation that says `release.yml` of this repository built it from which commit, and a tag `vX.Y.Z` publishes a candidate only after `gh attestation verify` finds that attestation for every image. `gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-<name>:<tag> --repo chrysaor/jaypay-rs` checks an image by hand ([#492](https://github.com/chrysaor/jaypay-rs/issues/492))
 - Each image of a release candidate carries two lists of what it holds for each platform, one in CycloneDX and one in SPDX, written by Trivy and attested to the digest of the platform. The services are built with `cargo auditable build`, so the lists and the image scan name the crates of a binary, which they did not see before ([#492](https://github.com/chrysaor/jaypay-rs/issues/492))
 - The image of Grafana defines a health check that asks `/api/health`, so a container of it run outside Compose reports its health, and Trivy no longer reports DS-0026 for its Dockerfile ([#518](https://github.com/chrysaor/jaypay-rs/issues/518))
+- `POST /banking/account/register-eda` is gone. It registered a bank account for any member number without asking membership-service or the bank, for any caller inside the network. `POST /banking/account/register` registers an account ([#543](https://github.com/chrysaor/jaypay-rs/issues/543))
 
 ## [0.18.0] - 2026-12-11
 

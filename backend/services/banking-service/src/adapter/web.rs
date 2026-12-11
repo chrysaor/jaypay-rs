@@ -51,10 +51,6 @@ pub fn routes<B: Bank + 'static>(banking: Arc<Banking<B>>) -> Router {
             get(account_changes::<B>),
         )
         .route("/banking/account/register", post(register::<B>))
-        .route(
-            "/banking/account/register-eda",
-            post(register_unchecked::<B>),
-        )
         .route("/banking/info", post(info::<B>))
         .route("/banking/firmbanking/request", post(firm_banking::<B>))
         .route("/banking/firmbanking/void", post(void::<B>))
@@ -441,27 +437,6 @@ async fn register<B: Bank + 'static>(
         )
         .answer(StatusCode::SERVICE_UNAVAILABLE),
         Err(RegisterFailed::StoreFailed) => store_failed(path),
-    }
-}
-
-async fn register_unchecked<B: Bank + 'static>(
-    State(banking): Service<B>,
-    uri: Uri,
-    headers: HeaderMap,
-    body: Bytes,
-) -> Response {
-    let path = uri.path();
-    let (registration, _, reason) = match registration(&headers, &body) {
-        Ok(read) => read,
-        Err(refused) => return refused.answer(path),
-    };
-    let by = match changed_by(reason, &headers) {
-        Ok(by) => by,
-        Err(refused) => return *refused,
-    };
-    match banking.register_unchecked(&registration, &by).await {
-        Ok(_) => StatusCode::OK.into_response(),
-        Err(StoreFailed) => store_failed(path),
     }
 }
 

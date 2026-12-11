@@ -139,9 +139,7 @@ impl Stack {
         let member = money.member_with_balance(0).await;
         let registered = money
             .client()
-            .post(format!(
-                "http://127.0.0.1:{port}/banking/account/register-eda"
-            ))
+            .post(format!("http://127.0.0.1:{port}/banking/account/register"))
             .header("x-jaypay-service", "money-service-tests")
             .json(&json!({
                 "membershipId": member,
