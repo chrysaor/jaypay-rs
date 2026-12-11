@@ -1,0 +1,70 @@
+# Data and events
+
+Where the record of the money is, who owns which data and what a message guarantees. The detail is in [message guarantees](../message-guarantees.md), [events](../events.md), [change records](../change-records.md) and the Ledger section of [flow states](../flow-states.md#ledger).
+
+## Current Architecture
+
+```mermaid
+flowchart LR
+  request[Request with an id] --> tx[One transaction: the state, the ledger entry, the message]
+  tx --> outbox[(Outbox and events in PostgreSQL)]
+  outbox -->|at least once| kafka[(Kafka)]
+  kafka --> inbox[Reader with an inbox]
+  inbox --> readmodel[(Read model)]
+  tx -.->|best effort| steps[Flow steps for the admin console]
+```
+
+Current.
+
+- **Ownership**: a service reads and writes only its own database. Another service asks over HTTP or follows events.
+- **The ledger**: money-service keeps a double-entry journal, and the journal is the authority for every balance. A wallet also records an event for each reason its balance changes.
+- **Identity of a change**: every change of money has a request id that is a key of a table whose rows are never deleted, so a repeat at any age moves nothing. A command to the ledger is stored with a fingerprint of its payload, and the same id with another payload is refused.
+- **Two guarantees**: a message whose loss would change money waits in a table written in the same transaction and is sent at least once. A flow step only shows what happened and is dropped when Kafka does not take it.
+- **Readers**: a reader refuses a second copy by its inbox, parks a record it cannot read in a table and goes on.
+- **Events**: one envelope with a version. The schemas are files in this repository, and no registry runs.
+- **Schema**: a change only goes forward, and the previous release must run on the schema a release leaves. Service code holds every rule, and no trigger does.
+- **Who changed what**: a change by a person is stored with the person, the reason and the proof, in the transaction of the change.
+- **Kept periods**: ended sagas and handled messages 30 days, the broker 7 days, the identity of a financial command as long as its record.
+
+## Assessment
+
+| Capability | State | Evidence and scope |
+| --- | --- | --- |
+| The balances, the ledger and the books of the other side agree after any order of requests, repeats and background rounds | Verified | `tests/orders_of_events.rs` of money-service, remittance-service and payment-service: property tests against PostgreSQL with stand-ins for the other services |
+| A repeat of a message moves no money at any age | Verified | The test [message guarantees](../message-guarantees.md) names, for the receiver that also deletes rows |
+| A merchant whose books and ledger disagree is held, and only that merchant | Verified | `tests/merchant_reconciliation.rs` and `tests/settlement.rs` of payment-service |
+| The inbox keeps a message longer than the broker keeps a record | Verified | The gate fails when a broker names no retention or one that is not shorter than the kept period |
+| The schemas of the events match what the producers write | Verified | `tests/event_schemas.rs`, `tests/shapes.rs`, and `scripts/verify/events.py` in the `docs` step |
+| The ledger is compared with the balance of the bank | Implemented | [0080](../decisions/0080-money-service-compares-the-bank-account-of-the-ledger-with-the-balance-of-the-bank.md). It reads the whole ledger, [#457](https://github.com/chrysaor/jaypay-rs/issues/457) |
+| Every event is written in the envelope | Partial | Readers take both shapes. [Events](../events.md) says where the producers stand, [#413](https://github.com/chrysaor/jaypay-rs/issues/413) |
+| A released migration does not change | Verified | The `migrations` step of the gate |
+| The previous release runs on the new schema | Implemented | A rule of [CONTRIBUTING](../../CONTRIBUTING.md#schema-changes). No check starts the previous image on the new schema |
+| Each reader applied every event the ledger published | Planned | Decided in [0116](../decisions/0116-the-delivery-of-the-facts-of-the-ledger-is-checked-by-the-ids-of-the-events-not-by-their-count.md), [#453](https://github.com/chrysaor/jaypay-rs/issues/453) |
+| A database is restored to a point in time | Planned | [#240](https://github.com/chrysaor/jaypay-rs/issues/240). Today nothing copies the data volume, see [cluster state](../cluster-state.md#gaps) |
+
+## Target Architecture
+
+- The ledger publishes each posting as a fact and answers the result of a command by its identity, [#359](https://github.com/chrysaor/jaypay-rs/issues/359).
+- A projection runner follows the events with one position, a lease and a rebuild without downtime, [#219](https://github.com/chrysaor/jaypay-rs/issues/219), and a member reads one list of everything that moved their money from it, [#218](https://github.com/chrysaor/jaypay-rs/issues/218).
+- A check compares the ids the ledger published with the ids each reader applied, [#453](https://github.com/chrysaor/jaypay-rs/issues/453).
+- Proposed, not decided: whether the outbox worker or change data capture carries the messages, [#417](https://github.com/chrysaor/jaypay-rs/issues/417).
+
+## Architecture Evolution
+
+| Release | Change | Record |
+| --- | --- | --- |
+| 0.10.0 | A credited top-up reaches Kafka through the outbox, at least once, and the reader counts it once through an inbox | [0013](../decisions/archive/0001-0050/0013-a-credited-top-up-goes-to-kafka-through-the-outbox.md), [0014](../decisions/archive/0001-0050/0014-money-query-service-counts-region-totals-in-postgres-from-zero.md) |
+| 0.13.0 | State is event sourced on an event store of our own in PostgreSQL | [0034](../decisions/archive/0001-0050/0034-state-is-event-sourced-on-a-store-of-our-own.md) |
+| 0.16.0 | The journal of the ledger is the authority | [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.16.0 | One envelope with a version, schemas as files, parked records, and a check of the kept periods | [0108](../decisions/0108-every-event-has-one-envelope-with-a-version-and-readers-learn-it-a-release-before-producers-write-it.md), [0109](../decisions/0109-the-schemas-of-the-events-are-files-in-the-repository-and-no-registry-server-runs.md), [0106](../decisions/0106-a-reader-parks-a-record-it-does-not-take-in-a-table-of-its-own-database.md), [0107](../decisions/0107-the-broker-names-how-long-it-keeps-a-record-and-a-check-compares-it-with-the-inbox.md) |
+| 0.17.0 | The readers of a service are a Kafka consumer group | [0114](../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
+| 0.17.0 | The identity and the result of a financial command are kept as long as the record | [0118](../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
+| 0.18.0 | A command to the ledger carries a fingerprint, and the code keeps the balance row of a merchant | [0128](../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
+
+## Next Steps
+
+- [#357](https://github.com/chrysaor/jaypay-rs/issues/357), [#358](https://github.com/chrysaor/jaypay-rs/issues/358), [#359](https://github.com/chrysaor/jaypay-rs/issues/359) and [#453](https://github.com/chrysaor/jaypay-rs/issues/453): the ledger steps of 0.19.0.
+- [#413](https://github.com/chrysaor/jaypay-rs/issues/413): the producers write the envelope.
+- [#219](https://github.com/chrysaor/jaypay-rs/issues/219) and [#218](https://github.com/chrysaor/jaypay-rs/issues/218): the projection runner and the list of a member.
+- [#457](https://github.com/chrysaor/jaypay-rs/issues/457) and [#465](https://github.com/chrysaor/jaypay-rs/issues/465): comparisons that read a whole table at every run.
+- [#240](https://github.com/chrysaor/jaypay-rs/issues/240): a restore that is drilled, with a check of the money after it.

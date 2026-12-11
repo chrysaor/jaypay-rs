@@ -80,7 +80,7 @@ The browser calls only its own site, and each site is a port of the gateway. The
 
 ![A browser opens one of the 6 sites of the gateway: the customer site on port 8090, the admin console on port 8091, the partner test site on port 8094, the settlement site on port 8097, the demo shop on port 8098, the developer site on port 8099. The gateway serves the pages, sends the sign-in to Keycloak, which holds the realms customer, staff, partner, checks the token and forwards the API calls to the 8 services: banking-service, membership-service, money-service, payment-service, remittance-service, event-flow-service, money-aggregation-service, money-query-service. 7 of them use a PostgreSQL database of their own, 3 write to Kafka and 2 read from it, and membership-service reads the email encryption key from Vault. A ClickHouse of its own copies payments, payouts and the ledger from PostgreSQL, and payment-service reads the reports of the settlement site from it. Every service sends logs and traces to the OpenTelemetry Collector, which stores them in ClickHouse, Prometheus scrapes the metrics and sends its alerts to Alertmanager, which delivers them to Slack and Discord, and Grafana shows all three.](docs/diagrams/overview.svg)
 
-[docs/architecture.md](docs/architecture.md) has the request path of each site, the calls between services, messaging, storage and the components the stack runs.
+[docs/architecture/](docs/architecture/README.md) holds eight views of the system: system, data and events, DevOps, infrastructure, operations, security, quality and risks. Each says what exists, what is missing, where it goes and how it got here, in English, [Korean](docs/architecture/ko/README.md) and [Japanese](docs/architecture/ja/README.md). [docs/system-reference.md](docs/system-reference.md) has the request path of each site, the calls between services, messaging, storage and the components the stack runs.
 
 ## Services
 
@@ -104,11 +104,11 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [frontend-developers](docs/services.md#frontend-developers) | Developer site, the documentation a merchant takes payments with | none |
 | [gateway](docs/services.md#gateway) | Envoy Gateway: routes, token checks and rate limits | 8090, 8091, 8094, 8097, 8098, 8099 |
 
-[docs/services.md](docs/services.md) has a profile of each with its data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/architecture.md](docs/architecture.md#services-and-components) lists with their versions.
+[docs/services.md](docs/services.md) has a profile of each with its data, calls and configuration. The stack also runs Keycloak, PostgreSQL, Kafka, Vault and the observability components, which [docs/system-reference.md](docs/system-reference.md#services-and-components) lists with their versions.
 
 ## Observability
 
-Every service writes JSON logs, sends traces over OpenTelemetry and serves metrics. ClickHouse stores the logs and traces, Prometheus the metrics, and the Grafana dashboards at http://localhost:3030 show all three. A log record carries the trace id of its request, so a trace leads to its logs. See [docs/architecture.md](docs/architecture.md#observability).
+Every service writes JSON logs, sends traces over OpenTelemetry and serves metrics. ClickHouse stores the logs and traces, Prometheus the metrics, and the Grafana dashboards at http://localhost:3030 show all three. A log record carries the trace id of its request, so a trace leads to its logs. See [docs/system-reference.md](docs/system-reference.md#observability).
 
 ## Development
 
@@ -137,7 +137,8 @@ JayPay is not safe to run with real money or real users. Among its limits:
 
 | Document | What it answers |
 | --- | --- |
-| [docs/architecture.md](docs/architecture.md) | The request path, the calls, messaging, storage, components and observability |
+| [docs/architecture/](docs/architecture/README.md) | Eight views of the architecture: what exists, how well it is shown, the target, the history by release and the next steps |
+| [docs/system-reference.md](docs/system-reference.md) | The request path, the calls, messaging, storage, components and observability |
 | [docs/services.md](docs/services.md) | A profile of each service and site: what it is responsible for, its data, calls and configuration, what it guarantees and what happens when something fails |
 | [docs/api-contract.md](docs/api-contract.md) | Every HTTP endpoint, with the fields of its requests and responses |
 | [docs/errors.md](docs/errors.md) | Every error code: its status, what it means and what the caller does |

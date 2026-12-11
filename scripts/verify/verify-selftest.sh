@@ -19,7 +19,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || continue
       mkdir -p "$dest/$(dirname "$path")"
@@ -148,8 +148,28 @@ perl -pi -e 's/409 `ORDER_ID_REUSED`/409 `ORDER_ID_TAKEN`/' "$dir/docs/api-contr
 expect docs fail "$dir" "names the code ORDER_ID_TAKEN next to a status, which docs/errors.md does not list"
 
 dir=$(copy_repo docs-alt)
-perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/architecture.md"
-expect docs fail "$dir" "docs/architecture.md: the text of diagrams/request-path.svg differs from its description"
+perl -pi -e 's/ On port 8094 it serves the partner test site from frontend-partner and passes the sign-in of the realm partner to Keycloak\.//' "$dir/docs/system-reference.md"
+expect docs fail "$dir" "docs/system-reference.md: the text of diagrams/request-path.svg differs from its description"
+
+dir=$(copy_repo docs-view-gone)
+rm "$dir/docs/architecture/risks.md"
+expect docs fail "$dir" "docs/architecture/risks.md is missing"
+
+dir=$(copy_repo docs-view-ninth)
+printf '# Performance\n' >"$dir/docs/architecture/performance.md"
+expect docs fail "$dir" "docs/architecture/performance.md is not one of the eight views or their index"
+
+dir=$(copy_repo docs-view-section)
+perl -pi -e 's/^## Target Architecture$/## Later/' "$dir/docs/architecture/devops.md"
+expect docs fail "$dir" "docs/architecture/devops.md has the sections"
+
+dir=$(copy_repo docs-view-translation)
+rm "$dir/docs/architecture/ja/security.md"
+expect docs fail "$dir" "docs/architecture/ja/security.md is missing"
+
+dir=$(copy_repo docs-view-state)
+perl -0pi -e 's/\| Planned \|/| Implemented |/' "$dir/docs/architecture/quality.md"
+expect docs fail "$dir" "docs/architecture/ko/quality.md differs from docs/architecture/quality.md in the states of its assessment"
 
 dir=$(copy_repo docs-overview)
 perl -pi -e 's/a database for each of 7 services/a database for each of 8 services/' "$dir/docs/diagrams/overview.svg"
@@ -202,6 +222,13 @@ expect docs fail "$dir" "money-query-service is built in this repository"
 dir=$(copy_repo english)
 printf '\xed\x95\x9c\xea\xb8\x80\n' >"$dir/docs/planted-hangul.md"
 expect english fail "$dir" planted-hangul.md
+
+dir=$(copy_repo english-korean-view)
+expect english pass "$dir" ""
+
+dir=$(copy_repo english-japanese-view)
+printf '\xed\x95\x9c\xea\xb8\x80\n' >>"$dir/docs/architecture/ja/system.md"
+expect english fail "$dir" "docs/architecture/ja/system.md"
 
 dir=$(copy_repo english-jamo)
 printf '\xe3\x85\x8e\xe3\x85\x8f\n' >"$dir/docs/planted-jamo.md"
