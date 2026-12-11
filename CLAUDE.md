@@ -2,7 +2,7 @@
 
 Rules for agents working in this repository. Every command runs from the repository root through `make`. Run `make` with no target to list them.
 
-This is the Rust version of JayPay. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay, and its decision records, retrospectives and code are there. Do not change it from here.
+This repository continues https://github.com/chrysaor/JayPay, which is frozen at its release 0.9.0. The decision records, retrospectives and code from before this repository are there. Do not change it from here.
 
 ## Layout
 
@@ -26,8 +26,8 @@ Do not report work as done until `make verify` passes. Added a service under `ba
 6. Open the PR against `develop`. Fill in `.github/pull_request_template.md` and link the issue with `Closes #<issue>`.
 7. Once every check of the PR passes, merge it into `develop` yourself with `gh pr checks <pr> --watch && gh pr merge <pr> --merge --delete-branch`, so that a failed check stops the merge, then delete the local branch and its worktree.
 8. Close the issue right after the merge. `Closes` only fires on `master`, so an issue merged into `develop` stays open until you close it. When a PR is replaced by another, close it and delete its branch.
-9. When a PR fixes a bug that reached `develop`, that `make verify` missed, or that took more than one attempt, add a retrospective to `docs/retrospectives/` in the same PR, in the format of [the Java version's retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
-10. When a PR makes a decision, such as picking one of the options an issue names, adding or removing a component, or changing a rule, add a record to `docs/decisions/` in the same PR, in the format of [the Java version's decision records](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md). Record only reasons that the issue, the PR or the owner gave.
+9. When a PR fixes a bug that reached `develop`, that `make verify` missed, or that took more than one attempt, add a retrospective to `docs/retrospectives/` in the same PR, in the format of [the retrospectives of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
+10. When a PR makes a decision, such as picking one of the options an issue names, adding or removing a component, or changing a rule, add a record to `docs/decisions/` in the same PR, in the format of [the decision records of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md). Record only reasons that the issue, the PR or the owner gave.
 
 Never push to `master` or `develop` directly. Every change reaches them through a PR.
 

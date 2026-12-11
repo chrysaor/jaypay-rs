@@ -227,4 +227,4 @@ The gateway answers these itself, before a request reaches a service.
 ## Answers without a code of this page
 
 - A refund that was refused answers 409 with the reason of the refusal as `error` and the refund in the body. [Refund](flow-states.md#refund) lists the reasons.
-- A path no route holds, a content type that is not JSON and a failure nobody expected answer 404, 415 and 500 in the error body of the Java version 0.9.0, with `timestamp`, `status`, `error` and `path`.
+- A path no route holds, a content type that is not JSON and a failure nobody expected answer 404, 415 and 500 in an error body of their own, with `timestamp`, `status`, `error` and `path`.
