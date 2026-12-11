@@ -61,7 +61,7 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 | --- | --- |
 | Host port | none |
 | Memory limit | `64m` |
-| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_event`, `outlast_projection`, `outlast_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request`, `wallet_recharged_set_aside` and `approval_decision` |
+| Database | PostgreSQL `money`, tables `wallet`, `wallet_change`, `ledger_entry`, `ledger_line`, `ledger_command`, `bank_balance_comparison`, `bank_balance_difference`, `bank_balance_difference_change`, `payment_refund`, `outlast_outbox`, `outlast_inbox`, `outlast_deadline`, `outlast_event`, `outlast_projection`, `outlast_saga`, `ledger_adjustment`, `staff_alone_action`, `bank_claim`, `approval_request`, `wallet_recharged_set_aside` and `approval_decision` |
 | Calls | `membership-service`, `banking-service` |
 | Called by | `remittance-service`, `payment-service`, `money-aggregation-service`, `gateway` |
 | Kafka | Produces `jaypay.flow.events`, one record for each step of a saga top-up, and `jaypay.wallet.recharged`, one record for each credited top-up, the events `flow.step` and `wallet.recharged` of [events.md](events.md) |
@@ -71,7 +71,8 @@ Wallet balances, the two ways to top a wallet up, and the ledger of every change
 - **Responsibility**: the wallet balance of each member, the top-up through the bank as a saga, and the ledger with two sides for every move of money.
 - **Owns**: the tables of the row Database. Every other service changes a balance only through its endpoints.
 - **Interface**: the endpoints under [money-service](api-contract.md#money-service) in the contract.
-- **Guarantees**: a change with the same request id is applied once. A debit larger than the balance is refused. Every change of a balance has its entries in the ledger in the same transaction, and the reconciliation compares the two every 60 seconds.
+- **Commands**: a change of a wallet is one of the commands `TOP_UP`, `CREDIT`, `DEBIT_TO_BANK`, `TRANSFER_TO_BANK`, `PAYMENT`, `REFUND` and `REVERSAL`, the void of a credit or a debit. Each leaves one row in `ledger_command` under its request id, with the service that sent it, a fingerprint of its payload, its result and the keys of its ledger entries, decision [0128](decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md).
+- **Guarantees**: a change with the same request id is applied once, and the same id with another payload is refused. A debit larger than the balance is refused. Every change of a balance has its entries in the ledger in the same transaction, and the reconciliation compares the two every 60 seconds.
 - **When something fails**: a top-up that stops is carried on from its stored step or rolled back at the bank, see [Top-up through the saga](flow-states.md#top-up-through-the-saga). What the recovery gave up is listed for a person, and an action on money above an amount needs a second person, see [runbooks/approval-by-amount.md](runbooks/approval-by-amount.md).
 - **Read more**: [Ledger](flow-states.md#ledger), [Balance of the bank](flow-states.md#balance-of-the-bank), [observability.md](observability.md#metrics-of-money-service), [limitations.md](limitations.md#money-service).
 
