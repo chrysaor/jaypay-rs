@@ -1,0 +1,31 @@
+name: Pull request labels
+
+on:
+  pull_request:
+    branches: [develop, master, 'release/**']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  label:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - if: hashFiles('scripts/verify/pull_request_labels.py') != ''
+        run: python3 scripts/verify/pull_request_labels.py "$GITHUB_REPOSITORY" "$NUMBER"
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
