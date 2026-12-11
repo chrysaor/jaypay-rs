@@ -19,7 +19,7 @@ flowchart LR
 | 단계 | 실행되는 것 | 막는 것 |
 | --- | --- | --- |
 | 개발자 컴퓨터 | `make verify`. 모든 검사를 명령 하나로 | 개발자와 CI가 서로 다른 것을 검사하는 일 |
-| Pull request | `ci.yml`이 바뀐 부분에 해당하는 gate 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
+| Pull request | `ci.yml`이 바뀐 부분에 해당하는 gate 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행하고, `pull-request-labels.yml`이 바뀐 파일에 따라 `schema`, `contract`, `workload`, `gate` 라벨을 붙임 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
 | `develop`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
 | `release/**`에 push | `release.yml`이 smoke 시험, amd64와 arm64 빌드, gate, 스캔을 거쳐 이미지와 차트를 후보로 게시 | 검사하지 않은 이미지 |
 | 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
