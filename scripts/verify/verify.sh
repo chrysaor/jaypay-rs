@@ -35,7 +35,8 @@ step_migrations() {
 
 step_docs() {
   python3 scripts/verify/check-docs.py . &&
-    python3 scripts/verify/events.py .
+    python3 scripts/verify/events.py . &&
+    python3 scripts/verify/architecture_views.py .
 }
 
 step_english() {

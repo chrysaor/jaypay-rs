@@ -1,0 +1,70 @@
+# 보안
+
+누가 무엇을 할 수 있고, 신뢰가 어디에서 끝나며, 무엇이 공급망을 지키는지를 다룹니다. 세부 내용은 [SECURITY](../../../SECURITY.md), [시스템 참조 문서](../../system-reference.md#service-identity)의 Service identity 절, [배포 안내](../../../deploy/README.md)의 Network policy와 Admission policy 절, [변경 기록](../../change-records.md)에 있습니다.
+
+## 현재 구조
+
+```mermaid
+flowchart LR
+  person[고객, 직원, 파트너] -->|로그인| keycloak[Keycloak]
+  person -->|토큰| gateway[게이트웨이: 토큰, 역할, 그룹, 요청 수 제한]
+  merchant[가맹점 서버] -->|API 키| gateway
+  gateway -->|게이트웨이의 서비스 토큰| service[서비스]
+  service -->|service account 토큰| other[다른 서비스]
+  service --> db[(자기 데이터베이스)]
+  secrets[Secrets Manager 또는 .env] --> service
+```
+
+현재 모습입니다.
+
+- **사람**: Keycloak이 realm 셋에 자격 정보를 갖고 있습니다. 게이트웨이는 모든 경로에서 토큰을, 관리자 콘솔에서는 역할을, 정산 사이트에서는 역할과 그룹을 확인합니다. 서비스는 누구도 로그인시키지 않습니다.
+- **가맹점**: 가맹점 서버는 API 키로 호출하고, JayPay는 보내는 webhook에 서명합니다.
+- **서비스**: Kubernetes에서 서비스는 service account 토큰으로 자기 이름을 증명하고, 받는 쪽은 서명, 대상, 그리고 그 호출자가 그 경로를 불러도 되는지를 확인합니다. NetworkPolicy도 같은 호출만 허용합니다. Compose에서는 호출자가 밝힌 이름을 그대로 받습니다.
+- **사람이 하는 돈 관련 조치**: 사람, 사유, 증거와 함께 저장되고, 금액이 일정 이상이면 두 번째 사람을 기다립니다.
+- **데이터**: 회원의 이메일은 Vault의 키로 봉인합니다. 클러스터 밖의 데이터베이스에는 인증서를 확인하는 TLS로 연결합니다.
+- **비밀 값**: 환경 변수로만 받고 git에는 넣지 않습니다. AWS에서는 External Secrets Operator가 Secrets Manager에서 채웁니다.
+- **Pod**: root가 아닌 숫자 사용자, 권한 상승 없음, digest로 고정한 이미지, 메모리 한도. API 서버가 세 규칙을 확인하고 경고합니다.
+- **공급망**: CodeQL, 파일과 이미지에 대한 Trivy, gitleaks, 의존성 검토, cargo-deny, npm 패키지 규칙, workflow에 대한 zizmor. Dependabot은 새 릴리스를 5일 기다립니다. 릴리스된 이미지는 매일 다시 스캔합니다.
+
+## 평가
+
+| 능력 | 상태 | 근거와 범위 |
+| --- | --- | --- |
+| 서비스는 이름을 증명하지 못한 호출자를 거절한다 | Verified | 로컬 클러스터의 `make k8s-smoke`가 거절돼야 하는 토큰을 보내 봅니다. Compose는 증명을 확인하지 않습니다 |
+| 코드가 허용한 호출자와 네트워크가 허용한 호출자가 같다 | Verified | `charts` 단계가 `callers.json`과 NetworkPolicy를 비교합니다 |
+| 허용되지 않은 호출을 네트워크가 막는다 | Partial | 로컬 클러스터는 막습니다. EKS는 막지 않습니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
+| 규칙을 어긴 pod를 거절한다 | Partial | 지금은 경고입니다. [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
+| 비밀 값이 git에 들어가지 않는다 | Implemented | 모든 pull request의 commit에 gitleaks를 돌리고, 비밀처럼 읽히는 이름에는 literal을 넣지 않습니다 |
+| 알려진 취약점이 빌드나 매일의 스캔을 실패시킨다 | Implemented | [SECURITY](../../../SECURITY.md#automated-checks)의 검사들. 외부 이미지에 열린 발견이 하나 있습니다. [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
+| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
+| 직원이 두 번째 인증 수단으로 로그인한다 | Partial | 제공하지만 강제하지 않습니다 |
+| 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
+| 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
+| 실행 중인 스택을 바깥에서 스캔한다 | Planned | [#493](https://github.com/chrysaor/jaypay-rs/issues/493), [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| 이상해 보이는 거래를 보류한다 | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
+| 카드 데이터를 다룬다 | Not Implemented | 카드 번호는 시스템에 들어오지 않습니다. [#237](https://github.com/chrysaor/jaypay-rs/issues/237)이 PCI DSS 환경 연습으로 카드 충전을 계획하고 있습니다 |
+
+## 목표 구조
+
+- AWS의 환경이 NetworkPolicy를 실제로 적용하고, 규칙을 어긴 pod를 거절합니다. [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386)
+- 이미지마다 출처 증명과 내용 목록 두 가지를 갖고, 배포가 이를 확인합니다. [#492](https://github.com/chrysaor/jaypay-rs/issues/492)
+- 제안 단계이고 결정되지 않은 것: service mesh로 서비스 사이에 상호 TLS([#306](https://github.com/chrysaor/jaypay-rs/issues/306)), 서비스별 데이터베이스 역할과 Kafka 인증([#19](https://github.com/chrysaor/jaypay-rs/issues/19)), PCI DSS를 따르는 카드 환경([#237](https://github.com/chrysaor/jaypay-rs/issues/237)).
+
+## 변화 이력
+
+| 릴리스 | 변경 | 기록 |
+| --- | --- | --- |
+| 0.10.0 | membership-service가 이메일을 봉인 | [0009](../../decisions/archive/0001-0050/0009-membership-service-seals-emails-with-aes-gcm.md) |
+| 0.11.0 | cargo-deny가 Rust 의존성을 검사 | [0021](../../decisions/archive/0001-0050/0021-cargo-deny-checks-the-rust-dependencies.md) |
+| 0.13.0 | 클러스터 밖 데이터베이스에 검증된 TLS로 연결하고, GitHub Actions가 수명이 짧은 자격으로 Terraform을 적용 | [0037](../../decisions/archive/0001-0050/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md), [0038](../../decisions/archive/0001-0050/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md) |
+| 0.14.0 | External Secrets Operator가 Secret을 채우고, 회원·키·계좌를 누가 바꿨는지 기록 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
+| 0.15.0 | 서비스가 service account 토큰으로 이름을 증명 | [0076](../../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
+| 0.15.0 | 돈 관련 조치가 금액에 따라 승인을 기다리고, API 서버가 모든 pod를 확인 | [0077](../../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
+| 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가짐 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+
+## 다음 단계
+
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492), [#493](https://github.com/chrysaor/jaypay-rs/issues/493): 공급망과 실행 중인 스택의 스캔.
+- [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386): AWS의 네트워크와 pod 규칙.
+- [#479](https://github.com/chrysaor/jaypay-rs/issues/479): 매일 스캔의 열린 발견.
+- [#19](https://github.com/chrysaor/jaypay-rs/issues/19), [#306](https://github.com/chrysaor/jaypay-rs/issues/306): 서비스 사이의 신뢰.

@@ -1,0 +1,79 @@
+# System
+
+Which services there are, where their boundaries are and how a request moves through them. The detail is in the [system reference](../system-reference.md), the [profile of each service](../services.md) and the [states of each flow](../flow-states.md).
+
+## Current Architecture
+
+```mermaid
+flowchart LR
+  browser[Browser] --> gateway[Gateway]
+  merchant[Server of a merchant] --> gateway
+  gateway --> keycloak[Keycloak]
+  gateway --> flows[payment, remittance, money]
+  flows -->|HTTP with a request id| parties[membership, banking]
+  flows -->|events| kafka[(Kafka)]
+  kafka --> readers[money-query, event-flow]
+  flows --> db[(PostgreSQL, one database for each service)]
+```
+
+Current. The generated pictures of every call, topic and store are in the [system reference](../system-reference.md).
+
+- **Entry**: one gateway, Envoy Gateway, serves six sites, each on its own port, and forwards `/api/<service>/...` to the services. It checks the token and the role before it forwards. Keycloak signs customers, staff and partners in.
+- **Services**: eight Rust services, each with its own PostgreSQL database except money-aggregation-service, which stores nothing.
+
+| Service | Owns |
+| --- | --- |
+| membership-service | Members and their accounts in Keycloak |
+| banking-service | Registered bank accounts and every transfer to the bank, which is a stand-in |
+| money-service | Wallets, the top-up saga and the double-entry ledger |
+| remittance-service | Remittances to a member or to a bank account |
+| payment-service | Payments, merchants, refunds, settlement and payouts |
+| money-aggregation-service | The sum of the wallets at one address, computed on request |
+| money-query-service | The total of the top-ups of each address, read from events |
+| event-flow-service | The steps of each flow, for the admin console |
+
+- **Calls**: a flow that moves money calls the other services over HTTP, and every call that changes something carries a request id, so a repeat changes nothing. No transaction is open during a call.
+- **Events**: Kafka carries what happened to readers that build their own tables. It carries no command.
+- **Inside a service**: `domain` ← `application` ← `adapter`. `domain` imports neither of the others, and `application` reaches the outside through its ports.
+- **Limits of every service**: 64 requests at once, a pool of ten connections, one second for a lock and ten for a statement. A request over a limit is answered with 503 and `Retry-After`.
+
+## Assessment
+
+| Capability | State | Evidence and scope |
+| --- | --- | --- |
+| The documents name the calls, topics and stores the code has | Verified | The `docs` step of `make verify` draws the pictures from Compose, the call list and the code, and fails on a difference |
+| A request that is sent again moves money once | Verified | `tests/repeated_requests.rs` of money-service, `tests/first_request.rs` of remittance-service and payment-service, see [testing](../testing.md) |
+| A process that dies between two writes or around a call ends its flow as it would have | Verified | `tests/failpoints.rs` of four services, at the fail points [testing](../testing.md) lists |
+| A service refuses work over its limit instead of holding it | Verified | The measurement of 2026-12-11 in [load](../load.md): one instance of each service on Compose |
+| Several instances of a service run at once | Implemented | Leases, advisory locks and `SKIP LOCKED` in the code, and tests that run workers at once. Every load measurement used one instance |
+| The direction of the dependencies inside a service | Implemented | No check of the gate holds it. [#506](https://github.com/chrysaor/jaypay-rs/issues/506) inspects it |
+| A caller stops calling a service that fails | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
+| payment-service holds payments, merchants and settlement in one service | Partial | It works and is large. [#483](https://github.com/chrysaor/jaypay-rs/issues/483) decides what leaves it |
+
+## Target Architecture
+
+Decided in [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow.
+
+- money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
+- One posting function is the only writer of the ledger, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
+- A hold sets money aside before it is captured or released, [#358](https://github.com/chrysaor/jaypay-rs/issues/358).
+- Proposed, not decided: what leaves payment-service, [#483](https://github.com/chrysaor/jaypay-rs/issues/483), and one reporting service in place of the two read services, [#25](https://github.com/chrysaor/jaypay-rs/issues/25).
+
+## Architecture Evolution
+
+| Release | Change | Record |
+| --- | --- | --- |
+| 0.10.0 | Every service runs from the Rust images, without Axon Server or DynamoDB Local | [0015](../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
+| 0.10.0 | The steps of a saga call other services over HTTP | [0010](../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
+| 0.14.0 | A merchant takes a payment through a checkout session and an API key | [0044](../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
+| 0.15.0 | Settlement runs on a site of its own | [0075](../decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service becomes the ledger, and the journal is the authority | [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.17.0 | A service works on 64 requests at once and refuses the rest | [0125](../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+
+## Next Steps
+
+- [#357](https://github.com/chrysaor/jaypay-rs/issues/357), [#358](https://github.com/chrysaor/jaypay-rs/issues/358), [#359](https://github.com/chrysaor/jaypay-rs/issues/359) and [#360](https://github.com/chrysaor/jaypay-rs/issues/360): the steps to the ledger service.
+- [#275](https://github.com/chrysaor/jaypay-rs/issues/275): payments, remittances and bank transfers run on the same library as the top-up saga.
+- [#220](https://github.com/chrysaor/jaypay-rs/issues/220): a circuit breaker and a limit on the calls in flight.
+- [#506](https://github.com/chrysaor/jaypay-rs/issues/506): the refactoring of 0.19.0, which also checks the layers of each service.
+- [#483](https://github.com/chrysaor/jaypay-rs/issues/483): the decision on payment-service.

@@ -1,0 +1,79 @@
+# システム
+
+どんなサービスがあり、境界はどこで、リクエストがどう流れるかを扱います。詳細は[システムリファレンス](../../system-reference.md)、[サービスごとの説明](../../services.md)、[フローごとの状態](../../flow-states.md)にあります。
+
+## 現在のアーキテクチャ
+
+```mermaid
+flowchart LR
+  browser[ブラウザー] --> gateway[ゲートウェイ]
+  merchant[加盟店のサーバー] --> gateway
+  gateway --> keycloak[Keycloak]
+  gateway --> flows[payment, remittance, money]
+  flows -->|リクエスト id 付きの HTTP| parties[membership, banking]
+  flows -->|イベント| kafka[(Kafka)]
+  kafka --> readers[money-query, event-flow]
+  flows --> db[(PostgreSQL、サービスごとにデータベース一つ)]
+```
+
+現在の姿です。すべての呼び出し、トピック、ストアをコードから描いた図は[システムリファレンス](../../system-reference.md)にあります。
+
+- **入口**: ゲートウェイ(Envoy Gateway)一つが六つのサイトをそれぞれ別のポートで公開し、`/api/<service>/...` をサービスへ渡します。渡す前にトークンとロールを確認します。顧客、スタッフ、パートナーのログインは Keycloak が受け持ちます。
+- **サービス**: Rust のサービスが八つ。何も保存しない money-aggregation-service を除き、それぞれ自分の PostgreSQL データベースを使います。
+
+| サービス | 受け持つもの |
+| --- | --- |
+| membership-service | 会員と Keycloak の会員アカウント |
+| banking-service | 登録された銀行口座と銀行へのすべての振込。銀行は代役です |
+| money-service | ウォレット、チャージの saga、複式簿記の元帳 |
+| remittance-service | 会員または銀行口座への送金 |
+| payment-service | 決済、加盟店、返金、精算と支払い |
+| money-aggregation-service | 一つの住所にあるウォレットの合計。リクエスト時に計算します |
+| money-query-service | 住所ごとのチャージ合計。イベントを読んで作ります |
+| event-flow-service | フローごとのステップ。管理コンソール用です |
+
+- **呼び出し**: お金を動かすフローは他のサービスを HTTP で呼び、何かを変える呼び出しにはリクエスト id が付きます。そのため同じ呼び出しがもう一度来ても何も変わりません。呼び出しの間はトランザクションを開いたままにしません。
+- **イベント**: Kafka は起きたことを、自分のテーブルを作る読み手へ届けます。コマンドは運びません。
+- **サービスの内部**: `domain` ← `application` ← `adapter`。`domain` は他の二つを取り込まず、`application` は port を通してのみ外とつながります。
+- **すべてのサービスの上限**: 同時に 64 リクエスト、接続プール 10、ロック待ち 1 秒、文の実行 10 秒。上限を超えたリクエストには 503 と `Retry-After` で答えます。
+
+## 評価
+
+| 能力 | 状態 | 根拠と範囲 |
+| --- | --- | --- |
+| 文書がコードにある呼び出し、トピック、ストアをそのまま述べている | Verified | `make verify` の `docs` ステップが Compose、呼び出しの一覧、コードから図を描き、違えば失敗します |
+| 再送されたリクエストはお金を一度だけ動かす | Verified | money-service の `tests/repeated_requests.rs`、remittance-service と payment-service の `tests/first_request.rs`。[テスト](../../testing.md)を参照 |
+| 二つの書き込みの間や呼び出しの前後でプロセスが落ちても、フローは本来の結果で終わる | Verified | 四つのサービスの `tests/failpoints.rs`。止める地点は[テスト](../../testing.md)にあります |
+| サービスは上限を超える仕事を抱え込まずに断る | Verified | [負荷](../../load.md)の 2026-12-11 の測定: Compose でサービスごとにインスタンス一つ |
+| 一つのサービスの複数インスタンスが同時に動く | Implemented | コードの lease、advisory lock、`SKIP LOCKED`、そして worker を並行に動かすテスト。負荷の測定はすべてインスタンス一つで行いました |
+| サービス内部の依存の向き | Implemented | これを捕まえる検査はありません。[#506](https://github.com/chrysaor/jaypay-rs/issues/506) で点検します |
+| 失敗しているサービスを呼び出し側が呼ぶのをやめる | Planned | [#220](https://github.com/chrysaor/jaypay-rs/issues/220) |
+| payment-service が決済、加盟店、精算を一つのサービスに持つ | Partial | 動いていますが大きいです。何を切り出すかは [#483](https://github.com/chrysaor/jaypay-rs/issues/483) で決めます |
+
+## 目標アーキテクチャ
+
+[0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。
+
+- money-service は元帳サービスになり、チャージの saga はウォレットサービスへ移します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
+- 元帳に書く道は記録関数一つだけです。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
+- hold が、お金を確定または解放する前に別に確保します。[#358](https://github.com/chrysaor/jaypay-rs/issues/358)
+- 提案の段階で、決まっていないもの: payment-service から何を切り出すか([#483](https://github.com/chrysaor/jaypay-rs/issues/483))、読み取りサービス二つをレポートサービス一つにまとめるか([#25](https://github.com/chrysaor/jaypay-rs/issues/25))。
+
+## 変遷
+
+| リリース | 変更 | 記録 |
+| --- | --- | --- |
+| 0.10.0 | すべてのサービスが Rust のイメージで動き、Axon Server と DynamoDB Local がなくなった | [0015](../../decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md) |
+| 0.10.0 | saga のステップが他のサービスを HTTP で呼ぶ | [0010](../../decisions/archive/0001-0050/0010-saga-steps-call-other-services-over-http.md) |
+| 0.14.0 | 加盟店が checkout session と API キーで決済を受ける | [0044](../../decisions/archive/0001-0050/0044-a-merchant-takes-a-payment-through-a-checkout-session.md) |
+| 0.15.0 | 精算が専用のサイトで動く | [0075](../../decisions/0075-settlement-runs-on-a-site-of-its-own-whose-views-open-by-role-and-group.md) |
+| 0.16.0 | money-service が元帳になり、仕訳帳が基準になった | [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) |
+| 0.17.0 | サービスが同時に 64 リクエストだけを処理し、残りを断る | [0125](../../decisions/0125-a-service-works-on-64-requests-at-once-and-refuses-the-rest.md) |
+
+## 次のステップ
+
+- [#357](https://github.com/chrysaor/jaypay-rs/issues/357)、[#358](https://github.com/chrysaor/jaypay-rs/issues/358)、[#359](https://github.com/chrysaor/jaypay-rs/issues/359)、[#360](https://github.com/chrysaor/jaypay-rs/issues/360): 元帳サービスへの各段階。
+- [#275](https://github.com/chrysaor/jaypay-rs/issues/275): 決済、送金、銀行振込もチャージの saga と同じライブラリの上で動きます。
+- [#220](https://github.com/chrysaor/jaypay-rs/issues/220): circuit breaker と進行中の呼び出し数の上限。
+- [#506](https://github.com/chrysaor/jaypay-rs/issues/506): 0.19.0 のリファクタリング。サービス内部の層も点検します。
+- [#483](https://github.com/chrysaor/jaypay-rs/issues/483): payment-service についての決定。
