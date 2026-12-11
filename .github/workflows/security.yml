@@ -15,7 +15,58 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      languages: ${{ steps.languages.outputs.languages }}
+      scanned: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scanned == 'true' }}
+      packages: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packages == 'true' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - id: filter
+        if: github.event_name == 'pull_request'
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: |
+            backend:
+              - 'backend/**'
+              - '.github/codeql/**'
+              - '.github/workflows/security.yml'
+            frontend:
+              - 'frontend/**'
+              - '.github/codeql/**'
+              - '.github/workflows/security.yml'
+            workflows:
+              - '.github/**'
+            packages:
+              - 'frontend/**'
+              - 'scripts/verify/npm_packages.py'
+              - 'scripts/verify/verify.sh'
+              - '.github/workflows/security.yml'
+            scanned:
+              - 'backend/**'
+              - 'frontend/**'
+              - 'infra/**'
+              - 'deploy/**'
+              - '.trivyignore.yaml'
+              - 'scripts/verify/split_sarif.py'
+              - '.github/workflows/security.yml'
+      - id: languages
+        env:
+          EVERYTHING: ${{ github.event_name != 'pull_request' }}
+          BACKEND: ${{ steps.filter.outputs.backend }}
+          FRONTEND: ${{ steps.filter.outputs.frontend }}
+          WORKFLOWS: ${{ steps.filter.outputs.workflows }}
+        run: python3 scripts/verify/security_workflow.py languages >>"$GITHUB_OUTPUT"
+
   codeql:
+    needs: changes
+    if: needs.changes.outputs.languages != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -23,7 +74,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [javascript-typescript, rust]
+        language: ${{ fromJSON(needs.changes.outputs.languages) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -51,7 +102,25 @@ jobs:
           persist-credentials: false
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
 
+  npm:
+    needs: changes
+    if: needs.changes.outputs.packages == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+      - run: make verify STEPS=npm
+
   trivy:
+    needs: changes
+    if: needs.changes.outputs.scanned == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -67,10 +136,15 @@ jobs:
           -v "$PWD:/repo" -w /repo
           aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
           fs --scanners vuln,misconfig --ignorefile .trivyignore.yaml --format sarif --output trivy.sarif .
+      - run: python3 scripts/verify/split_sarif.py trivy.sarif frontend/ trivy-frontend.sarif trivy-backend.sarif
       - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
-          sarif_file: trivy.sarif
-          category: trivy-fs
+          sarif_file: trivy-frontend.sarif
+          category: trivy-frontend
+      - uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        with:
+          sarif_file: trivy-backend.sarif
+          category: trivy-backend
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -102,3 +176,14 @@ jobs:
             ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
             git /repo --redact --verbose \
             ${range:+--log-opts="$range"}
+
+  security:
+    needs: [changes, codeql, dependency-review, npm, trivy, gitleaks]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          echo "$RESULTS" | jq -r 'to_entries[] | "\(.key) \(.value.result)"'
+          echo "$RESULTS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' >/dev/null

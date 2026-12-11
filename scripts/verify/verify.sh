@@ -7,6 +7,7 @@ cd "$root" || exit 1
 TERRAFORM_IMAGE=hashicorp/terraform:1.17.2@sha256:6e9c1e647c31a960dc9b59e13272f9111d90010c10b717f77ffb324767660475
 TERRAFORM_DOCS_IMAGE=quay.io/terraform-docs/terraform-docs:0.25.1@sha256:7b2a74a2b9a9e6af41200335da47b73a64c39a0edd5afb91bc921f0a77eae681
 ACTIONLINT_IMAGE=rhysd/actionlint:1.7.12@sha256:b1934ee5f1c509618f2508e6eb47ee0d3520686341fec936f3b79331f9315667
+ZIZMOR_IMAGE=ghcr.io/zizmorcore/zizmor:1.33.1@sha256:ecd3ffe6158de1322e05a044ed43749bee12b1dccb7e1a7859bc6ac4b2a1c516
 HELM_IMAGE=alpine/helm:4.3.2@sha256:a3b9d617c0c30a6c488cebb429c4ba83995a26dc2184599af5fd408a361b2e67
 KUBECONFORM_IMAGE=ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e
 KUBECTL_IMAGE=registry.k8s.io/kubectl:v1.34.9@sha256:06a7ce6adc8e89486cedf0afe1e818c10e1f4da2d45493bf2ee87336838e3187
@@ -21,7 +22,7 @@ RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf324
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
-ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend)
+ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies npm frontend backend)
 
 step_changelog() {
   python3 scripts/verify/changelog.py check CHANGELOG.md &&
@@ -96,7 +97,10 @@ step_terraform() {
 step_actionlint() {
   local workflows=(.github/workflows/*.yml)
   scripts/verify/pull-image.sh "$ACTIONLINT_IMAGE" || return
-  docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color "${workflows[@]}"
+  docker run --rm -v "$root:/repo" -w /repo "$ACTIONLINT_IMAGE" -color "${workflows[@]}" || return
+  python3 scripts/verify/security_workflow.py "$root" || return
+  scripts/verify/pull-image.sh "$ZIZMOR_IMAGE" || return
+  docker run --rm -v "$root:/repo:ro" -w /repo "$ZIZMOR_IMAGE" --offline --no-progress --color never --config .github/zizmor.yml .github/workflows
 }
 
 pinned_install() {
@@ -186,7 +190,11 @@ step_dependencies() {
     { echo "cargo-deny: the archive of $CARGO_DENY_VERSION for $arch does not match its pinned SHA-256" >&2; return 1; }
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo-home \
     -v "$archive:/cargo-deny.tar.gz:ro" -v "$cache/cargo-deny-home:/cargo-home" -v "$root/backend:/backend:ro" -w /backend "$RUST_IMAGE" \
-    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check' || return
+    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check'
+}
+
+step_npm() {
+  python3 scripts/verify/npm_packages.py frontend || return
   (cd frontend && npm audit --package-lock-only --no-fund)
 }
 
