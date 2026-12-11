@@ -4,6 +4,7 @@ updates:
   - package-ecosystem: cargo
     directory: /backend
     target-branch: develop
+    labels: [dependencies, rust, backend]
     schedule:
       interval: weekly
     cooldown:
@@ -17,6 +18,7 @@ updates:
   - package-ecosystem: npm
     directory: /frontend
     target-branch: develop
+    labels: [dependencies, javascript, frontend]
     schedule:
       interval: weekly
     cooldown:
