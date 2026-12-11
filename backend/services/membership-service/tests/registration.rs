@@ -50,7 +50,7 @@ async fn a_sign_up_stores_the_member_with_the_email_sealed_by_the_vault_key_befo
     assert_eq!(stored.address.as_deref(), Some("Seoul"));
     assert!(stored.is_valid);
     assert!(stored.is_corp);
-    assert_eq!(stored.refresh_token.as_deref(), Some(""));
+    assert_eq!(stored.refresh_token, None);
 
     let token = service.keycloak.calls_to(
         Method::POST,
