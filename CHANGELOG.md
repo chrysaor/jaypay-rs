@@ -4,6 +4,12 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Security
+
+- `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))
+
+## [0.18.0] - 2026-12-11
+
 ### Added
 
 - money-service keeps one row in `ledger_command` for each command that changes a wallet: a credit, a debit to the bank, a transfer to a bank account, a payment, a refund, a void and a top-up, with the service that sent it, a fingerprint of its payload, its result and the keys of its ledger entries. A request that reuses a request id for another merchant, another fee, another kind of debit or the refund of another debit is now answered with 409 `REQUEST_ID_REUSED`, where it was answered with the result of the first ([#355](https://github.com/chrysaor/jaypay-rs/issues/355))
@@ -11,9 +17,9 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - money-service keeps what it owes each merchant in a row of the new table `account_balance`, changed in the transaction of each ledger entry, and `GET /ledger/reconciliation` answers the accounts whose row differs from the sum of their lines as `mismatchedAccountBalances`, counted by the gauge `jaypay_ledger_mismatched_account_balances`. `ledger_line` and `wallet` gain a column `currency` with the default `KRW`, and `wallet` a column `reserved`. A row can differ after a rollout from 0.17.0, which does not write it ([#356](https://github.com/chrysaor/jaypay-rs/issues/356))
 - A staff member sets the balance row of a merchant to the sum of its lines with `POST /ledger/account-balances/recount`, recorded in the new table `account_balance_recount`, the alert `AccountBalanceRowDiffersFromItsLines` fires when a row has differed from its lines for 10 minutes, and `GET /ledger/open-items` lists the open items of a clearing or suspense account one by one with their age ([#356](https://github.com/chrysaor/jaypay-rs/issues/356))
 
-### Security
+### Changed
 
-- `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))
+- Payments to one merchant now wait for the balance row of that merchant: money-service follows 250 payments a second to one merchant, and at 500 a second it answers some of them `SERVICE_BUSY`, where 0.17.0 followed 500. Payments to different merchants do not wait for each other ([#488](https://github.com/chrysaor/jaypay-rs/issues/488))
 
 ## [0.17.0] - 2026-12-11
 
