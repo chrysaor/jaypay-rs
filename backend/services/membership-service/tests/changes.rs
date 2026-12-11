@@ -4,10 +4,10 @@ use axum::http::Method;
 use membership_service::{adapter::vault::Aes, application::Encryption};
 use reqwest::StatusCode;
 use serde_json::json;
-use support::{Keycloak, Membership, Reply, assert_default_error, assert_refused, edit, id};
+use support::{Keycloak, Membership, Reply, assert_refused, edit, id};
 
 #[tokio::test]
-async fn a_change_renames_the_account_first_then_the_member_named_in_the_body() {
+async fn a_change_renames_the_account_first_then_the_member_of_the_path() {
     let service = Membership::start().await;
     let first = id(&service
         .sign_up("Kim", "kim@example.com", "Seoul", true)
@@ -24,7 +24,7 @@ async fn a_change_renames_the_account_first_then_the_member_named_in_the_body() 
 
     let (status, answer) = service
         .put_as_staff(
-            &format!("/memberships/{second}"),
+            &format!("/memberships/{first}"),
             &edit(&first.to_string(), "Kim Jay", "jay@example.com", "Jeju"),
         )
         .await;
@@ -95,7 +95,7 @@ async fn a_member_without_an_account_is_changed_without_one() {
 
     let (status, _) = service
         .put_as_staff(
-            "/memberships/0",
+            &format!("/memberships/{member}"),
             &edit(&member.to_string(), "Kim", "kim@example.com", "Jeju"),
         )
         .await;
@@ -157,9 +157,24 @@ async fn a_change_is_checked_like_a_sign_up_without_the_password_and_may_not_mak
     let service = Membership::start().await;
     let cases = [
         (
+            json!({ "membershipId": "2", "name": "Kim" }),
+            "MEMBERSHIP_ID_MISMATCH",
+            "The body names another membership than the path. Send the id of the path, or none.",
+        ),
+        (
+            json!({ "membershipId": "x1", "name": "Kim" }),
+            "MEMBERSHIP_ID_MISMATCH",
+            "The body names another membership than the path. Send the id of the path, or none.",
+        ),
+        (
             json!({ "name": "Kim" }),
-            "MEMBERSHIP_ID_REQUIRED",
-            "Send the id of the membership to change.",
+            "EMAIL_REQUIRED",
+            "Send an email address that is not blank.",
+        ),
+        (
+            json!({ "name": "Kim", "email": "kim@example.com", "address": "\u{a0}" }),
+            "ADDRESS_REQUIRED",
+            "Send an address that is not blank.",
         ),
         (
             json!({ "membershipId": "1", "name": "", "email": "kim" }),
@@ -192,19 +207,98 @@ async fn a_change_is_checked_like_a_sign_up_without_the_password_and_may_not_mak
 }
 
 #[tokio::test]
-async fn a_change_of_a_member_that_is_not_stored_fails_after_keycloak_until_issue_497() {
+async fn a_change_of_a_member_that_is_not_stored_answers_404_before_keycloak() {
     let service = Membership::start().await;
 
     for named in ["404", "x7"] {
+        let path = format!("/memberships/{named}");
         let (status, answer) = service
-            .put_as_staff(
-                "/memberships/1",
-                &edit(named, "Kim", "kim@example.com", "Seoul"),
-            )
+            .put_as_staff(&path, &edit(named, "Kim", "kim@example.com", "Seoul"))
             .await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{named}");
-        assert_default_error(&answer, 500, "Internal Server Error", "/memberships/1");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{named}");
+        assert_refused(
+            &answer,
+            "MEMBERSHIP_NOT_FOUND",
+            &format!("No membership has the id {named}."),
+        );
     }
-    assert_eq!(service.keycloak.calls_to(Method::GET, "/users").len(), 2);
+    assert!(service.keycloak.calls().is_empty());
     assert_eq!(service.count().await, 0);
+}
+
+#[tokio::test]
+async fn a_change_that_names_another_member_in_the_body_changes_neither() {
+    let service = Membership::start().await;
+    let first = id(&service
+        .sign_up("Kim", "kim@example.com", "Seoul", true)
+        .await);
+    let second = id(&service
+        .sign_up("Lee", "lee@example.com", "Busan", false)
+        .await);
+    let asked = service.keycloak.calls().len();
+
+    let (status, answer) = service
+        .put_as_staff(
+            &format!("/memberships/{second}"),
+            &edit(&first.to_string(), "Kim Jay", "jay@example.com", "Jeju"),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{answer}");
+    assert_refused(
+        &answer,
+        "MEMBERSHIP_ID_MISMATCH",
+        "The body names another membership than the path. Send the id of the path, or none.",
+    );
+    assert_eq!(service.keycloak.calls().len(), asked);
+    for (member, name) in [(first, "Kim"), (second, "Lee")] {
+        assert_eq!(
+            service.stored(member).await.unwrap().name.as_deref(),
+            Some(name)
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_change_without_an_id_in_the_body_changes_the_member_of_the_path() {
+    let service = Membership::start().await;
+    let member = id(&service
+        .sign_up("Kim", "kim@example.com", "Seoul", true)
+        .await);
+    let body = json!({
+        "name": "Kim", "email": "kim@example.com", "address": "Jeju", "valid": true,
+        "reasonCode": "CUSTOMER_REQUEST", "reason": "The member asked for it",
+    });
+
+    let (status, answer) = service
+        .put_as_staff(&format!("/memberships/{member}"), &body.to_string())
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(answer["membershipId"], json!(member.to_string()));
+    assert_eq!(
+        service.stored(member).await.unwrap().address.as_deref(),
+        Some("Jeju")
+    );
+}
+
+#[tokio::test]
+async fn a_change_at_the_route_without_an_id_needs_a_number_in_the_body() {
+    let service = Membership::start().await;
+
+    for body in [
+        json!({ "name": "Kim" }),
+        json!({ "membershipId": "x7", "name": "Kim" }),
+    ] {
+        let (status, answer) = service
+            .put_as_staff("/memberships/merchants", &body.to_string())
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_refused(
+            &answer,
+            "MEMBERSHIP_ID_REQUIRED",
+            "Send the id of the membership to change.",
+        );
+    }
+    assert!(service.keycloak.calls().is_empty());
 }

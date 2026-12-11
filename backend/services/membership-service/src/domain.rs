@@ -134,7 +134,7 @@ impl fmt::Debug for SignUp {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
-    pub membership_id: String,
+    pub membership_id: MembershipId,
     pub name: String,
     pub email: String,
     pub address: String,
