@@ -60,6 +60,7 @@ flowchart LR
 | 0.17.0 | 서비스의 독자들이 Kafka consumer group이 됨 | [0114](../../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
 | 0.17.0 | 금융 명령의 식별자와 결과를 기록이 남아 있는 동안 보관함 | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
 | 0.18.0 | 원장에 보낸 명령에 지문이 붙고, 가맹점의 잔액 행을 코드가 관리함 | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
+| 0.19.0 | 원장의 코드가 항목을 기록하기 전에 검사함 | [0138](../../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 
 ## 다음 단계
 

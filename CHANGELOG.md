@@ -14,6 +14,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `docs/load.md` keeps the newest measurement of each flow and what is still open. The top-ups of 2026-12-09 and 2026-12-10, which the measurement of 2026-12-11 replaced, are no longer in it ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - `docs/testing.md` lists what a property test checks as items in place of one paragraph of up to 6,000 characters, and says once what the test files of every service share ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - A new PostgreSQL volume no longer gets the database `money_aggregation`, which no service used, and membership-service no longer writes the column `refresh_token`, which nothing read. A volume that has the database keeps it ([#534](https://github.com/chrysaor/jaypay-rs/issues/534))
+- money-service checks an entry of the ledger before it records it: an entry without a key, with fewer than two lines, with a line of 0 or of the smallest number an amount can hold, with an account that is not one, or whose lines do not add up to 0 is not recorded, the request fails, and the log names the entry and the reason. An entry of an amount of 0 was recorded without lines before ([#357](https://github.com/chrysaor/jaypay-rs/issues/357))
 
 ### Fixed
 

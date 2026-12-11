@@ -25,9 +25,9 @@ use crate::{
         Account, AccountBalanceMismatch, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf,
         ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
         LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
+        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Posting,
+        Reconciliation, RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage,
+        TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -1303,12 +1303,13 @@ impl Books for PgConnection {
         Ok(())
     }
 
-    async fn record(&mut self, entry: &Entry) -> Result<bool, StoreFailed> {
+    async fn record(&mut self, posting: Posting<'_>) -> Result<bool, StoreFailed> {
+        let entry = posting.entry();
         let claimed = sqlx::query(
             "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
              ON CONFLICT (entry_key) DO NOTHING",
         )
-        .bind(&entry.key)
+        .bind(entry.key())
         .execute(&mut *self)
         .await
         .map_err(failed)?
@@ -1329,11 +1330,11 @@ impl Books for PgConnection {
             .await
             .map_err(failed)?;
         }
-        for line in &entry.lines {
+        for line in entry.lines() {
             sqlx::query(
                 "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
             )
-            .bind(&entry.key)
+            .bind(entry.key())
             .bind(line.account.kind.name())
             .bind(&line.account.owner)
             .bind(line.amount)

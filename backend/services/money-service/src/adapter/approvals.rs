@@ -157,9 +157,14 @@ async fn adjust_under(
     let entry = ledger_lines(&adjustment.lines)
         .and_then(|lines| Entry::adjustment(&key, lines))
         .ok_or_else(|| sqlx::Error::Protocol("an adjustment that does not balance".to_owned()))?;
-    Books::record(&mut *connection, &entry).await.map_err(|_| {
-        sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
-    })?;
+    let posting = entry
+        .posting()
+        .map_err(|_| sqlx::Error::Protocol("an adjustment that cannot be posted".to_owned()))?;
+    Books::record(&mut *connection, posting)
+        .await
+        .map_err(|_| {
+            sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
+        })?;
     let lines = serde_json::to_string(&adjustment.lines)
         .map_err(|_| sqlx::Error::Protocol("the lines of an adjustment are not read".to_owned()))?;
     Books::record_command(

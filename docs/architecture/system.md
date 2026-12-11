@@ -55,7 +55,7 @@ Current. The generated pictures of every call, topic and store are in the [syste
 Decided in [0087](../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md): the ledger is the centre. A flow asks the ledger over HTTP with the identity of its command, the ledger answers the same result to the same command, and it publishes each posting as a fact that independent readers follow.
 
 - money-service becomes the ledger service, and the top-up saga moves to a wallet service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
-- One posting function is the only writer of the ledger, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
+- One function of the service is the only writer of the ledger and takes only an entry that was checked, [#357](https://github.com/chrysaor/jaypay-rs/issues/357).
 - A hold sets money aside before it is captured or released, [#358](https://github.com/chrysaor/jaypay-rs/issues/358).
 - Proposed, not decided: what leaves payment-service, [#483](https://github.com/chrysaor/jaypay-rs/issues/483), and one reporting service in place of the two read services, [#25](https://github.com/chrysaor/jaypay-rs/issues/25).
 
