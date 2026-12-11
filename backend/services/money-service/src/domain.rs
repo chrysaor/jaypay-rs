@@ -369,6 +369,85 @@ pub struct Line {
     pub amount: i64,
 }
 
+pub const LONGEST_HOLD_SECONDS: u32 = 2_592_000;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldStatus {
+    Open,
+    Captured,
+    Released,
+    Expired,
+}
+
+impl HoldStatus {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Open => "OPEN",
+            Self::Captured => "CAPTURED",
+            Self::Released => "RELEASED",
+            Self::Expired => "EXPIRED",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewHold {
+    pub(crate) key: String,
+    pub(crate) account: Account,
+    pub(crate) amount: i64,
+    pub(crate) expires_in_seconds: u32,
+    pub(crate) counter_lines: Vec<Line>,
+}
+
+impl NewHold {
+    pub const HELD: [AccountType; 1] = [AccountType::Wallet];
+    pub const COUNTER_OF_A_WALLET: [AccountType; 2] =
+        [AccountType::MerchantPayables, AccountType::FeeRevenue];
+
+    pub fn new(
+        key: &str,
+        account: Account,
+        amount: i64,
+        expires_in_seconds: u32,
+        credited: Vec<(Account, i64)>,
+    ) -> Option<Self> {
+        let hold = Self {
+            key: key.to_owned(),
+            account,
+            amount,
+            expires_in_seconds,
+            counter_lines: credited
+                .into_iter()
+                .map(|(account, amount)| Line { account, amount })
+                .collect(),
+        };
+        (well_formed_request_id(key)
+            && Self::HELD.contains(&hold.account.kind)
+            && well_formed_number(&hold.account.owner)
+            && amount > 0
+            && (1..=LONGEST_HOLD_SECONDS).contains(&expires_in_seconds)
+            && hold.counter_lines.iter().all(|line| {
+                line.amount > 0 && Self::COUNTER_OF_A_WALLET.contains(&line.account.kind)
+            })
+            && hold.capture().is_some())
+        .then_some(hold)
+    }
+
+    pub fn capture(&self) -> Option<Entry> {
+        Entry::found(
+            &format!("hold:{}", self.key),
+            debit(self.account.clone(), self.amount)
+                .into_iter()
+                .chain(
+                    self.counter_lines
+                        .iter()
+                        .filter_map(|line| credit(line.account.clone(), line.amount)),
+                )
+                .collect(),
+        )
+    }
+}
+
 fn debit(account: Account, amount: i64) -> Option<Line> {
     (amount != 0).then_some(Line { account, amount })
 }
@@ -2096,6 +2175,70 @@ mod tests {
             Entry::payment("p", "7", 1000, &payee("5", 0)).backs_the_payout("5", 1000, Some(0)),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_new_hold_is_on_a_wallet_for_a_time_and_names_where_its_capture_goes() {
+        let to = |merchant: i64, fee: i64| {
+            vec![
+                (Account::merchant_payables("9"), merchant),
+                (Account::fee_revenue(), fee),
+            ]
+        };
+        let hold = NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(2970, 30)).unwrap();
+        let capture = hold.capture().unwrap();
+        assert_eq!(capture.key(), "hold:h-1");
+        assert_eq!(
+            capture
+                .lines()
+                .iter()
+                .map(|line| (line.account.kind, line.amount))
+                .collect::<Vec<_>>(),
+            [
+                (AccountType::Wallet, 3000),
+                (AccountType::MerchantPayables, -2970),
+                (AccountType::FeeRevenue, -30)
+            ]
+        );
+        for refused in [
+            NewHold::new("h 1", Account::wallet("7"), 3000, 600, to(2970, 30)),
+            NewHold::new(
+                "h-1",
+                Account::merchant_payables("7"),
+                3000,
+                600,
+                to(2970, 30),
+            ),
+            NewHold::new("h-1", Account::wallet("x"), 3000, 600, to(2970, 30)),
+            NewHold::new("h-1", Account::wallet("7"), 0, 600, vec![]),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 0, to(2970, 30)),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                LONGEST_HOLD_SECONDS + 1,
+                to(2970, 30),
+            ),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(2970, 29)),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(3000, 0)),
+            NewHold::new("h-1", Account::wallet("7"), 3000, 600, to(3030, -30)),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![(Account::wallet("9"), 3000)],
+            ),
+            NewHold::new(
+                "h-1",
+                Account::wallet("7"),
+                3000,
+                600,
+                vec![(Account::bank(), 3000)],
+            ),
+        ] {
+            assert_eq!(refused, None);
+        }
     }
 
     #[test]

@@ -75,6 +75,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-items` |
+| money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/reconciliation` |
 | money-service | GET | `/money/approvals` |
 | money-service | GET | `/money/late-work` |
@@ -86,6 +87,8 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | POST | `/ledger/bank-claims/paid-twice` |
 | money-service | POST | `/ledger/bank-claims/recover` |
 | money-service | POST | `/ledger/clearing/direct-top-ups/{requestId}/settle` |
+| money-service | POST | `/ledger/holds` |
+| money-service | POST | `/ledger/holds/{holdKey}/release` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/investigate` |
 | money-service | POST | `/ledger/bank-balance/differences/{differenceId}/resolve` |
 | money-service | POST | `/ledger/payouts` |
@@ -1247,6 +1250,34 @@ Response body: `list of object`
 | `[].openedAt` | `string` |
 | `[].requestId` | `string` |
 
+### GET `/ledger/holds/{holdKey}`
+
+`GET /ledger/holds/{holdKey}` answers one hold, and 404 `HOLD_NOT_FOUND` when no hold has that key. The gateway does not route it. `remaining` is `authorized` less `captured` and `released`, and it is what the hold still sets aside. `endedAt`, `endedBy` and `endedReason` are null while the hold is `OPEN`.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holdKey` | string | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `authorized` | integer | yes |
+| `captured` | integer | yes |
+| `released` | integer | yes |
+| `remaining` | integer | yes |
+| `status` | one of OPEN, CAPTURED, RELEASED, EXPIRED | yes |
+| `counterLines` | list of object | yes |
+| `counterLines[].accountType` | string | yes |
+| `counterLines[].accountOwner` | string | yes |
+| `counterLines[].amount` | integer | yes |
+| `expiresAt` | instant | yes |
+| `openedAt` | instant | yes |
+| `openedBy` | string | yes |
+| `endedAt` | instant | no |
+| `endedBy` | string | no |
+| `endedReason` | string | no |
+
 ### GET `/ledger/merchants`
 
 `GET /ledger/merchants` answers the payables, the open payouts, the confirmed payouts and the receivable of each merchant and the fee revenue. Only payment-service calls it.
@@ -1631,6 +1662,78 @@ Response body: `object`
 | `entryKey` | `string` |
 | `outcome` | `one of RECEIVED_BY_THE_BANK, WRITTEN_OFF` |
 | `requestId` | `string` |
+
+### POST `/ledger/holds`
+
+`POST /ledger/holds` sets an amount of a wallet aside without moving it. The gateway does not route it, and only a service the ledger lets hold money, payment-service, opens one: the service names itself in `X-JayPay-Service`, a request without the header answers 403 `SERVICE_NOT_NAMED` and another service answers 403 `HOLDS_NOT_FOR_THIS_SERVICE`. `accountType` is `WALLET` and `accountOwner` the member number. `counterLines` say where a capture of the hold will credit the amount: each line is on `MERCHANT_PAYABLES`, with the merchant as `accountOwner`, or on `FEE_REVENUE`, has an amount from 1, and the lines add up to `amount`. Anything else answers 400 `INVALID_HOLD`.
+
+The hold raises what the wallet reserves, and every debit of the wallet takes only the balance less what is reserved. No ledger entry is written and the balance does not change. A wallet with less available than the amount answers 409 `NOT_ENOUGH_AVAILABLE`, and a member without a wallet 404 `WALLET_NOT_FOUND`. A repeat with the same `holdKey` and the same content answers the hold as it is now and reserves nothing more, and the same `holdKey` with other content answers 409 `HOLD_KEY_REUSED`. While `LEDGER_HOLDS_OPEN` is not `true` it answers 409 `HOLDS_NOT_OPEN`.
+
+Request body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holdKey` | string | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `amount` | integer | yes |
+| `expiresInSeconds` | integer | yes |
+| `counterLines` | list of object | yes |
+| `counterLines[].accountType` | string | yes |
+| `counterLines[].accountOwner` | string | no |
+| `counterLines[].amount` | integer | yes |
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holdKey` | string | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `authorized` | integer | yes |
+| `captured` | integer | yes |
+| `released` | integer | yes |
+| `remaining` | integer | yes |
+| `status` | one of OPEN, CAPTURED, RELEASED, EXPIRED | yes |
+| `counterLines` | list of object | yes |
+| `counterLines[].accountType` | string | yes |
+| `counterLines[].accountOwner` | string | yes |
+| `counterLines[].amount` | integer | yes |
+| `expiresAt` | instant | yes |
+| `openedAt` | instant | yes |
+| `openedBy` | string | yes |
+| `endedAt` | instant | no |
+| `endedBy` | string | no |
+| `endedReason` | string | no |
+
+### POST `/ledger/holds/{holdKey}/release`
+
+`POST /ledger/holds/{holdKey}/release` ends an open hold and gives what it set aside back to what is available. It takes no body, and the same services call it as open a hold. The hold becomes `RELEASED` with `released` equal to what remained, the service as `endedBy` and `RELEASED_BY_THE_CALLER` as `endedReason`. A repeat answers the released hold and changes nothing. A hold that ended in another way answers 409 `HOLD_NOT_OPEN`, and an unknown key 404 `HOLD_NOT_FOUND`. It answers while `LEDGER_HOLDS_OPEN` is not `true`, so that a hold opened before the switch was turned off can still be released.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holdKey` | string | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `authorized` | integer | yes |
+| `captured` | integer | yes |
+| `released` | integer | yes |
+| `remaining` | integer | yes |
+| `status` | one of OPEN, CAPTURED, RELEASED, EXPIRED | yes |
+| `counterLines` | list of object | yes |
+| `counterLines[].accountType` | string | yes |
+| `counterLines[].accountOwner` | string | yes |
+| `counterLines[].amount` | integer | yes |
+| `expiresAt` | instant | yes |
+| `openedAt` | instant | yes |
+| `openedBy` | string | yes |
+| `endedAt` | instant | no |
+| `endedBy` | string | no |
+| `endedReason` | string | no |
 
 ### POST `/ledger/payouts`
 

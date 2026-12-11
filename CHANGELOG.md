@@ -4,6 +4,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Added
+
+- money-service sets an amount of a wallet aside without moving it: `POST /ledger/holds` opens a hold, `POST /ledger/holds/{holdKey}/release` ends it and `GET /ledger/holds/{holdKey}` reads it, for services inside the cluster only. A debit of a wallet takes only the balance less what its open holds set aside. A hold is opened only where `LEDGER_HOLDS_OPEN` is `true`, which an operator sets once every instance runs this release, because an instance of an earlier release debits money that is held ([#358](https://github.com/chrysaor/jaypay-rs/issues/358))
+
 ### Changed
 
 - `docs/architecture/` holds eight views of the architecture, system, data and events, DevOps, infrastructure, operations, security, quality and risks, each with the current architecture, an assessment by state with its evidence, the target, the history by release and the next steps, in English, Korean and Japanese. `make verify STEPS=docs` fails when a view, a section or a translation is missing or a translation names other states or links, and the pull request template asks which views a change touches. `docs/architecture.md` is now `docs/system-reference.md` ([#513](https://github.com/chrysaor/jaypay-rs/issues/513))

@@ -78,6 +78,7 @@ async fn every_route_that_moves_a_bank_balance_difference_writes_a_row_that_name
         deadline_attempts: DEADLINE_ATTEMPTS,
         tiers: support::owner_tiers(),
         approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
+        holds_open: true,
         failpoints: Arc::default(),
     };
     let metrics = Metrics::default();

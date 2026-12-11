@@ -83,6 +83,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_no_others() {
             "ledger_adjustment",
             "ledger_command",
             "ledger_entry",
+            "ledger_hold",
             "ledger_line",
             "outlast_deadline",
             "outlast_event",

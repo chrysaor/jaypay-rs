@@ -1254,7 +1254,7 @@ impl Books for PgConnection {
         let change = event.change();
         let sql = if change < 0 {
             "UPDATE wallet SET balance = balance + $2, recorded_balance = balance + $2 \
-             WHERE membership_id = $1 AND balance + $2 >= 0 \
+             WHERE membership_id = $1 AND balance - reserved + $2 >= 0 \
              RETURNING old.balance AS before, old.recorded_balance AS recorded"
         } else {
             "INSERT INTO wallet (membership_id, balance, aggregate_identifier, recorded_balance) \
