@@ -8,21 +8,49 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 
 | Check | Workflow | Runs on |
 | --- | --- | --- |
-| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`). `.github/codeql/codeql-config.yml` leaves the Rust test code under `backend/**/tests/` out, because a test key and test values in assertion messages are no findings. | `security.yml` | PR, push to a long-lived branch, weekly |
+| CodeQL (`javascript-typescript` for the frontend, `rust` for `backend/`, `actions` for the workflows). `.github/codeql/codeql-config.yml` leaves the Rust test code under `backend/**/tests/` out, because a test key and test values in assertion messages are no findings. | `security.yml` | Push to a long-lived branch and weekly: every language. PR: the language of what it changes, `frontend/`, `backend/` or `.github/`, and none for a PR that changes nothing of these |
 | Dependency review | `security.yml` | PR |
-| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. | `security.yml` | PR, push to a long-lived branch, weekly |
+| Trivy filesystem scan (vulnerabilities and misconfigurations, SARIF to code scanning). `.trivyignore.yaml` names the rules it leaves out, each with its file and its reason. The findings under `frontend/` are uploaded as the category `trivy-frontend` and all others as `trivy-backend`. | `security.yml` | Push to a long-lived branch and weekly. PR that changes `backend/`, `frontend/`, `infra/`, `deploy/`, `.trivyignore.yaml` or the scan |
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
+| Trivy image scan of the images of the newest release, read from the registry by the newest tag `v*`, `make scan-release-images`, with the same rules and the exceptions of the image as it is built. A vulnerability that is published after a release is found here. | `images.yml` | Daily and by hand |
+| The digest of the open alerts of code scanning and Dependabot, `scripts/verify/security_notice.py`, see [Notices](#notices) | `security-digest.yml` | Daily and by hand |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
 | Dependabot auto-merge | `dependabot-auto-merge.yml` | On every Dependabot PR. Patch and minor updates merge into `develop` once every other check of the PR passed, and stay open when one fails. Major updates wait for a person |
 | cargo-deny on `backend/Cargo.lock`: RustSec advisories, yanked and unmaintained crates, the licences `backend/deny.toml` allows, crates.io as the only source | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
-| `npm audit` on `frontend/package-lock.json`: the advisories npm knows for a package of the lock file, development packages included | `ci.yml`, the `dependencies` step of `make verify` | PR and push to a long-lived branch |
+| The npm packages of `frontend/package-lock.json`, development packages included: `npm audit` for the advisories npm knows, and `scripts/verify/npm_packages.py`, which fails for a package with an install script that `frontend/npm-packages.json` does not list with a reason, for a licence that file does not allow, for a package that names none, for one that does not come from the npm registry, and when `frontend/.npmrc` no longer turns install scripts off or sets no wait | `security.yml`, the `npm` step of `make verify` | Push to a long-lived branch and weekly. PR that changes `frontend/` or the check |
+| zizmor on `.github/workflows`, beside actionlint: what a workflow may be made to do, such as a credential a checkout leaves behind, an expression of a pull request inside a script, or a cache a release reads. `.github/zizmor.yml` turns off the rule `self-repository`, because actionlint 1.7.12 refuses the syntax it asks for. | `ci.yml`, the `actionlint` step of `make verify` | PR and push to a long-lived branch |
 | `make verify` steps: changelog, docs, English-only and env checks, terraform, actionlint, Helm charts, dependencies, backend, frontend | `ci.yml` | PR and push to a long-lived branch; backend and frontend only when they change |
 
 Long-lived branches are `master`, `develop` and `release/**`.
 
-The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
+In `security.yml` a job that has nothing to check is skipped, never the workflow, and the job `security` runs always and fails when a job before it failed or was cancelled. It is the one check of this workflow a branch has to require, see decision [0130](docs/decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md). Dependabot labels its pull requests of cargo `backend` and those of npm `frontend`.
+
+`frontend/.npmrc` sets `ignore-scripts=true`, so `npm ci` and `npm install` run no install script of a package, on a machine, in CI and in the image build, and `min-release-age=5`, so npm resolves no release that is younger than 5 days when it writes the lock file. The wait does not apply to `npm ci`, which installs what the lock file names. A package that needs its script to work is listed in `frontend/npm-packages.json` with the reason, and its script is then run by name where it is needed.
+
+The weekly run is Monday 03:00 KST. The daily image scan runs at 06:00 KST and the digest at 07:30 KST. GitHub runs a schedule only from the workflow file of the default branch, so until a release brings `images.yml` to `master`, start it by hand on `develop`.
+
+## Notices
+
+Two Discord channels receive what the checks find, each through a webhook that is a secret of the repository. Without the secret nothing is sent and the rest of the run goes on. The repository is public, so a message holds counts, names of images and jobs, and links, never a value that was found and never the detail of a finding that is not fixed.
+
+| What | Where | Acted on within | Action |
+| --- | --- | --- | --- |
+| A secret that was found | Alerts channel, when `SECURITY_SECRET_ALERTS_TOKEN` is set. The mail of GitHub in any case | The same day | Revoke the value and issue a new one first, then clean the history. Never the other way round |
+| A new CRITICAL alert with a fix | Alerts channel, and an issue with the label `security` | 7 days | A PR that raises the version. A hotfix when a release that has it is out |
+| A failed scheduled scan, of the third-party images, of the images of the newest release or of the weekly `security.yml`, and a failed image scan of a release | Alerts channel, and an issue with the label `security` | 7 days | Fix what blocks, as [Image findings](#image-findings) says |
+| A HIGH alert with a fix | Digest channel | 30 days | In the next release |
+| A CRITICAL or HIGH alert without a fix | Digest channel | 30 days, 90 days | Write in an issue whether its path can be reached, and an exception with an end |
+| Alerts below HIGH | Digest channel, their number on a Monday | None | Left to the weekly updates of Dependabot |
+| A daily scan that has not run on its schedule for 3 days, the weekly one for 10 | Digest channel, each day while it lasts | 7 days | Find why the schedule stopped |
+
+- The alerts channel is `SECURITY_ALERTS_WEBHOOK_URL`, the digest channel `SECURITY_DIGEST_WEBHOOK_URL`.
+- The digest opens with the number of open CRITICAL and HIGH alerts and the number past their limit. It names what is new since the last digest that succeeded, what came within 2 days of a limit of 7 days or within 7 days of a longer one, and what passed its limit, again every 7 days after that. A day on which none of these changed sends nothing.
+- An issue is opened once: a run that finds an open issue with the same title opens none. The closed issue is the record of what was done.
+- A message is sent once a day at the latest, by the digest, not at the moment an alert appears. GitHub mails the owner at that moment.
+- The token of a workflow cannot read the alerts of secret scanning. They are counted only when the owner stores a token that may read them as `SECURITY_SECRET_ALERTS_TOKEN`.
+- An alert of CodeQL is closed by a person, with the reason: fixed, not reachable with the evidence, or a false positive.
 
 ## Image findings
 
@@ -106,4 +134,4 @@ docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --re
 
 The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/develop..HEAD` to scan only your branch, like a PR run.
 
-`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.
+`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-release-images` scans the images of the newest release from the registry. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.

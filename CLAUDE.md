@@ -54,7 +54,7 @@ Merging into `master` and creating a `vX.Y.Z` tag need the user's explicit confi
 ## Dependencies
 
 - Backend versions live in one place, `[workspace.dependencies]` in `backend/Cargo.toml`. A crate takes a dependency with `workspace = true` and never names a version itself. The toolchain is pinned in `backend/rust-toolchain.toml`.
-- After changing `backend/Cargo.toml`, a crate's `Cargo.toml` or any `package.json` under `frontend/`, run `make lock` and commit the changed lock files. Fix a dependency that `make verify STEPS=dependencies` refuses. An `ignore` in `backend/deny.toml` needs a reason and an issue.
+- After changing `backend/Cargo.toml`, a crate's `Cargo.toml` or any `package.json` under `frontend/`, run `make lock` and commit the changed lock files. Fix a dependency that `make verify STEPS=dependencies` or `STEPS=npm` refuses. An install script in `frontend/npm-packages.json` needs a reason. An `ignore` in `backend/deny.toml` needs a reason and an issue.
 
 ## Language
 

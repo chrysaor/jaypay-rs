@@ -3,6 +3,8 @@ FRONTEND_APPS := web admin partner settlement shop developers
 IMAGES ?= $(strip $(SERVICES) $(addprefix frontend-,$(FRONTEND_APPS)) grafana gateway)
 THIRD_PARTY_IMAGES ?=
 THIRD_PARTY_PLATFORM ?= linux/amd64
+RELEASE ?= $(shell git tag --list 'v*' --sort=-v:refname | head -1)
+SCAN_RESULT ?=
 REGISTRY ?= ghcr.io/chrysaor
 TAG ?=
 GITHUB_REPOSITORY ?= chrysaor/jaypay-rs
@@ -17,12 +19,12 @@ TRIVY_IMAGE := aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
 TRIVY_CACHE_VOLUME := jaypay-trivy-cache
 TRIVY_CACHE := -v $(TRIVY_CACHE_VOLUME):/root/.cache/trivy
-IMAGE_SCAN := python3 scripts/verify/image_scan.py scan --trivy $(TRIVY_IMAGE) --cache $(TRIVY_CACHE_VOLUME) --exceptions image-exceptions.json
+IMAGE_SCAN := python3 scripts/verify/image_scan.py scan --trivy $(TRIVY_IMAGE) --cache $(TRIVY_CACHE_VOLUME) --exceptions image-exceptions.json $(if $(SCAN_RESULT),--result $(SCAN_RESULT))
 FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -35,6 +37,7 @@ help:
 	@echo "make scan-images [IMAGES=...]  trivy scan of the images make images built, fails on a fixable HIGH or CRITICAL finding without an exception in image-exceptions.json"
 	@echo "make third-party-images        list the images that Compose and the charts run and this repository does not build"
 	@echo "make scan-third-party-images [THIRD_PARTY_IMAGES=...]  trivy scan of those images from their registries, fails like scan-images"
+	@echo "make scan-release-images [RELEASE=<vX.Y.Z>]  trivy scan of the images of a release in $(REGISTRY), the newest tag v* without RELEASE, fails like scan-images"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
 	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
@@ -113,6 +116,10 @@ scan-third-party-images:
 	  scripts/verify/verify.sh render >/dev/null && images=$$(python3 scripts/verify/image_scan.py list . build/charts $(REGISTRY)) || exit 1; \
 	fi; \
 	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) $$images
+
+scan-release-images:
+	@test -n "$(RELEASE)" || { echo "usage: make scan-release-images RELEASE=<vX.Y.Z>, no tag v* found"; exit 2; }
+	$(IMAGE_SCAN) --source remote --platform $(THIRD_PARTY_PLATFORM) --ours $(REGISTRY) $(foreach image,$(filter-out gateway,$(IMAGES)),$(REGISTRY)/jaypay-rs-$(image):$(RELEASE))
 
 push:
 	@test -n "$(TAG)" || { echo "usage: make push TAG=<tag>"; exit 2; }
