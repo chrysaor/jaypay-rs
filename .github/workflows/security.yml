@@ -23,6 +23,7 @@ jobs:
     outputs:
       languages: ${{ steps.languages.outputs.languages }}
       scanned: ${{ github.event_name != 'pull_request' || steps.filter.outputs.scanned == 'true' }}
+      packages: ${{ github.event_name != 'pull_request' || steps.filter.outputs.packages == 'true' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -42,6 +43,11 @@ jobs:
               - '.github/workflows/security.yml'
             workflows:
               - '.github/**'
+            packages:
+              - 'frontend/**'
+              - 'scripts/verify/npm_packages.py'
+              - 'scripts/verify/verify.sh'
+              - '.github/workflows/security.yml'
             scanned:
               - 'backend/**'
               - 'frontend/**'
@@ -95,6 +101,22 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+
+  npm:
+    needs: changes
+    if: needs.changes.outputs.packages == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: lts/*
+          package-manager-cache: false
+      - run: make verify STEPS=npm
 
   trivy:
     needs: changes
@@ -156,7 +178,7 @@ jobs:
             ${range:+--log-opts="$range"}
 
   security:
-    needs: [changes, codeql, dependency-review, trivy, gitleaks]
+    needs: [changes, codeql, dependency-review, npm, trivy, gitleaks]
     if: always()
     runs-on: ubuntu-latest
     steps:

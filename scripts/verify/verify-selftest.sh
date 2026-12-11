@@ -14,7 +14,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || continue
       mkdir -p "$dest/$(dirname "$path")"
@@ -75,7 +75,7 @@ changelog() {
 
 steps_of() { sed -nE "s/$1/\\1/p" "$2" | tr ' ' '\n' | sort -u; }
 expect_run "CI runs every step of verify.sh" pass "" diff <(steps_of '^ALL_STEPS=\((.*)\)$' "$root/scripts/verify/verify.sh") \
-  <(steps_of '.*make verify STEPS="?([^"]*)"?$' "$root/.github/workflows/ci.yml")
+  <(cat "$root/.github/workflows/ci.yml" "$root/.github/workflows/security.yml" | steps_of '.*make verify STEPS="?([^"]*)"?$' /dev/stdin)
 
 expect_run "CI tests every backend package in one part and runs the self-test for every file it reads" pass "" python3 "$root/scripts/verify/ci_workflow.py" "$root"
 
@@ -619,7 +619,20 @@ expect dependencies fail "$dir" "GPL-3.0-only"
 
 dir=$(copy_repo dependencies-npm)
 perl -0pi -e 's|("node_modules/cross-spawn": \{\s+"version": ")[0-9.]+|${1}7.0.6|' "$dir/frontend/package-lock.json"
-expect dependencies fail "$dir" "cross-spawn"
+expect npm fail "$dir" "cross-spawn"
+
+dir=$(copy_repo npm-install-script)
+expect npm pass "$dir"
+perl -0pi -e 's|("node_modules/cross-spawn": \{\s+"version": "[0-9.]+",)|$1\n      "hasInstallScript": true,|' "$dir/frontend/package-lock.json"
+expect npm fail "$dir" "cross-spawn .* has an install script and is not listed with a reason"
+
+dir=$(copy_repo npm-licence)
+perl -0pi -e 's|("node_modules/cross-spawn": \{.*?"license": ")MIT|${1}GPL-3.0-only|s' "$dir/frontend/package-lock.json"
+expect npm fail "$dir" "cross-spawn .* has the licence GPL-3.0-only"
+
+dir=$(copy_repo npm-scripts-on)
+printf 'ignore-scripts=false\nmin-release-age=5\n' >"$dir/frontend/.npmrc"
+expect npm fail "$dir" "does not turn install scripts off"
 
 dir=$(copy_repo dependencies-archive)
 perl -pi -e 's/^(CARGO_DENY_SHA256_[A-Z0-9_]+=)[0-9a-f]{4}/${1}0000/' "$dir/scripts/verify/verify.sh"
