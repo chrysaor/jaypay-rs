@@ -36,7 +36,7 @@ Current.
 | A pod that breaks a rule is refused | Partial | A warning today, [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | A secret does not reach git | Implemented | gitleaks on the commits of every pull request, and names that read like a secret get no literal |
 | A known vulnerability fails a build or a daily scan | Implemented | The checks of [SECURITY](../../SECURITY.md#automated-checks). One finding in the images of others is open, [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| An image names what built it | Implemented | {{D:0133}}. Its first run is the candidate of 0.19.0 |
+| An image names what built it | Implemented | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
 | Staff sign in with a second factor | Partial | Offered and not required |
 | The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -60,7 +60,7 @@ Current.
 | 0.14.0 | External Secrets Operator fills the Secrets, and who changed a member, a key or an account is recorded | [0040](../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
 | 0.15.0 | A service proves its name with a service account token | [0076](../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | Actions on money wait for approval by amount, and the API server checks every pod | [0077](../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm runs no install script, and an image carries its provenance | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), {{D:0133}} |
+| 0.19.0 (unreleased) | npm runs no install script, and an image carries its provenance | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 
 ## Next Steps
 

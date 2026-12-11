@@ -12,9 +12,11 @@ class ArchitectureViewsTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.write(folder.name, "docs/testing.md", "# Testing\n")
-        for language, headings in views.SECTIONS.items():
+        for language in views.LANGUAGES:
             up = "../" if language else ""
-            self.write(folder.name, self.path(language, views.INDEX), "# Architecture\n\n## Views\n\n[System](system.md)\n")
+            headings = [f"{heading} {language}".strip() for heading in views.SECTIONS]
+            named = "".join(f"{number}. **{heading}**: text.\n" for number, heading in enumerate(headings, 1))
+            self.write(folder.name, self.path(language, views.INDEX), f"# Architecture\n\n## Views\n\n[System](system.md)\n\n{named}")
             for name in views.VIEWS:
                 text = "# View\n\n" + "".join(
                     f"## {heading}\n\n{ASSESSMENT.replace('../', '../' + up) if number == 1 else 'Text.'}\n\n" for number, heading in enumerate(headings)
@@ -58,6 +60,16 @@ class ArchitectureViewsTest(unittest.TestCase):
         root = self.repository()
         self.change(root, self.path("", "system.md"), "## Target Architecture\n\nText.\n\n", "")
         self.assertTrue(any(problem.startswith("docs/architecture/system.md has the sections") for problem in views.problems_of(root)))
+
+    def test_a_translation_with_a_section_its_index_does_not_name_is_named(self):
+        root = self.repository()
+        self.change(root, self.path("ko", "system.md"), "## Assessment ko", "## Review")
+        self.assertTrue(any(problem.startswith("docs/architecture/ko/system.md has the sections") for problem in views.problems_of(root)))
+
+    def test_an_index_that_names_four_sections_is_named(self):
+        root = self.repository()
+        self.change(root, self.path("ja", views.INDEX), "5. **Next Steps ja**: text.\n", "")
+        self.assertIn("docs/architecture/ja/README.md does not name the 5 sections of a view as a numbered list", views.problems_of(root))
 
     def test_a_state_outside_the_five_leaves_the_assessment_without_one(self):
         root = self.repository()

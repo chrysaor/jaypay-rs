@@ -16,6 +16,20 @@ What this PR leaves out on purpose.
 
 Services, images, infrastructure or contracts this can break.
 
+## Architecture Impact
+
+Tick each view of `docs/architecture/` that this PR changes. A ticked view is changed in this PR, with `ko/` and `ja/`.
+
+- [ ] No architectural impact
+- [ ] System
+- [ ] Data and events
+- [ ] DevOps
+- [ ] Infrastructure
+- [ ] Operations
+- [ ] Security
+- [ ] Quality
+- [ ] Risks
+
 ## Verification
 
 - [ ] `make verify` passes

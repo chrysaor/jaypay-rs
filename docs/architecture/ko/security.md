@@ -36,7 +36,7 @@ flowchart LR
 | 규칙을 어긴 pod를 거절한다 | Partial | 지금은 경고입니다. [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | 비밀 값이 git에 들어가지 않는다 | Implemented | 모든 pull request의 commit에 gitleaks를 돌리고, 비밀처럼 읽히는 이름에는 literal을 넣지 않습니다 |
 | 알려진 취약점이 빌드나 매일의 스캔을 실패시킨다 | Implemented | [SECURITY](../../../SECURITY.md#automated-checks)의 검사들. 외부 이미지에 열린 발견이 하나 있습니다. [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | {{D:0133}}. 첫 실행은 0.19.0의 후보입니다 |
+| 이미지가 자신을 빌드한 것을 밝힌다 | Implemented | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
 | 직원이 두 번째 인증 수단으로 로그인한다 | Partial | 제공하지만 강제하지 않습니다 |
 | 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -60,7 +60,7 @@ flowchart LR
 | 0.14.0 | External Secrets Operator가 Secret을 채우고, 회원·키·계좌를 누가 바꿨는지 기록 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
 | 0.15.0 | 서비스가 service account 토큰으로 이름을 증명 | [0076](../../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | 돈 관련 조치가 금액에 따라 승인을 기다리고, API 서버가 모든 pod를 확인 | [0077](../../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가짐 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), {{D:0133}} |
+| 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가짐 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 
 ## 다음 단계
 

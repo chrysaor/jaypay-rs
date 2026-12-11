@@ -6,11 +6,9 @@ import sys
 FOLDER = os.path.join("docs", "architecture")
 INDEX = "README.md"
 VIEWS = ["system.md", "data-and-events.md", "devops.md", "operations.md", "security.md", "quality.md", "infrastructure.md", "risks.md"]
-SECTIONS = {
-    "": ["Current Architecture", "Assessment", "Target Architecture", "Architecture Evolution", "Next Steps"],
-    "ko": ["현재 구조", "평가", "목표 구조", "변화 이력", "다음 단계"],
-    "ja": ["現在のアーキテクチャ", "評価", "目標アーキテクチャ", "変遷", "次のステップ"],
-}
+SECTIONS = ["Current Architecture", "Assessment", "Target Architecture", "Architecture Evolution", "Next Steps"]
+LANGUAGES = ["", "ko", "ja"]
+NAMED = re.compile(r"^\d\. \*\*(.+?)\*\*", re.M)
 STATES = ["Not Implemented", "Planned", "Partial", "Implemented", "Verified"]
 LINK = re.compile(r"\]\(([^)\s]+)\)")
 HEADING = re.compile(r"^## (.+)$", re.M)
@@ -56,9 +54,14 @@ def targets(text, folder, root):
 def problems_of(root):
     problems = []
     english = {}
-    for language, headings in SECTIONS.items():
+    for language in LANGUAGES:
         folder = os.path.join(root, FOLDER, language)
         shown = os.path.join(FOLDER, language) if language else FOLDER
+        index = os.path.join(folder, INDEX)
+        headings = NAMED.findall(read(index)) if os.path.exists(index) else []
+        if len(headings) != len(SECTIONS) or (language == "" and headings != SECTIONS):
+            problems.append(f"{shown}/{INDEX} does not name the {len(SECTIONS)} sections of a view as a numbered list")
+            headings = SECTIONS
         present = sorted(name for name in os.listdir(folder) if name.endswith(".md")) if os.path.isdir(folder) else []
         for name in sorted(set(present) - set(VIEWS) - {INDEX}):
             problems.append(f"{shown}/{name} is not one of the eight views or their index")
@@ -91,5 +94,5 @@ if __name__ == "__main__":
     for problem in found:
         print(problem)
     if not found:
-        print(f"architecture-views: {len(VIEWS)} views and their index in {len(SECTIONS)} languages hold their sections, states and links")
+        print(f"architecture-views: {len(VIEWS)} views and their index in {len(LANGUAGES)} languages hold their sections, states and links")
     sys.exit(1 if found else 0)

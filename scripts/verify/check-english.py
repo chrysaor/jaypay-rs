@@ -4,6 +4,7 @@ import re
 import sys
 
 SKIPPED_DIRS = {".git", ".claude", ".audit", ".terraform", "node_modules", "build", "dist", "target"}
+KOREAN_DIRS = {os.path.join("docs", "architecture", "ko")}
 HANGUL = re.compile(
     rb"\xe1[\x84-\x87][\x80-\xbf]"
     rb"|\xe3\x84[\xb0-\xbf]|\xe3\x85[\x80-\xbf]|\xe3\x86[\x80-\x8f]"
@@ -26,7 +27,7 @@ def is_text(content):
 root = sys.argv[1] if len(sys.argv) > 1 else "."
 found = 0
 for folder, dirs, files in os.walk(root):
-    dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS]
+    dirs[:] = [d for d in dirs if d not in SKIPPED_DIRS and os.path.relpath(os.path.join(folder, d), root) not in KOREAN_DIRS]
     for name in files:
         path = os.path.join(folder, name)
         try:

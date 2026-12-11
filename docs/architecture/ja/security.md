@@ -36,7 +36,7 @@ flowchart LR
 | 規則に反した pod を拒否する | Partial | 今は警告です。[#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
 | 秘密の値が git に入らない | Implemented | すべての pull request の commit に gitleaks を実行し、秘密のように読める名前には literal を入れません |
 | 既知の脆弱性がビルドか毎日のスキャンを失敗させる | Implemented | [SECURITY](../../../SECURITY.md#automated-checks) の検査。外部のイメージに開いている検出が一つあります。[#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
-| イメージが自分をビルドしたものを示す | Implemented | {{D:0133}}。最初の実行は 0.19.0 の候補です |
+| イメージが自分をビルドしたものを示す | Implemented | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | スタッフが二つ目の認証手段でログインする | Partial | 提供していますが、強制していません |
 | サービス間のトラフィックを暗号化する | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | サービスごとにデータベースのロールが分かれ、Kafka が接続者を確認する | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
@@ -60,7 +60,7 @@ flowchart LR
 | 0.14.0 | External Secrets Operator が Secret を埋め、会員・キー・口座を誰が変えたかを記録 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md)、[0069](../../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
 | 0.15.0 | サービスが service account のトークンで名前を証明 | [0076](../../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | お金の操作が金額に応じて承認を待ち、API サーバーがすべての pod を確認 | [0077](../../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)、[0097](../../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm がインストールスクリプトを実行せず、イメージが出所の証明を持つ | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md)、{{D:0133}} |
+| 0.19.0 (unreleased) | npm がインストールスクリプトを実行せず、イメージが出所の証明を持つ | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md)、[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
 
 ## 次のステップ
 

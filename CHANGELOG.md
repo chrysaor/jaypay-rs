@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- `docs/architecture/` holds eight views of the architecture, system, data and events, DevOps, infrastructure, operations, security, quality and risks, each with the current architecture, an assessment by state with its evidence, the target, the history by release and the next steps, in English, Korean and Japanese. `make verify STEPS=docs` fails when a view, a section or a translation is missing or a translation names other states or links, and the pull request template asks which views a change touches. `docs/architecture.md` is now `docs/system-reference.md` ([#513](https://github.com/chrysaor/jaypay-rs/issues/513))
 - The documents say what each service does in its own terms and no longer by comparison with the Java version, `docs/java-to-rust.md` is gone, and the size, memory and start of a service as measured at 0.10.0 are in `docs/architecture.md` ([#410](https://github.com/chrysaor/jaypay-rs/issues/410))
 
 ### Security
