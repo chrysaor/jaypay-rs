@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- money-service captures a hold: `POST /ledger/holds/{holdKey}/capture` takes what the hold set aside from the wallet and credits the accounts the hold named, in one ledger entry and one transaction with the end of the hold. A hold past its time is not captured ([#358](https://github.com/chrysaor/jaypay-rs/issues/358))
 - money-service sets an amount of a wallet aside without moving it: `POST /ledger/holds` opens a hold, `POST /ledger/holds/{holdKey}/release` ends it and `GET /ledger/holds/{holdKey}` reads it, for services inside the cluster only. A debit of a wallet takes only the balance less what its open holds set aside. A hold is opened only where `LEDGER_HOLDS_OPEN` is `true`, which an operator sets once every instance runs this release, because an instance of an earlier release debits money that is held ([#358](https://github.com/chrysaor/jaypay-rs/issues/358))
 
 ### Changed

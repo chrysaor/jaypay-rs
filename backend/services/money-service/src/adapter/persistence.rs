@@ -191,7 +191,7 @@ const WALLETS_NOT_MATCHING_EVENTS: &str = "\
             WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
             WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
                 THEN (event.payload->>'amount')::bigint \
-            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid', 'wallet-hold-captured') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
         FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
@@ -210,7 +210,7 @@ const EVENTS_NOT_MATCHING_THE_JOURNAL: &str = "\
             WHEN event.event_type = 'wallet-balance-imported' THEN (event.payload->>'balance')::bigint \
             WHEN event.event_type IN ('wallet-charged-from-bank', 'wallet-topped-up', 'wallet-remittance-received', 'wallet-refunded') \
                 THEN (event.payload->>'amount')::bigint \
-            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid') \
+            WHEN event.event_type IN ('wallet-withdrawn', 'wallet-transferred-to-bank', 'wallet-paid', 'wallet-hold-captured') \
                 THEN -(event.payload->>'amount')::bigint \
             ELSE 0 END)::bigint AS balance \
         FROM outlast_event event LEFT JOIN imported ON imported.stream_id = event.stream_id \
@@ -253,6 +253,9 @@ fn payload_of(event: &WalletEvent) -> Value {
             merchant_id,
             amount,
         } => json!({ "requestId": request_id, "merchantId": merchant_id, "amount": amount }),
+        WalletEvent::HoldCaptured { hold_key, amount } => {
+            json!({ "holdKey": hold_key, "amount": amount })
+        }
     }
 }
 
@@ -294,8 +297,53 @@ pub fn wallet_event(event_type: &str, payload: &Value) -> Option<WalletEvent> {
             merchant_id: text("merchantId")?,
             amount: number("amount")?,
         },
+        "wallet-hold-captured" => WalletEvent::HoldCaptured {
+            hold_key: text("holdKey")?,
+            amount: number("amount")?,
+        },
         _ => return None,
     })
+}
+
+pub async fn take_what_a_hold_reserved(
+    connection: &mut PgConnection,
+    membership_id: &str,
+    event: &WalletEvent,
+) -> Result<bool, StoreFailed> {
+    let changed = sqlx::query_as::<_, ChangedWallet>(
+        "UPDATE wallet SET balance = balance + $2, recorded_balance = balance + $2, \
+         reserved = reserved + $2 \
+         WHERE membership_id = $1 AND reserved + $2 >= 0 AND balance + $2 >= 0 \
+         RETURNING old.balance AS before, old.recorded_balance AS recorded",
+    )
+    .bind(member_number(membership_id)?)
+    .bind(event.change())
+    .fetch_optional(&mut *connection)
+    .await
+    .map_err(failed)?;
+    match changed {
+        Some(changed) => record_change_of_a_wallet(connection, membership_id, &changed, event)
+            .await
+            .map(|()| true),
+        None => Ok(false),
+    }
+}
+
+async fn record_change_of_a_wallet(
+    connection: &mut PgConnection,
+    membership_id: &str,
+    changed: &ChangedWallet,
+    event: &WalletEvent,
+) -> Result<(), StoreFailed> {
+    let lead = match changed.before {
+        None => Some(WalletEvent::Opened),
+        Some(balance) if changed.recorded != Some(balance) => {
+            Some(WalletEvent::BalanceImported { balance })
+        }
+        Some(_) => None,
+    };
+    let events: Vec<WalletEvent> = lead.into_iter().chain([event.clone()]).collect();
+    record_wallet_events(connection, membership_id, &events).await
 }
 
 fn event_id(membership_id: &str, event: &WalletEvent) -> Uuid {
@@ -1273,15 +1321,7 @@ impl Books for PgConnection {
         else {
             return Ok(false);
         };
-        let lead = match changed.before {
-            None => Some(WalletEvent::Opened),
-            Some(balance) if changed.recorded != Some(balance) => {
-                Some(WalletEvent::BalanceImported { balance })
-            }
-            Some(_) => None,
-        };
-        let events: Vec<WalletEvent> = lead.into_iter().chain([event.clone()]).collect();
-        record_wallet_events(self, membership_id, &events).await?;
+        record_change_of_a_wallet(self, membership_id, &changed, event).await?;
         Ok(true)
     }
 

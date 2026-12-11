@@ -52,6 +52,43 @@ async fn released(money: &Money, key: &str) -> (StatusCode, Value) {
     .await
 }
 
+async fn captured(money: &Money, key: &str) -> (StatusCode, Value) {
+    sent_as(
+        money,
+        Some(CALLER),
+        &format!("/ledger/holds/{key}/capture"),
+        None,
+    )
+    .await
+}
+
+async fn lines_of(money: &Money, entry_key: &str) -> Vec<(String, String, i64)> {
+    sqlx::query_as(
+        "SELECT account_type, account_owner, amount FROM ledger_line \
+         WHERE entry_key = $1 ORDER BY account_type, account_owner",
+    )
+    .bind(entry_key)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap()
+}
+
+async fn nothing_differs(money: &Money) {
+    let found = money.reconciliation().await;
+    for count in [
+        "difference",
+        "unbalancedEntries",
+        "mismatchedWalletCount",
+        "mismatchedAccountBalanceCount",
+    ] {
+        assert_eq!(found[count], 0, "{count} of {found}");
+    }
+    let (status, events) = money.get("/ledger/wallet-events/mismatches").await;
+    assert_eq!(status, StatusCode::OK, "{events}");
+    assert_eq!(events["mismatchedWalletCount"], 0, "{events}");
+    assert_eq!(events["walletsNotMatchingTheJournalCount"], 0, "{events}");
+}
+
 async fn reserved_of(money: &Money, member: &str) -> i64 {
     sqlx::query_scalar("SELECT reserved FROM wallet WHERE membership_id = $1")
         .bind(member.parse::<i64>().unwrap())
@@ -487,4 +524,264 @@ async fn a_hold_sent_many_times_at_once_reserves_once_and_released_many_times_at
         "{freed:?}"
     );
     assert_eq!(reserved_of(&money, &member).await, 0);
+}
+
+#[tokio::test]
+async fn a_captured_hold_moves_what_it_held_to_where_it_named_in_one_entry_and_its_repeat_moves_nothing()
+ {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let (key, merchant) = (new_request_id(), new_member());
+    held(&money, &hold_body(&key, &member, 3000, &merchant)).await;
+
+    let (status, hold) = captured(&money, &key).await;
+    let (again_status, again) = captured(&money, &key).await;
+
+    assert_eq!(status, StatusCode::OK, "{hold}");
+    let entry_key = format!("hold:{key}");
+    assert_eq!(
+        (
+            hold["status"].as_str(),
+            hold["captured"].as_i64(),
+            hold["released"].as_i64(),
+            hold["remaining"].as_i64(),
+            hold["endedBy"].as_str(),
+            hold["endedReason"].as_str(),
+            hold["entryKey"].as_str(),
+        ),
+        (
+            Some("CAPTURED"),
+            Some(3000),
+            Some(0),
+            Some(0),
+            Some(CALLER),
+            Some("CAPTURED_BY_THE_CALLER"),
+            Some(entry_key.as_str())
+        )
+    );
+    assert_eq!((again_status, &again), (StatusCode::OK, &hold));
+    assert_eq!(money.balance_of(&member).await, 2000);
+    assert_eq!(reserved_of(&money, &member).await, 0);
+    assert_eq!(
+        lines_of(&money, &entry_key).await,
+        [
+            ("FEE_REVENUE".to_owned(), String::new(), -30),
+            ("MERCHANT_PAYABLES".to_owned(), merchant.clone(), -2970),
+            ("WALLET".to_owned(), member.clone(), 3000),
+        ]
+    );
+    assert_eq!(
+        money
+            .count(
+                "SELECT booked FROM account_balance \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1",
+                &merchant
+            )
+            .await,
+        2970
+    );
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM outlast_event WHERE stream_kind = 'wallet' \
+                 AND event_type = 'wallet-hold-captured' AND payload->>'holdKey' = $1",
+                &key
+            )
+            .await,
+        1
+    );
+    let commands: Vec<(String, String, Vec<String>)> = sqlx::query_as(
+        "SELECT operation, result, entry_keys FROM ledger_command \
+         WHERE business_id = $1 ORDER BY operation",
+    )
+    .bind(&key)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        commands,
+        [
+            (
+                "HOLD_CAPTURE".to_owned(),
+                "CAPTURED".to_owned(),
+                vec![entry_key]
+            ),
+            ("HOLD_OPEN".to_owned(), "OPEN".to_owned(), vec![]),
+        ]
+    );
+    assert_eq!(paid(&money, &member, 2000).await, SUCCEEDED);
+    nothing_differs(&money).await;
+}
+
+#[tokio::test]
+async fn a_hold_that_ended_one_way_does_not_end_the_other_way() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let merchant = new_member();
+    let (to_release, to_capture) = (new_request_id(), new_request_id());
+    held(&money, &hold_body(&to_release, &member, 1000, &merchant)).await;
+    held(&money, &hold_body(&to_capture, &member, 1000, &merchant)).await;
+    released(&money, &to_release).await;
+    captured(&money, &to_capture).await;
+
+    let (status, refused) = captured(&money, &to_release).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "HOLD_NOT_OPEN");
+    let (status, refused) = released(&money, &to_capture).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "HOLD_NOT_OPEN");
+    let (status, refused) = captured(&money, &new_request_id()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(refused["error"], "HOLD_NOT_FOUND");
+    assert_eq!(money.balance_of(&member).await, 4000);
+    assert_eq!(reserved_of(&money, &member).await, 0);
+    nothing_differs(&money).await;
+}
+
+#[tokio::test]
+async fn a_hold_past_its_time_is_not_captured_and_is_still_released() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let key = new_request_id();
+    held(&money, &hold_body(&key, &member, 3000, &new_member())).await;
+    sqlx::query(
+        "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
+    )
+    .bind(&key)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+
+    let (status, refused) = captured(&money, &key).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "HOLD_PAST_ITS_TIME");
+    assert_eq!(money.balance_of(&member).await, 5000);
+    assert_eq!(reserved_of(&money, &member).await, 3000);
+    let (status, hold) = released(&money, &key).await;
+    assert_eq!(
+        (status, hold["status"].as_str()),
+        (StatusCode::OK, Some("RELEASED"))
+    );
+    assert_eq!(reserved_of(&money, &member).await, 0);
+}
+
+#[tokio::test]
+async fn a_hold_is_captured_only_by_a_named_service_that_may() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let key = new_request_id();
+    held(&money, &hold_body(&key, &member, 3000, &new_member())).await;
+    let path = format!("/ledger/holds/{key}/capture");
+
+    let (unnamed, _) = sent_as(&money, None, &path, None).await;
+    let (other, refused) = sent_as(&money, Some("banking-service"), &path, None).await;
+
+    assert_eq!(
+        (unnamed, other),
+        (StatusCode::FORBIDDEN, StatusCode::FORBIDDEN)
+    );
+    assert_eq!(refused["error"], "HOLDS_NOT_FOR_THIS_SERVICE");
+    assert_eq!(money.balance_of(&member).await, 5000);
+    assert_eq!(reserved_of(&money, &member).await, 3000);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_capture_and_a_release_of_one_hold_at_the_same_time_end_it_once() {
+    let money = Money::start().await;
+    for _ in 0..8 {
+        let member = money.member_with_balance(5000).await;
+        let key = new_request_id();
+        held(&money, &hold_body(&key, &member, 3000, &new_member())).await;
+        let to = |end: &str| {
+            money
+                .client()
+                .post(format!("{}/ledger/holds/{key}/{end}", money.service))
+                .header("x-jaypay-service", CALLER)
+        };
+
+        let answers = all_at_once(vec![
+            to("capture"),
+            to("release"),
+            to("capture"),
+            to("release"),
+        ])
+        .await;
+
+        let (_, hold) = money.get(&format!("/ledger/holds/{key}")).await;
+        let ended = hold["status"].as_str().unwrap().to_owned();
+        let taken = if ended == "CAPTURED" { 3000 } else { 0 };
+        assert!(ended == "CAPTURED" || ended == "RELEASED", "{hold}");
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|(status, _)| *status == StatusCode::OK)
+                .count(),
+            2,
+            "{answers:?}"
+        );
+        assert!(
+            answers
+                .iter()
+                .all(|(status, answer)| *status == StatusCode::CONFLICT
+                    || answer["status"] == ended.as_str()),
+            "{answers:?}"
+        );
+        assert_eq!(money.balance_of(&member).await, 5000 - taken);
+        assert_eq!(reserved_of(&money, &member).await, 0);
+    }
+    nothing_differs(&money).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn captures_holds_and_payments_at_the_same_time_never_take_more_than_the_wallet_has() {
+    let money = Money::start().await;
+    for _ in 0..5 {
+        let member = money.member_with_balance(5000).await;
+        let merchant = new_member();
+        let mut keys = Vec::new();
+        for _ in 0..3 {
+            let key = new_request_id();
+            held(&money, &hold_body(&key, &member, 1000, &merchant)).await;
+            keys.push(key);
+        }
+        let mut requests = Vec::new();
+        for key in &keys {
+            requests.push(
+                money
+                    .client()
+                    .post(format!("{}/ledger/holds/{key}/capture", money.service))
+                    .header("x-jaypay-service", CALLER),
+            );
+        }
+        for _ in 0..4 {
+            requests.push(
+                money
+                    .client()
+                    .post(format!("{}/money/decrease", money.service))
+                    .header("content-type", "application/json")
+                    .body(support::payment_body(
+                        &new_request_id(),
+                        &member,
+                        &merchant,
+                        1000,
+                        "0",
+                    )),
+            );
+        }
+
+        let answers = all_at_once(requests).await;
+
+        let paid_now = i64::try_from(
+            answers
+                .iter()
+                .filter(|(_, answer)| answer["moneyChangingResultStatus"] == SUCCEEDED)
+                .count(),
+        )
+        .unwrap();
+        assert_eq!(paid_now, 2, "{answers:?}");
+        assert_eq!(money.balance_of(&member).await, 0);
+        assert_eq!(reserved_of(&money, &member).await, 0);
+    }
+    nothing_differs(&money).await;
 }

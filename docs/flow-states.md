@@ -57,6 +57,7 @@ money-service calls `GET /memberships/{membershipId}` on membership-service for 
   | `wallet-withdrawn` | A decrease without a merchant and without `bankTransfer` | `requestId`, `amount` |
   | `wallet-transferred-to-bank` | A decrease with `"bankTransfer":true` | `requestId`, `amount` |
   | `wallet-paid` | A decrease with `merchantId` | `requestId`, `merchantId`, `amount` |
+  | `wallet-hold-captured` | The capture of a hold on the wallet, `POST /ledger/holds/{holdKey}/capture` | `holdKey`, `amount` |
 
   A balance is the `balance` of the last `wallet-balance-imported`, or 0, plus and minus the amounts after it. `wallet.recorded_balance` holds the balance that the last event left and is null for a wallet without events. No event holds a balance after the change or anything about the member but the number in the stream.
 

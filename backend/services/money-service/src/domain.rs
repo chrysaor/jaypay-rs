@@ -449,17 +449,7 @@ impl NewHold {
     }
 
     pub fn capture(&self) -> Option<Entry> {
-        Entry::found(
-            &format!("hold:{}", self.key),
-            debit(self.account.clone(), self.amount)
-                .into_iter()
-                .chain(
-                    self.counter_lines
-                        .iter()
-                        .filter_map(|line| credit(line.account.clone(), line.amount)),
-                )
-                .collect(),
-        )
+        Entry::capture_of_a_hold(&self.key, &self.account, self.amount, &self.counter_lines)
     }
 }
 
@@ -605,6 +595,29 @@ impl Entry {
             (one.kind.name(), &one.owner).cmp(&(other.kind.name(), &other.owner))
         });
         changes
+    }
+
+    pub fn key_of_a_capture(hold_key: &str) -> String {
+        format!("hold:{hold_key}")
+    }
+
+    pub fn capture_of_a_hold(
+        hold_key: &str,
+        held: &Account,
+        amount: i64,
+        credited: &[Line],
+    ) -> Option<Self> {
+        Self::found(
+            &Self::key_of_a_capture(hold_key),
+            debit(held.clone(), amount)
+                .into_iter()
+                .chain(
+                    credited
+                        .iter()
+                        .filter_map(|line| credit(line.account.clone(), line.amount)),
+                )
+                .collect(),
+        )
     }
 
     pub fn found(key: &str, lines: Vec<Line>) -> Option<Self> {
@@ -1155,6 +1168,10 @@ pub enum WalletEvent {
         merchant_id: String,
         amount: i64,
     },
+    HoldCaptured {
+        hold_key: String,
+        amount: i64,
+    },
 }
 
 impl WalletEvent {
@@ -1169,6 +1186,7 @@ impl WalletEvent {
             Self::Withdrawn { .. } => "wallet-withdrawn",
             Self::TransferredToBank { .. } => "wallet-transferred-to-bank",
             Self::Paid { .. } => "wallet-paid",
+            Self::HoldCaptured { .. } => "wallet-hold-captured",
         }
     }
 
@@ -1182,6 +1200,7 @@ impl WalletEvent {
             | Self::Withdrawn { request_id, .. }
             | Self::TransferredToBank { request_id, .. }
             | Self::Paid { request_id, .. } => Some(request_id),
+            Self::HoldCaptured { hold_key, .. } => Some(hold_key),
         }
     }
 
@@ -1194,7 +1213,8 @@ impl WalletEvent {
             | Self::Refunded { amount, .. } => *amount,
             Self::Withdrawn { amount, .. }
             | Self::TransferredToBank { amount, .. }
-            | Self::Paid { amount, .. } => -*amount,
+            | Self::Paid { amount, .. }
+            | Self::HoldCaptured { amount, .. } => -*amount,
         }
     }
 
