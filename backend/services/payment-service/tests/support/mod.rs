@@ -480,6 +480,21 @@ impl Payment {
         }
     }
 
+    pub async fn refund_tries_grow_a_minute_older(&self) {
+        sqlx::query(
+            "UPDATE refund SET last_tried_at = last_tried_at - interval '1 minute' \
+             WHERE last_tried_at IS NOT NULL",
+        )
+        .execute(self.database.pool())
+        .await
+        .unwrap();
+    }
+
+    pub async fn sweep_refunds(&self) {
+        self.refund_tries_grow_a_minute_older().await;
+        self.payments.sweep_refunds().await.unwrap();
+    }
+
     pub async fn requests_grow_a_second_older(&self) {
         self.requested("- interval '1 second'").await;
     }

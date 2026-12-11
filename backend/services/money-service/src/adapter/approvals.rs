@@ -273,7 +273,7 @@ pub async fn open_items(
     sqlx::query_as(
         "SELECT item.account_type, item.account_owner, item.currency, item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
-                floor(extract(epoch FROM now() - item.opened_at))::bigint AS age_seconds \
+                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds \
          FROM ( \
              SELECT line.account_type, line.account_owner, line.currency, \
                     sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
@@ -282,7 +282,7 @@ pub async fn open_items(
              GROUP BY line.account_type, line.account_owner, line.currency \
              HAVING sum(line.amount) <> 0 \
          ) item \
-         WHERE item.opened_at <= now() - make_interval(secs => $2) \
+         WHERE $2 = 0 OR item.opened_at <= now() - make_interval(secs => $2) \
          ORDER BY item.opened_at, item.account_owner LIMIT $3",
     )
     .bind(account.name())
@@ -311,7 +311,7 @@ pub async fn open_direct_top_ups(
         "SELECT item.account_owner AS request_id, change.membership_id::text AS membership_id, \
                 item.amount, \
                 to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
-                floor(extract(epoch FROM now() - item.opened_at))::bigint AS age_seconds \
+                greatest(floor(extract(epoch FROM now() - item.opened_at))::bigint, 0) AS age_seconds \
          FROM ( \
              SELECT line.account_owner, sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
              FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
@@ -319,7 +319,7 @@ pub async fn open_direct_top_ups(
              GROUP BY line.account_owner HAVING sum(line.amount) <> 0 \
          ) item \
          LEFT JOIN wallet_change change ON change.request_id = item.account_owner \
-         WHERE item.opened_at <= now() - make_interval(secs => $1) \
+         WHERE $1 = 0 OR item.opened_at <= now() - make_interval(secs => $1) \
          ORDER BY item.opened_at, item.account_owner LIMIT $2",
     )
     .bind(older_than_seconds as f64)
