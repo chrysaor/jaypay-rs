@@ -173,6 +173,12 @@ wallet_balance_is() {
   [ "$balance" = "$expected" ]
 }
 
+has_no_wallet() {
+  call POST "$money/money/member-money" "$(hex 16)" "{\"targetMembershipIds\":[\"$1\"]}"
+  observed "HTTP $http_status: $(response)"
+  [ "$http_status" = 200 ] && [ "$(tr -d '[:space:]' <"$work/body")" = "[]" ]
+}
+
 wallets_total_is() {
   local expected=$1 total=""
   shift
@@ -663,7 +669,7 @@ log "member $membership_id"
 
 log "register a bank account"
 account='{"membershipId":"'$membership_id'","bankName":"Jay Bank","bankAccountNumber":"1002-'$run'","valid":true}'
-request "bank account registration" POST "$banking/banking/account/register-eda" "$(hex 16)" "$account"
+request "bank account registration" POST "$banking/banking/account/register" "$(hex 16)" "$account"
 eventually 60 "the bank account never got an aggregate" bank_account_registered "$membership_id"
 
 log "open a wallet"
@@ -798,15 +804,12 @@ request "saga top-up the bank refuses" POST "$money/money/increase-eda" "$(hex 1
 eventually 90 "the refused saga top-up never ended as FAILED" recharge_failed "$refused_top_up"
 wallet_balance_is "$refused_member" 0 || fail "a refused saga top-up moved the wallet: $(cat "$work/last")"
 
-log "a saga top-up of a member that membership-service does not know ends as FAILED and leaves the wallet alone"
+log "a saga top-up of a member that membership-service does not know, who has no bank account, ends as FAILED and opens no wallet"
 unknown_member="9$run"
-request "bank account registration of an unknown member" POST "$banking/banking/account/register-eda" "$(hex 16)" \
-  '{"membershipId":"'$unknown_member'","bankName":"Jay Bank","bankAccountNumber":"6002-'$run'","valid":true}'
-eventually 60 "the bank account of the unknown member never got an aggregate" bank_account_registered "$unknown_member"
 unknown_top_up='{"requestId":"smoke-unknown-'$run'","targetMembershipId":"'$unknown_member'","amount":6000}'
 request "saga top-up of an unknown member" POST "$money/money/increase-eda" "$(hex 16)" "$unknown_top_up"
 eventually 90 "the saga top-up of the unknown member never ended as FAILED" recharge_failed "$unknown_top_up"
-wallet_balance_is "$unknown_member" 0 || fail "a saga top-up of an unknown member moved its wallet: $(cat "$work/last")"
+has_no_wallet "$unknown_member" || fail "a saga top-up of a member without a bank account left a wallet: $(cat "$work/last")"
 
 log "pay a corporate merchant 3000 from the wallet of 12000, at the server's fee of 3%"
 sign_up "Smoke Merchant" "smoke-merchant-$run@example.com" true
@@ -1157,8 +1160,8 @@ as_member "$membership_id" expect "the event flows with a customer token" 401 GE
 as_staff VIEWER eventually 60 "the saga top-up smoke-saga-$run never showed every step as SUCCEEDED" flow_is RECHARGE "smoke-saga-$run" SUCCEEDED "" \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED WALLET_INCREASED"
 [ "$(json_field membershipId)" = "$membership_id" ] && [ "$(json_field amount)" = 10000 ] || fail "the flow smoke-saga-$run names $(response)"
-as_staff VIEWER eventually 60 "the saga top-up of the unknown member never failed at the member check" flow_is RECHARGE "smoke-unknown-$run" FAILED MEMBERSHIP_CHECKED \
-  "RECHARGE_REQUESTED MEMBERSHIP_CHECKED RECHARGE_FAILED"
+as_staff VIEWER eventually 60 "the saga top-up of the unknown member never failed at its request" flow_is RECHARGE "smoke-unknown-$run" FAILED RECHARGE_REQUESTED \
+  "RECHARGE_REQUESTED"
 as_staff VIEWER eventually 60 "the saga top-up the bank refused never failed at the charge" flow_is RECHARGE "smoke-refused-$run" FAILED BANK_CHARGED \
   "RECHARGE_REQUESTED MEMBERSHIP_CHECKED BANK_ACCOUNT_CHECKED BANK_CHARGED RECHARGE_FAILED"
 ! grep -q -e "5002-$run" -e "smoke-refused-$run@" -e "Smoke Refused" "$work/body" || fail "the flow smoke-refused-$run shows personal data: $(response)"

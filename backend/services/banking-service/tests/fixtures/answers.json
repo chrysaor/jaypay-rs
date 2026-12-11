@@ -478,16 +478,6 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/account/register-eda application/json ",
-    "body": {
-      "error": "Bad Request",
-      "path": "/banking/account/register-eda",
-      "status": 400,
-      "timestamp": "{time}"
-    },
-    "status": 400
-  },
-  {
     "ask": "POST /banking/info application/json ",
     "body": {
       "error": "Bad Request",
@@ -510,16 +500,6 @@
     "body": {
       "error": "Bad Request",
       "path": "/banking/account/register",
-      "status": 400,
-      "timestamp": "{time}"
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /banking/account/register-eda application/json not json",
-    "body": {
-      "error": "Bad Request",
-      "path": "/banking/account/register-eda",
       "status": 400,
       "timestamp": "{time}"
     },
@@ -554,16 +534,6 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/account/register-eda application/json null",
-    "body": {
-      "error": "Bad Request",
-      "path": "/banking/account/register-eda",
-      "status": 400,
-      "timestamp": "{time}"
-    },
-    "status": 400
-  },
-  {
     "ask": "POST /banking/info application/json null",
     "body": {
       "error": "Bad Request",
@@ -586,16 +556,6 @@
     "body": {
       "error": "Bad Request",
       "path": "/banking/account/register",
-      "status": 400,
-      "timestamp": "{time}"
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /banking/account/register-eda application/json []",
-    "body": {
-      "error": "Bad Request",
-      "path": "/banking/account/register-eda",
       "status": 400,
       "timestamp": "{time}"
     },
@@ -630,16 +590,6 @@
     "status": 400
   },
   {
-    "ask": "POST /banking/account/register-eda application/json \"x\"",
-    "body": {
-      "error": "Bad Request",
-      "path": "/banking/account/register-eda",
-      "status": 400,
-      "timestamp": "{time}"
-    },
-    "status": 400
-  },
-  {
     "ask": "POST /banking/info application/json \"x\"",
     "body": {
       "error": "Bad Request",
@@ -662,16 +612,6 @@
     "body": {
       "error": "Bad Request",
       "path": "/banking/account/register",
-      "status": 400,
-      "timestamp": "{time}"
-    },
-    "status": 400
-  },
-  {
-    "ask": "POST /banking/account/register-eda application/json {\"bankName\":\"KB\",}",
-    "body": {
-      "error": "Bad Request",
-      "path": "/banking/account/register-eda",
       "status": 400,
       "timestamp": "{time}"
     },
@@ -935,16 +875,6 @@
     "status": 415
   },
   {
-    "ask": "POST /banking/account/register-eda text/plain {}",
-    "body": {
-      "error": "Unsupported Media Type",
-      "path": "/banking/account/register-eda",
-      "status": 415,
-      "timestamp": "{time}"
-    },
-    "status": 415
-  },
-  {
     "ask": "POST /banking/info text/plain {}",
     "body": {
       "error": "Unsupported Media Type",
@@ -955,8 +885,15 @@
     "status": 415
   },
   {
-    "ask": "POST /banking/account/register-eda application/json {\"bankAccountNumber\":\"100-12\",\"bankName\":\"KB bank\",\"membershipId\":\"12\",\"valid\":true}",
-    "body": "",
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-12\",\"bankName\":\"KB bank\",\"membershipId\":\"12\",\"valid\":true}",
+    "body": {
+      "aggregateIdentifier": "{aggregateIdentifier}",
+      "bankAccountNumber": "100-12",
+      "bankName": "KB bank",
+      "linkedStatusIsValid": true,
+      "membershipId": "12",
+      "registeredBankAccountId": "8"
+    },
     "status": 200
   },
   {

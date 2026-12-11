@@ -284,19 +284,6 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         Ok(self.store.add(registration, by).await?)
     }
 
-    pub async fn register_unchecked(
-        &self,
-        registration: &Registration,
-        by: &ChangedBy,
-    ) -> Result<RegisteredBankAccount, StoreFailed> {
-        self.store.add(registration, by).await.inspect_err(|_| {
-            error!(
-                membership_id = registration.membership_id.as_deref(),
-                "The bank account of a member was not registered"
-            )
-        })
-    }
-
     pub async fn account_changes(
         &self,
         membership_id: &str,

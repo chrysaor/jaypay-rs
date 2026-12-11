@@ -29,7 +29,6 @@ A member who reads its own history through the customer site gets every row with
 | membership-service | `PUT /memberships/{id}` | Recorded | `membership_change`, one row for each field that changed |
 | membership-service | `POST /memberships/pending-accounts/{id}/check-again` | Exempt | Already recorded in `member_account_action`, one row for each check with the staff member, the reason code, the reason and the reference, which a trigger keeps from change. A member whose account is missing gets the `SIGN_UP_UNDONE` rows of `membership_change` |
 | banking-service | `POST /banking/account/register` | Recorded | `bank_account_change`, with the account before and after. No account number is copied into the row |
-| banking-service | `POST /banking/account/register-eda` | Recorded | `bank_account_change`, as for `register` |
 | banking-service | `POST /banking/info` | Exempt | Reads an account at the bank and changes nothing |
 | banking-service | `POST /banking/firmbanking/request` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |
 | banking-service | `POST /banking/firmbanking/recharge` | Exempt | Moves money. `bank_transfer` keeps each transfer, its request id and its state |

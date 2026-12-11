@@ -13,10 +13,9 @@ const SITE_1: &[(&str, &str)] = &[
     ("x-jaypay-member-id", "1"),
 ];
 const SITE: &[(&str, &str)] = &[("x-jaypay-customer-site", "true")];
-const POSTS: [&str; 4] = [
+const POSTS: [&str; 3] = [
     "/banking/firmbanking/request",
     "/banking/account/register",
-    "/banking/account/register-eda",
     "/banking/info",
 ];
 
@@ -210,7 +209,7 @@ async fn answers_every_read_and_every_refused_request_as_written() {
         });
     }
     asks.push(post(
-        "/banking/account/register-eda",
+        "/banking/account/register",
         registration("12", "100-12", true),
     ));
     asks.push(get("/banking/account/1", &[]));

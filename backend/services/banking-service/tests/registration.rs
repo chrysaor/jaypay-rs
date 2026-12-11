@@ -228,7 +228,7 @@ async fn the_customer_site_registers_and_reads_only_the_account_of_the_member_si
 }
 
 #[tokio::test]
-async fn the_event_registration_stores_the_account_without_asking_about_the_member() {
+async fn a_post_to_the_registration_that_checked_nothing_registers_nothing() {
     let banking = Banking::start().await;
 
     let response = banking
@@ -240,13 +240,9 @@ async fn the_event_registration_stores_the_account_without_asking_about_the_memb
         .await
         .unwrap();
 
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(response.text().await.unwrap(), "");
-    assert!(banking.members.asked().is_empty());
-    let (status, answer) = banking.get("/banking/account/9").await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(answer["bankAccountNumber"], "100-9");
-    assert!(is_uuid(&answer["aggregateIdentifier"]), "{answer}");
+    assert_eq!(response.status(), StatusCode::METHOD_NOT_ALLOWED);
+    let (status, _) = banking.get("/banking/account/9").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]
@@ -282,11 +278,7 @@ async fn reads_a_field_of_a_registration_only_in_its_own_json_type() {
 async fn answers_a_body_it_cannot_read_with_the_spring_default_error() {
     let banking = Banking::start().await;
 
-    for path in [
-        "/banking/account/register",
-        "/banking/account/register-eda",
-        "/banking/info",
-    ] {
+    for path in ["/banking/account/register", "/banking/info"] {
         for body in [
             "",
             "null",
