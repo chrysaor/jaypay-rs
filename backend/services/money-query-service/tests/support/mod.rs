@@ -54,31 +54,23 @@ pub const QUICK: Patience = Patience {
     ask_again_after: Duration::from_millis(50),
 };
 
-pub const DROPS_WHAT_JAVA_READS: i64 = 5;
-
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
     pub url: String,
-    pub beside_java: bool,
 }
 
 impl Postgres {
     pub async fn start() -> Self {
-        Self::start_in(None).await
-    }
-
-    pub async fn start_in(network: Option<(&str, &str)>) -> Self {
-        let mut request = GenericImage::new(POSTGRES, POSTGRES_TAG)
+        let container = GenericImage::new(POSTGRES, POSTGRES_TAG)
             .with_wait_for(WaitFor::message_on_stderr("listening on IPv4 address"))
             .with_mapped_port(free_port(), 5432.tcp())
             .with_env_var("POSTGRES_HOST_AUTH_METHOD", "trust")
             .with_env_var("POSTGRES_USER", "jaypay")
             .with_env_var("POSTGRES_DB", "money_query")
-            .with_startup_timeout(Duration::from_secs(120));
-        if let Some((network, name)) = network {
-            request = request.with_network(network).with_container_name(name);
-        }
-        let container = request.start().await.unwrap();
+            .with_startup_timeout(Duration::from_secs(120))
+            .start()
+            .await
+            .unwrap();
         let port = container.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://jaypay@127.0.0.1:{port}/money_query");
         let mut last = None;
@@ -89,11 +81,7 @@ impl Postgres {
             {
                 Ok(connection) => {
                     connection.close().await.unwrap();
-                    return Self {
-                        container,
-                        url,
-                        beside_java: false,
-                    };
+                    return Self { container, url };
                 }
                 Err(failure) => last = Some(failure),
             }
@@ -108,22 +96,8 @@ impl Postgres {
             .unwrap()
     }
 
-    pub fn beside_java(mut self) -> Self {
-        self.beside_java = true;
-        self
-    }
-
     pub fn migrations(&self) -> Migrator {
-        let mut all = migrations();
-        if self.beside_java {
-            all.migrations = all
-                .migrations
-                .iter()
-                .filter(|migration| migration.version != DROPS_WHAT_JAVA_READS)
-                .cloned()
-                .collect();
-        }
-        all
+        migrations()
     }
 }
 
