@@ -1911,7 +1911,7 @@ Response body: `object`
 
 `POST /money/create-member-money` creates a wallet.
 
-`POST /money/create-member-money` creates a wallet with the balance 0, or gives an identifier to the wallet that a top-up already created. A wallet keeps the first identifier it got.
+`POST /money/create-member-money` creates a wallet with the balance 0, or gives an identifier to the wallet that a top-up already created. A wallet keeps the first identifier it got. The body is the object below or the member number as a JSON string. A `membershipId` that is missing or is not a member number, 1 to 18 digits, answers 400 with `{"error":"INVALID_MEMBERSHIP_ID"}` and opens no wallet.
 
 Request body: `object`
 
@@ -2123,7 +2123,7 @@ Response body: `object`
 
 `POST /money/member-money` returns the wallets of the given members.
 
-`POST /money/member-money` returns the wallets of a list of member ids. money-aggregation-service uses it to read balances.
+`POST /money/member-money` returns the wallets of a list of member ids. money-aggregation-service uses it to read balances. A list that is missing, or that holds a value that is not a member number, 1 to 18 digits, answers 400 with `{"error":"INVALID_MEMBERSHIP_ID"}`.
 
 Request body: `object`
 

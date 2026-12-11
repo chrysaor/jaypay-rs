@@ -1652,22 +1652,76 @@
     "status": 400
   },
   {
-    "answer": "",
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "{\"membershipId\":\"x\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "{}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "{\"membershipId\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
     "body": "{\"membershipId\":\"-5\"}",
     "contentType": "application/json",
     "headers": [],
     "method": "POST",
     "path": "/money/create-member-money",
-    "status": 200
+    "status": 400
   },
   {
-    "answer": "",
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
     "body": "{\"membershipId\":\"+8\"}",
     "contentType": "application/json",
     "headers": [],
     "method": "POST",
     "path": "/money/create-member-money",
-    "status": 200
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "{\"membershipId\":\"99999999999999999999\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
   },
   {
     "answer": {
@@ -1675,6 +1729,18 @@
       "message": "Send a JSON body with requestId, targetMembershipId and amount."
     },
     "body": "{\"membershipId\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "\"x\"",
     "contentType": "application/json",
     "headers": [],
     "method": "POST",
@@ -1691,13 +1757,52 @@
     "status": 200
   },
   {
-    "answer": "",
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "\"\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "\" 43 \"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
     "body": "\"-44\"",
     "contentType": "application/json",
     "headers": [],
     "method": "POST",
     "path": "/money/create-member-money",
-    "status": 200
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "\"null\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
   },
   {
     "answer": {
@@ -1748,6 +1853,42 @@
     "status": 400
   },
   {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipIds as a member number."
+    },
+    "body": "{\"targetMembershipIds\":[\"x\"]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipIds as a member number."
+    },
+    "body": "{\"targetMembershipIds\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipIds as a member number."
+    },
+    "body": "{}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
     "answer": [],
     "body": "{\"targetMembershipIds\":[]}",
     "contentType": "application/json",
@@ -1769,19 +1910,28 @@
     "status": 400
   },
   {
-    "answer": [
-      {
-        "balance": 10002100,
-        "memberMoneyId": "1",
-        "membershipId": "1"
-      }
-    ],
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipIds as a member number."
+    },
+    "body": "{\"targetMembershipIds\":[null]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipIds as a member number."
+    },
     "body": "{\"targetMembershipIds\":[\"1\",\"+1\",\"01\"]}",
     "contentType": "application/json",
     "headers": [],
     "method": "POST",
     "path": "/money/member-money",
-    "status": 200
+    "status": 400
   },
   {
     "answer": {
@@ -2965,6 +3115,18 @@
       "message": "Send a JSON body with requestId, targetMembershipId and amount."
     },
     "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": "\"x\"",
     "contentType": "application/json",
     "headers": [],
     "method": "POST",
