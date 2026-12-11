@@ -15,23 +15,6 @@ const WRITTEN: &str = include_str!("fixtures/answers.json");
 const NGINX: &str = "nginx";
 const NGINX_TAG: &str =
     "1.31.10-alpine-slim@sha256:c293b28729906d97fa5302fce3bd79bd27a3ea9a5d9604e21c6ff0ebf14549fc";
-const ANSWERED_WITH_500_UNTIL_ISSUE_484: [(&str, &str); 12] = [
-    ("/money/create-member-money", r#"{"membershipId":"x"}"#),
-    ("/money/create-member-money", r#"{}"#),
-    ("/money/create-member-money", r#"{"membershipId":null}"#),
-    (
-        "/money/create-member-money",
-        r#"{"membershipId":"99999999999999999999"}"#,
-    ),
-    ("/money/create-member-money", r#""x""#),
-    ("/money/create-member-money", r#""""#),
-    ("/money/create-member-money", r#"" 43 ""#),
-    ("/money/create-member-money", r#""null""#),
-    ("/money/member-money", r#"{"targetMembershipIds":["x"]}"#),
-    ("/money/member-money", r#"{"targetMembershipIds":null}"#),
-    ("/money/member-money", r#"{}"#),
-    ("/money/member-money", r#"{"targetMembershipIds":[null]}"#),
-];
 const ID: &str = "{id}";
 const PAYMENT: &str = "{payment}";
 
@@ -592,13 +575,6 @@ async fn answers_each_read_repeat_and_malformed_request_as_it_is_written() {
         payout(ID, "first-pay", "12", "2910"),
     ));
     asks.extend(edges());
-    asks.retain(|ask| {
-        ask.content_type != "application/json"
-            || !ask.headers.is_empty()
-            || !ANSWERED_WITH_500_UNTIL_ISSUE_484
-                .contains(&(ask.path.as_str(), ask.body.as_deref().unwrap_or_default()))
-    });
-
     let mut answered = Vec::new();
     for ask in asks {
         answered.push(Answered::to(&client, &money, ask).await);

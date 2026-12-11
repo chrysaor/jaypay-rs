@@ -750,7 +750,7 @@ async fn a_decrease_is_no_business_of_the_customer_site_check() {
 }
 
 #[tokio::test]
-async fn reads_wallets_by_member_numbers_and_fails_on_anything_else() {
+async fn reads_wallets_by_member_numbers() {
     let money = Money::start().await;
     let member = money.member_with_balance(1000).await;
 
@@ -767,16 +767,6 @@ async fn reads_wallets_by_member_numbers_and_fails_on_anything_else() {
         .post_json("/money/member-money", r#"{"targetMembershipIds":[]}"#)
         .await;
     assert_eq!((status, wallets), (StatusCode::OK, json!([])));
-
-    for body in [
-        r#"{"targetMembershipIds":["seven"]}"#,
-        r#"{"targetMembershipIds":null}"#,
-        r#"{}"#,
-    ] {
-        let (status, error) = money.post_json("/money/member-money", body).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        assert_default_error(&error, 500, "Internal Server Error", "/money/member-money");
-    }
 }
 
 #[tokio::test]
@@ -804,17 +794,6 @@ async fn creating_member_money_opens_a_wallet_once_with_a_generated_aggregate() 
     assert_eq!(aggregates.len(), 1);
     assert_eq!(aggregates[0].len(), 36, "{aggregates:?}");
     assert_eq!(money.balance_of(&member).await, 0);
-
-    for body in [r#"{"membershipId":"seven"}"#, r#"{}"#] {
-        let (status, error) = money.post_json("/money/create-member-money", body).await;
-        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
-        assert_default_error(
-            &error,
-            500,
-            "Internal Server Error",
-            "/money/create-member-money",
-        );
-    }
 }
 
 #[tokio::test]
@@ -879,5 +858,57 @@ async fn a_change_holds_no_transaction_while_membership_service_checks_the_membe
         assert_eq!(held, Vec::<String>::new(), "{path}");
         let answered = money.change(path, &request_id, &member, 1000).await;
         assert_eq!(answered["moneyChangingResultStatus"], 1, "{path}");
+    }
+}
+
+async fn wallets(money: &Money) -> i64 {
+    money
+        .count(
+            "SELECT count(*) FROM wallet WHERE membership_id <> $1::bigint",
+            "0",
+        )
+        .await
+}
+
+#[tokio::test]
+async fn refuses_a_wallet_for_a_member_number_that_is_not_one_and_opens_none() {
+    let money = Money::start().await;
+    let before = wallets(&money).await;
+
+    for body in [
+        r#"{"membershipId":"x"}"#,
+        r#"{}"#,
+        r#"{"membershipId":null}"#,
+        r#"{"membershipId":"99999999999999999999"}"#,
+        r#"{"membershipId":"-5"}"#,
+        r#"{"membershipId":"+8"}"#,
+        r#""x""#,
+        r#""""#,
+        r#"" 43 ""#,
+        r#""null""#,
+        r#""-44""#,
+    ] {
+        let (status, answer) = money.post_json("/money/create-member-money", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(answer["error"], "INVALID_MEMBERSHIP_ID", "{body} {answer}");
+    }
+
+    assert_eq!(wallets(&money).await, before);
+}
+
+#[tokio::test]
+async fn refuses_to_read_the_wallets_of_member_numbers_that_are_not_ones() {
+    let money = Money::start().await;
+
+    for body in [
+        r#"{"targetMembershipIds":["x"]}"#,
+        r#"{"targetMembershipIds":null}"#,
+        r#"{}"#,
+        r#"{"targetMembershipIds":[null]}"#,
+        r#"{"targetMembershipIds":["1","+1"]}"#,
+    ] {
+        let (status, answer) = money.post_json("/money/member-money", body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(answer["error"], "INVALID_MEMBERSHIP_ID", "{body} {answer}");
     }
 }

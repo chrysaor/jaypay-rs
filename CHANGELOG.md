@@ -14,6 +14,10 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `docs/load.md` keeps the newest measurement of each flow and what is still open. The top-ups of 2026-12-09 and 2026-12-10, which the measurement of 2026-12-11 replaced, are no longer in it ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - `docs/testing.md` lists what a property test checks as items in place of one paragraph of up to 6,000 characters, and says once what the test files of every service share ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 
+### Fixed
+
+- `POST /money/create-member-money` and `POST /money/member-money` answer 400 `INVALID_MEMBERSHIP_ID` to a member number that is missing or is not 1 to 18 digits, where they answered 500. A number with a sign, such as `-5`, no longer opens a wallet ([#484](https://github.com/chrysaor/jaypay-rs/issues/484))
+
 ### Security
 
 - `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))

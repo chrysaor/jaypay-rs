@@ -675,13 +675,13 @@ async fn create_member_money(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let membership_id = match body::text(&headers, &body) {
-            Some(membership_id) => membership_id,
+        let sent = match body::text(&headers, &body) {
+            Some(membership_id) => Some(membership_id),
             None => body::read::<MemberSent>(&headers, &body)?
                 .membership_id
-                .read()?
-                .ok_or(Refused::Failed)?,
+                .read()?,
         };
+        let membership_id = member_number(sent, "membershipId")?;
         money.create_member_money(&membership_id).await?;
         Ok::<_, Refused>(())
     };
@@ -735,10 +735,10 @@ async fn member_money(
         let membership_ids = sent.target_membership_ids.read()?;
         may_act_for_all(&headers, membership_ids.as_deref())?;
         let membership_ids = membership_ids
-            .ok_or(Refused::Failed)?
+            .unwrap_or_else(|| vec![None])
             .into_iter()
-            .collect::<Option<Vec<_>>>()
-            .ok_or(Refused::Failed)?;
+            .map(|membership_id| member_number(membership_id, "targetMembershipIds"))
+            .collect::<Result<Vec<_>, _>>()?;
         let wallets = money.member_money(&membership_ids).await?;
         Ok(wallets
             .into_iter()
