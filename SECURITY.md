@@ -134,4 +134,4 @@ docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --re
 
 The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/develop..HEAD` to scan only your branch, like a PR run.
 
-`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-release-images` scans the images of the newest release from the registry, after `docker login ghcr.io` and with `TRIVY_USERNAME` and `TRIVY_PASSWORD` set, because the registry is private. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.
+`make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-release-images` scans the images of the newest release from the registry. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.

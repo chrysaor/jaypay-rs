@@ -218,12 +218,8 @@ def summary_markdown(results):
     return "\n".join(lines) + "\n"
 
 
-def trivy_command(args, image, environment=None):
+def trivy_command(args, image):
     command = ["docker", "run", "--rm", "-v", f"{args.cache}:/root/.cache/trivy"]
-    environment = os.environ if environment is None else environment
-    for name in ("TRIVY_USERNAME", "TRIVY_PASSWORD"):
-        if environment.get(name):
-            command += ["-e", name]
     if args.source == "docker":
         command += ["-v", "/var/run/docker.sock:/var/run/docker.sock"]
     command += [args.trivy, "image", "--format", "json", "--quiet", "--scanners", "vuln", "--image-src", args.source]

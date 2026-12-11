@@ -23,7 +23,7 @@ The repository is public, and so is every issue and every log of a run.
 
 Option 2, as the issue names it.
 
-- `images.yml` gains the job `released`, which scans the images of the newest tag `v*` from the registry with the rules of `image_scan.py`. An exception written for `jaypay/<name>` holds for `ghcr.io/chrysaor/jaypay-rs-<name>`. The registry is private, so the job hands Trivy the token of the workflow.
+- `images.yml` gains the job `released`, which scans the images of the newest tag `v*` from the registry with the rules of `image_scan.py`. An exception written for `jaypay/<name>` holds for `ghcr.io/chrysaor/jaypay-rs-<name>`. The images of a release are public, so the scan needs no login.
 - A failed scan of `images.yml` on a schedule or by hand, a failed image scan of `release.yml` and a failed weekly run of `security.yml` send one message to `SECURITY_ALERTS_WEBHOOK_URL` and open an issue with the label `security`, unless an open issue has the same title.
 - `security-digest.yml` runs each day after the image scan. It reads the open alerts of code scanning and Dependabot and sends to `SECURITY_DIGEST_WEBHOOK_URL` what is new since the last digest that succeeded, what is close to its limit and what passed it. A new CRITICAL alert with a fix also goes to the alerts channel and opens an issue.
 - The limits are 7 days for CRITICAL with a fix, 30 for HIGH with a fix, and 30 and 90 without a fix, which are the days `image_scan.py` allows.

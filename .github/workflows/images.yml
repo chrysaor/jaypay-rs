@@ -74,7 +74,6 @@ jobs:
     timeout-minutes: 60
     permissions:
       contents: read
-      packages: read
       issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -83,9 +82,6 @@ jobs:
           persist-credentials: false
 
       - name: Scan the images of the newest release
-        env:
-          TRIVY_USERNAME: ${{ github.actor }}
-          TRIVY_PASSWORD: ${{ github.token }}
         run: make scan-release-images SCAN_RESULT="$RUNNER_TEMP/scan.json"
 
       - name: Tell the alerts channel and open an issue

@@ -289,14 +289,6 @@ class TrivyCommandTest(unittest.TestCase):
         self.assertNotIn("/var/run/docker.sock:/var/run/docker.sock", command)
         self.assertEqual(command[-1], f"postgres:18@{DIGEST}")
 
-    def test_a_scan_of_a_private_registry_hands_the_names_of_its_credentials_and_no_value(self):
-        login = {"TRIVY_USERNAME": "someone", "TRIVY_PASSWORD": os.urandom(8).hex()}
-        command = image_scan.trivy_command(self.arguments("remote", "linux/amd64"), "ghcr.io/chrysaor/jaypay-rs-grafana:0.18.0", login)
-        self.assertEqual([command[i + 1] for i, part in enumerate(command) if part == "-e"], ["TRIVY_USERNAME", "TRIVY_PASSWORD"])
-        self.assertNotIn(login["TRIVY_PASSWORD"], " ".join(command))
-        without = image_scan.trivy_command(self.arguments("remote", "linux/amd64"), f"postgres:18@{DIGEST}", {})
-        self.assertNotIn("-e", without)
-
     def test_a_docker_scan_reads_the_image_as_it_was_built(self):
         command = image_scan.trivy_command(self.arguments("docker"), "jaypay/grafana")
         self.assertNotIn("--platform", command)
