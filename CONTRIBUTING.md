@@ -76,11 +76,11 @@ Who merges:
 ## Making a change
 
 1. Open an issue, or pick one. A new issue gets at least one label (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra`, `architecture` or `needs-decision`) and the milestone of the release it targets.
-2. `git switch -c feature/<issue>-<short-name> origin/develop`
+2. `gh issue develop <issue> --name feature/<issue>-<short-name> --base develop`, which makes the branch and shows it on the issue, then `git fetch` and `git switch feature/<issue>-<short-name>`
 3. Write a failing test, then make it pass.
 4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in the format of [the records of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md).
 5. `make verify`. It runs every check CI runs and prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
-6. Open a PR against `develop` with the template filled in and `Closes #<issue>`.
+6. Open a PR against `develop` with the template filled in and `Closes #<issue>`. Give it the milestone and the labels of its issue, see [Labels of a pull request](#labels-of-a-pull-request).
 7. Merge after CI passes.
 8. Close the issue. `Closes` only fires on `master`, so merging into `develop` leaves it open.
 
@@ -253,6 +253,21 @@ Changed an HTTP endpoint, or a field of its request or response? Change `docs/ap
 ## Issues on the project board
 
 Add it to the JayPay project and keep its Status current: Backlog without a milestone or while it waits for a decision, Ready, In Progress when work starts, Review when the PR is open, Verify while it is checked on a running stack, Done after the merge.
+
+## Labels of a pull request
+
+A pull request carries the milestone of its issue and two labels of it: the kind (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra` or `architecture`) and `release: X.Y.Z`. `gh pr create --milestone X.Y.Z --label "release: X.Y.Z" --label <kind>` sets them.
+
+`.github/workflows/pull-request-labels.yml` adds four more by the files a pull request changes, and removes one when no file names it any longer. `scripts/verify/pull_request_labels.py` holds the paths.
+
+| Label | The pull request changes | What it tells |
+| --- | --- | --- |
+| `schema` | a migration of a service | The change is not reverted, and the previous release must run on it |
+| `contract` | `docs/api-contract.md` or a file under `docs/events/` | A frontend, a merchant or a reader of an event is affected |
+| `workload` | `infra/docker/compose.yaml`, a chart or a value of an environment | `make k8s-up` and `make k8s-smoke` may be due before the merge |
+| `gate` | `scripts/verify/` or a workflow | The checks themselves changed |
+
+The workflow checks out the base of the pull request, not its head, so it runs no code of the pull request, and its token may write pull requests and nothing else. A pull request from a fork gets no label. There is no label for a status, a size or a priority, and none for release notes, which come from `CHANGELOG.md`.
 
 ## Dependencies
 

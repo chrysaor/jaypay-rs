@@ -19,11 +19,11 @@ Do not report work as done until `make verify` passes. Added a service under `ba
 `master` holds released code. `develop` is the integration branch.
 
 1. Start from an issue. Ask for one if the task has none. Give every new issue at least one label, `bug`, `enhancement`, `documentation`, `test`, `security`, `infra`, `architecture` or `needs-decision`, and the milestone of the release it targets.
-2. Branch from `develop` as `feature/<issue>-<short-name>`, for example `feature/12-banking-service`.
+2. Branch from `develop` as `feature/<issue>-<short-name>`, for example `feature/12-banking-service`. Make the branch with `gh issue develop <issue> --name feature/<issue>-<short-name> --base develop`, so the issue shows it.
 3. Write the failing test first, then the code that makes it pass. Run a new test at least five times before you push when it waits on a processor, Kafka, a scheduler or polling.
 4. Add a line to Unreleased in `CHANGELOG.md` that says what changed for a user or an operator, ending with the PR or issue link. Use the `Changelog: none` trailer only for a change nobody outside the repository notices, such as a typo, a CI internal or a test. The format is in `CONTRIBUTING.md`.
 5. Run `make verify`.
-6. Open the PR against `develop`. Fill in `.github/pull_request_template.md` and link the issue with `Closes #<issue>`.
+6. Open the PR against `develop`. Fill in `.github/pull_request_template.md` and link the issue with `Closes #<issue>`. Give the PR the milestone of its issue and the labels of its issue: the kind, such as `bug` or `infra`, and `release: X.Y.Z`. Do not add `schema`, `contract`, `workload` or `gate` by hand: `pull-request-labels.yml` adds and removes them by the files the PR changes.
 7. Once every check of the PR passes, merge it into `develop` yourself with `gh pr checks <pr> --watch && gh pr merge <pr> --merge --delete-branch`, so that a failed check stops the merge, then delete the local branch and its worktree.
 8. Close the issue right after the merge. `Closes` only fires on `master`, so an issue merged into `develop` stays open until you close it. When a PR is replaced by another, close it and delete its branch.
 9. When a PR fixes a bug that reached `develop`, that `make verify` missed, or that took more than one attempt, add a retrospective to `docs/retrospectives/` in the same PR, in the format of [the retrospectives of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
