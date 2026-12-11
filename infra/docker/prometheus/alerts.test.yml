@@ -163,6 +163,29 @@ tests:
         alertname: LedgerEntryUnbalanced
         exp_alerts: []
 
+  - name: a balance row that differs from its lines for 10 minutes raises the alert
+    interval: 10s
+    input_series:
+      - series: 'jaypay_ledger_mismatched_account_balances{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x30 3x30 0x30 3x120 0x30'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: AccountBalanceRowDiffersFromItsLines
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: AccountBalanceRowDiffersFromItsLines
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled holds 3 accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
+      - eval_time: 38m
+        alertname: AccountBalanceRowDiffersFromItsLines
+        exp_alerts: []
+
   - name: a ledger that reconciles every minute raises no alert
     interval: 1m
     input_series:

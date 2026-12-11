@@ -7,6 +7,7 @@ use serde_json::{Value, json};
 use support::{Money, assert_refused, concurrently, new_member, new_request_id};
 
 const CONCURRENT_REQUESTS: usize = 16;
+const PAYMENTS_PAID_OUT_AND_REFUNDED_TOGETHER: usize = 20;
 
 struct Paid {
     payment_id: String,
@@ -682,6 +683,83 @@ async fn concurrent_payouts_of_one_merchant_never_keep_back_more_than_it_owes() 
     );
     assert_eq!(receivable_of(&money, &first.merchant).await, 0);
     assert_eq!(money.reconciliation().await["difference"], 0);
+}
+
+#[tokio::test]
+async fn a_payout_and_a_refund_of_one_payment_sent_together_never_pay_the_merchant_more_than_it_is_owed()
+ {
+    let money = Arc::new(Money::start().await);
+
+    for round in 0..PAYMENTS_PAID_OUT_AND_REFUNDED_TOGETHER {
+        let paid = Arc::new(paid(&money, 10000, 300).await);
+        let turn = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+
+        let answers = concurrently(2, {
+            let (money, paid) = (money.clone(), paid.clone());
+            move || {
+                let (money, paid, turn) = (money.clone(), paid.clone(), turn.clone());
+                async move {
+                    if turn.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                        money
+                            .post_json("/ledger/payouts", &payout_body(&paid, 9700, 300, None))
+                            .await
+                            .0
+                    } else {
+                        money
+                            .post_json("/ledger/refunds", &refund_body(&paid, 1, 10000, 300))
+                            .await
+                            .0
+                    }
+                }
+            }
+        })
+        .await;
+
+        let refunded = money.balance_of(&paid.payer).await;
+        let sent_to_the_bank = money
+            .count(
+                "SELECT coalesce(-sum(amount), 0)::bigint FROM ledger_line \
+                 WHERE account_type = 'BANK_TRANSFER_CLEARING' AND entry_key = 'payout:' || $1",
+                &paid.payment_id,
+            )
+            .await;
+        let row = money
+            .count(
+                "SELECT booked FROM account_balance \
+                 WHERE account_type = 'MERCHANT_PAYABLES' AND account_owner = $1",
+                &paid.merchant,
+            )
+            .await;
+        assert_eq!(
+            answers
+                .iter()
+                .filter(|status| **status == StatusCode::OK)
+                .count(),
+            1,
+            "round {round}: {answers:?}"
+        );
+        assert!(
+            answers
+                .iter()
+                .all(|status| [StatusCode::OK, StatusCode::CONFLICT].contains(status)),
+            "round {round}: {answers:?}"
+        );
+        assert_eq!(
+            payables_of(&money, &paid.merchant).await,
+            0,
+            "round {round}"
+        );
+        assert_eq!(row, 0, "round {round}");
+        assert_eq!(
+            refunded + sent_to_the_bank,
+            10000 - 300 + if refunded > 0 { 300 } else { 0 },
+            "round {round}"
+        );
+    }
+    assert_eq!(
+        money.reconciliation().await["mismatchedAccountBalanceCount"],
+        0
+    );
 }
 
 #[tokio::test]

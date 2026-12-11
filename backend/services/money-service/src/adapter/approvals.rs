@@ -248,6 +248,50 @@ pub struct OpenDirectTopUp {
     pub age_seconds: i64,
 }
 
+#[derive(Serialize, sqlx::FromRow)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenItem {
+    pub account_type: String,
+    pub account_owner: String,
+    pub currency: String,
+    pub amount: i64,
+    pub opened_at: String,
+    pub age_seconds: i64,
+}
+
+pub const WITH_OPEN_ITEMS: [AccountType; 3] = [
+    AccountType::BankTransferClearing,
+    AccountType::DirectTopUpClearing,
+    AccountType::RechargeSuspense,
+];
+
+pub async fn open_items(
+    pool: &PgPool,
+    account: AccountType,
+    older_than_seconds: i64,
+) -> Result<Vec<OpenItem>, sqlx::Error> {
+    sqlx::query_as(
+        "SELECT item.account_type, item.account_owner, item.currency, item.amount, \
+                to_char(item.opened_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') AS opened_at, \
+                floor(extract(epoch FROM now() - item.opened_at))::bigint AS age_seconds \
+         FROM ( \
+             SELECT line.account_type, line.account_owner, line.currency, \
+                    sum(line.amount)::bigint AS amount, min(entry.recorded_at) AS opened_at \
+             FROM ledger_line line JOIN ledger_entry entry ON entry.entry_key = line.entry_key \
+             WHERE line.account_type = $1 \
+             GROUP BY line.account_type, line.account_owner, line.currency \
+             HAVING sum(line.amount) <> 0 \
+         ) item \
+         WHERE item.opened_at <= now() - make_interval(secs => $2) \
+         ORDER BY item.opened_at, item.account_owner LIMIT $3",
+    )
+    .bind(account.name())
+    .bind(older_than_seconds as f64)
+    .bind(MOST_OPEN_ITEMS)
+    .fetch_all(pool)
+    .await
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SettledDirectTopUp {
