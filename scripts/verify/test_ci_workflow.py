@@ -22,6 +22,12 @@ WORKFLOW = """jobs:
             packages: two three
           - part: rest
             exclude: one two three
+  selftest-shares:
+    strategy:
+      matrix:
+        share: [1, 2, 3]
+    env:
+      SELFTEST_SHARE: ${{ matrix.share }}/3
 """
 
 SELFTEST = 'perl -pi -e s/a/b/ "$dir/backend/Cargo.toml"\nrm -r "$dir/backend/services/one"\nmkdir "$repo/backend/services/planted-service"\n'
@@ -71,7 +77,14 @@ class CiWorkflowTest(unittest.TestCase):
 
     def test_a_workflow_without_parts_or_filter_fails(self):
         found = ci_workflow.problems(repository("jobs: {}\n"))
-        self.assertEqual(found, ["ci.yml names no parts of the backend tests", "ci.yml has no filter selftest_inside"])
+        self.assertEqual(
+            found,
+            ["ci.yml names no parts of the backend tests", "ci.yml has no filter selftest_inside", "ci.yml names no shares of the self-test"],
+        )
+
+    def test_a_share_of_the_selftest_that_no_job_runs_is_named(self):
+        found = ci_workflow.problems(repository(WORKFLOW.replace("share: [1, 2, 3]", "share: [1, 2]")))
+        self.assertEqual(found, ["ci.yml runs the shares 1, 2 of the self-test, not 1 to 3"])
 
 
 if __name__ == "__main__":

@@ -65,6 +65,7 @@ flowchart LR
 | 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 
 ## 次のステップ
 

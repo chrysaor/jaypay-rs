@@ -63,6 +63,7 @@ jobs:
             selftest_outside:
               - '!backend/**'
               - '!frontend/**'
+              - '!CHANGELOG.md'
 
   checks:
     needs: changes
@@ -75,8 +76,36 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - run: make verify STEPS="changelog migrations docs english env scripts terraform actionlint charts dependencies"
-      - if: github.event_name != 'pull_request' || needs.changes.outputs.selftest == 'true'
-        run: make verify-selftest
+
+  selftest-shares:
+    needs: changes
+    if: github.event_name != 'pull_request' || needs.changes.outputs.selftest == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        share: [1, 2, 3, 4]
+    env:
+      SELFTEST_SHARE: ${{ matrix.share }}/4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: make verify-selftest
+
+  selftest:
+    needs: [changes, selftest-shares]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          SHARES: ${{ needs.selftest-shares.result }}
+        run: |
+          echo "changes $CHANGES, selftest-shares $SHARES"
+          test "$CHANGES" = success
+          test "$SHARES" = success || test "$SHARES" = skipped
 
   backend-tests:
     needs: changes

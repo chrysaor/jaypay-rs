@@ -8,6 +8,11 @@ trap 'rm -rf "$work"' EXIT
 failures=0
 later=0
 at_once=${SELFTEST_AT_ONCE:-4}
+share=${SELFTEST_SHARE:-1/1}
+share_number=${share%/*}
+share_count=${share#*/}
+cases=0
+ran=0
 mkdir "$work/later"
 export INSTALL_CACHE=$root/build/install
 
@@ -16,14 +21,26 @@ copy_repo() {
   mkdir -p "$dest"
   git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
-      [ -e "$root/$path" ] || continue
-      mkdir -p "$dest/$(dirname "$path")"
-      cp -P "$root/$path" "$dest/$path"
-    done
+      [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
+      printf '%s\n' "$path"
+    done |
+    tar -C "$root" -cf - -T - |
+    tar -C "$dest" -xf -
   echo "$dest"
 }
 
+in_share() {
+  cases=$((cases + 1))
+  [ $(((cases - 1) % share_count)) -eq $((share_number - 1)) ] || return 1
+  ran=$((ran + 1))
+}
+
 expect() {
+  in_share || return 0
+  expect_now "$@"
+}
+
+expect_now() {
   local step=$1 want=$2 dir=$3 planted=${4:-}
   local out status=0
   out=$("$dir/scripts/verify/verify.sh" "$step" 2>&1) || status=$?
@@ -39,9 +56,10 @@ expect() {
 }
 
 expect_later() {
+  in_share || return 0
   later=$((later + 1))
   while [ "$(jobs -rp | wc -l)" -ge "$at_once" ]; do sleep 1; done
-  (expect "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
+  (expect_now "$@") >"$work/later/$(printf '%04d' "$later")" 2>&1 &
 }
 
 settle() {
@@ -671,4 +689,4 @@ expect dependencies fail "$dir" "does not match its pinned SHA-256"
 
 settle
 [ "$failures" -eq 0 ] || { echo "$failures self-test case(s) failed"; exit 1; }
-echo "verify.sh catches every planted failure"
+echo "verify.sh catches every planted failure: $ran of $cases cases ran in share $share"

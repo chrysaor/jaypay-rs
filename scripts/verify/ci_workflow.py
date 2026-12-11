@@ -35,6 +35,14 @@ def filtered_paths(workflow):
     return {line.split("- ", 1)[1].strip().strip("'\"") for line in listed.group(1).splitlines()}
 
 
+def selftest_shares(workflow):
+    listed = re.search(r"^\s+share: \[([0-9, ]+)\]$", workflow, re.M)
+    count = re.search(r"SELFTEST_SHARE: \$\{\{ matrix\.share \}\}/(\d+)$", workflow, re.M)
+    if not listed or not count:
+        return None
+    return [int(share) for share in listed.group(1).split(",")], int(count.group(1))
+
+
 def problems(root):
     with open(os.path.join(root, ".github", "workflows", "ci.yml"), encoding="utf-8") as file:
         workflow = file.read()
@@ -61,6 +69,11 @@ def problems(root):
         for path in sorted(selftest_paths(selftest)):
             if path not in filtered and f"{path}/**" not in filtered:
                 found.append(f"verify-selftest.sh reads {path}, which the filter selftest_inside does not name")
+    shares = selftest_shares(workflow)
+    if shares is None:
+        found.append("ci.yml names no shares of the self-test")
+    elif sorted(shares[0]) != list(range(1, shares[1] + 1)):
+        found.append(f"ci.yml runs the shares {', '.join(str(share) for share in shares[0])} of the self-test, not 1 to {shares[1]}")
     return found
 
 

@@ -110,7 +110,7 @@ pinned_install() {
   local install=$cache/$name-$version.yaml
   mkdir -p "$cache" "$out" build/install || return
   if [ ! -f "$install" ]; then
-    curl -fsSL --retry 3 --retry-all-errors -o "$install.part" "$url" && mv "$install.part" "$install" || return
+    curl -fsSL --retry 3 --retry-all-errors -o "$install.part.$$" "$url" && mv "$install.part.$$" "$install" || return
   fi
   scripts/verify/pull-image.sh "$KUBECTL_IMAGE" || return
   echo "$sha256  $install" | shasum -a 256 -c --quiet - ||
@@ -184,8 +184,8 @@ step_dependencies() {
   archive=$cache/$name.tar.gz
   mkdir -p "$cache/cargo-deny-home" || return
   if [ ! -f "$archive" ]; then
-    curl -fsSL --retry 3 --retry-all-errors -o "$archive.part" \
-      "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz" && mv "$archive.part" "$archive" || return
+    curl -fsSL --retry 3 --retry-all-errors -o "$archive.part.$$" \
+      "https://github.com/EmbarkStudios/cargo-deny/releases/download/$CARGO_DENY_VERSION/$name.tar.gz" && mv "$archive.part.$$" "$archive" || return
   fi
   echo "$sha256  $archive" | shasum -a 256 -c --quiet - ||
     { echo "cargo-deny: the archive of $CARGO_DENY_VERSION for $arch does not match its pinned SHA-256" >&2; return 1; }
