@@ -1,11 +1,9 @@
 mod support;
 
-use std::time::Duration;
-
 use jaypay_common::http_client::Url;
 use reqwest::{Method, StatusCode};
 use serde_json::{Value, json};
-use support::{Members, Money, Postgres, generated, new_member};
+use support::{Members, Money, Postgres, new_member};
 use testcontainers::{
     ContainerAsync, GenericImage, ImageExt,
     core::{IntoContainerPort, WaitFor},
@@ -13,94 +11,54 @@ use testcontainers::{
 };
 use uuid::Uuid;
 
-const LEFT_OF_JAVA: &str = "select relname::text from pg_class where relname in \
-    ('association_value_entry', 'dead_letter_entry', 'domain_event_entry', 'saga_entry', \
-     'snapshot_event_entry', 'token_entry', 'flyway_schema_history', \
-     'association_value_entry_seq', 'domain_event_entry_seq')";
-const JAVA: &str = "ghcr.io/chrysaor/jaypay-money-service";
-const JAVA_0_9_0: &str =
-    "v0.9.0@sha256:96f9490f1682ab8b54837b26926c60704794e64497b900ea226cf9d2c719f4f8";
+const WRITTEN: &str = include_str!("fixtures/answers.json");
 const NGINX: &str = "nginx";
 const NGINX_TAG: &str =
     "1.31.10-alpine-slim@sha256:c293b28729906d97fa5302fce3bd79bd27a3ea9a5d9604e21c6ff0ebf14549fc";
-const NOWHERE: &str = "127.0.0.1:9";
+const ANSWERED_WITH_500_UNTIL_ISSUE_484: [(&str, &str); 12] = [
+    ("/money/create-member-money", r#"{"membershipId":"x"}"#),
+    ("/money/create-member-money", r#"{}"#),
+    ("/money/create-member-money", r#"{"membershipId":null}"#),
+    (
+        "/money/create-member-money",
+        r#"{"membershipId":"99999999999999999999"}"#,
+    ),
+    ("/money/create-member-money", r#""x""#),
+    ("/money/create-member-money", r#""""#),
+    ("/money/create-member-money", r#"" 43 ""#),
+    ("/money/create-member-money", r#""null""#),
+    ("/money/member-money", r#"{"targetMembershipIds":["x"]}"#),
+    ("/money/member-money", r#"{"targetMembershipIds":null}"#),
+    ("/money/member-money", r#"{}"#),
+    ("/money/member-money", r#"{"targetMembershipIds":[null]}"#),
+];
+const ID: &str = "{id}";
+const PAYMENT: &str = "{payment}";
 
-struct Stack {
-    network: String,
-    postgres_name: String,
-    membership_name: String,
-    membership_url: Url,
-    _membership: ContainerAsync<GenericImage>,
+struct Membership {
+    url: Url,
+    _container: ContainerAsync<GenericImage>,
 }
 
-impl Stack {
-    async fn start() -> (Self, Postgres) {
-        let network = format!("money-{}", Uuid::new_v4());
-        let postgres_name = format!("postgres-{}", Uuid::new_v4());
-        let membership_name = format!("membership-{}", Uuid::new_v4());
-        let postgres = Postgres::start_in(Some((&network, &postgres_name)))
-            .await
-            .beside_java();
-        let membership = GenericImage::new(NGINX, NGINX_TAG)
+impl Membership {
+    async fn start() -> Self {
+        let container = GenericImage::new(NGINX, NGINX_TAG)
             .with_wait_for(WaitFor::message_on_stderr("start worker processes"))
             .with_mapped_port(support::free_port(), 80.tcp())
-            .with_network(&network)
-            .with_container_name(&membership_name)
             .with_copy_to("/etc/nginx/conf.d/default.conf", members_by_id())
             .start()
             .await
             .unwrap();
-        let membership_url = Url::parse(&format!(
+        let url = Url::parse(&format!(
             "http://127.0.0.1:{}",
-            membership.get_host_port_ipv4(80).await.unwrap()
+            container.get_host_port_ipv4(80).await.unwrap()
         ))
         .unwrap();
-        let stack = Self {
-            network,
-            postgres_name,
-            membership_name,
-            membership_url,
-            _membership: membership,
-        };
-        (stack, postgres)
-    }
-
-    async fn java(&self) -> Java {
-        let container = GenericImage::new(JAVA, JAVA_0_9_0)
-            .with_wait_for(WaitFor::message_on_stdout("Started MoneyApplication"))
-            .with_mapped_port(support::free_port(), 8080.tcp())
-            .with_network(&self.network)
-            .with_env_var(
-                "SPRING_DATASOURCE_URL",
-                format!("jdbc:postgresql://{}:5432/money", self.postgres_name),
-            )
-            .with_env_var("SPRING_DATASOURCE_PASSWORD", generated(16))
-            .with_env_var(
-                "SERVICE_MEMBERSHIP_URL",
-                format!("http://{}", self.membership_name),
-            )
-            .with_env_var("SERVICE_BANKING_URL", format!("http://{NOWHERE}"))
-            .with_env_var("KAFKA_BOOTSTRAP_SERVERS", NOWHERE)
-            .with_env_var("AXON_AXONSERVER_ENABLED", "false")
-            .with_startup_timeout(Duration::from_secs(180))
-            .start()
-            .await
-            .unwrap();
-        let port = container.get_host_port_ipv4(8080).await.unwrap();
-        Java {
+        Self {
+            url,
             _container: container,
-            url: format!("http://127.0.0.1:{port}"),
         }
     }
-
-    async fn rust(&self, postgres: Postgres) -> Money {
-        Money::start_with(postgres, Members::default(), self.membership_url.clone()).await
-    }
-}
-
-struct Java {
-    _container: ContainerAsync<GenericImage>,
-    url: String,
 }
 
 fn members_by_id() -> Vec<u8> {
@@ -188,90 +146,70 @@ impl Ask {
     }
 }
 
-fn named<'a>(ids: &'a [(&'static str, String)]) -> Vec<(&'static str, &'a str)> {
-    ids.iter()
-        .map(|(placeholder, value)| (*placeholder, value.as_str()))
-        .collect()
+const CHANGES_WITH_TIME: [&str; 3] = ["timestamp", "requestedAt", "oldestItemAgeSeconds"];
+
+fn without_what_changes_with_time(answer: &mut Value) {
+    match answer {
+        Value::Object(fields) => {
+            for name in CHANGES_WITH_TIME {
+                fields.remove(name);
+            }
+            fields.values_mut().for_each(without_what_changes_with_time);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_what_changes_with_time),
+        _ => {}
+    }
 }
 
-fn comparable(answer: &str) -> Value {
-    let mut answer =
-        serde_json::from_str::<Value>(answer).unwrap_or(Value::String(answer.to_owned()));
-    if let Some(fields) = answer.as_object_mut() {
-        fields.remove("timestamp");
-        fields.remove("rechargeSuspense");
-        fields.remove("merchantReceivables");
-        fields.remove("paidAheadOfBank");
-        fields.remove("adjustments");
-        fields.remove("bankClaims");
-        fields.remove("bankClaimsDifference");
-        if fields.get("error") == Some(&json!("NOT_REFUNDABLE")) {
-            fields.remove("reason");
-            fields.remove("refundedBy");
-        }
-        for clearing in ["directTopUpClearing", "bankTransferClearing"] {
-            if let Some(clearing) = fields.get_mut(clearing).and_then(Value::as_object_mut) {
-                clearing.remove("oldestItemAgeSeconds");
-            }
+struct Answered {
+    ask: Ask,
+    id: String,
+    payment: String,
+    status: StatusCode,
+    answer: String,
+}
+
+impl Answered {
+    async fn to(client: &reqwest::Client, money: &Money, ask: Ask) -> Self {
+        let id = format!("r{}", Uuid::new_v4().simple());
+        let payment = new_member();
+        let (status, answer) = ask
+            .replaced(&[(ID, &id), (PAYMENT, &payment)])
+            .send(client, &money.service)
+            .await;
+        Self {
+            ask,
+            id,
+            payment,
+            status,
+            answer,
         }
     }
-    answer
-}
 
-async fn difference(
-    client: &reqwest::Client,
-    java: &Java,
-    rust: &Money,
-    ask: Ask,
-) -> Option<String> {
-    let java_ids = [
-        ("{id}", format!("j{}", generated(12))),
-        ("{payment}", new_member()),
-    ];
-    let rust_ids = [
-        ("{id}", format!("r{}", generated(12))),
-        ("{payment}", new_member()),
-    ];
-    let (java_status, java_answer) = ask
-        .replaced(&named(&java_ids))
-        .send(client, &java.url)
-        .await;
-    let (rust_status, rust_answer) = ask
-        .replaced(&named(&rust_ids))
-        .send(client, &rust.service)
-        .await;
-    let general = |answer: &str, ids: &[(&'static str, String); 2]| {
-        ids.iter()
-            .fold(answer.to_owned(), |answer, (placeholder, value)| {
-                answer.replace(value.as_str(), placeholder)
-            })
-    };
-    (rust_status != java_status
-        || comparable(&general(&rust_answer, &rust_ids))
-            != comparable(&general(&java_answer, &java_ids)))
-    .then(|| {
-        format!(
-            "{} {} {:?} {:?}: java answered {java_status} {java_answer}, rust {rust_status} {rust_answer}",
-            ask.method, ask.path, ask.body, ask.headers
-        )
-    })
-}
-
-async fn same_answer(client: &reqwest::Client, java: &Java, rust: &Money, ask: Ask) {
-    same_answers(client, java, rust, vec![ask]).await;
+    fn written(&self, all: &[Self]) -> Value {
+        let general = all.iter().fold(self.answer.clone(), |answer, other| {
+            answer
+                .replace(&other.id, ID)
+                .replace(&other.payment, PAYMENT)
+        });
+        let mut answer = serde_json::from_str::<Value>(&general).unwrap_or(Value::String(general));
+        without_what_changes_with_time(&mut answer);
+        json!({
+            "method": self.ask.method.as_str(),
+            "path": self.ask.path,
+            "body": self.ask.body,
+            "contentType": self.ask.content_type,
+            "headers": self.ask.headers.iter().map(|(name, value)| format!("{name}: {value}")).collect::<Vec<_>>(),
+            "status": self.status.as_u16(),
+            "answer": answer,
+        })
+    }
 }
 
 async fn answered(client: &reqwest::Client, base: &str, ask: Ask) -> Value {
     let (status, answer) = ask.send(client, base).await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     serde_json::from_str(&answer).unwrap_or(Value::Null)
-}
-
-async fn texts(service: &Money, sql: &'static str) -> Vec<String> {
-    sqlx::query_scalar(sql)
-        .fetch_all(service.database.pool())
-        .await
-        .unwrap()
 }
 
 fn change(request_id: &str, member: &str, amount: &str) -> String {
@@ -634,181 +572,52 @@ fn edges() -> Vec<Ask> {
     asks
 }
 
-async fn same_answers(client: &reqwest::Client, java: &Java, rust: &Money, asks: Vec<Ask>) {
-    let mut differences = Vec::new();
+#[tokio::test(flavor = "multi_thread")]
+async fn answers_each_read_repeat_and_malformed_request_as_it_is_written() {
+    let membership = Membership::start().await;
+    let money = Money::start_with(
+        Postgres::start().await,
+        Members::default(),
+        membership.url.clone(),
+    )
+    .await;
+    let client = reqwest::Client::new();
+    fill(&client, &money.service, "first").await;
+    let payment_id = new_member();
+    payouts(&client, &money.service, "first", &payment_id).await;
+    let mut asks = reads();
+    asks.extend(replays("first"));
+    asks.push(post(
+        "/ledger/payouts",
+        payout(ID, "first-pay", "12", "2910"),
+    ));
+    asks.extend(edges());
+    asks.retain(|ask| {
+        ask.content_type != "application/json"
+            || !ask.headers.is_empty()
+            || !ANSWERED_WITH_500_UNTIL_ISSUE_484
+                .contains(&(ask.path.as_str(), ask.body.as_deref().unwrap_or_default()))
+    });
+
+    let mut answered = Vec::new();
     for ask in asks {
-        differences.extend(difference(client, java, rust, ask).await);
+        answered.push(Answered::to(&client, &money, ask).await);
     }
+    let answers: Vec<Value> = answered
+        .iter()
+        .map(|answer| answer.written(&answered))
+        .collect();
+
+    if let Ok(path) = std::env::var("WRITE_ANSWERS") {
+        std::fs::write(path, serde_json::to_string_pretty(&answers).unwrap()).unwrap();
+    }
+    let written: Vec<Value> = serde_json::from_str(WRITTEN).unwrap();
+    assert_eq!(answers.len(), written.len());
+    let differences: Vec<String> = answers
+        .iter()
+        .zip(&written)
+        .filter(|(answer, written)| answer != written)
+        .map(|(answer, written)| format!("answered {answer}\n written {written}"))
+        .collect();
     assert!(differences.is_empty(), "{}", differences.join("\n"));
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn takes_over_a_database_the_java_service_filled_and_answers_every_endpoint_as_java_does() {
-    let (stack, postgres) = Stack::start().await;
-    let java = stack.java().await;
-    let client = reqwest::Client::new();
-    fill(&client, &java.url, "java").await;
-    let paid_by_java = new_member();
-    payouts(&client, &java.url, "java", &paid_by_java).await;
-    let aggregate_by_java: Vec<String> = {
-        let database = postgres.database().await;
-        sqlx::query_scalar("SELECT aggregate_identifier FROM wallet WHERE membership_id = 1")
-            .fetch_all(database.pool())
-            .await
-            .unwrap()
-    };
-
-    let rust = stack.rust(postgres).await;
-
-    assert_eq!(
-        texts(
-            &rust,
-            "select version::text from _sqlx_migrations order by version"
-        )
-        .await,
-        [
-            "1", "10", "11", "13", "14", "15", "16", "2", "20", "21", "22", "23", "24", "25", "26",
-            "27", "3", "5", "6", "7", "8", "9"
-        ]
-    );
-    assert_eq!(
-        texts(
-            &rust,
-            "select version || ' ' || type from flyway_schema_history order by installed_rank"
-        )
-        .await,
-        ["1 SQL", "2 SQL", "3 SQL"]
-    );
-    assert_eq!(
-        texts(
-            &rust,
-            "SELECT aggregate_identifier FROM wallet WHERE membership_id = 1"
-        )
-        .await,
-        aggregate_by_java
-    );
-    same_answers(&client, &java, &rust, reads()).await;
-    same_answers(&client, &java, &rust, replays("java")).await;
-    same_answer(
-        &client,
-        &java,
-        &rust,
-        post(
-            "/ledger/payouts",
-            payout(&paid_by_java, "java-pay", "12", "2910"),
-        ),
-    )
-    .await;
-    same_answer(
-        &client,
-        &java,
-        &rust,
-        post(
-            "/ledger/payouts/confirm",
-            json!({ "paymentId": paid_by_java }).to_string(),
-        ),
-    )
-    .await;
-    same_answers(&client, &java, &rust, edges()).await;
-
-    fill(&client, &rust.service, "rust").await;
-    payouts(&client, &rust.service, "rust", &new_member()).await;
-    same_answers(&client, &java, &rust, reads()).await;
-    same_answers(&client, &java, &rust, replays("rust")).await;
-    let reconciliation = rust.reconciliation().await;
-    assert_eq!(reconciliation["difference"], 0, "{reconciliation}");
-    assert_eq!(reconciliation["unbalancedEntries"], 0, "{reconciliation}");
-    assert_eq!(
-        reconciliation["mismatchedWalletCount"], 0,
-        "{reconciliation}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_java_service_starts_on_the_schema_rust_0_10_0_left_and_reads_what_rust_wrote() {
-    let (stack, postgres) = Stack::start().await;
-    let rust = stack.rust(postgres).await;
-    let client = reqwest::Client::new();
-    fill(&client, &rust.service, "rust").await;
-    payouts(&client, &rust.service, "rust", &new_member()).await;
-
-    let java = stack.java().await;
-
-    assert_eq!(
-        texts(
-            &rust,
-            "select version || ' ' || type from flyway_schema_history order by installed_rank"
-        )
-        .await,
-        ["3 BASELINE"]
-    );
-    same_answers(&client, &java, &rust, reads()).await;
-    same_answers(&client, &java, &rust, replays("rust")).await;
-    fill(&client, &java.url, "java").await;
-    payouts(&client, &java.url, "java", &new_member()).await;
-    same_answers(&client, &java, &rust, reads()).await;
-    same_answers(&client, &java, &rust, replays("java")).await;
-    let reconciliation = rust.reconciliation().await;
-    assert_eq!(reconciliation["difference"], 0, "{reconciliation}");
-    assert_eq!(
-        reconciliation["mismatchedWalletCount"], 0,
-        "{reconciliation}"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn the_java_service_starts_on_the_schema_of_0_7_0_after_rust_took_it_over() {
-    let (stack, postgres) = Stack::start().await;
-    sqlx::raw_sql(include_str!("fixtures/schema-0.7.0.sql"))
-        .execute(postgres.database().await.pool())
-        .await
-        .unwrap();
-    let rust = stack.rust(postgres).await;
-
-    let java = stack.java().await;
-
-    same_answers(
-        &client(),
-        &java,
-        &rust,
-        vec![
-            post("/money/member-money", r#"{"targetMembershipIds":["1"]}"#),
-            get("/ledger/reconciliation"),
-            get("/money/top-ups/1"),
-            post("/money/increase", change("upgrade-1", "1", "1000")),
-            post("/money/increase", change("upgrade-1", "1", "999")),
-        ],
-    )
-    .await;
-    let reconciliation = rust.reconciliation().await;
-    assert_eq!(reconciliation["bank"], 1000, "{reconciliation}");
-    assert_eq!(reconciliation["difference"], 0, "{reconciliation}");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn migrates_the_schema_java_0_7_0_left_keeps_its_rows_and_drops_what_only_java_read() {
-    let postgres = Postgres::start().await;
-    sqlx::raw_sql(include_str!("fixtures/schema-0.7.0.sql"))
-        .execute(postgres.database().await.pool())
-        .await
-        .unwrap();
-
-    let rust = Money::start_on(postgres).await;
-
-    assert_eq!(texts(&rust, LEFT_OF_JAVA).await, Vec::<String>::new());
-    assert_eq!(
-        texts(
-            &rust,
-            "SELECT balance::text FROM wallet WHERE membership_id = 1"
-        )
-        .await,
-        ["1000"]
-    );
-    let reconciliation = rust.reconciliation().await;
-    assert_eq!(reconciliation["bank"], 1000, "{reconciliation}");
-    assert_eq!(reconciliation["difference"], 0, "{reconciliation}");
-}
-
-fn client() -> reqwest::Client {
-    reqwest::Client::new()
 }

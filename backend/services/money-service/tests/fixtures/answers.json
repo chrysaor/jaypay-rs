@@ -1,0 +1,3415 @@
+[
+  {
+    "answer": [
+      {
+        "balance": 2000,
+        "memberMoneyId": "1",
+        "membershipId": "1"
+      },
+      {
+        "balance": 2000,
+        "memberMoneyId": "3",
+        "membershipId": "2"
+      },
+      {
+        "balance": 1000,
+        "memberMoneyId": "4",
+        "membershipId": "12"
+      }
+    ],
+    "body": "{\"targetMembershipIds\":[\"1\",\"2\",\"12\"]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 200
+  },
+  {
+    "answer": {
+      "adjustments": 0,
+      "bank": -3910,
+      "bankClaims": 0,
+      "bankClaimsDifference": 0,
+      "bankTransferClearing": {
+        "balance": 0,
+        "items": 0
+      },
+      "difference": 0,
+      "directTopUpClearing": {
+        "balance": 9000,
+        "items": 3
+      },
+      "feeRevenue": 90,
+      "merchantPayables": 0,
+      "merchantReceivables": 0,
+      "mismatchedWalletCount": 0,
+      "mismatchedWallets": [],
+      "paidAheadOfBank": 0,
+      "rechargeSuspense": {
+        "balance": 0,
+        "items": 0
+      },
+      "unbalancedEntries": 0,
+      "walletBalances": 5000,
+      "wallets": 5000
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/ledger/reconciliation",
+    "status": 200
+  },
+  {
+    "answer": [
+      {
+        "amount": 5000,
+        "requestId": "first-1",
+        "status": "SUCCEEDED"
+      }
+    ],
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/1",
+    "status": 200
+  },
+  {
+    "answer": [
+      {
+        "amount": 3000,
+        "requestId": "first-2",
+        "status": "SUCCEEDED"
+      }
+    ],
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/2",
+    "status": 200
+  },
+  {
+    "answer": [],
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/12",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 5000,
+      "moneyChangingRequestId": "first-1",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"first-1\",\"targetMembershipId\":\"1\",\"amount\":5000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different change."
+    },
+    "body": "{\"requestId\":\"first-1\",\"targetMembershipId\":\"1\",\"amount\":5001}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different change."
+    },
+    "body": "{\"requestId\":\"first-1\",\"targetMembershipId\":\"2\",\"amount\":5000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 409
+  },
+  {
+    "answer": {
+      "amount": 5000,
+      "moneyChangingRequestId": "first-1",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"first-1\",\"targetMembershipId\":\"1\",\"amount\":5000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different change."
+    },
+    "body": "{\"requestId\":\"first-1\",\"targetMembershipId\":\"1\",\"amount\":5001}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different change."
+    },
+    "body": "{\"requestId\":\"first-pay\",\"targetMembershipId\":\"1\",\"amount\":3000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different change."
+    },
+    "body": "{\"requestId\":\"first-refused\",\"targetMembershipId\":\"2\",\"amount\":999999}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 409
+  },
+  {
+    "answer": {
+      "amount": 3000,
+      "moneyChangingRequestId": "first-pay",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"first-pay\",\"targetMembershipId\":\"1\",\"amount\":3000,\"merchantId\":\"12\",\"fee\":90}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 999999,
+      "moneyChangingRequestId": "first-refused",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"first-refused\",\"targetMembershipId\":\"2\",\"amount\":999999}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 500,
+      "moneyChangingRequestId": "first-refund",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"refundedRequestId\":\"first-plain\",\"requestId\":\"first-refund\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "NOT_REFUNDABLE",
+      "message": "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+      "reason": "ALREADY_REFUNDED",
+      "refundedBy": "first-refund"
+    },
+    "body": "{\"refundedRequestId\":\"first-plain\",\"requestId\":\"first-other-refund\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "REQUEST_ID_REUSED",
+      "message": "This requestId was already used for a different change."
+    },
+    "body": "{\"refundedRequestId\":\"first-pay\",\"requestId\":\"first-1\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "NOT_REFUNDABLE",
+      "message": "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+      "reason": "DECREASE_NOT_APPLIED"
+    },
+    "body": "{\"refundedRequestId\":\"first-refused\",\"requestId\":\"{id}\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{\"paymentId\":\"{id}\",\"debitRequestId\":\"first-pay\",\"merchantId\":\"12\",\"amount\":2910}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 100,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":100}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":100}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 100,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":100}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":0}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":0}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":0}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":-1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":-1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":-1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 10000000,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10000000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10000000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 10000000,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10000000}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10000001}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10000001}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10000001}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1.5}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1.5}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":1.5}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1e30}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1e30}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send an amount that is a whole number from 1 to 10000000."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":1e30}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":true}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":true}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":true}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":{}}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":{}}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":{}}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":\"0x10\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":\"0x10\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":\"0x10\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"404\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"404\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"404\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "MEMBERSHIP_NOT_CONFIRMED",
+      "message": "The member could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"5\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 503
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"5\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "error": "MEMBERSHIP_NOT_CONFIRMED",
+      "message": "The member could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"5\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 503
+  },
+  {
+    "answer": {
+      "error": "MEMBERSHIP_NOT_CONFIRMED",
+      "message": "The member could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"7\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 503
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"7\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "error": "MEMBERSHIP_NOT_CONFIRMED",
+      "message": "The member could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"7\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"007\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"007\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"007\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"x\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"x\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"x\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1234567890123456789\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1234567890123456789\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1234567890123456789\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"-1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"-1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"-1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"+1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"+1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"+1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"has space\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"has space\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"has space\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":{},\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":{},\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":{},\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":[\"x\"],\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":[\"x\"],\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":[\"x\"],\"targetMembershipId\":\"1\",\"amount\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 1,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1,\"unknown\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1,\"unknown\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 1,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":1,\"unknown\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_FEE",
+      "message": "Send a fee that is a whole number from 0 to the amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":-1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_FEE",
+      "message": "Send a fee that is a whole number from 0 to the amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":11}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_FEE",
+      "message": "Send a fee that is a whole number from 0 to the amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":1.5}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":\"ten\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_FEE",
+      "message": "Send a fee that is a whole number from 0 to the amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":true}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":0}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"12\",\"fee\":{}}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the merchantId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"m\",\"fee\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the merchantId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":\"\",\"fee\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":null,\"fee\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"merchantId\":{},\"fee\":1}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"bankTransfer\":true}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"bankTransfer\":\"yes\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"bankTransfer\":null}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"bankTransfer\":false}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10,\"bankTransfer\":1.0}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "NOT_REFUNDABLE",
+      "message": "The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed.",
+      "reason": "NO_DECREASE"
+    },
+    "body": "{\"refundedRequestId\":\"never-decreased\",\"requestId\":\"{id}\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"refundedRequestId\":\"has space\",\"requestId\":\"{id}\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"refundedRequestId\":\"x\",\"requestId\":\"has space\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"{id}\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"refundedRequestId\":\"x\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"{id}\",\"refundedRequestId\":{}}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": "",
+    "body": "{\"membershipId\":\"-5\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 200
+  },
+  {
+    "answer": "",
+    "body": "{\"membershipId\":\"+8\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"membershipId\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": "",
+    "body": "\"41\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 200
+  },
+  {
+    "answer": "",
+    "body": "\"-44\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "41",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "true",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[\"42\"]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": [],
+    "body": "{\"targetMembershipIds\":[]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"targetMembershipIds\":\"1\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": [
+      {
+        "balance": 10002100,
+        "memberMoneyId": "1",
+        "membershipId": "1"
+      }
+    ],
+    "body": "{\"targetMembershipIds\":[\"1\",\"+1\",\"01\"]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"targetMembershipIds\":[{}]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[\"1\"]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[1,2]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"1\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "1",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[null]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[\"x\"]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": [
+      {
+        "balance": 10002100,
+        "memberMoneyId": "1",
+        "membershipId": "1"
+      }
+    ],
+    "body": "{\"targetMembershipIds\":[\"1\"]}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 200
+  },
+  {
+    "answer": [
+      {
+        "balance": 10002100,
+        "memberMoneyId": "1",
+        "membershipId": "1"
+      }
+    ],
+    "body": "{\"targetMembershipIds\":[\"1\",\"1\"]}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"targetMembershipIds\":[\"1\",\"2\"]}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"targetMembershipIds\":[]}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"targetMembershipIds\":null}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"targetMembershipIds\":[\"1\"]}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true"
+    ],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "REGISTERED_ACCOUNT_NOT_CONFIRMED",
+      "message": "The registered bank account could not be checked, so nothing changed. Send the same request again."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 503
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 1
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 200
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"2\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 403
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true"
+    ],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 403
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 1,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true"
+    ],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"requestId\":\"{id}\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the targetMembershipId as a member number."
+    },
+    "body": "{\"requestId\":\"{id}\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"2\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true"
+    ],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 403
+  },
+  {
+    "answer": {
+      "amount": 10,
+      "moneyChangingRequestId": "{id}",
+      "moneyChangingResultStatus": 2,
+      "moneyChangingType": 2
+    },
+    "body": "{\"requestId\":\"{id}\",\"targetMembershipId\":\"3\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true"
+    ],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/x",
+    "status": 400
+  },
+  {
+    "answer": [
+      {
+        "amount": 10,
+        "requestId": "{id}",
+        "status": "FAILED"
+      }
+    ],
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/007",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/-1",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/+1",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/1234567890123456789",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/%20",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Not Found",
+      "path": "/money/top-ups/",
+      "status": 404
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/",
+    "status": 404
+  },
+  {
+    "answer": {
+      "error": "Not Found",
+      "path": "/money/top-ups/1/x",
+      "status": 404
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/top-ups/1/x",
+    "status": 404
+  },
+  {
+    "answer": {
+      "error": "Not Found",
+      "path": "/money/nowhere",
+      "status": 404
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/nowhere",
+    "status": 404
+  },
+  {
+    "answer": {
+      "error": "Not Found",
+      "path": "/ledger/nowhere",
+      "status": 404
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/ledger/nowhere",
+    "status": 404
+  },
+  {
+    "answer": [
+      {
+        "amount": 10,
+        "requestId": "{id}",
+        "status": "SUCCEEDED"
+      },
+      {
+        "amount": 1,
+        "requestId": "{id}",
+        "status": "SUCCEEDED"
+      },
+      {
+        "amount": 10000000,
+        "requestId": "{id}",
+        "status": "SUCCEEDED"
+      },
+      {
+        "amount": 100,
+        "requestId": "{id}",
+        "status": "SUCCEEDED"
+      },
+      {
+        "amount": 5000,
+        "requestId": "first-1",
+        "status": "SUCCEEDED"
+      }
+    ],
+    "body": null,
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "GET",
+    "path": "/money/top-ups/1",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "GET",
+    "path": "/money/top-ups/2",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [
+      "x-jaypay-customer-site: true",
+      "x-jaypay-member-id: 1"
+    ],
+    "method": "GET",
+    "path": "/money/top-ups/x",
+    "status": 403
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{\"paymentId\":\"x1\",\"debitRequestId\":\"d-1\",\"merchantId\":\"12\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"paymentId\":\"{payment}\",\"debitRequestId\":\"d:1\",\"merchantId\":\"12\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the merchantId as a member number."
+    },
+    "body": "{\"paymentId\":\"{payment}\",\"debitRequestId\":\"d-1\",\"merchantId\":\"m\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{\"paymentId\":\"1234567890123456789\",\"debitRequestId\":\"d-1\",\"merchantId\":\"12\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{\"debitRequestId\":\"d-1\",\"merchantId\":\"12\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"paymentId\":\"1\",\"merchantId\":\"12\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the merchantId as a member number."
+    },
+    "body": "{\"paymentId\":\"1\",\"debitRequestId\":\"d-1\",\"amount\":10}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "PAYOUT_NOT_RECORDED",
+      "message": "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first."
+    },
+    "body": "{\"paymentId\":\"{payment}\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 409
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{\"paymentId\":\"p-1\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a payment number."
+    },
+    "body": "{\"paymentId\":\"1234567890123456789\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"paymentId\":[1]}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "requestId": "{id}"
+    },
+    "body": "{\"requestId\":\"{id}\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 200
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{\"requestId\":\"has space\"}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "body": "{}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":{}}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/money/increase",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/money/increase",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/increase",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/money/increase-eda",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/increase-eda",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/money/increase-eda",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/increase-eda",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/money/decrease",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/decrease",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/money/decrease",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/decrease",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/money/refund",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/refund",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/money/refund",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/refund",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/money/create-member-money",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/create-member-money",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/money/create-member-money",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/create-member-money",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/money/member-money",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/money/member-money",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/money/member-money",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/money/member-money",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/ledger/payouts",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/ledger/payouts",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/ledger/payouts",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/ledger/payouts/confirm",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/payouts/confirm",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/ledger/payouts/confirm",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/ledger/payouts/confirm",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "not json",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "null",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "[]",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "\"x\"",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with requestId, targetMembershipId and amount."
+    },
+    "body": "{\"requestId\":\"x\",}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 400
+  },
+  {
+    "answer": {
+      "error": "Unsupported Media Type",
+      "path": "/ledger/transfers/confirm",
+      "status": 415
+    },
+    "body": "{}",
+    "contentType": "text/plain",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/transfers/confirm",
+    "status": 415
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/ledger/transfers/confirm",
+      "status": 405
+    },
+    "body": null,
+    "contentType": "application/json",
+    "headers": [],
+    "method": "GET",
+    "path": "/ledger/transfers/confirm",
+    "status": 405
+  },
+  {
+    "answer": {
+      "error": "Method Not Allowed",
+      "path": "/ledger/reconciliation",
+      "status": 405
+    },
+    "body": "{}",
+    "contentType": "application/json",
+    "headers": [],
+    "method": "POST",
+    "path": "/ledger/reconciliation",
+    "status": 405
+  }
+]
