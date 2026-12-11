@@ -46,11 +46,12 @@ use crate::{
         VoidFailed,
     },
     domain::{
-        BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange, ChangeType, Clearing,
-        ComparedDay, DebitMismatch, LateDeadline, LateMessage, LateWork, MerchantLedger,
-        MerchantLedgerPage, MerchantLedgers, PaidTwice, Payee, PaymentRefund, Reason, ReasonCode,
-        Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
+        AccountBalanceMismatch, BalanceDifference, BalanceDifferenceAction,
+        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, LateDeadline,
+        LateMessage, LateWork, MerchantLedger, MerchantLedgerPage, MerchantLedgers, PaidTwice,
+        Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution,
+        Review, SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
+        well_formed_request_id,
     },
 };
 
@@ -1904,6 +1905,28 @@ impl From<Clearing> for ClearingDetail {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+struct AccountBalanceDetail {
+    account_type: &'static str,
+    account_owner: String,
+    currency: String,
+    booked: i64,
+    ledger_balance: i64,
+}
+
+impl From<AccountBalanceMismatch> for AccountBalanceDetail {
+    fn from(mismatch: AccountBalanceMismatch) -> Self {
+        Self {
+            account_type: mismatch.account_type.name(),
+            account_owner: mismatch.account_owner,
+            currency: mismatch.currency,
+            booked: mismatch.booked,
+            ledger_balance: mismatch.ledger_balance,
+        }
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct MismatchDetail {
     membership_id: String,
     wallet_balance: i64,
@@ -1940,6 +1963,8 @@ struct ReconciliationDetail {
     adjustments: i64,
     bank_claims: i64,
     bank_claims_difference: i64,
+    mismatched_account_balance_count: i64,
+    mismatched_account_balances: Vec<AccountBalanceDetail>,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -1965,6 +1990,12 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .mismatched_wallets
                 .into_iter()
                 .map(MismatchDetail::from)
+                .collect(),
+            mismatched_account_balance_count: reconciliation.mismatched_account_balance_count,
+            mismatched_account_balances: reconciliation
+                .mismatched_account_balances
+                .into_iter()
+                .map(AccountBalanceDetail::from)
                 .collect(),
         }
     }

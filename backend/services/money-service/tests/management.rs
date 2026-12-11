@@ -11,7 +11,8 @@ use reqwest::StatusCode;
 use support::{Money, new_request_id};
 use tokio::time::{Instant, sleep};
 
-const LEDGER_SERIES: [&str; 9] = [
+const LEDGER_SERIES: [&str; 10] = [
+    "# TYPE jaypay_ledger_mismatched_account_balances gauge",
     "# TYPE jaypay_ledger_difference gauge",
     "# TYPE jaypay_ledger_unbalanced_entries gauge",
     "# TYPE jaypay_ledger_mismatched_wallets gauge",
@@ -54,6 +55,8 @@ fn reconciliation(
         unbalanced_entries,
         mismatched_wallet_count: i64::try_from(mismatched_wallets.len()).unwrap(),
         mismatched_wallets,
+        mismatched_account_balance_count: 0,
+        mismatched_account_balances: Vec::new(),
     }
 }
 
@@ -76,6 +79,25 @@ fn now() -> f64 {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_secs_f64()
+}
+
+#[test]
+fn a_balance_row_that_differs_from_its_lines_is_counted() {
+    let metrics = Metrics::default();
+    let gauges = LedgerGauges::new(&metrics);
+
+    gauges.reconciled(
+        reconciliation(0, 0, Vec::new(), NOTHING_OPEN, NOTHING_OPEN)
+            .with_account_balances(2, Vec::new()),
+    );
+
+    assert_eq!(
+        value(
+            &metrics.encode(),
+            "jaypay_ledger_mismatched_account_balances"
+        ),
+        Some(2.0)
+    );
 }
 
 #[test]

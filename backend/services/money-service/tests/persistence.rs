@@ -69,6 +69,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
         tables,
         [
             "_sqlx_migrations",
+            "account_balance",
             "approval_decision",
             "approval_request",
             "bank_balance_comparison",
