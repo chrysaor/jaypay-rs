@@ -19,7 +19,7 @@ Current.
 | Stage | What runs | What it stops |
 | --- | --- | --- |
 | A machine | `make verify`, one command for every check | A difference between what a developer and CI check |
-| Pull request | `ci.yml` runs the steps of the gate for the parts that changed, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes | Broken code, a vulnerable dependency, a committed secret |
+| Pull request | `ci.yml` runs the steps of the gate for the parts that changed, `security.yml` the security jobs behind one check, and `pull-request-labels.yml` labels it `schema`, `contract`, `workload` or `gate` by the files it changes. `closed-issues.yml` closes the issue a merged one names | Broken code, a vulnerable dependency, a committed secret |
 | Push to `develop` | `smoke.yml` builds every image, starts the stack on Compose and runs the scenarios | Parts that pass alone and fail together |
 | Push to `release/**` | `release.yml` runs the smoke test, builds for amd64 and arm64, runs the gate, scans and publishes the images and the charts as a candidate | An image that was not checked |
 | Tag `vX.Y.Z` | The tag gives the version to the digests of the candidate and builds nothing. It fails when the candidate is missing | A release that differs from what was checked |
