@@ -728,26 +728,26 @@ def flow_calls(root):
 
 
 def check_failure_paths(root):
-    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), FAILURE_PATHS)
+    text = section(read(os.path.join(root, OBSERVABILITY_DOC)), FAILURE_PATHS)
     if text is None:
-        return [f"{ARCHITECTURE_DOC}: no section {FAILURE_PATHS}"]
+        return [f"{OBSERVABILITY_DOC}: no section {FAILURE_PATHS}"]
     problems, documented = [], set()
     counted = {request for service, request in repeatable(root) if service == "money-service"}
     for cells in table_lines(text.split(f"\n{REPEATED_SERIES}\n")[0]):
         if len(cells) != 5:
-            problems.append(f"{ARCHITECTURE_DOC}: the failure path row {' | '.join(cells)} does not have 5 cells")
+            problems.append(f"{OBSERVABILITY_DOC}: the failure path row {' | '.join(cells)} does not have 5 cells")
             continue
         caller, route = cells[0].strip("`"), cells[1].strip("`")
         documented.add((caller, route))
         for cell, column in ((cells[2], 'status="IO_ERROR"'), (cells[3], 'outcome="SERVER_ERROR"')):
             if f'uri="{route}"' not in cell or column not in cell:
-                problems.append(f"{ARCHITECTURE_DOC}: the failure path of {caller} calling {route} does not name {column} with uri=\"{route}\"")
+                problems.append(f"{OBSERVABILITY_DOC}: the failure path of {caller} calling {route} does not name {column} with uri=\"{route}\"")
         for request in re.findall(r'request="([^"]*)"', cells[4]):
             if request not in counted:
-                problems.append(f"{ARCHITECTURE_DOC}: the repeat of {caller} calling {route} names request=\"{request}\", which money-service does not count")
+                problems.append(f"{OBSERVABILITY_DOC}: the repeat of {caller} calling {route} names request=\"{request}\", which money-service does not count")
     calls = flow_calls(root)
-    problems += [f"{ARCHITECTURE_DOC}: {caller} calls {route}, which the failure path table does not list" for caller, route in sorted(calls - documented)]
-    problems += [f"{ARCHITECTURE_DOC}: the failure path table lists {caller} calling {route}, which its adapters do not" for caller, route in sorted(documented - calls)]
+    problems += [f"{OBSERVABILITY_DOC}: {caller} calls {route}, which the failure path table does not list" for caller, route in sorted(calls - documented)]
+    problems += [f"{OBSERVABILITY_DOC}: the failure path table lists {caller} calling {route}, which its adapters do not" for caller, route in sorted(documented - calls)]
     return problems
 
 
@@ -840,21 +840,21 @@ def repeatable(root):
 
 
 def check_repeated_series(root):
-    text = section(read(os.path.join(root, ARCHITECTURE_DOC)), REPEATED_SERIES)
+    text = section(read(os.path.join(root, OBSERVABILITY_DOC)), REPEATED_SERIES)
     if text is None:
-        return [f"{ARCHITECTURE_DOC}: no section {REPEATED_SERIES}"]
+        return [f"{OBSERVABILITY_DOC}: no section {REPEATED_SERIES}"]
     rows = [[cell.strip("`") for cell in row] for row in table_lines(text)]
-    problems = [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} does not have 3 cells" for row in rows if len(row) != 3]
+    problems = [f"{OBSERVABILITY_DOC}: the repeat series row {' | '.join(row)} does not have 3 cells" for row in rows if len(row) != 3]
     rows = [row for row in rows if len(row) == 3]
-    problems += [f"{ARCHITECTURE_DOC}: the repeat series row {' | '.join(row)} has answer {row[2]}" for row in rows if row[2] not in REPEAT_ANSWERS]
+    problems += [f"{OBSERVABILITY_DOC}: the repeat series row {' | '.join(row)} has answer {row[2]}" for row in rows if row[2] not in REPEAT_ANSWERS]
     if len({tuple(row) for row in rows}) != len(rows):
-        problems.append(f"{ARCHITECTURE_DOC}: the repeat series table lists a combination twice")
+        problems.append(f"{OBSERVABILITY_DOC}: the repeat series table lists a combination twice")
     stated = re.search(r"at most (\d+) series", text)
     if not stated or int(stated.group(1)) != len(rows):
-        problems.append(f"{ARCHITECTURE_DOC}: {REPEATED_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
+        problems.append(f"{OBSERVABILITY_DOC}: {REPEATED_SERIES} says {stated.group(0) if stated else 'no number'}, its table has {len(rows)} rows")
     named, listed = repeatable(root), {(row[0], row[1]) for row in rows}
-    problems += [f"{ARCHITECTURE_DOC}: {service} counts the repeats of {request}, which the repeat series table does not list" for service, request in sorted(named - listed)]
-    problems += [f"{ARCHITECTURE_DOC}: the repeat series table lists {request} of {service}, which its Repeatable does not name" for service, request in sorted(listed - named)]
+    problems += [f"{OBSERVABILITY_DOC}: {service} counts the repeats of {request}, which the repeat series table does not list" for service, request in sorted(named - listed)]
+    problems += [f"{OBSERVABILITY_DOC}: the repeat series table lists {request} of {service}, which its Repeatable does not name" for service, request in sorted(listed - named)]
     return problems
 
 

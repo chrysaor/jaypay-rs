@@ -8,6 +8,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - `docs/architecture/` holds eight views of the architecture, system, data and events, DevOps, infrastructure, operations, security, quality and risks, each with the current architecture, an assessment by state with its evidence, the target, the history by release and the next steps, in English, Korean and Japanese. `make verify STEPS=docs` fails when a view, a section or a translation is missing or a translation names other states or links, and the pull request template asks which views a change touches. `docs/architecture.md` is now `docs/system-reference.md` ([#513](https://github.com/chrysaor/jaypay-rs/issues/513))
 - The documents say what each service does in its own terms and no longer by comparison with the Java version, `docs/java-to-rust.md` is gone, and the size, memory and start of a service as measured at 0.10.0 are in `docs/architecture.md` ([#410](https://github.com/chrysaor/jaypay-rs/issues/410))
+- `docs/system-reference.md` is half its length. The table of the failure paths between services is in `docs/observability.md`, and how a service proves its name is in `SECURITY.md`. The table of the services, which the README holds, the summary of the observability and the measurements of the release 0.10.0 are gone ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
+- `docs/limitations.md` no longer lists what stopped being true: that a paid payment cannot be refunded, the tables and the rows of the versions before 0.10.0, and five limits it named twice ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 
 ### Security
 
