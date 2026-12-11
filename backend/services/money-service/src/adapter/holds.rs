@@ -1,0 +1,248 @@
+use jaypay_common::instant::text;
+use serde::Serialize;
+use serde_json::{Value, json};
+use sqlx::{PgConnection, Row, postgres::PgRow};
+use time::OffsetDateTime;
+
+use crate::{
+    application::Books,
+    domain::{AccountType, HoldStatus, NewHold},
+    ledger::{Command, Operation},
+};
+
+pub const RELEASED_BY_THE_CALLER: &str = "RELEASED_BY_THE_CALLER";
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Hold {
+    pub hold_key: String,
+    pub account_type: String,
+    pub account_owner: String,
+    pub currency: String,
+    pub authorized: i64,
+    pub captured: i64,
+    pub released: i64,
+    pub remaining: i64,
+    pub status: String,
+    pub counter_lines: Value,
+    pub expires_at: String,
+    pub opened_at: String,
+    pub opened_by: String,
+    pub ended_at: Option<String>,
+    pub ended_by: Option<String>,
+    pub ended_reason: Option<String>,
+}
+
+#[derive(Debug)]
+pub enum NotOpened {
+    KeyReused,
+    NoWallet,
+    NotEnough,
+    Store(sqlx::Error),
+}
+
+impl From<sqlx::Error> for NotOpened {
+    fn from(failed: sqlx::Error) -> Self {
+        Self::Store(failed)
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Released {
+    Released(Hold),
+    NotOpen(Hold),
+    NotFound,
+}
+
+macro_rules! columns {
+    () => {
+        "hold_key, account_type, account_owner, currency, authorized, captured, released, \
+         status, counter_lines, expires_at, opened_at, opened_by, ended_at, ended_by, ended_reason"
+    };
+}
+
+fn hold_of(row: &PgRow) -> Hold {
+    let (authorized, captured, released): (i64, i64, i64) = (
+        row.get("authorized"),
+        row.get("captured"),
+        row.get("released"),
+    );
+    Hold {
+        hold_key: row.get("hold_key"),
+        account_type: row.get("account_type"),
+        account_owner: row.get("account_owner"),
+        currency: row.get("currency"),
+        authorized,
+        captured,
+        released,
+        remaining: authorized - captured - released,
+        status: row.get("status"),
+        counter_lines: row.get("counter_lines"),
+        expires_at: text(row.get::<OffsetDateTime, _>("expires_at")),
+        opened_at: text(row.get::<OffsetDateTime, _>("opened_at")),
+        opened_by: row.get("opened_by"),
+        ended_at: row.get::<Option<OffsetDateTime>, _>("ended_at").map(text),
+        ended_by: row.get("ended_by"),
+        ended_reason: row.get("ended_reason"),
+    }
+}
+
+fn store(_: crate::application::StoreFailed) -> sqlx::Error {
+    sqlx::Error::Protocol("the ledger did not record the command of a hold".to_owned())
+}
+
+pub async fn find(connection: &mut PgConnection, key: &str) -> Result<Option<Hold>, sqlx::Error> {
+    Ok(sqlx::query(concat!(
+        "SELECT ",
+        columns!(),
+        " FROM ledger_hold WHERE hold_key = $1"
+    ))
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?
+    .as_ref()
+    .map(hold_of))
+}
+
+async fn reserve(connection: &mut PgConnection, hold: &NewHold) -> Result<(), NotOpened> {
+    let member: i64 =
+        hold.account.owner.parse().map_err(|_| {
+            sqlx::Error::Protocol("the owner of a wallet is not a number".to_owned())
+        })?;
+    let reserved = sqlx::query(
+        "UPDATE wallet SET reserved = reserved + $2 \
+         WHERE membership_id = $1 AND balance - reserved >= $2",
+    )
+    .bind(member)
+    .bind(hold.amount)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    if reserved == 1 {
+        return Ok(());
+    }
+    let known: bool =
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM wallet WHERE membership_id = $1)")
+            .bind(member)
+            .fetch_one(&mut *connection)
+            .await?;
+    Err(if known {
+        NotOpened::NotEnough
+    } else {
+        NotOpened::NoWallet
+    })
+}
+
+pub async fn open(
+    connection: &mut PgConnection,
+    caller: &str,
+    hold: &NewHold,
+) -> Result<Hold, NotOpened> {
+    let command = Command::hold_open(caller, hold);
+    let lines: Vec<Value> = hold
+        .counter_lines
+        .iter()
+        .map(|line| {
+            json!({
+                "accountType": line.account.kind.name(),
+                "accountOwner": line.account.owner,
+                "amount": line.amount,
+            })
+        })
+        .collect();
+    let opened = sqlx::query(concat!(
+        "INSERT INTO ledger_hold \
+         (hold_key, account_type, account_owner, authorized, counter_lines, expires_at, opened_by) \
+         VALUES ($1, $2, $3, $4, $5, now() + make_interval(secs => $6), $7) \
+         ON CONFLICT (hold_key) DO NOTHING RETURNING ",
+        columns!()
+    ))
+    .bind(&hold.key)
+    .bind(hold.account.kind.name())
+    .bind(&hold.account.owner)
+    .bind(hold.amount)
+    .bind(Value::Array(lines))
+    .bind(f64::from(hold.expires_in_seconds))
+    .bind(caller)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(opened) = opened else {
+        let recorded = Books::command(&mut *connection, Operation::HoldOpen.scope(), &hold.key)
+            .await
+            .map_err(store)?;
+        let same = recorded.is_some_and(|recorded| command.is(&recorded) == Some(true));
+        return match find(connection, &hold.key).await? {
+            Some(first) if same => Ok(first),
+            _ => Err(NotOpened::KeyReused),
+        };
+    };
+    reserve(connection, hold).await?;
+    Books::record_command(&mut *connection, &command, HoldStatus::Open.name(), &[])
+        .await
+        .map_err(store)?;
+    Ok(hold_of(&opened))
+}
+
+async fn free(connection: &mut PgConnection, hold: &Hold, amount: i64) -> Result<(), sqlx::Error> {
+    if hold.account_type != AccountType::Wallet.name() {
+        return Err(sqlx::Error::Protocol(
+            "a hold on an account that holds nothing".to_owned(),
+        ));
+    }
+    let member: i64 = hold
+        .account_owner
+        .parse()
+        .map_err(|_| sqlx::Error::Protocol("the owner of a wallet is not a number".to_owned()))?;
+    let freed = sqlx::query(
+        "UPDATE wallet SET reserved = reserved - $2 WHERE membership_id = $1 AND reserved >= $2",
+    )
+    .bind(member)
+    .bind(amount)
+    .execute(&mut *connection)
+    .await?
+    .rows_affected();
+    if freed == 1 {
+        Ok(())
+    } else {
+        Err(sqlx::Error::Protocol(
+            "a wallet reserves less than its hold frees".to_owned(),
+        ))
+    }
+}
+
+pub async fn release(
+    connection: &mut PgConnection,
+    caller: &str,
+    key: &str,
+) -> Result<Released, sqlx::Error> {
+    let ended = sqlx::query(concat!(
+        "UPDATE ledger_hold SET status = $2, released = authorized - captured, \
+         ended_at = now(), ended_by = $3, ended_reason = $4 \
+         WHERE hold_key = $1 AND status = 'OPEN' RETURNING ",
+        columns!()
+    ))
+    .bind(key)
+    .bind(HoldStatus::Released.name())
+    .bind(caller)
+    .bind(RELEASED_BY_THE_CALLER)
+    .fetch_optional(&mut *connection)
+    .await?;
+    let Some(ended) = ended else {
+        return Ok(match find(connection, key).await? {
+            Some(hold) if hold.status == HoldStatus::Released.name() => Released::Released(hold),
+            Some(hold) => Released::NotOpen(hold),
+            None => Released::NotFound,
+        });
+    };
+    let hold = hold_of(&ended);
+    free(connection, &hold, hold.released).await?;
+    Books::record_command(
+        &mut *connection,
+        &Command::hold_release(caller, key),
+        HoldStatus::Released.name(),
+        &[],
+    )
+    .await
+    .map_err(store)?;
+    Ok(Released::Released(hold))
+}

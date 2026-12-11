@@ -26,6 +26,9 @@
     "GET /ledger/merchants": ["payment-service"],
     "POST /ledger/transfers/confirm": ["remittance-service"],
     "POST /ledger/refunds": ["payment-service"],
+    "POST /ledger/holds": ["payment-service"],
+    "POST /ledger/holds/{holdKey}/release": ["payment-service"],
+    "GET /ledger/holds/{holdKey}": ["payment-service"],
     "POST /ledger/bank-claims/answer": ["remittance-service"],
     "POST /ledger/staff-alone-actions": ["payment-service", "remittance-service"]
   }

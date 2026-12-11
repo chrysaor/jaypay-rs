@@ -17,7 +17,7 @@ flowchart LR
 現在の姿です。
 
 - **所有**: サービスは自分のデータベースだけを読み書きします。他のサービスは HTTP で尋ねるか、イベントを追います。
-- **元帳**: money-service が複式簿記の仕訳帳を持ち、すべての残高の基準は仕訳帳です。ウォレットは残高が変わった理由ごとにイベントも残します。
+- **元帳**: money-service が複式簿記の仕訳帳を持ち、すべての残高の基準は仕訳帳です。ウォレットは残高が変わった理由ごとにイベントも残します。hold は仕訳なしでウォレットの金額を確保し、引き落としは残高から確保分を引いた額までしか取りません。
 - **変更の識別子**: お金を変えるすべての変更にはリクエスト id があり、この id は行を削除しないテーブルのキーです。そのため、どれだけ後に再送されても何も動きません。元帳へ送ったコマンドは内容の指紋とともに保存され、同じ id に別の内容が来ると拒否します。
 - **二つの保証**: 失うとお金が変わるメッセージは、同じトランザクションで書いたテーブルで待ち、少なくとも一回送られます。フローのステップは起きたことを見せるだけなので、Kafka が受け取らなければ捨てます。
 - **読み手**: 読み手は inbox で二つ目の写しを拒否し、読めないレコードはテーブルに退避して先へ進みます。
@@ -61,6 +61,7 @@ flowchart LR
 | 0.17.0 | 金融コマンドの識別子と結果を、記録が残っている間保持する | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
 | 0.18.0 | 元帳へ送ったコマンドに指紋が付き、加盟店の残高の行をコードが管理する | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md)、[0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
 | 0.19.0 | 元帳のコードが仕訳を記録する前に検査する | [0138](../../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
+| 0.19.0 | hold がウォレットの金額を確保し、引き落としはそれに触れない | [0140](../../decisions/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md) |
 
 ## 次のステップ
 

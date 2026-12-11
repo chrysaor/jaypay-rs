@@ -103,6 +103,7 @@ pub struct Settings {
     pub deadline_attempts: u32,
     pub tiers: Tiers,
     pub approval_waits_at_most: Duration,
+    pub holds_open: bool,
     #[cfg(feature = "failpoints")]
     pub failpoints: Arc<failpoints::FailPointRegistry>,
 }
@@ -120,6 +121,7 @@ impl Settings {
                 "APPROVAL_WAITS_AT_MOST_SECONDS",
                 APPROVAL_WAITS_AT_MOST_SECONDS,
             )?)),
+            holds_open: config::switch("LEDGER_HOLDS_OPEN")?,
             #[cfg(feature = "failpoints")]
             failpoints: Arc::default(),
         })
@@ -216,7 +218,7 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
         approvals_every(swept.clone(), APPROVALS_EVERY)
     });
     Ok(App::with_database(
-        router(money, approving, settings.tiers).merge(web::bank_balance_routes(balances)),
+        router(money, approving, &settings).merge(web::bank_balance_routes(balances)),
         metrics,
         database,
     ))
@@ -345,9 +347,18 @@ pub fn wallet_recharges(
     )
 }
 
-pub fn router(money: Arc<Money>, approvals: Arc<Approvals<MoneyCarry>>, tiers: Tiers) -> Router {
+pub fn router(
+    money: Arc<Money>,
+    approvals: Arc<Approvals<MoneyCarry>>,
+    settings: &Settings,
+) -> Router {
     let alone = PgAloneBook::new(money.store().pool().clone());
+    let tiers = settings.tiers;
     web::routes(money.clone())
+        .merge(web::hold_routes(Arc::new(web::Holds {
+            pool: money.store().pool().clone(),
+            open: settings.holds_open,
+        })))
         .merge(jaypay_common::approval_book::routes(
             "/money",
             approvals.clone(),

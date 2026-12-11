@@ -52,6 +52,11 @@ Send a request that moves money again under the same request id. A repeat then m
 | `EVIDENCE_REQUIRED` | 400 | banking-service, money-service | Send in reference where the evidence of this resolution is kept, 1 to 200 characters. | Change the request. The same request gets the same answer. |
 | `EXPORT_TOO_LARGE` | 400 | payment-service | The filter selects … rows and an export holds at most …. Narrow the filter and export again. | Change the request. The same request gets the same answer. |
 | `FLOW_NOT_FOUND` | 404 | event-flow-service | No flow has this type and id. | Check the id. |
+| `HOLDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that may hold money opens or releases a hold. | Do not send it again as the same caller. |
+| `HOLDS_NOT_OPEN` | 409 | money-service | This service does not open holds yet. Every instance must first run a release that leaves held money alone. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_KEY_REUSED` | 409 | money-service | This holdKey was already used for a different hold. | Read the record again before another attempt. Nothing changed. |
+| `HOLD_NOT_FOUND` | 404 | money-service | No hold has that key. | Check the id. |
+| `HOLD_NOT_OPEN` | 409 | money-service | The hold is … and is not released. | Read the record again before another attempt. Nothing changed. |
 | `IDEMPOTENCY_KEY_REQUIRED` | 400 | payment-service | Send an Idempotency-Key header of 1 to 255 visible characters, the same for each try of one refund. | Change the request. The same request gets the same answer. |
 | `IDEMPOTENCY_KEY_REUSED` | 409 | payment-service | This Idempotency-Key was sent with another refund. Send a new key for a new refund. | Read the record again before another attempt. Nothing changed. |
 | `INVALID_ACCOUNT_OF_OPEN_ITEMS` | 400 | money-service | Send account once, as BANK_TRANSFER_CLEARING, DIRECT_TOP_UP_CLEARING or RECHARGE_SUSPENSE. | Change the request. The same request gets the same answer. |
@@ -70,6 +75,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_FEE` | 400 | money-service | Send a fee that is a whole number from 0 to …, or no fee. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE_RATE` | 400 | payment-service | Send a feeRateBasisPoints that is a whole number from 0 to 1000. | Change the request. The same request gets the same answer. |
 | `INVALID_FLOW_TYPE` | 400 | event-flow-service | Ask for one of the flow types [RECHARGE, REMITTANCE, PAYMENT, SETTLEMENT], or for none. | Change the request. The same request gets the same answer. |
+| `INVALID_HOLD` | 400 | money-service | Send a holdKey of 1 to … letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, an amount from 1 to …, expiresInSeconds from 1 to …, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. | Change the request. The same request gets the same answer. |
 | `INVALID_MEMBERSHIP_ID` | 400 | banking-service, money-service, payment-service, remittance-service | Send the … as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_MEMO` | 400 | payment-service | Send a memo of at most 500 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT` | 400 | payment-service | merchantId is the whole member number of a merchant. | Change the request. The same request gets the same answer. |
@@ -115,6 +121,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `MONEY_SUM_NOT_CONFIRMED` | 503 | money-aggregation-service | A service the sum is read from did not answer. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `NAME_REQUIRED` | 400 | membership-service | Send a name that is not blank. | Change the request. The same request gets the same answer. |
 | `NAME_TOO_LONG` | 400 | membership-service | Send a name of at most 255 characters. | Change the request. The same request gets the same answer. |
+| `NOT_ENOUGH_AVAILABLE` | 409 | money-service | The wallet has less available than the amount: its balance less what its open holds set aside. | Read the record again before another attempt. Nothing changed. |
 | `NOT_IN_REVIEW` | 409 | money-service, payment-service, remittance-service | No top-up with this requestId waits for review, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `NOT_REFUNDABLE` | 409 | money-service | The refundedRequestId names no decrease that succeeded and is not refunded under another requestId, so nothing changed. | Read the record again before another attempt. Nothing changed. |
 | `NOT_THE_AMOUNT_OF_THE_PAYOUT` | 409 | money-service | The amount is not what the payout of this payment sent to the bank. | Read the record again before another attempt. Nothing changed. |
@@ -213,6 +220,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `VIEW_NOT_OPEN` | 403 | payment-service | Your settlement role or your groups do not open this view of the settlement site. | Do not send it again as the same caller. |
 | `VIEW_NOT_REGISTERED` | 403 | payment-service | No view of the settlement site holds this route, so nobody may call it. | Do not send it again as the same caller. |
 | `VOID_NOT_CONFIRMED` | 503 | payment-service, remittance-service | money-service did not say what became of the debit, so the payment stays in review. Close it again once money-service answers. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `WALLET_NOT_FOUND` | 404 | money-service | The member of the accountOwner has no wallet. | Check the id. |
 | `WEBHOOK_DELIVERY_NOT_FOUND` | 404 | payment-service | No webhook delivery of the merchant has this id. | Check the id. |
 | `WEBHOOK_DELIVERY_PENDING` | 409 | payment-service | The delivery is still tried. Resend it after it succeeds or fails. | Read the record again before another attempt. Nothing changed. |
 | `WEBHOOK_ENDPOINT_DISABLED` | 409 | payment-service | The webhook endpoint is disabled. Add a new endpoint instead. | Read the record again before another attempt. Nothing changed. |

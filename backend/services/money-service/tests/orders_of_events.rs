@@ -660,6 +660,7 @@ impl Stack {
             deadline_attempts: DEADLINE_ATTEMPTS,
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
+            holds_open: true,
             failpoints: Arc::default(),
         };
         let failpoints = settings.failpoints.clone();

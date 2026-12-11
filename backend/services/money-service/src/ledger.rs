@@ -1,6 +1,6 @@
 use sha2::{Digest, Sha256};
 
-use crate::domain::{ChangeType, PaidTwice, Payee, PaymentRefund};
+use crate::domain::{ChangeType, NewHold, PaidTwice, Payee, PaymentRefund};
 
 pub const FINGERPRINT_VERSION: i16 = 1;
 
@@ -28,6 +28,8 @@ pub enum Operation {
     BankClaimRecovery,
     Adjustment,
     DirectTopUpSettlement,
+    HoldOpen,
+    HoldRelease,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -43,6 +45,8 @@ pub enum Scope {
     BankClaimRecovery,
     Adjustment,
     DirectTopUpSettlement,
+    Hold,
+    HoldEnd,
 }
 
 impl Scope {
@@ -59,6 +63,8 @@ impl Scope {
             Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
             Self::Adjustment => "ADJUSTMENT",
             Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+            Self::Hold => "HOLD",
+            Self::HoldEnd => "HOLD_END",
         }
     }
 }
@@ -82,6 +88,8 @@ impl Operation {
             Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
             Self::Adjustment => "ADJUSTMENT",
             Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
+            Self::HoldOpen => "HOLD_OPEN",
+            Self::HoldRelease => "HOLD_RELEASE",
         }
     }
 
@@ -103,6 +111,8 @@ impl Operation {
             Self::BankClaimRecovery => Scope::BankClaimRecovery,
             Self::Adjustment => Scope::Adjustment,
             Self::DirectTopUpSettlement => Scope::DirectTopUpSettlement,
+            Self::HoldOpen => Scope::Hold,
+            Self::HoldRelease => Scope::HoldEnd,
         }
     }
 }
@@ -285,6 +295,25 @@ impl Command {
         self.with("amount", amount)
             .with("incident", incident)
             .with("lines", lines)
+    }
+
+    pub fn hold_open(caller: &str, hold: &NewHold) -> Self {
+        let mut command = Self::new(Some(caller), Operation::HoldOpen, &hold.key)
+            .with("accountType", hold.account.kind.name())
+            .with("accountOwner", &hold.account.owner)
+            .with("amount", hold.amount)
+            .with("expiresInSeconds", hold.expires_in_seconds);
+        for line in &hold.counter_lines {
+            command = command
+                .with("counterAccountType", line.account.kind.name())
+                .with("counterAccountOwner", &line.account.owner)
+                .with("counterAmount", line.amount);
+        }
+        command
+    }
+
+    pub fn hold_release(caller: &str, hold_key: &str) -> Self {
+        Self::new(Some(caller), Operation::HoldRelease, hold_key)
     }
 
     pub fn caller(&self) -> Option<&str> {

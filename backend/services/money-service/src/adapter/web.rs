@@ -21,8 +21,9 @@ use jaypay_common::{
     },
     body::{self, BodyRefused, Sent, Unreadable, Whole},
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
-    error::default_error,
+    error::{Refusal, default_error},
     paging::Page,
+    service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
 use serde::{Deserialize, Serialize};
@@ -37,6 +38,7 @@ use crate::{
         bank_balance::{PgBalances, day_text},
         banking::BankingService,
         flow::Flow,
+        holds,
         membership::MembershipService,
         persistence::PgMoney,
     },
@@ -48,11 +50,11 @@ use crate::{
     },
     domain::{
         Account, AccountBalanceMismatch, AccountType, BalanceDifference, BalanceDifferenceAction,
-        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch, LateDeadline,
-        LateMessage, LateWork, MerchantLedger, MerchantLedgerPage, MerchantLedgers, PaidTwice,
-        Payee, PaymentRefund, Reason, ReasonCode, Reconciliation, RefundMismatch, Resolution,
-        Review, SetAsideMessage, TopUp, Wallet, WalletChange, WalletMismatch, well_formed_number,
-        well_formed_request_id,
+        BalanceDifferenceChange, ChangeType, Clearing, ComparedDay, DebitMismatch,
+        LONGEST_HOLD_SECONDS, LateDeadline, LateMessage, LateWork, MerchantLedger,
+        MerchantLedgerPage, MerchantLedgers, NewHold, PaidTwice, Payee, PaymentRefund, Reason,
+        ReasonCode, Reconciliation, RefundMismatch, Resolution, Review, SetAsideMessage, TopUp,
+        Wallet, WalletChange, WalletMismatch, well_formed_number, well_formed_request_id,
     },
 };
 
@@ -1103,6 +1105,204 @@ async fn ask_again(
         })
     };
     answered(uri.path(), answer.await)
+}
+
+const OPEN_A_HOLD: &str = "POST /ledger/holds";
+const RELEASE_A_HOLD: &str = "POST /ledger/holds/{holdKey}/release";
+
+pub struct Holds {
+    pub pool: sqlx::PgPool,
+    pub open: bool,
+}
+
+const HOLDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
+    error: "HOLDS_NOT_FOR_THIS_SERVICE",
+    message: "Only a service that may hold money opens or releases a hold.",
+};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CounterLineSent {
+    #[serde(default)]
+    account_type: Sent<String>,
+    #[serde(default)]
+    account_owner: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HoldSent {
+    #[serde(default)]
+    hold_key: Sent<String>,
+    #[serde(default)]
+    account_type: Sent<String>,
+    #[serde(default)]
+    account_owner: Sent<String>,
+    #[serde(default)]
+    amount: Sent<Whole>,
+    #[serde(default)]
+    expires_in_seconds: Sent<Whole>,
+    #[serde(default)]
+    counter_lines: Sent<Vec<CounterLineSent>>,
+}
+
+fn hold_caller<'a>(headers: &'a HeaderMap, route: &str) -> Result<&'a str, Refused> {
+    let Some(caller) = service_named(headers) else {
+        return Err(Refused::Answered(Box::new(
+            SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
+        )));
+    };
+    if may_call(crate::NAME, route, caller) {
+        Ok(caller)
+    } else {
+        Err(Refused::Answered(Box::new(
+            HOLDS_NOT_FOR_THIS_SERVICE.answer(StatusCode::FORBIDDEN),
+        )))
+    }
+}
+
+fn new_hold(sent: HoldSent) -> Result<Option<NewHold>, Unreadable> {
+    let (key, kind, owner, amount, expires_in, lines) = (
+        sent.hold_key.read()?,
+        sent.account_type.read()?,
+        sent.account_owner.read()?,
+        sent.amount.read()?,
+        sent.expires_in_seconds.read()?,
+        sent.counter_lines.read()?,
+    );
+    let mut credited = Vec::new();
+    for line in lines.unwrap_or_default() {
+        let (kind, owner, amount) = (
+            line.account_type.read()?,
+            line.account_owner.read()?,
+            line.amount.read()?,
+        );
+        let account = kind
+            .as_deref()
+            .and_then(AccountType::named)
+            .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
+        let amount = amount.and_then(|amount| amount.within(1, AMOUNT_MAX));
+        let (Some(account), Some(amount)) = (account, amount) else {
+            return Ok(None);
+        };
+        credited.push((account, amount));
+    }
+    let account = kind
+        .as_deref()
+        .and_then(AccountType::named)
+        .and_then(|kind| Account::new(kind, owner.as_deref().unwrap_or_default()));
+    let amount = amount.and_then(|amount| amount.within(1, AMOUNT_MAX));
+    let expires_in = expires_in
+        .and_then(|seconds| seconds.within(1, i64::from(LONGEST_HOLD_SECONDS)))
+        .and_then(|seconds| u32::try_from(seconds).ok());
+    let (Some(key), Some(account), Some(amount), Some(expires_in)) =
+        (key, account, amount, expires_in)
+    else {
+        return Ok(None);
+    };
+    Ok(NewHold::new(&key, account, amount, expires_in, credited))
+}
+
+fn hold_not_found() -> Refused {
+    Refused::NotFound(Rejection::new("HOLD_NOT_FOUND", "No hold has that key."))
+}
+
+async fn open_hold(
+    State(holds): State<Arc<Holds>>,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let answer = async {
+        let caller = hold_caller(&headers, OPEN_A_HOLD)?;
+        let sent: HoldSent = body::read(&headers, &body)?;
+        let hold = new_hold(sent)?.ok_or_else(|| {
+            Refused::from(Rejection::new(
+                "INVALID_HOLD",
+                format!(
+                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
+                ),
+            ))
+        })?;
+        if !holds.open {
+            return Err(Refused::Conflict(Rejection::new(
+                "HOLDS_NOT_OPEN",
+                "This service does not open holds yet. Every instance must first run a release that leaves held money alone.",
+            )));
+        }
+        let written = async {
+            let mut transaction = holds.pool.begin().await?;
+            let opened = holds::open(&mut transaction, caller, &hold).await?;
+            transaction.commit().await?;
+            Ok::<_, holds::NotOpened>(opened)
+        };
+        written.await.map_err(|refused| match refused {
+            holds::NotOpened::KeyReused => Refused::Conflict(Rejection::new(
+                "HOLD_KEY_REUSED",
+                "This holdKey was already used for a different hold.",
+            )),
+            holds::NotOpened::NoWallet => Refused::NotFound(Rejection::new(
+                "WALLET_NOT_FOUND",
+                "The member of the accountOwner has no wallet.",
+            )),
+            holds::NotOpened::NotEnough => Refused::Conflict(Rejection::new(
+                "NOT_ENOUGH_AVAILABLE",
+                "The wallet has less available than the amount: its balance less what its open holds set aside.",
+            )),
+            holds::NotOpened::Store(failed) => store_failed(failed),
+        })
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn release_hold(
+    State(holds): State<Arc<Holds>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(hold_key): Path<String>,
+) -> Response {
+    let answer = async {
+        let caller = hold_caller(&headers, RELEASE_A_HOLD)?;
+        let written = async {
+            let mut transaction = holds.pool.begin().await?;
+            let released = holds::release(&mut transaction, caller, &hold_key).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(released)
+        };
+        match written.await.map_err(store_failed)? {
+            holds::Released::Released(hold) => Ok(hold),
+            holds::Released::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_OPEN",
+                format!("The hold is {} and is not released.", hold.status),
+            ))),
+            holds::Released::NotFound => Err(hold_not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn hold(State(holds): State<Arc<Holds>>, uri: Uri, Path(hold_key): Path<String>) -> Response {
+    let answer = async {
+        let found = async {
+            let mut connection = holds.pool.acquire().await?;
+            holds::find(&mut connection, &hold_key).await
+        };
+        found
+            .await
+            .map_err(store_failed)?
+            .ok_or_else(hold_not_found)
+    };
+    answered(uri.path(), answer.await)
+}
+
+pub fn hold_routes(holds: Arc<Holds>) -> Router {
+    Router::new()
+        .route("/ledger/holds", post(open_hold))
+        .route("/ledger/holds/{holdKey}", get(hold))
+        .route("/ledger/holds/{holdKey}/release", post(release_hold))
+        .with_state(holds)
 }
 
 pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
