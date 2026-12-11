@@ -18,6 +18,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Fixed
 
 - `POST /money/create-member-money` and `POST /money/member-money` answer 400 `INVALID_MEMBERSHIP_ID` to a member number that is missing or is not 1 to 18 digits, where they answered 500. A number with a sign, such as `-5`, no longer opens a wallet ([#484](https://github.com/chrysaor/jaypay-rs/issues/484))
+- `POST /banking/account/register` refuses a registration it does not make, where it answered 200 with an empty body: 400 `INVALID_MEMBERSHIP_ID`, `INVALID_BANK_ACCOUNT` or `VALID_REQUIRED` for a missing field, 404 `MEMBERSHIP_NOT_FOUND`, 409 `MEMBERSHIP_NOT_VALID` and 400 `BANK_ACCOUNT_REFUSED`. A request without `valid` stored an account that is not valid before. `GET /banking/account/{membershipId}` answers 404 `BANK_ACCOUNT_NOT_FOUND` with a body, and `POST /banking/info` answers 400 `INVALID_BANK_ACCOUNT` without a bank name or an account number, where it answered that the account is valid ([#498](https://github.com/chrysaor/jaypay-rs/issues/498))
 
 ### Security
 
