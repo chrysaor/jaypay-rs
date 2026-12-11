@@ -10,6 +10,21 @@ use support::{Keycloak, Membership, Reply, STAFF, TEST_TIMEOUT, sign_up};
 const ATTEMPTS: i32 = 5;
 const CHECK_AGAIN: &str = r#"{"reasonCode":"CONFIRMED_WITH_THE_OTHER_SIDE","reason":"Checked in Keycloak","reference":"ticket-7"}"#;
 
+async fn check_what_is_pending(service: &Membership) -> usize {
+    sqlx::query(
+        "UPDATE membership SET account_pending_since = account_pending_since - interval '1 minute' \
+         WHERE account_state = 'PENDING'",
+    )
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+    service
+        .memberships
+        .check_pending_accounts(Duration::ZERO, ATTEMPTS)
+        .await
+        .unwrap()
+}
+
 async fn leave_pending(service: &Membership, name: &str, email: &str) -> i64 {
     service.keycloak.answer(|script| {
         script.create = Reply::with(201, "").late(TEST_TIMEOUT + Duration::from_millis(500));
@@ -108,11 +123,7 @@ async fn the_check_completes_a_pending_member_whose_account_exists_and_undoes_on
             Keycloak::has_account(&kim.to_string(), "kim@example.com"),
         );
     });
-    let given_up = service
-        .memberships
-        .check_pending_accounts(Duration::ZERO, ATTEMPTS)
-        .await
-        .unwrap();
+    let given_up = check_what_is_pending(&service).await;
     assert_eq!(given_up, 0);
     assert_eq!(service.account_state(kim).await.as_deref(), Some("CREATED"));
     assert_eq!(
@@ -128,11 +139,7 @@ async fn the_check_completes_a_pending_member_whose_account_exists_and_undoes_on
     service
         .keycloak
         .answer(|script| script.lookup = Reply::with(200, "[]"));
-    service
-        .memberships
-        .check_pending_accounts(Duration::ZERO, ATTEMPTS)
-        .await
-        .unwrap();
+    check_what_is_pending(&service).await;
     assert!(service.stored(lee).await.is_none());
     assert_eq!(
         undone(&service, lee).await,
@@ -164,11 +171,7 @@ async fn the_check_waits_for_a_sign_up_that_may_still_run_and_gives_up_after_its
 
     let mut given_up = 0;
     for _ in 0..ATTEMPTS + 1 {
-        given_up = service
-            .memberships
-            .check_pending_accounts(Duration::ZERO, ATTEMPTS)
-            .await
-            .unwrap();
+        given_up = check_what_is_pending(&service).await;
     }
     assert_eq!(given_up, 1);
     assert_eq!(actions(&service, park).await.len(), ATTEMPTS as usize);
@@ -280,11 +283,7 @@ async fn the_same_email_signing_up_again_goes_on_with_the_pending_member_and_its
         .keycloak
         .answer(|script| script.lookup = Reply::with(500, ""));
     for _ in 0..2 {
-        service
-            .memberships
-            .check_pending_accounts(Duration::ZERO, ATTEMPTS)
-            .await
-            .unwrap();
+        check_what_is_pending(&service).await;
     }
     assert_eq!(pending(&service).await[0]["checks"], 2);
     let first_since = pending(&service).await[0]["pendingSince"].clone();
@@ -529,4 +528,23 @@ async fn of_two_sign_ups_that_go_on_with_the_same_pending_member_only_one_does()
     );
     assert!(actions(&service, park).await.is_empty());
     assert_eq!(service.keycloak.calls_to(Method::POST, "/users").len(), 1);
+}
+
+#[tokio::test]
+async fn the_check_of_these_tests_takes_a_member_whose_wait_began_after_the_clock_of_the_database()
+{
+    let service = Membership::start().await;
+    let kim = leave_pending(&service, "Kim", "kim@example.com").await;
+    sqlx::query(
+        "UPDATE membership SET account_pending_since = now() + interval '2 seconds' \
+         WHERE membership_id = $1",
+    )
+    .bind(kim)
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+
+    check_what_is_pending(&service).await;
+
+    assert_eq!(pending(&service).await[0]["checks"], 1);
 }
