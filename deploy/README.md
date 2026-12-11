@@ -481,7 +481,7 @@ The version of an environment is `chartRevision` in `charts.yaml` and the `image
 
 ```yaml
 image:
-  tag: 0.9.0-rc.1a2b3c4
+  tag: 0.18.0-rc.1a2b3c4
   digests:
     banking-service: sha256:6bcf69b6...
     membership-service: sha256:f4a27a88...
@@ -514,12 +514,12 @@ Deploy a release candidate to `dev`:
 
 ```sh
 git clone git@github.com:<owner>/<environment-repository>.git ../environments
-git -C ../environments switch -c dev-0.9.0-rc.1a2b3c4
-make deploy-dev ENV_REPO_DIR=../environments FROM=0.9.0-rc.1a2b3c4
+git -C ../environments switch -c dev-0.18.0-rc.1a2b3c4
+make deploy-dev ENV_REPO_DIR=../environments FROM=0.18.0-rc.1a2b3c4
 git -C ../environments diff
-git -C ../environments commit -am "Deploy 0.9.0-rc.1a2b3c4 to dev"
+git -C ../environments commit -am "Deploy 0.18.0-rc.1a2b3c4 to dev"
 git -C ../environments push -u origin HEAD
-(cd ../environments && gh pr create --title "Deploy 0.9.0-rc.1a2b3c4 to dev" --body-file "$OLDPWD/build/promotion/dev.md")
+(cd ../environments && gh pr create --title "Deploy 0.18.0-rc.1a2b3c4 to dev" --body-file "$OLDPWD/build/promotion/dev.md")
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
@@ -537,12 +537,12 @@ Promote what `dev` runs to `prod` with a pull request that copies the chart revi
 
 ```sh
 git -C ../environments switch main && git -C ../environments pull --ff-only
-git -C ../environments switch -c prod-0.9.0-rc.1a2b3c4
+git -C ../environments switch -c prod-0.18.0-rc.1a2b3c4
 make promote-prod ENV_REPO_DIR=../environments
 git -C ../environments diff --stat
-git -C ../environments commit -am "Promote 0.9.0-rc.1a2b3c4 to prod"
+git -C ../environments commit -am "Promote 0.18.0-rc.1a2b3c4 to prod"
 git -C ../environments push -u origin HEAD
-(cd ../environments && gh pr create --title "Promote 0.9.0-rc.1a2b3c4 to prod" --body-file "$OLDPWD/build/promotion/prod.md")
+(cd ../environments && gh pr create --title "Promote 0.18.0-rc.1a2b3c4 to prod" --body-file "$OLDPWD/build/promotion/prod.md")
 (cd ../environments && gh pr merge --merge --delete-branch)
 ```
 
@@ -552,7 +552,7 @@ Roll back with a pull request that reverts the merge commit of the deployment:
 
 ```sh
 git -C ../environments switch main && git -C ../environments pull --ff-only
-git -C ../environments switch -c revert-dev-0.9.0-rc.1a2b3c4
+git -C ../environments switch -c revert-dev-0.18.0-rc.1a2b3c4
 git -C ../environments revert --no-edit -m 1 <merge commit of the deployment>
 git -C ../environments push -u origin HEAD
 (cd ../environments && gh pr create --fill)

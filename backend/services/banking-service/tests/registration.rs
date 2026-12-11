@@ -296,7 +296,7 @@ async fn answers_every_account_as_valid_at_the_pretend_bank() {
 }
 
 #[tokio::test]
-async fn new_accounts_take_ids_in_blocks_of_fifty_after_the_ids_java_took() {
+async fn new_accounts_take_ids_in_blocks_of_fifty_after_the_ids_already_taken() {
     let banking = Banking::start().await;
     banking.members.answer("1", Reply::member(true));
     sqlx::query(

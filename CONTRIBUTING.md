@@ -10,7 +10,7 @@ One maintainer develops JayPay with coding agents. The agents follow the rules i
 - `make verify` is the one gate. Agents run it before they report work as done, and CI runs the same target on every pull request.
 - On every push to `develop` and to a release branch, CI also starts the Compose stack and runs `make smoke`, and `release.yml` publishes images only after that smoke passed.
 - An agent merges its pull request into `develop` once CI passes. Merging into `master` and tagging a release need the maintainer's confirmation every time.
-- A pull request that makes a decision adds a record to `docs/decisions/`, and a bug that reached `develop` or took more than one attempt gets a retrospective in `docs/retrospectives/`. The records of the Java version are in its [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md) and [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
+- A pull request that makes a decision adds a record to `docs/decisions/`, and a bug that reached `develop` or took more than one attempt gets a retrospective in `docs/retrospectives/`. The records from before this repository are in the [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md) and [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md).
 
 ## Commands and layout
 
@@ -78,7 +78,7 @@ Who merges:
 1. Open an issue, or pick one. A new issue gets at least one label (`bug`, `enhancement`, `documentation`, `test`, `security`, `infra`, `architecture` or `needs-decision`) and the milestone of the release it targets.
 2. `git switch -c feature/<issue>-<short-name> origin/develop`
 3. Write a failing test, then make it pass.
-4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in the format of [the Java version's records](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md).
+4. Add a line to Unreleased in `CHANGELOG.md`, see [Changelog](#changelog). A PR that makes a decision also adds a record to `docs/decisions/` that names the release it goes into, in the format of [the records of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md).
 5. `make verify`. It runs every check CI runs and prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
 6. Open a PR against `develop` with the template filled in and `Closes #<issue>`.
 7. Merge after CI passes.
@@ -86,7 +86,7 @@ Who merges:
 
 ## Schema changes
 
-A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md).
+A schema change only goes forward, and the previous release must run on the schema a release leaves. Nothing reverts a change in a database: a failed release is answered by running the previous application version on the schema as it is, and a wrong change by a new change. Adding a column or a table is safe. Dropping or renaming a column, narrowing a type or adding NOT NULL to a column that exists is split over releases: add in one, remove in a later one. See `CONTRIBUTING.md` and [decision 0041 of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/archive/0001-0050/0041-schema-changes-only-go-forward.md).
 
 The application goes back, the database only goes forward. A change that reached a database is never reverted: dropped data does not return, and data written since would be lost. When a release fails, the previous application version runs again on the schema as it is. A wrong schema change is corrected by a new change.
 
@@ -109,7 +109,7 @@ Restoring a database to an earlier state is a matter of backup and recovery. The
 
 ### Migrations
 
-A service changes its schema with numbered migration files that it runs when it starts. A Rust service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. A Rust service that takes over the database of a Java service makes the schema of the Java version 0.9.0 its first migration, with `if not exists`, so it changes nothing in a database the Java version left. A Rust service that starts with empty data creates its whole schema in its first migration. The crate `outlast` holds the SQL of its tables as `MIGRATIONS`, and the migration files of a service hold the same text, which tests compare.
+A service changes its schema with numbered migration files that it runs when it starts. A service keeps them in `backend/services/<service>/migrations` as `<version>_<description>.sql`, and sqlx applies them under an advisory lock before the service opens its ports. The first migration of a service creates its whole schema. In seven services it is named `0001_schema_of_java_0_9_0.sql`, and it keeps that name because a released migration does not change. The crate `outlast` holds the SQL of its tables as `MIGRATIONS`, and the migration files of a service hold the same text, which tests compare.
 
 The rules per stage:
 
@@ -208,7 +208,7 @@ The bar for a service is the smoke and end-to-end tests, `make smoke`, `make k8s
 
 ## Release and hotfix, step by step
 
-Release: `make release-branch VERSION=X.Y.Z` cuts `release/X.Y.Z` from `develop` with one commit that turns Unreleased in `CHANGELOG.md` into `## [X.Y.Z] - <today>`. It fails when Unreleased is empty. Each push to it builds, scans and publishes `X.Y.Z-rc.<sha>` images of the workloads this repository builds. On the release branch, drop `(unreleased)` from the decision records it brings and from the index in `docs/decisions/README.md`. Open the release PR into `master`. After the user confirms, merge it and tag the merge commit `vX.Y.Z`, which gives `vX.Y.Z` to the digests of the candidate built from the head of the release branch, without building again, and publishes the GitHub Release with that changelog section as its notes. The tag fails when that candidate is missing or the merge commit holds a change it was not built with, see [decision 0065 of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0065-release-tag-publishes-the-tested-candidate.md). Then merge the release branch back into `develop`.
+Release: `make release-branch VERSION=X.Y.Z` cuts `release/X.Y.Z` from `develop` with one commit that turns Unreleased in `CHANGELOG.md` into `## [X.Y.Z] - <today>`. It fails when Unreleased is empty. Each push to it builds, scans and publishes `X.Y.Z-rc.<sha>` images of the workloads this repository builds. On the release branch, drop `(unreleased)` from the decision records it brings and from the index in `docs/decisions/README.md`. Open the release PR into `master`. After the user confirms, merge it and tag the merge commit `vX.Y.Z`, which gives `vX.Y.Z` to the digests of the candidate built from the head of the release branch, without building again, and publishes the GitHub Release with that changelog section as its notes. The tag fails when that candidate is missing or the merge commit holds a change it was not built with, see [decision 0065 of the earlier repository](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/0065-release-tag-publishes-the-tested-candidate.md). Then merge the release branch back into `develop`.
 
 Hotfix: cut `release/X.Y.Z` from `master`, set the `CHANGELOG.md` section in it by hand, because `make release-branch` starts from `develop`, and bring the fix in through a PR from `hotfix/<issue>-<short-name>` into that branch. From there it is a release: each push builds a candidate, the PR into `master` and the tag need the same confirmation, and the branch merges back into `develop`. A tag on a commit that no release branch built fails, because the tag publishes a candidate and builds nothing.
 

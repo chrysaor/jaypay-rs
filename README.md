@@ -22,7 +22,7 @@ JayPay builds what a payment service does, for a member, a merchant, an operator
 - On a cluster the API server checks every pod against three rules, see [Admission policy](deploy/README.md#admission-policy), and [docs/cluster-state.md](docs/cluster-state.md) says what each volume holds and what is lost with it.
 - Logs, traces and metrics for every service, and one `make` gate that CI runs.
 
-This is the Rust version. The Java version is frozen at 0.9.0 in https://github.com/chrysaor/JayPay, and [From Java to Rust](docs/java-to-rust.md) says why the backend moved and compares the two.
+The backend is written in Rust. This repository continues https://github.com/chrysaor/JayPay, which is frozen at its release 0.9.0 and holds the decision records from before this one.
 
 JayPay is not safe to run with real money or real users, see [Known limitations](#known-limitations).
 
@@ -159,7 +159,7 @@ JayPay is not safe to run with real money or real users. Among its limits:
 | [CONTRIBUTING.md](CONTRIBUTING.md), [CLAUDE.md](CLAUDE.md) | Commands, branches, the steps for a change and a release, and the rules that coding agents follow |
 | [CHANGELOG.md](CHANGELOG.md) | What each release changed |
 | [SECURITY.md](SECURITY.md) | How to report a vulnerability, and the automated checks |
-| [The Java version at v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0) | Its architecture, news, decisions and retrospectives, under `docs/` |
+| [The earlier repository at v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0) | The decisions and retrospectives from before this repository, under `docs/` |
 
 ## License
 

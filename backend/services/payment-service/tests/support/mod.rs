@@ -79,7 +79,6 @@ pub fn test_encryption() -> Aes {
     Aes::new(&Uuid::new_v4().simple().to_string()).unwrap()
 }
 
-pub const DROPS_WHAT_JAVA_READS: i64 = 2;
 pub const MERCHANT_STAFF: &str = "operator-lee";
 pub const TEST_SERVICE: &str = "payment-service-tests";
 pub const SETTLEMENT_ROLES: &str = "settlement-manager";
@@ -104,7 +103,6 @@ pub fn settlement_manager_client() -> reqwest::Client {
 pub struct Postgres {
     pub container: ContainerAsync<GenericImage>,
     pub url: String,
-    pub beside_java: bool,
 }
 
 impl Postgres {
@@ -127,11 +125,7 @@ impl Postgres {
         let port = container.get_host_port_ipv4(5432).await.unwrap();
         let url = format!("postgres://jaypay@127.0.0.1:{port}/payment");
         answers(&url).await;
-        Self {
-            container,
-            url,
-            beside_java: false,
-        }
+        Self { container, url }
     }
 
     pub async fn database(&self) -> Database {
@@ -140,22 +134,8 @@ impl Postgres {
             .unwrap()
     }
 
-    pub fn beside_java(mut self) -> Self {
-        self.beside_java = true;
-        self
-    }
-
     pub fn migrations(&self) -> Migrator {
-        let mut all = migrations();
-        if self.beside_java {
-            all.migrations = all
-                .migrations
-                .iter()
-                .filter(|migration| migration.version != DROPS_WHAT_JAVA_READS)
-                .cloned()
-                .collect();
-        }
-        all
+        migrations()
     }
 }
 

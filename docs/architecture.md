@@ -25,7 +25,7 @@ The services then call each other over HTTP. Each row is a caller, each column t
 
 ![The calls between services: six callers and the three services they call, with the purpose of every call.](diagrams/service-calls.svg)
 
-[docs/api-contract.md](api-contract.md) lists every endpoint of the Java version 0.9.0 with the fields and types of its query, request body and response body. A Rust service answers the same endpoints the same way.
+[docs/api-contract.md](api-contract.md) lists every endpoint with the fields and types of its query, request body and response body.
 
 ## Messaging and storage
 
@@ -103,7 +103,7 @@ Each log record carries the trace id and span id of the request that wrote it, s
 
 ## Failure paths between services
 
-Each row is a call that a flow moving money makes to another service, and each column one way the call fails, as in the [failure path table of the Java version](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md#failure-paths-between-services):
+Each row is a call that a flow moving money makes to another service, and each column one way the call fails:
 
 - Lost answer: no answer arrived, because the connection failed, the call ran past its timeout, or the answer was cut off before its end. The other service may have done the work. The caller cannot tell, so the flow asks again under the same id or asks the bank, and the sweeps and alerts of [flow-states.md](flow-states.md) follow it.
 - 5xx: the other service answered 5xx and did nothing.
@@ -185,7 +185,7 @@ Each label of `jaypay_repeated_requests_total` is a fixed string in the code, ne
 
 ## What every service shares
 
-Each service that uses PostgreSQL gets its tables from the migrations in `migrations` of the service under `backend/services`, which the binary carries and sqlx applies when it starts, before it opens its ports, under a PostgreSQL advisory lock, so instances that start at once apply each migration once. Each records them in `_sqlx_migrations`. The first migration of each is the schema of the Java version 0.9.0 with `if not exists`, so it takes over a database the Java version made. Since 0.11.0 a later migration of each drops what only the Java version read, the Axon tables `association_value_entry`, `dead_letter_entry`, `domain_event_entry`, `saga_entry`, `snapshot_event_entry` and `token_entry`, their two sequences and `flyway_schema_history`, so the Java version 0.9.0 no longer starts on such a database, see decision [0023](decisions/archive/0001-0050/0023-0-11-0-drops-what-only-the-java-version-read.md). `make verify` fails when a migration of the last release changed, was removed, or a new one is numbered at or below it, and passes before the first release with nothing to compare. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks such as the `wallet` balance and the `payment` fee stay. See the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
+Each service that uses PostgreSQL gets its tables from the migrations in `migrations` of the service under `backend/services`, which the binary carries and sqlx applies when it starts, before it opens its ports, under a PostgreSQL advisory lock, so instances that start at once apply each migration once. Each records them in `_sqlx_migrations`. The first migration of each creates its schema with `if not exists`. It also creates tables that no service reads, and since 0.11.0 a later migration of each drops them: the Axon tables `association_value_entry`, `dead_letter_entry`, `domain_event_entry`, `saga_entry`, `snapshot_event_entry` and `token_entry`, their two sequences and `flyway_schema_history`, see decision [0023](decisions/archive/0001-0050/0023-0-11-0-drops-what-only-the-java-version-read.md). `make verify` fails when a migration of the last release changed, was removed, or a new one is numbered at or below it, and passes before the first release with nothing to compare. No migration puts a check on an enum column, so the database takes any status value and only the code checks it. Checks such as the `wallet` balance and the `payment` fee stay. See the rules in [CONTRIBUTING.md](../CONTRIBUTING.md#migrations).
 
 Each of these services keeps a pool of up to ten connections and opens one when a caller needs it. `DATABASE_POOL_SIZE` sets the size for one service, and `DATABASE_POOL_WAIT_MS`, 3000 unless set, how long a caller waits for a connection. A request that gets none in that time while every connection of the pool is in use is answered with 503, `{"error": "DATABASE_BUSY"}` and `Retry-After: 1`, whatever the endpoint, because the store failure of that request becomes this answer in `backend/libs/common/src/server.rs`. A request that gets none while the pool is not full, because PostgreSQL does not answer, is answered with 503, `{"error": "DATABASE_UNAVAILABLE"}` and `Retry-After: 1`. A statement that fails on a connection it had stays a 500, because the service cannot tell whether it ran. A worker that gets none tries again on its next round. `db_pool_wait_seconds` is the wait of the callers that ask the pool for a connection or a transaction, and leaves out a statement that runs straight on the pool. `db_pool_timeouts_total` counts every caller that got none, for either reason, and the alerts `DatabasePoolFull` and `DatabaseConnectionNotGiven` read the pool, see [alerts.md](alerts.md). The readiness check runs its `SELECT 1` on the pool, so a pool that stays full for 2 seconds takes the pod out of traffic until a connection is free.
 
@@ -239,8 +239,27 @@ On Kubernetes a service proves its name to the service it calls with a token of 
 - A request that passes carries the proven name in `X-JayPay-Service` and `X-JayPay-Service-Proof: PROVEN`, which both modes remove from what a caller sends. A change record keeps it in `service_proof`, see [docs/change-records.md](change-records.md).
 - `make k8s-smoke` sends its direct calls to banking-service and money-service with a token of the gateway's account that `kubectl create token` makes, and checks that banking-service refuses a token of payment-service that names remittance-service, a call without a token, a token of money-query-service on a route it may not call, and a token of payment-service that names a staff member.
 
-## The Rust version
+## Images, memory and start of a service
 
-This repository rewrote the backend in Rust, one service at a time, and every service of the stack now runs the image that this repository builds from `backend/services`. [infra/docker/service-images.yaml](../infra/docker/service-images.yaml) names the image of every service. The frontend, the Keycloak realms, the Compose stack, the Helm charts and the smoke and end-to-end tests come from the Java version, and the smoke and end-to-end tests are the bar that every Rust service has to pass. The stack runs neither Axon Server nor DynamoDB Local, see decision [0015](decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md). A Rust service with a database takes over the tables that the Java version left and leaves them so that the Java image still runs on them. The plan is in [chrysaor/JayPay#325](https://github.com/chrysaor/JayPay/issues/325).
+Every service of the stack runs the image that this repository builds from `backend/services`, and [infra/docker/service-images.yaml](../infra/docker/service-images.yaml) names the image of each. The smoke and end-to-end tests are the bar that every service has to pass. The stack runs neither Axon Server nor DynamoDB Local, see decision [0015](decisions/archive/0001-0050/0015-the-stack-runs-every-service-from-the-rust-images.md).
 
-The Java version at [v0.9.0](https://github.com/chrysaor/JayPay/tree/v0.9.0) has [architecture](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/architecture.md), [components](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/components.md), [news](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/news.md), [decisions](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/decisions/README.md), [retrospectives](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/retrospectives/README.md), [scorecard](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/scorecard.md), [test audit](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/test-audit.md) and the [documents from before its rebuild](https://github.com/chrysaor/JayPay/blob/v0.9.0/docs/legacy/README.md).
+The image of a service is one statically linked binary with its libraries on a distroless static base, with the busybox of the health check. It holds no runtime. Of the 13.9 MB of banking-service at 0.10.0, the binary is 6.8 MB and the base 7 MB.
+
+The values below are those of the release 0.10.0, measured on 2026-12-02 on an arm64 Docker VM with 6 CPUs and 21.45 GiB of memory, each in one run. No later release was measured this way, and [load.md](load.md) has what a service uses under load. The size of an image is the sum of its layers as `docker history` reports them. The memory is what `docker stats` reports for the container of the Compose stack 60 seconds after `make up` from empty volumes and right after `make smoke`, and on the local cluster what `crictl stats` reports, as the range over the three environments of `make k8s-up`. The start is the time from the start of the container to the log line `started` of the service.
+
+| Service | Image | Memory, idle | Memory, after the smoke | On the cluster, idle | On the cluster, after the smoke |
+| --- | --- | --- | --- | --- | --- |
+| banking-service | 13.9 MB | 2.1 MiB | 2.6 MiB | 1.8 to 1.9 MB | 2.4 to 2.7 MB |
+| membership-service | 14.5 MB | 1.9 MiB | 2.9 MiB | 1.9 to 2.5 MB | 2.9 to 3.5 MB |
+| money-service | 16.6 MB | 2.5 MiB | 3.3 MiB | 2.2 to 9.1 MB | 3.4 to 10.1 MB |
+| payment-service | 15.5 MB | 2.4 MiB | 3.1 MiB | 2.0 to 2.9 MB | 2.8 to 3.8 MB |
+| remittance-service | 15.5 MB | 1.9 MiB | 2.5 MiB | 1.9 to 7.1 MB | 2.6 to 8.4 MB |
+| money-query-service | 14.7 MB | 2.0 MiB | 2.2 MiB | 1.9 to 2.4 MB | 2.2 to 2.7 MB |
+| money-aggregation-service | 12.6 MB | 1.7 MiB | 1.8 MiB | 1.7 to 5.7 MB | 1.7 to 5.8 MB |
+| event-flow-service | 14.8 MB | 2.3 MiB | 2.5 MiB | 1.9 to 2.0 MB | 2.4 to 2.6 MB |
+| The eight services | 118 MB, and 68 MB with each shared layer counted once | 17 MiB | 21 MiB | | |
+
+- A service started in 0.09 to 0.17 seconds. `make up` from empty volumes took 32 seconds until every container was healthy, because it also waits for Keycloak, Kafka and the other dependencies, and `make k8s-up` took 263 seconds for three environments.
+- The whole Compose stack of 21 containers used 1966 MiB idle and 2041 MiB after the smoke test. That memory belongs to what the services depend on: after the smoke test Keycloak used 547 MiB, Kafka 374 MiB, Grafana 291 MiB, kafka-ui 269 MiB, ClickHouse 161 MiB, the gateway 109 MiB and PostgreSQL 106 MiB.
+- At that release a service requested 64 MiB on the cluster and was limited to 64 MiB, so the eight services reserved 512 MiB of an environment.
+- A second run moves the memory of a service by under 1 MiB. Request latency and throughput were not part of this measurement.
