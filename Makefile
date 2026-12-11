@@ -24,7 +24,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -40,6 +40,7 @@ help:
 	@echo "make scan-release-images [RELEASE=<vX.Y.Z>]  trivy scan of the images of a release in $(REGISTRY), the newest tag v* without RELEASE, fails like scan-images"
 	@echo "make push TAG=<tag>            push images to $(REGISTRY)/jaypay-rs-<name>:<tag>"
 	@echo "make push-manifest TAG=<tag>   join <tag>-amd64 and <tag>-arm64 into the image list <tag>"
+	@echo "make subjects TAG=<tag>        print the images of <tag> with their digests, as the provenance job reads them"
 	@echo "make push-charts TAG=<version> publish each chart of deploy/charts but gitops as <version> under $(REGISTRY)/jaypay-rs-charts"
 	@echo "make promote FROM=<rc> TAG=<tag>  give <tag> to the digest of the release candidate <rc>, fails when one is missing"
 	@echo "make deploy-dev ENV_REPO_DIR=<clone> FROM=<rc> [CHART_REVISION=<commit>]  pin dev in the environment repository to the digests of <rc>"
@@ -137,6 +138,10 @@ push-manifest:
 	    $(foreach arch,$(ARCHITECTURES),$(REGISTRY)/jaypay-rs-$$name:$(TAG)-$(arch)) || exit 1; \
 	done
 
+subjects:
+	@test -n "$(TAG)" || { echo "usage: make subjects TAG=<tag>"; exit 2; }
+	@python3 scripts/release/release_candidate.py subjects $(REGISTRY) $(TAG) $(filter-out gateway,$(IMAGES))
+
 CHARTS := $(sort $(filter-out deploy/charts/gitops,$(wildcard deploy/charts/*)))
 
 push-charts:
@@ -145,7 +150,7 @@ push-charts:
 
 promote:
 	@test -n "$(FROM)" && test -n "$(TAG)" || { echo "usage: make promote FROM=<release candidate tag> TAG=<tag>"; exit 2; }
-	python3 scripts/release/release_candidate.py promote $(REGISTRY) $(FROM) $(TAG) $(filter-out gateway,$(IMAGES))
+	python3 scripts/release/release_candidate.py promote $(REGISTRY) $(GITHUB_REPOSITORY) $(FROM) $(TAG) $(filter-out gateway,$(IMAGES))
 
 deploy-dev:
 	@test -n "$(ENV_REPO_DIR)" && test -n "$(FROM)" || { echo "usage: make deploy-dev ENV_REPO_DIR=<clone of the environment repository> FROM=<release candidate tag> [CHART_REVISION=<commit>]"; exit 2; }

@@ -52,6 +52,16 @@ Two Discord channels receive what the checks find, each through a webhook that i
 - The token of a workflow cannot read the alerts of secret scanning. They are counted only when the owner stores a token that may read them as `SECURITY_SECRET_ALERTS_TOKEN`.
 - An alert of CodeQL is closed by a person, with the reason: fixed, not reachable with the evidence, or a false positive.
 
+## Provenance of an image
+
+From the release after 0.18.0, each image of a release candidate carries an attestation, signed through Sigstore with the identity of the workflow, that says `release.yml` of this repository built that digest from which commit. A tag `vX.Y.Z` gives its name to a candidate only after every image of the candidate has one, so a release without provenance is not published. The attestation is stored at GitHub and next to the image in the registry, as a tag `sha256-<digest>`.
+
+```
+gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-money-service:v0.19.0 --repo chrysaor/jaypay-rs --signer-workflow chrysaor/jaypay-rs/.github/workflows/release.yml
+```
+
+The cluster does not check it yet. See decision [0133](docs/decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md).
+
 ## Image findings
 
 `scripts/verify/image_scan.py` runs Trivy on each image and decides. The images this repository builds come from the local Docker. The third-party images come straight from their registries, as `linux/amd64` unless `THIRD_PARTY_PLATFORM` names another platform, so the scan pulls none of them into Docker and gives the same result on every machine. `make third-party-images` lists them: every image that `infra/docker/compose.yaml` runs and does not build as `jaypay/<name>`, the image of the last `FROM` of a Compose build that is not one of ours, such as the Collector, and every image in the rendered charts and installs of `build/charts` that is not `ghcr.io/chrysaor/jaypay-rs-*` or `localhost/jaypay-rs-*`. Nobody writes the list by hand.

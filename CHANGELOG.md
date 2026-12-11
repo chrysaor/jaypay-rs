@@ -4,11 +4,16 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ## [Unreleased]
 
+### Changed
+
+- The documents say what each service does in its own terms and no longer by comparison with the Java version, `docs/java-to-rust.md` is gone, and the size, memory and start of a service as measured at 0.10.0 are in `docs/architecture.md` ([#410](https://github.com/chrysaor/jaypay-rs/issues/410))
+
 ### Security
 
 - `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))
 - npm runs no install script of a package and resolves no release younger than 5 days, set in `frontend/.npmrc`. `make verify STEPS=npm`, a job of `security.yml`, fails for a package with an install script that `frontend/npm-packages.json` does not list with a reason and for a licence that file does not allow, and runs `npm audit`, which left the `dependencies` step ([#490](https://github.com/chrysaor/jaypay-rs/issues/490))
 - The images of the newest release are scanned every day, so a vulnerability published after a release is found before the next one. A failed scheduled or release scan sends one message to the Discord channel of `SECURITY_ALERTS_WEBHOOK_URL` and opens an issue with the label `security` once, and a daily digest sends the alerts of code scanning and Dependabot that are new, close to their limit or past it to `SECURITY_DIGEST_WEBHOOK_URL`, and nothing on a day without a change. `SECURITY.md` says what is sent where and by when it is acted on ([#491](https://github.com/chrysaor/jaypay-rs/issues/491))
+- Each image of a release candidate carries a provenance attestation that says `release.yml` of this repository built it from which commit, and a tag `vX.Y.Z` publishes a candidate only after `gh attestation verify` finds that attestation for every image. `gh attestation verify oci://ghcr.io/chrysaor/jaypay-rs-<name>:<tag> --repo chrysaor/jaypay-rs` checks an image by hand ([#492](https://github.com/chrysaor/jaypay-rs/issues/492))
 
 ## [0.18.0] - 2026-12-11
 

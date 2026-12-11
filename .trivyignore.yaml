@@ -2,7 +2,7 @@ misconfigurations:
   - id: KSV-0011
     paths:
       - deploy/envoy-gateway/local/valkey.yaml
-    statement: A workload has a CPU request and no CPU limit, see decision 0064 of the Java version.
+    statement: A workload has a CPU request and no CPU limit, see decision 0064 of the earlier repository, linked in deploy/README.md.
   - id: KSV-0125
     paths:
       - deploy/envoy-gateway/local/valkey.yaml
