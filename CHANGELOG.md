@@ -11,6 +11,8 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - `docs/system-reference.md` is half its length. The table of the failure paths between services is in `docs/observability.md`, and how a service proves its name is in `SECURITY.md`. The table of the services, which the README holds, the summary of the observability and the measurements of the release 0.10.0 are gone ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - `docs/limitations.md` no longer lists what stopped being true: that a paid payment cannot be refunded, the tables and the rows of the versions before 0.10.0, and five limits it named twice ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - The README says how much memory Docker needs for the stack, for the local cluster and for the tests, and names the machine JayPay is developed on. `make verify` counts the memory limits of the stack again and fails when the README says another sum ([#519](https://github.com/chrysaor/jaypay-rs/issues/519))
+- `docs/load.md` keeps the newest measurement of each flow and what is still open. The top-ups of 2026-12-09 and 2026-12-10, which the measurement of 2026-12-11 replaced, are no longer in it ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
+- `docs/testing.md` lists what a property test checks as items in place of one paragraph of up to 6,000 characters, and says once what the test files of every service share ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 
 ### Security
 
