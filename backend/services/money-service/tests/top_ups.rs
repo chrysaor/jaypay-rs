@@ -119,7 +119,7 @@ async fn a_member_reads_their_top_ups_newest_first_and_no_other_change() {
 }
 
 #[tokio::test]
-async fn writes_the_time_of_a_top_up_as_java_writes_an_instant() {
+async fn writes_the_time_of_a_top_up_with_the_shortest_fraction_that_loses_nothing() {
     let money = Money::start().await;
     let member = new_member();
     for (request_id, at) in [

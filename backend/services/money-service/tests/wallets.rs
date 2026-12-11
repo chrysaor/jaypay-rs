@@ -818,7 +818,7 @@ async fn creating_member_money_opens_a_wallet_once_with_a_generated_aggregate() 
 }
 
 #[tokio::test]
-async fn a_bare_json_string_names_the_member_whose_wallet_is_opened_as_java_reads_it() {
+async fn a_bare_json_string_names_the_member_whose_wallet_is_opened() {
     let money = Money::start().await;
     let member = new_member();
 
