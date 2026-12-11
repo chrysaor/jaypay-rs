@@ -65,6 +65,7 @@ flowchart LR
 | 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 
 ## 다음 단계
 

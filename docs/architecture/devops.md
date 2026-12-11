@@ -65,6 +65,7 @@ Current.
 | 0.16.0 | CI runs the self-test when the checks can change, and the backend tests in three jobs | [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | The security jobs run by what changed behind one gate, and notices go to two channels | [0130](../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | An image of a candidate carries its provenance, and a tag checks it | [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | The self-test of the gate runs in four jobs at once, and not for a line of the changelog alone | [0135](../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 
 ## Next Steps
 
