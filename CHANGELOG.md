@@ -19,6 +19,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 - `POST /money/create-member-money` and `POST /money/member-money` answer 400 `INVALID_MEMBERSHIP_ID` to a member number that is missing or is not 1 to 18 digits, where they answered 500. A number with a sign, such as `-5`, no longer opens a wallet ([#484](https://github.com/chrysaor/jaypay-rs/issues/484))
 - `PUT /memberships/{membershipId}` changes the member of the path, answers 404 `MEMBERSHIP_NOT_FOUND` instead of 500 for a member that is not stored, before it asks Keycloak anything, and answers 400 `MEMBERSHIP_ID_MISMATCH` when the body names another member, which it changed before. `GET /memberships/{membershipId}` answers 404 `MEMBERSHIP_NOT_FOUND` with a body, and a name or an address of no-break spaces only is refused as blank ([#497](https://github.com/chrysaor/jaypay-rs/issues/497))
+- `GET /ledger/open-items` and `GET /ledger/clearing/direct-top-ups` list every open item when `olderThanSeconds` is 0 or not sent, where an entry recorded just after the clock of the database stepped back was left out, and `ageSeconds` is never below 0 ([#539](https://github.com/chrysaor/jaypay-rs/issues/539))
 
 ### Security
 

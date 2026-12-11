@@ -260,7 +260,18 @@ async fn dispatched(service: &Payment) {
     while dispatcher.run_once().await.unwrap().is_some() {}
 }
 
+async fn what_is_due_now_was_due_a_minute_ago(service: &Payment) {
+    sqlx::query(
+        "UPDATE webhook_delivery SET next_attempt_at = next_attempt_at - interval '1 minute' \
+         WHERE delivery_status = 'PENDING' AND next_attempt_at <= now() + interval '5 seconds'",
+    )
+    .execute(service.database.pool())
+    .await
+    .unwrap();
+}
+
 async fn delivered(service: &Payment) -> usize {
+    what_is_due_now_was_due_a_minute_ago(service).await;
     service.payments.deliver_webhooks().await.unwrap()
 }
 
@@ -303,6 +314,23 @@ fn status_and_attempts(delivery: &Value) -> (String, i64) {
         delivery["deliveryStatus"].as_str().unwrap().to_owned(),
         delivery["attempts"].as_i64().unwrap(),
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_delivery_of_these_tests_takes_a_webhook_that_became_due_after_the_clock_of_the_database()
+ {
+    let service = Payment::start().await;
+    let shop = shop(&service).await;
+    let (_receiver, url) = Receiver::start().await;
+    registered(&service, &shop, &url).await;
+    refunded(&service, &shop, 4_000).await;
+    dispatched(&service).await;
+    sqlx::query("UPDATE webhook_delivery SET next_attempt_at = now() + interval '2 seconds'")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+
+    assert_eq!(delivered(&service).await, 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -536,6 +564,7 @@ async fn a_delivery_whose_sender_dies_after_sending_is_sent_again_with_the_same_
     dispatched(&service).await;
     let failpoints: Arc<FailPointRegistry> = service.payments.failpoints();
 
+    what_is_due_now_was_due_a_minute_ago(&service).await;
     fail_parallel::cfg(failpoints.clone(), WEBHOOK_AFTER_SEND, "panic").unwrap();
     let payments = service.payments.clone();
     let died = tokio::spawn(async move { payments.deliver_webhooks().await }).await;

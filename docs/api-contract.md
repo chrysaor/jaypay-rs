@@ -1254,7 +1254,7 @@ Response body: `object`
 
 ### GET `/ledger/clearing/direct-top-ups`
 
-`GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and anything but one whole number from 0 answers 400 `INVALID_AGE`. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
+`GET /ledger/clearing/direct-top-ups` lists the direct top-ups that are open in `DIRECT_TOP_UP_CLEARING`, oldest first and at most 200: each owner of that account whose lines do not add up to 0, with `requestId`, the request id of the top-up, `membershipId`, `null` when no wallet change has that request id, `amount`, `openedAt` and `ageSeconds`. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`. Decision [0113](decisions/0113-a-direct-top-up-that-stays-in-its-clearing-account-is-listed-and-a-person-settles-it-once-with-evidence.md).
 
 Response body: `list of object`
 
@@ -1298,7 +1298,7 @@ Response body: `object`
 
 ### GET `/ledger/open-items`
 
-`GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
+`GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
 
 Response body: `list of object`
 
