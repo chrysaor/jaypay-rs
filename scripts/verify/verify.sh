@@ -22,7 +22,7 @@ RUST_IMAGE=rust:1.100.0-bookworm@sha256:75d26c23c24cc6ea1cdabf0714a6bff8fd7bf324
 CARGO_DENY_VERSION=0.22.2
 CARGO_DENY_SHA256_AARCH64=e35a08517fd126a360361b316af76fbbbb55e608ce765010a9b5a537851b80fd
 CARGO_DENY_SHA256_X86_64=9f831cfb5d03a5093c0810091a7bd3b5e4724a1288cbe5718d8ce8cef2590adf
-ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies frontend backend)
+ALL_STEPS=(changelog migrations docs english env scripts terraform actionlint charts dependencies npm frontend backend)
 
 step_changelog() {
   python3 scripts/verify/changelog.py check CHANGELOG.md &&
@@ -190,7 +190,11 @@ step_dependencies() {
     { echo "cargo-deny: the archive of $CARGO_DENY_VERSION for $arch does not match its pinned SHA-256" >&2; return 1; }
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -e CARGO_HOME=/cargo-home \
     -v "$archive:/cargo-deny.tar.gz:ro" -v "$cache/cargo-deny-home:/cargo-home" -v "$root/backend:/backend:ro" -w /backend "$RUST_IMAGE" \
-    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check' || return
+    sh -c 'tar -xzf /cargo-deny.tar.gz -C /tmp --strip-components 1 && /tmp/cargo-deny --locked check'
+}
+
+step_npm() {
+  python3 scripts/verify/npm_packages.py frontend || return
   (cd frontend && npm audit --package-lock-only --no-fund)
 }
 

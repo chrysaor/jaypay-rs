@@ -14,6 +14,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Security
 
 - `security.yml` analyses a pull request only in the language of what it changes and scans it with Trivy only when it changes code or configuration, a push to a long-lived branch and the weekly run check everything, and the job `security` is the one gate of the workflow. CodeQL also reads the workflows, zizmor checks them in `make verify`, the two workflows that publish no longer read a package cache, and the findings of Trivy are listed apart for the frontend and the backend ([#489](https://github.com/chrysaor/jaypay-rs/issues/489))
+- npm runs no install script of a package and resolves no release younger than 5 days, set in `frontend/.npmrc`. `make verify STEPS=npm`, a job of `security.yml`, fails for a package with an install script that `frontend/npm-packages.json` does not list with a reason and for a licence that file does not allow, and runs `npm audit`, which left the `dependencies` step ([#490](https://github.com/chrysaor/jaypay-rs/issues/490))
 
 ## [0.17.0] - 2026-12-11
 

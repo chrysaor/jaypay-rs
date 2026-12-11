@@ -43,8 +43,9 @@ def problems(root):
             if not re.search(r"^    needs: (changes|\[.*\bchanges\b.*\])$", block, re.M):
                 found.append(f"the job {name} reads the outputs of changes and does not need it")
     changes = found_jobs.get("changes", "")
-    if "steps.filter.outputs.scanned" in changes and "github.event_name != 'pull_request' || steps.filter.outputs.scanned" not in changes:
-        found.append("the output scanned is not true on a push and on the weekly run")
+    for name, value in re.findall(r"^      ([a-z]+): (\$\{\{.*steps\.filter\.outputs\..*\}\})$", changes, re.M):
+        if "github.event_name != 'pull_request' || steps.filter.outputs." not in value:
+            found.append(f"the output {name} is not true on a push and on the weekly run")
     if "EVERYTHING: ${{ github.event_name != 'pull_request' }}" not in changes:
         found.append("the languages are not all analysed on a push and on the weekly run")
     return found
