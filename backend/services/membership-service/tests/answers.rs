@@ -182,6 +182,23 @@ async fn answers_every_read_and_every_refused_request_as_written() {
         asks.push(post("/memberships", body.clone()));
         asks.push(put("/memberships/1", body));
     }
+    for (path, named) in [
+        ("/memberships/999", json!("999")),
+        ("/memberships/x1", json!("x1")),
+        ("/memberships/1", json!("x1")),
+        ("/memberships/2", json!("1")),
+        ("/memberships/merchants", json!("x1")),
+        ("/memberships/merchants", Value::Null),
+    ] {
+        asks.push(put(
+            path,
+            json!({
+                "membershipId": named, "name": "Kim", "email": "kim@example.com", "address": "Seoul",
+                "valid": true, "reasonCode": "CUSTOMER_REQUEST", "reason": "The member asked for it",
+            })
+            .to_string(),
+        ));
+    }
     for body in taken_bodies(&generated) {
         asks.push(post("/memberships", body));
     }

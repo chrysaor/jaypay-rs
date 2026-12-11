@@ -51,7 +51,10 @@ type Service = State<Arc<Memberships>>;
 pub fn routes(memberships: Arc<Memberships>) -> Router {
     Router::new()
         .route("/memberships", get(list).post(register))
-        .route("/memberships/merchants", get(merchants).put(modify))
+        .route(
+            "/memberships/merchants",
+            get(merchants).put(modify_named_in_the_body),
+        )
         .route("/memberships/pending-accounts", get(pending_accounts))
         .route(
             "/memberships/pending-accounts/{id}/check-again",
@@ -186,32 +189,74 @@ async fn modify(
     State(memberships): Service,
     uri: Uri,
     headers: HeaderMap,
+    Path(id): Path<String>,
     body: Bytes,
 ) -> Response {
-    let path = uri.path();
-    let mut request: EditRequest = match body::read(&headers, &body) {
-        Ok(request) => request,
-        Err(refused) => return refused.answer(path),
+    let Some(member) = MembershipId::parse(&id) else {
+        return no_membership(&id);
     };
+    let request: EditRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let named = request.membership_id.as_deref();
+    if named.is_some_and(|named| MembershipId::parse(named) != Some(member)) {
+        return Rejection::new(
+            "MEMBERSHIP_ID_MISMATCH",
+            "The body names another membership than the path. Send the id of the path, or none.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    }
+    change(memberships, uri.path(), &headers, request, member).await
+}
+
+async fn modify_named_in_the_body(
+    State(memberships): Service,
+    uri: Uri,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let request: EditRequest = match body::read(&headers, &body) {
+        Ok(request) => request,
+        Err(refused) => return refused.answer(uri.path()),
+    };
+    let named = request.membership_id.as_deref();
+    let Some(member) = named.and_then(MembershipId::parse) else {
+        return Rejection::new(
+            "MEMBERSHIP_ID_REQUIRED",
+            "Send the id of the membership to change.",
+        )
+        .answer(StatusCode::BAD_REQUEST);
+    };
+    change(memberships, uri.path(), &headers, request, member).await
+}
+
+async fn change(
+    memberships: Arc<Memberships>,
+    path: &str,
+    headers: &HeaderMap,
+    mut request: EditRequest,
+    member: MembershipId,
+) -> Response {
     let reason = std::mem::take(&mut request.reason);
-    let edit = match request.check() {
+    let edit = match request.check(member) {
         Ok(edit) => edit,
         Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
     };
-    let by = if staff::requester(&headers) == Requester::CustomerSite {
-        if let Err(refused) = may_act_for(&headers, Some(&edit.membership_id)) {
+    let by = if staff::requester(headers) == Requester::CustomerSite {
+        if let Err(refused) = may_act_for(headers, Some(&member.to_string())) {
             return refused.into_response();
         }
         ChangedBy::Member
     } else {
-        match staff_changed(reason, &headers) {
+        match staff_changed(reason, headers) {
             Ok(by) => by,
             Err(refused) => return *refused,
         }
     };
     match memberships.modify(edit, by).await {
         Ok((edit, valid)) => Json(MembershipResponse {
-            membership_id: edit.membership_id.clone(),
+            membership_id: edit.membership_id.to_string(),
             name: Some(&edit.name),
             email: Some(&edit.email),
             address: Some(&edit.address),
@@ -221,6 +266,14 @@ async fn modify(
         .into_response(),
         Err(failed) => failed_answer(failed, path),
     }
+}
+
+fn no_membership(id: &str) -> Response {
+    Rejection::new(
+        "MEMBERSHIP_NOT_FOUND",
+        format!("No membership has the id {id}."),
+    )
+    .answer(StatusCode::NOT_FOUND)
 }
 
 #[derive(Serialize)]
@@ -364,13 +417,7 @@ async fn changes(
         Ok(page) => page,
         Err(refused) => return *refused,
     };
-    let not_found = || {
-        Rejection::new(
-            "MEMBERSHIP_NOT_FOUND",
-            format!("No membership has the id {id}."),
-        )
-        .answer(StatusCode::NOT_FOUND)
-    };
+    let not_found = || no_membership(&id);
     let Some(member) = MembershipId::parse(&id) else {
         return not_found();
     };
@@ -405,12 +452,12 @@ async fn find(
     if let Err(refused) = may_act_for(&headers, Some(&id)) {
         return refused.into_response();
     }
-    let Some(id) = MembershipId::parse(&id) else {
-        return StatusCode::NOT_FOUND.into_response();
+    let Some(member) = MembershipId::parse(&id) else {
+        return no_membership(&id);
     };
-    match memberships.find(id).await {
+    match memberships.find(member).await {
         Ok(Some(member)) => Json(MembershipResponse::from(&member)).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok(None) => no_membership(&id),
         Err(failed) => failed_answer(failed, uri.path()),
     }
 }
@@ -422,11 +469,7 @@ async fn public(State(memberships): Service, uri: Uri, Path(id): Path<String>) -
     };
     match found {
         Ok(Some(member)) => Json(PublicMembership::from(&member)).into_response(),
-        Ok(None) => Rejection::new(
-            "MEMBERSHIP_NOT_FOUND",
-            format!("No membership has the id {id}."),
-        )
-        .answer(StatusCode::NOT_FOUND),
+        Ok(None) => no_membership(&id),
         Err(StoreFailed) => store_failed(uri.path()),
     }
 }
@@ -538,9 +581,8 @@ fn failed_answer(failed: Failed, path: &str) -> Response {
         Failed::CorporateByStaff => CORPORATE_BY_STAFF.answer(StatusCode::FORBIDDEN),
         Failed::NotPending => PENDING_ACCOUNT_NOT_FOUND.answer(StatusCode::NOT_FOUND),
         Failed::SignUpInProgress => SIGN_UP_IN_PROGRESS.answer(StatusCode::CONFLICT),
-        Failed::StoreFailed | Failed::EmailUnreadable | Failed::NothingToChange => {
-            store_failed(path)
-        }
+        Failed::NoMember(id) => no_membership(&id.to_string()),
+        Failed::StoreFailed | Failed::EmailUnreadable => store_failed(path),
     }
 }
 
@@ -624,13 +666,9 @@ struct EditRequest {
 }
 
 impl EditRequest {
-    fn check(self) -> Result<Edit, Rejection> {
+    fn check(self, membership_id: MembershipId) -> Result<Edit, Rejection> {
         let edit = Edit {
-            membership_id: required(
-                self.membership_id,
-                "MEMBERSHIP_ID_REQUIRED",
-                "Send the id of the membership to change.",
-            )?,
+            membership_id,
             name: name(self.name)?,
             email: email(self.email)?,
             address: address(self.address)?,
@@ -652,7 +690,11 @@ fn required(
     message: &str,
 ) -> Result<String, Rejection> {
     value
-        .filter(|value| !java::is_blank(value))
+        .filter(|value| {
+            !value
+                .chars()
+                .all(|character| character.is_whitespace() || character.is_control())
+        })
         .ok_or_else(|| Rejection::new(error, message))
 }
 
