@@ -52,7 +52,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `EVIDENCE_REQUIRED` | 400 | banking-service, money-service | Send in reference where the evidence of this resolution is kept, 1 to 200 characters. | Change the request. The same request gets the same answer. |
 | `EXPORT_TOO_LARGE` | 400 | payment-service | The filter selects … rows and an export holds at most …. Narrow the filter and export again. | Change the request. The same request gets the same answer. |
 | `FLOW_NOT_FOUND` | 404 | event-flow-service | No flow has this type and id. | Check the id. |
-| `HOLDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that may hold money opens or releases a hold. | Do not send it again as the same caller. |
+| `HOLDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that may hold money opens, captures or releases a hold. | Do not send it again as the same caller. |
 | `HOLDS_NOT_OPEN` | 409 | money-service | This service does not open holds yet. Every instance must first run a release that leaves held money alone. | Read the record again before another attempt. Nothing changed. |
 | `HOLD_KEY_REUSED` | 409 | money-service | This holdKey was already used for a different hold. | Read the record again before another attempt. Nothing changed. |
 | `HOLD_NOT_FOUND` | 404 | money-service | No hold has that key. | Check the id. |

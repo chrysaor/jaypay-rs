@@ -112,6 +112,19 @@ pub async fn find(connection: &mut PgConnection, key: &str) -> Result<Option<Hol
     .map(hold_of))
 }
 
+async fn locked(connection: &mut PgConnection, key: &str) -> Result<Option<Hold>, sqlx::Error> {
+    Ok(sqlx::query(concat!(
+        "SELECT ",
+        columns!(),
+        " FROM ledger_hold WHERE hold_key = $1 FOR UPDATE"
+    ))
+    .bind(key)
+    .fetch_optional(&mut *connection)
+    .await?
+    .as_ref()
+    .map(hold_of))
+}
+
 async fn reserve(connection: &mut PgConnection, hold: &NewHold) -> Result<(), NotOpened> {
     let member: i64 =
         hold.account.owner.parse().map_err(|_| {
@@ -223,6 +236,16 @@ pub async fn release(
     caller: &str,
     key: &str,
 ) -> Result<Released, sqlx::Error> {
+    match locked(connection, key).await? {
+        None => return Ok(Released::NotFound),
+        Some(hold) if hold.status == HoldStatus::Released.name() => {
+            return Ok(Released::Released(hold));
+        }
+        Some(hold) if hold.status != HoldStatus::Open.name() => {
+            return Ok(Released::NotOpen(hold));
+        }
+        Some(_) => {}
+    }
     let ended = sqlx::query(concat!(
         "UPDATE ledger_hold SET status = $2, released = authorized - captured, \
          ended_at = now(), ended_by = $3, ended_reason = $4 \
@@ -233,15 +256,8 @@ pub async fn release(
     .bind(HoldStatus::Released.name())
     .bind(caller)
     .bind(RELEASED_BY_THE_CALLER)
-    .fetch_optional(&mut *connection)
+    .fetch_one(&mut *connection)
     .await?;
-    let Some(ended) = ended else {
-        return Ok(match find(connection, key).await? {
-            Some(hold) if hold.status == HoldStatus::Released.name() => Released::Released(hold),
-            Some(hold) => Released::NotOpen(hold),
-            None => Released::NotFound,
-        });
-    };
     let hold = hold_of(&ended);
     free(connection, &hold, hold.released).await?;
     Books::record_command(
@@ -280,7 +296,7 @@ fn capture_of(hold: &Hold) -> Option<(Account, Entry)> {
             })
         })
         .collect::<Option<Vec<Line>>>()?;
-    let entry = Entry::capture_of_a_hold(&hold.hold_key, &held, hold.authorized, &credited)?;
+    let entry = Entry::capture_of_a_hold(&hold.hold_key, &held, hold.captured, &credited)?;
     Some((held, entry))
 }
 
@@ -289,10 +305,21 @@ pub async fn capture(
     caller: &str,
     key: &str,
 ) -> Result<Captured, sqlx::Error> {
+    match locked(connection, key).await? {
+        None => return Ok(Captured::NotFound),
+        Some(hold) if hold.status == HoldStatus::Captured.name() => {
+            return Ok(Captured::Captured(hold));
+        }
+        Some(hold) if hold.status != HoldStatus::Open.name() => {
+            return Ok(Captured::NotOpen(hold));
+        }
+        Some(hold) if hold.past_its_time => return Ok(Captured::PastItsTime(hold)),
+        Some(_) => {}
+    }
     let ended = sqlx::query(concat!(
         "UPDATE ledger_hold SET status = $2, captured = authorized - released, \
          ended_at = now(), ended_by = $3, ended_reason = $4, entry_key = $5 \
-         WHERE hold_key = $1 AND status = 'OPEN' AND expires_at > now() RETURNING ",
+         WHERE hold_key = $1 AND status = 'OPEN' RETURNING ",
         columns!()
     ))
     .bind(key)
@@ -300,16 +327,8 @@ pub async fn capture(
     .bind(caller)
     .bind(CAPTURED_BY_THE_CALLER)
     .bind(Entry::key_of_a_capture(key))
-    .fetch_optional(&mut *connection)
+    .fetch_one(&mut *connection)
     .await?;
-    let Some(ended) = ended else {
-        return Ok(match find(connection, key).await? {
-            Some(hold) if hold.status == HoldStatus::Captured.name() => Captured::Captured(hold),
-            Some(hold) if hold.status == HoldStatus::Open.name() => Captured::PastItsTime(hold),
-            Some(hold) => Captured::NotOpen(hold),
-            None => Captured::NotFound,
-        });
-    };
     let hold = hold_of(&ended);
     let (held, entry) = capture_of(&hold).ok_or_else(|| {
         sqlx::Error::Protocol("a hold whose capture is not an entry the ledger records".to_owned())

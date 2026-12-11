@@ -1118,7 +1118,7 @@ pub struct Holds {
 
 const HOLDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
     error: "HOLDS_NOT_FOR_THIS_SERVICE",
-    message: "Only a service that may hold money opens or releases a hold.",
+    message: "Only a service that may hold money opens, captures or releases a hold.",
 };
 
 #[derive(Deserialize)]
