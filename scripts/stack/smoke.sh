@@ -809,7 +809,7 @@ unknown_member="9$run"
 unknown_top_up='{"requestId":"smoke-unknown-'$run'","targetMembershipId":"'$unknown_member'","amount":6000}'
 request "saga top-up of an unknown member" POST "$money/money/increase-eda" "$(hex 16)" "$unknown_top_up"
 eventually 90 "the saga top-up of the unknown member never ended as FAILED" recharge_failed "$unknown_top_up"
-has_no_wallet "$unknown_member" || fail "a saga top-up of an unknown member left a wallet: $(cat "$work/last")"
+has_no_wallet "$unknown_member" || fail "a saga top-up of a member without a bank account left a wallet: $(cat "$work/last")"
 
 log "pay a corporate merchant 3000 from the wallet of 12000, at the server's fee of 3%"
 sign_up "Smoke Merchant" "smoke-merchant-$run@example.com" true

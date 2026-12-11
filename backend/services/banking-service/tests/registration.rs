@@ -228,7 +228,7 @@ async fn the_customer_site_registers_and_reads_only_the_account_of_the_member_si
 }
 
 #[tokio::test]
-async fn no_path_registers_an_account_without_asking_about_the_member() {
+async fn a_post_to_the_registration_that_checked_nothing_registers_nothing() {
     let banking = Banking::start().await;
 
     let response = banking
