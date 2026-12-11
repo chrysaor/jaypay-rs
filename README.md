@@ -38,7 +38,17 @@ The customer site after a top-up, the event flow of the admin console showing a 
 
 ## Quick start
 
-You need Docker and Python 3. Run these from the repository root:
+You need Docker and Python 3.
+
+| Docker gets | What runs |
+| --- | --- |
+| 10 GiB of memory | The stack of `make up` |
+| 16 GiB of memory | The stack, and the local cluster of `make k8s-up` or the backend tests, which start PostgreSQL and Kafka in containers |
+| 6 CPUs, 22 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
+
+The 30 containers of the stack have memory limits that add up to 7,296 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
+
+Run these from the repository root:
 
 ```sh
 make images

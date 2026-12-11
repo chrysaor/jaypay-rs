@@ -707,6 +707,24 @@ def check_readme(root, m, descriptions):
     return problems
 
 
+MEMORY_UNITS = {"m": 1, "g": 1024}
+MEMORY_SENTENCE = re.compile(r"The (\d+) containers of the stack have memory limits that add up to ([\d,]+) MiB")
+
+
+def check_memory_of_the_stack(root):
+    containers = compose_services(root)
+    without = sorted(name for name, entry in containers.items() if not entry.get("mem_limit"))
+    if without:
+        return [f"infra/docker/compose.yaml: {name} has no mem_limit" for name in without]
+    total = sum(int(entry["mem_limit"][:-1]) * MEMORY_UNITS[entry["mem_limit"][-1]] for entry in containers.values())
+    said = MEMORY_SENTENCE.search(read(os.path.join(root, "README.md")))
+    if not said:
+        return ["README.md: no sentence says how many containers the stack has and what their memory limits add up to"]
+    if (int(said.group(1)), int(said.group(2).replace(",", ""))) != (len(containers), total):
+        return [f"README.md: says {said.group(1)} containers and {said.group(2)} MiB, compose.yaml has {len(containers)} containers and {total:,} MiB"]
+    return []
+
+
 def section(text, heading):
     match = re.search(rf"^{re.escape(heading)}\n(.*?)(?=^#{{1,{heading.index(' ')}}} |\Z)", text, re.MULTILINE | re.DOTALL)
     return match.group(1) if match else None
@@ -942,6 +960,7 @@ def main():
             problems.append(f"{DIAGRAM_DIR}/{name} is not drawn by scripts/verify/check-docs.py")
     problems += check_services_doc(root, m)
     problems += check_readme(root, m, descriptions)
+    problems += check_memory_of_the_stack(root)
     problems += check_failure_paths(root)
     problems += check_flow_step_series(root)
     problems += check_repeated_series(root)
