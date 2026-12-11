@@ -1,6 +1,6 @@
 # Security
 
-Who may do what, where trust ends and what guards the supply chain. The detail is in [SECURITY](../../SECURITY.md), the Service identity section of the [system reference](../system-reference.md#service-identity), the Network policy and Admission policy sections of the [deployment guide](../../deploy/README.md) and [change records](../change-records.md).
+Who may do what, where trust ends and what guards the supply chain. The detail is in [SECURITY](../../SECURITY.md), the Network policy and Admission policy sections of the [deployment guide](../../deploy/README.md) and [change records](../change-records.md).
 
 ## Current Architecture
 

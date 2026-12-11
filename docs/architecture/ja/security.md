@@ -1,6 +1,6 @@
 # セキュリティ
 
-誰が何をでき、信頼はどこで終わり、何がサプライチェーンを守るかを扱います。詳細は [SECURITY](../../../SECURITY.md)、[システムリファレンス](../../system-reference.md#service-identity)の Service identity の節、[デプロイの案内](../../../deploy/README.md)の Network policy と Admission policy の節、[変更の記録](../../change-records.md)にあります。
+誰が何をでき、信頼はどこで終わり、何がサプライチェーンを守るかを扱います。詳細は [SECURITY](../../../SECURITY.md)、[デプロイの案内](../../../deploy/README.md)の Network policy と Admission policy の節、[変更の記録](../../change-records.md)にあります。
 
 ## 現在のアーキテクチャ
 

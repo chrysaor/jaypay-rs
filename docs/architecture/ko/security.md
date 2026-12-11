@@ -1,6 +1,6 @@
 # 보안
 
-누가 무엇을 할 수 있고, 신뢰가 어디에서 끝나며, 무엇이 공급망을 지키는지를 다룹니다. 세부 내용은 [SECURITY](../../../SECURITY.md), [시스템 참조 문서](../../system-reference.md#service-identity)의 Service identity 절, [배포 안내](../../../deploy/README.md)의 Network policy와 Admission policy 절, [변경 기록](../../change-records.md)에 있습니다.
+누가 무엇을 할 수 있고, 신뢰가 어디에서 끝나며, 무엇이 공급망을 지키는지를 다룹니다. 세부 내용은 [SECURITY](../../../SECURITY.md), [배포 안내](../../../deploy/README.md)의 Network policy와 Admission policy 절, [변경 기록](../../change-records.md)에 있습니다.
 
 ## 현재 구조
 
