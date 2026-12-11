@@ -38,7 +38,7 @@ flowchart LR
 | gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | リリースは検査を通ったその候補である | Implemented | `scripts/release/release_candidate.py` とそのテスト。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
 | イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付き、証明のない候補はタグが拒否します。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
-| イメージが中身の一覧を持つ | Planned | [#492](https://github.com/chrysaor/jaypay-rs/issues/492) |
+| イメージが中身の一覧を持つ | Implemented | プラットフォームごとに一覧二種類(CycloneDX と SPDX)を digest への証明として付けます。[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)。最初の実行は 0.19.0 の候補です |
 | 有効な証明のないイメージをクラスターが拒否する | Not Implemented | まだ issue がありません |
 | デプロイを戻す | Implemented | [デプロイの案内](../../../deploy/README.md#gitops)の手順。実際に行った記録はここにありません |
 | 候補が人手なしで `dev` に上がる | Not Implemented | 人が `make deploy-dev` を実行し、pull request を開きます |
@@ -65,10 +65,11 @@ flowchart LR
 | 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | gate の selftest が四つの job で同時に動き、変更履歴の一行だけの変更では動かない | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 
 ## 次のステップ
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): イメージの中身の一覧二種類と、デプロイ前の確認。
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): デプロイ前の出所の証明の確認。
 - [#493](https://github.com/chrysaor/jaypay-rs/issues/493): 候補ごとに、動いているスタックのゲートウェイをスキャン。
 - [#396](https://github.com/chrysaor/jaypay-rs/issues/396): より速い候補。
 - [#194](https://github.com/chrysaor/jaypay-rs/issues/194)、[#129](https://github.com/chrysaor/jaypay-rs/issues/129): 環境リポジトリ。

@@ -38,7 +38,7 @@ flowchart LR
 | gate가 잡는다고 한 것을 실제로 잡는다 | Verified | `make verify-selftest`가 검사마다 결함을 심어 보고, 검사가 바뀔 수 있을 때 CI가 이를 실행합니다. [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 릴리스는 검사를 거친 그 후보다 | Implemented | `scripts/release/release_candidate.py`와 그 테스트. workflow 자체는 릴리스 브랜치에서만 돌아서, 고친 내용은 다음 릴리스 때 처음 실행됩니다 |
 | 이미지가 자신을 빌드한 workflow와 commit을 밝힌다 | Implemented | 이미지마다 증명이 붙고, 증명 없는 후보는 태그가 거절합니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
-| 이미지가 안에 든 것의 목록을 갖고 있다 | Planned | [#492](https://github.com/chrysaor/jaypay-rs/issues/492) |
+| 이미지가 안에 든 것의 목록을 갖고 있다 | Implemented | 플랫폼마다 목록 두 가지(CycloneDX와 SPDX)를 digest에 증명으로 붙입니다. [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). 첫 실행은 0.19.0의 후보입니다 |
 | 유효한 증명이 없는 이미지를 클러스터가 거절한다 | Not Implemented | 아직 이슈가 없습니다 |
 | 배포를 되돌린다 | Implemented | [배포 안내](../../../deploy/README.md#gitops)의 절차. 실제로 해 본 기록은 여기에 없습니다 |
 | 후보가 사람 없이 `dev`에 올라간다 | Not Implemented | 사람이 `make deploy-dev`를 실행하고 pull request를 엽니다 |
@@ -65,10 +65,11 @@ flowchart LR
 | 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | 0.19.0 (unreleased) | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
 | 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | gate의 selftest가 job 넷으로 동시에 돌고, 변경 기록 한 줄만 바뀐 경우에는 돌지 않음 | [0135](../../decisions/0135-the-self-test-runs-in-four-jobs-and-not-for-a-line-of-the-changelog-alone.md) |
 
 ## 다음 단계
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): 이미지에 든 것의 목록 두 가지와 배포 전 확인.
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): 배포 전의 출처 증명 확인.
 - [#493](https://github.com/chrysaor/jaypay-rs/issues/493): 후보마다 실행 중인 스택의 게이트웨이를 스캔.
 - [#396](https://github.com/chrysaor/jaypay-rs/issues/396): 더 빠른 후보.
 - [#194](https://github.com/chrysaor/jaypay-rs/issues/194), [#129](https://github.com/chrysaor/jaypay-rs/issues/129): 환경 저장소.
