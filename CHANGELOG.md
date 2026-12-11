@@ -7,6 +7,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 ### Added
 
 - money-service keeps one row in `ledger_command` for each command that changes a wallet: a credit, a debit to the bank, a transfer to a bank account, a payment, a refund, a void and a top-up, with the service that sent it, a fingerprint of its payload, its result and the keys of its ledger entries. A request that reuses a request id for another merchant, another fee, another kind of debit or the refund of another debit is now answered with 409 `REQUEST_ID_REUSED`, where it was answered with the result of the first ([#355](https://github.com/chrysaor/jaypay-rs/issues/355))
+- money-service keeps a row in `ledger_command` also for a payout, its confirmation, the confirmation of a transfer, a refund of a payment, the answer of the bank to a claim, a payout paid twice, the recovery of a claim, an adjustment and the settlement of a direct top-up, the last five with the staff member. A payout sent again for another debit is answered with 409 `PAYOUT_RECORDED_OTHERWISE`, and a second transfer of a payout sent again for another payment, merchant or amount with 409 `REQUEST_ID_REUSED` ([#355](https://github.com/chrysaor/jaypay-rs/issues/355))
 
 ## [0.17.0] - 2026-12-11
 
