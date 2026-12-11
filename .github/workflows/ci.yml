@@ -51,7 +51,9 @@ jobs:
               - 'backend/services/remittance-service/migrations/0001_schema_of_java_0_9_0.sql'
               - 'backend/services/remittance-service/src/adapter/banking.rs'
               - 'backend/**/migrations/**'
+              - 'frontend/.npmrc'
               - 'frontend/apps/partner/src/keycloak.ts'
+              - 'frontend/npm-packages.json'
               - 'frontend/package-lock.json'
       - id: outside
         uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
