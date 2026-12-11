@@ -1,10 +1,14 @@
 use sha2::{Digest, Sha256};
 
-use crate::domain::{ChangeType, Payee};
+use crate::domain::{ChangeType, PaidTwice, Payee, PaymentRefund};
 
 pub const FINGERPRINT_VERSION: i16 = 1;
 
 pub const TOP_UP_FLOW: &str = "money-service";
+
+pub fn staff_named(staff: &str) -> String {
+    format!("staff:{staff}")
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -15,12 +19,30 @@ pub enum Operation {
     Payment,
     Reversal,
     Refund,
+    Payout,
+    PayoutConfirmation,
+    TransferConfirmation,
+    PaymentRefund,
+    BankClaimAnswer,
+    BankClaimPaidTwice,
+    BankClaimRecovery,
+    Adjustment,
+    DirectTopUpSettlement,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scope {
     Change,
     Reversal,
+    Payout,
+    PayoutConfirmation,
+    TransferConfirmation,
+    PaymentRefund,
+    BankClaimAnswer,
+    BankClaimPaidTwice,
+    BankClaimRecovery,
+    Adjustment,
+    DirectTopUpSettlement,
 }
 
 impl Scope {
@@ -28,6 +50,15 @@ impl Scope {
         match self {
             Self::Change => "CHANGE",
             Self::Reversal => "REVERSAL",
+            Self::Payout => "PAYOUT",
+            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
+            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
+            Self::PaymentRefund => "PAYMENT_REFUND",
+            Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
+            Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
+            Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
+            Self::Adjustment => "ADJUSTMENT",
+            Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
         }
     }
 }
@@ -42,6 +73,15 @@ impl Operation {
             Self::Payment => "PAYMENT",
             Self::Reversal => "REVERSAL",
             Self::Refund => "REFUND",
+            Self::Payout => "PAYOUT",
+            Self::PayoutConfirmation => "PAYOUT_CONFIRMATION",
+            Self::TransferConfirmation => "TRANSFER_CONFIRMATION",
+            Self::PaymentRefund => "PAYMENT_REFUND",
+            Self::BankClaimAnswer => "BANK_CLAIM_ANSWER",
+            Self::BankClaimPaidTwice => "BANK_CLAIM_PAID_TWICE",
+            Self::BankClaimRecovery => "BANK_CLAIM_RECOVERY",
+            Self::Adjustment => "ADJUSTMENT",
+            Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
         }
     }
 
@@ -54,6 +94,15 @@ impl Operation {
             | Self::Payment
             | Self::Refund => Scope::Change,
             Self::Reversal => Scope::Reversal,
+            Self::Payout => Scope::Payout,
+            Self::PayoutConfirmation => Scope::PayoutConfirmation,
+            Self::TransferConfirmation => Scope::TransferConfirmation,
+            Self::PaymentRefund => Scope::PaymentRefund,
+            Self::BankClaimAnswer => Scope::BankClaimAnswer,
+            Self::BankClaimPaidTwice => Scope::BankClaimPaidTwice,
+            Self::BankClaimRecovery => Scope::BankClaimRecovery,
+            Self::Adjustment => Scope::Adjustment,
+            Self::DirectTopUpSettlement => Scope::DirectTopUpSettlement,
         }
     }
 }
@@ -152,6 +201,90 @@ impl Command {
         Self::new(caller, Operation::Refund, request_id)
             .with("refundedRequestId", refunded_request_id)
             .with("aheadOfBank", ahead_of_bank)
+    }
+
+    pub fn payout(
+        caller: Option<&str>,
+        payment_id: &str,
+        debit_request_id: &str,
+        merchant_id: &str,
+        amount: i64,
+        offset: i64,
+    ) -> Self {
+        Self::new(caller, Operation::Payout, payment_id)
+            .with("debitRequestId", debit_request_id)
+            .with("merchantId", merchant_id)
+            .with("amount", amount)
+            .with("offset", offset)
+    }
+
+    pub fn payout_confirmation(caller: Option<&str>, payment_id: &str) -> Self {
+        Self::new(caller, Operation::PayoutConfirmation, payment_id)
+    }
+
+    pub fn transfer_confirmation(caller: Option<&str>, debit_request_id: &str) -> Self {
+        Self::new(caller, Operation::TransferConfirmation, debit_request_id)
+    }
+
+    pub fn payment_refund(caller: Option<&str>, refund: &PaymentRefund) -> Self {
+        Self::new(caller, Operation::PaymentRefund, &refund.key())
+            .with("debitRequestId", &refund.debit_request_id)
+            .with("payerId", &refund.payer_id)
+            .with("merchantId", &refund.merchant_id)
+            .with("amount", refund.amount)
+            .with("fee", refund.fee)
+            .with("afterPayout", refund.after_payout)
+    }
+
+    pub fn bank_claim_answer(
+        caller: Option<&str>,
+        debit_request_id: &str,
+        bank_paid: bool,
+    ) -> Self {
+        Self::new(caller, Operation::BankClaimAnswer, debit_request_id).with("bankPaid", bank_paid)
+    }
+
+    pub fn bank_claim_paid_twice(caller: Option<&str>, paid: &PaidTwice) -> Self {
+        Self::new(
+            caller,
+            Operation::BankClaimPaidTwice,
+            &paid.debit_request_id,
+        )
+        .with("paymentId", &paid.payment_id)
+        .with("merchantId", &paid.merchant_id)
+        .with("amount", paid.amount)
+    }
+
+    pub fn bank_claim_recovery(caller: Option<&str>, debit_request_id: &str) -> Self {
+        Self::new(caller, Operation::BankClaimRecovery, debit_request_id)
+    }
+
+    pub fn adjustment(
+        caller: Option<&str>,
+        entry_key: &str,
+        amount: i64,
+        incident: &str,
+        lines: &str,
+    ) -> Self {
+        Self::new(caller, Operation::Adjustment, entry_key)
+            .of_an_adjustment(amount, incident, lines)
+    }
+
+    pub fn direct_top_up_settlement(
+        caller: Option<&str>,
+        entry_key: &str,
+        amount: i64,
+        incident: &str,
+        lines: &str,
+    ) -> Self {
+        Self::new(caller, Operation::DirectTopUpSettlement, entry_key)
+            .of_an_adjustment(amount, incident, lines)
+    }
+
+    fn of_an_adjustment(self, amount: i64, incident: &str, lines: &str) -> Self {
+        self.with("amount", amount)
+            .with("incident", incident)
+            .with("lines", lines)
     }
 
     pub fn caller(&self) -> Option<&str> {

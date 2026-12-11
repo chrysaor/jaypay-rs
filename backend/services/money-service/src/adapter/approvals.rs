@@ -17,6 +17,7 @@ use crate::{
     Money,
     application::{Books, ReviewFailed},
     domain::{Account, AccountType, Entry, Line, Reason, ReasonCode, Resolution},
+    ledger::{Command, staff_named},
 };
 
 pub const SERVICE: &str = "money-service";
@@ -132,11 +133,22 @@ pub async fn adjust(
     approval_id: Option<i64>,
 ) -> Result<Adjusted, sqlx::Error> {
     let key = format!("adjustment:{}", Uuid::new_v4());
-    adjust_under(connection, key, adjustment, by, approval_id).await
+    adjust_under(
+        connection,
+        Command::adjustment,
+        key,
+        adjustment,
+        by,
+        approval_id,
+    )
+    .await
 }
+
+type CommandOfAnAdjustment = fn(Option<&str>, &str, i64, &str, &str) -> Command;
 
 async fn adjust_under(
     connection: &mut PgConnection,
+    command: CommandOfAnAdjustment,
     key: String,
     adjustment: &Adjustment,
     by: &StaffReason,
@@ -148,6 +160,22 @@ async fn adjust_under(
     Books::record(&mut *connection, &entry).await.map_err(|_| {
         sqlx::Error::Protocol("the ledger did not record the adjustment".to_owned())
     })?;
+    let lines = serde_json::to_string(&adjustment.lines)
+        .map_err(|_| sqlx::Error::Protocol("the lines of an adjustment are not read".to_owned()))?;
+    Books::record_command(
+        &mut *connection,
+        &command(
+            Some(&staff_named(&by.staff)),
+            &key,
+            adjustment.amount,
+            &adjustment.incident,
+            &lines,
+        ),
+        "RECORDED",
+        &[key.as_str()],
+    )
+    .await
+    .map_err(|_| sqlx::Error::Protocol("the ledger did not record the command".to_owned()))?;
     let adjustment_id: i64 = sqlx::query_scalar(
         "INSERT INTO ledger_adjustment (entry_key, amount, incident, proposed_by, reason_code, reason, reference, approval_id) \
          VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING adjustment_id",
@@ -305,7 +333,15 @@ pub async fn settle_direct_top_up(
         amount,
     };
     let key = format!("direct-top-up-settlement:{request_id}");
-    let adjusted = adjust_under(connection, key, &adjustment, by, approval_id).await?;
+    let adjusted = adjust_under(
+        connection,
+        Command::direct_top_up_settlement,
+        key,
+        &adjustment,
+        by,
+        approval_id,
+    )
+    .await?;
     Ok(Some(SettledDirectTopUp {
         request_id: request_id.to_owned(),
         outcome: outcome.name(),

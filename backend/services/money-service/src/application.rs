@@ -12,7 +12,7 @@ use crate::domain::{
     RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
     WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
-use crate::ledger::{Command, Recorded, Scope};
+use crate::ledger::{Command, Recorded, Scope, staff_named};
 
 pub const MISMATCHES_SHOWN: i64 = 50;
 pub const TOP_UPS_SHOWN: i64 = 50;
@@ -163,6 +163,7 @@ pub enum PaidTwiceFailed {
     PayoutNotConfirmed,
     NotTheAmount,
     NotTheMerchant,
+    RecordedOtherwise,
     StoreFailed,
 }
 
@@ -909,7 +910,19 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         self.store.top_ups(membership_id, TOP_UPS_SHOWN).await
     }
 
-    pub async fn record_payout(&self, asked: &PayoutRequest) -> Result<(), PayoutFailed> {
+    pub async fn record_payout(
+        &self,
+        caller: Option<&str>,
+        asked: &PayoutRequest,
+    ) -> Result<(), PayoutFailed> {
+        let command = Command::payout(
+            caller,
+            &asked.payment_id,
+            &asked.debit_request_id,
+            &asked.merchant_id,
+            asked.amount,
+            asked.offset,
+        );
         let mut work = self.store.begin().await?;
         let books = work.books();
         books.find_for_update(&asked.debit_request_id).await?;
@@ -920,7 +933,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             asked.offset,
         );
         if let Some(recorded) = books.find_entry(&payout.key).await? {
-            return self.recorded_payout(recorded == payout);
+            let otherwise = recorded_otherwise(
+                books
+                    .command(command.operation().scope(), command.business_id())
+                    .await?,
+                &command,
+            );
+            return self.recorded_payout(recorded == payout && !otherwise);
         }
         let refunds = books
             .refunds_before_payout_of(&asked.debit_request_id)
@@ -961,19 +980,34 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 Some(recorded) => self.recorded_payout(recorded == payout)?,
                 None => return Err(PayoutFailed::StoreFailed),
             }
+        } else {
+            books
+                .record_command(&command, RECORDED, &[payout.key.as_str()])
+                .await?;
         }
         work.commit().await?;
         Ok(())
     }
 
-    pub async fn record_refund(&self, asked: &PaymentRefund) -> Result<(), RefundFailed> {
+    pub async fn record_refund(
+        &self,
+        caller: Option<&str>,
+        asked: &PaymentRefund,
+    ) -> Result<(), RefundFailed> {
+        let command = Command::payment_refund(caller, asked);
         let payer_valid = self.members.is_valid(&asked.payer_id).await;
         let mut work = self.store.begin().await?;
         let books = work.books();
         books.find_for_update(&asked.debit_request_id).await?;
         let refund = Entry::refund(asked);
         if let Some(recorded) = books.find_entry(&refund.key).await? {
-            return if recorded == refund {
+            let otherwise = recorded_otherwise(
+                books
+                    .command(command.operation().scope(), command.business_id())
+                    .await?,
+                &command,
+            );
+            return if recorded == refund && !otherwise {
                 Ok(())
             } else {
                 Err(RefundFailed::RecordedOtherwise)
@@ -1020,27 +1054,45 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Err(RefundFailed::StoreFailed);
         }
         books.note_refund(asked).await?;
+        books
+            .record_command(&command, RECORDED, &[refund.key.as_str()])
+            .await?;
         work.commit().await?;
         Ok(())
     }
 
-    pub async fn confirm_payout(&self, payment_id: &str) -> Result<(), PayoutFailed> {
+    pub async fn confirm_payout(
+        &self,
+        caller: Option<&str>,
+        payment_id: &str,
+    ) -> Result<(), PayoutFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
         let payout = books
             .find_entry(&Entry::payout_key(payment_id))
             .await?
             .ok_or(PayoutFailed::NotRecorded)?;
-        if let Some(confirmed) = payout.confirmed_by_the_bank()
-            && !books.record(&confirmed).await?
-        {
-            self.steps.same_request(Repeatable::PayoutConfirmation);
+        if let Some(confirmed) = payout.confirmed_by_the_bank() {
+            if !books.record(&confirmed).await? {
+                self.steps.same_request(Repeatable::PayoutConfirmation);
+            }
+            books
+                .record_command(
+                    &Command::payout_confirmation(caller, payment_id),
+                    CONFIRMED,
+                    &[confirmed.key.as_str()],
+                )
+                .await?;
         }
         work.commit().await?;
         Ok(())
     }
 
-    pub async fn confirm_transfer(&self, debit_request_id: &str) -> Result<(), StoreFailed> {
+    pub async fn confirm_transfer(
+        &self,
+        caller: Option<&str>,
+        debit_request_id: &str,
+    ) -> Result<(), StoreFailed> {
         let mut work = self.store.begin().await?;
         let books = work.books();
         if books
@@ -1049,7 +1101,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .is_some()
         {
             drop(work);
-            return match self.answer_bank_claim(debit_request_id, true).await {
+            return match self.answer_bank_claim(caller, debit_request_id, true).await {
                 Ok(_) | Err(ClaimFailed::NotFound) => Ok(()),
                 Err(ClaimFailed::AnsweredOtherwise(status)) => {
                     warn!(
@@ -1066,20 +1118,38 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .find_entry(debit_request_id)
             .await?
             .and_then(|debit| debit.confirmed_by_the_bank())
-            && !books.record(&confirmed).await?
         {
-            self.steps.same_request(Repeatable::TransferConfirmation);
+            if !books.record(&confirmed).await? {
+                self.steps.same_request(Repeatable::TransferConfirmation);
+            }
+            books
+                .record_command(
+                    &Command::transfer_confirmation(caller, debit_request_id),
+                    CONFIRMED,
+                    &[confirmed.key.as_str()],
+                )
+                .await?;
         }
         work.commit().await
     }
 
     pub async fn claim_payout_paid_twice(
         &self,
+        caller: Option<&str>,
         paid: &PaidTwice,
     ) -> Result<ClaimStatus, PaidTwiceFailed> {
+        let command = Command::bank_claim_paid_twice(caller, paid);
         let mut work = self.store.begin().await?;
         let books = work.books();
         if let Some(claim) = books.bank_claim_for_update(&paid.debit_request_id).await? {
+            if recorded_otherwise(
+                books
+                    .command(command.operation().scope(), command.business_id())
+                    .await?,
+                &command,
+            ) {
+                return Err(PaidTwiceFailed::RecordedOtherwise);
+            }
             work.commit().await?;
             return Ok(claim.status);
         }
@@ -1100,12 +1170,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         if payout.sent_to_the_bank() != paid.amount {
             return Err(PaidTwiceFailed::NotTheAmount);
         }
+        let again = Entry::paid_twice(&paid.payment_id, &paid.debit_request_id, paid.amount);
+        books.record(&again).await?;
         books
-            .record(&Entry::paid_twice(
-                &paid.payment_id,
-                &paid.debit_request_id,
-                paid.amount,
-            ))
+            .record_command(
+                &command,
+                ClaimStatus::Recoverable.name(),
+                &[again.key.as_str()],
+            )
             .await?;
         books
             .open_bank_claim(&BankClaim {
@@ -1148,8 +1220,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             }
             status => return Err(ClaimFailed::AnsweredOtherwise(status)),
         }
+        let recovered = Entry::recovered(debit_request_id, claim.amount);
+        books.record(&recovered).await?;
         books
-            .record(&Entry::recovered(debit_request_id, claim.amount))
+            .record_command(
+                &Command::bank_claim_recovery(Some(&staff_named(&reason.staff)), debit_request_id),
+                ClaimStatus::Recovered.name(),
+                &[recovered.key.as_str()],
+            )
             .await?;
         books.recover_bank_claim(debit_request_id).await?;
         books
@@ -1173,6 +1251,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
 
     pub async fn answer_bank_claim(
         &self,
+        caller: Option<&str>,
         debit_request_id: &str,
         bank_paid: bool,
     ) -> Result<ClaimStatus, ClaimFailed> {
@@ -1199,9 +1278,17 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         } else {
             Some(Entry::not_paid_by_the_bank(debit_request_id, claim.amount))
         };
-        if let Some(entry) = entry {
-            books.record(&entry).await?;
+        if let Some(entry) = &entry {
+            books.record(entry).await?;
         }
+        let entries: Vec<&str> = entry.iter().map(|entry| entry.key.as_str()).collect();
+        books
+            .record_command(
+                &Command::bank_claim_answer(caller, debit_request_id, bank_paid),
+                answer.name(),
+                &entries,
+            )
+            .await?;
         books.answer_bank_claim(debit_request_id, answer).await?;
         work.commit().await?;
         info!(
@@ -1440,6 +1527,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         self.store.merchant_ledgers(page).await
     }
 }
+
+const RECORDED: &str = "RECORDED";
+const CONFIRMED: &str = "CONFIRMED";
 
 fn recorded_otherwise(recorded: Option<Recorded>, command: &Command) -> bool {
     recorded.is_some_and(|recorded| command.is(&recorded) == Some(false))

@@ -1142,6 +1142,12 @@ async fn gated(
     })
 }
 
+fn asked_by(headers: &HeaderMap) -> Option<String> {
+    jaypay_common::staff::staff_named(headers)
+        .map(crate::ledger::staff_named)
+        .or_else(|| service_named(headers).map(str::to_owned))
+}
+
 fn staff_reason_of(reason: &Reason) -> StaffReason {
     StaffReason {
         code: reason.code.name(),
@@ -1399,7 +1405,12 @@ async fn answer_bank_claim(
                 )));
             }
         };
-        match staff.money.answer_bank_claim(&debit, bank_paid).await {
+        let caller = asked_by(&headers);
+        match staff
+            .money
+            .answer_bank_claim(caller.as_deref(), &debit, bank_paid)
+            .await
+        {
             Ok(status) => Ok(ClaimAnswered {
                 request_id: debit,
                 status: status.name(),
@@ -1451,7 +1462,12 @@ async fn claim_paid_twice(
         let refused = |error: &'static str, message: &'static str| {
             Err(Refused::Conflict(Rejection::new(error, message)))
         };
-        match staff.money.claim_payout_paid_twice(&paid).await {
+        let caller = asked_by(&headers);
+        match staff
+            .money
+            .claim_payout_paid_twice(caller.as_deref(), &paid)
+            .await
+        {
             Ok(status) => Ok(ClaimAnswered {
                 request_id: paid.debit_request_id,
                 status: status.name(),
@@ -1467,6 +1483,10 @@ async fn claim_paid_twice(
             Err(PaidTwiceFailed::NotTheMerchant) => refused(
                 "NOT_THE_MERCHANT_OF_THE_PAYOUT",
                 "The payout of this payment went to another merchant.",
+            ),
+            Err(PaidTwiceFailed::RecordedOtherwise) => refused(
+                "REQUEST_ID_REUSED",
+                "This requestId was already used for a different transfer.",
             ),
             Err(PaidTwiceFailed::StoreFailed) => Err(Refused::Failed),
         }
@@ -1721,7 +1741,7 @@ async fn record_payout(
             fee: payout_fee(fee)?,
             offset: payout_offset(offset.read()?, sent)?,
         };
-        money.record_payout(&asked).await?;
+        money.record_payout(service_named(&headers), &asked).await?;
         let PayoutRequest {
             payment_id,
             merchant_id,
@@ -1804,7 +1824,7 @@ async fn record_refund(
             fee: refund_fee(fields.fee.read()?, sent)?,
             after_payout: fields.after_payout.read()?.unwrap_or(false),
         };
-        money.record_refund(&asked).await?;
+        money.record_refund(service_named(&headers), &asked).await?;
         Ok(RefundDetail {
             entry_key: asked.key(),
             payment_id: asked.payment_id,
@@ -1832,7 +1852,9 @@ async fn confirm_payout(
         let sent = body::read::<ConfirmedSent>(&headers, &body)?
             .payment_id
             .read()?;
-        money.confirm_payout(&payment_id(sent.clone())?).await?;
+        money
+            .confirm_payout(service_named(&headers), &payment_id(sent.clone())?)
+            .await?;
         Ok(PayoutConfirmation { payment_id: sent })
     };
     answered(uri.path(), answer.await)
@@ -1854,7 +1876,9 @@ async fn confirm_transfer(
         let sent = body::read::<ConfirmedSent>(&headers, &body)?
             .request_id
             .read()?;
-        money.confirm_transfer(&request_id(sent.clone())?).await?;
+        money
+            .confirm_transfer(service_named(&headers), &request_id(sent.clone())?)
+            .await?;
         Ok(TransferConfirmation { request_id: sent })
     };
     answered(uri.path(), answer.await)

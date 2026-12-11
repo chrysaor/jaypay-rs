@@ -1490,7 +1490,7 @@ Response body: `object`
 
 ### POST `/ledger/bank-claims/paid-twice`
 
-`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise. Only payment-service calls it.
+`POST /ledger/bank-claims/paid-twice` books the second transfer of a payout the bank paid twice as a claim on its merchant, once: `requestId` is the request id of the payout a person closed as not paid, and `paymentId`, `merchantId` and `amount` are those of the payout the ledger confirmed. It answers 409 `PAYOUT_NOT_CONFIRMED`, `NOT_THE_AMOUNT_OF_THE_PAYOUT` or `NOT_THE_MERCHANT_OF_THE_PAYOUT` otherwise, and 409 `REQUEST_ID_REUSED` when the claim of that `requestId` was booked for another payment, merchant or amount. Only payment-service calls it.
 
 Request body: `object`
 
