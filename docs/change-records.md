@@ -70,11 +70,11 @@ A member who reads its own history through the customer site gets every row with
 | payment-service | `POST /merchants/{merchantId}/webhook-endpoints/{endpointId}/rotate-signing-secret` | Exempt | Already recorded in `webhook_endpoint_change`, action `SIGNING_SECRET_ROTATED`, as for the registration. Neither secret is copied into the row |
 | payment-service | `POST /merchants/{merchantId}/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the merchant or the staff member, the reason code and the reason |
 | payment-service | `POST /settlement/webhook-deliveries/{deliveryId}/resend` | Exempt | Already recorded in `webhook_delivery_action` with `changed_by`, the staff member, the reason code and the reason |
-| money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
-| money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
-| money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
-| money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id |
-| money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id |
+| money-service | `POST /money/increase` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
+| money-service | `POST /money/increase-eda` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
+| money-service | `POST /money/decrease` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
+| money-service | `POST /money/refund` | Exempt | Moves money. `wallet_change` and the ledger keep each change with its request id, and `ledger_command` keeps the service that sent it |
+| money-service | `POST /money/increase/void` | Exempt | Makes the request id of a credit void. `wallet_change` keeps the void with its request id, and `ledger_command` keeps the service that sent it |
 | money-service | `POST /money/decrease/void` | Exempt | Makes the request id of a debit void. `wallet_change` keeps the void with its request id, and payment-service records who asked in `review_action` |
 | money-service | `POST /money/create-member-money` | Exempt | Opens the empty wallet of a member. Nobody chooses a value, and the `wallet` row is the record |
 | money-service | `POST /money/member-money` | Exempt | Reads wallets and changes nothing |

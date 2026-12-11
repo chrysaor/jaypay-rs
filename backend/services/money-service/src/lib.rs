@@ -16,6 +16,7 @@ macro_rules! failpoint {
 pub mod adapter;
 pub mod application;
 pub mod domain;
+pub mod ledger;
 
 #[cfg(feature = "failpoints")]
 pub mod failpoints {

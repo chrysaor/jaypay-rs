@@ -539,7 +539,12 @@ async fn increase(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
         may_act_for(&headers, body.target_membership_id.as_deref())?;
         let command = body.command()?;
         let change = money
-            .increase(&command.request_id, &command.membership_id, command.amount)
+            .increase(
+                service_named(&headers),
+                &command.request_id,
+                &command.membership_id,
+                command.amount,
+            )
             .await?;
         Ok(ChangeDetail::from(change))
     };
@@ -583,6 +588,7 @@ async fn void(
         let command = body.command()?;
         let voiding = money
             .void(
+                service_named(&headers),
                 change_type,
                 &command.request_id,
                 &command.membership_id,
@@ -616,18 +622,23 @@ async fn decrease(State(money): Service, uri: Uri, headers: HeaderMap, body: Byt
         let command = body.command()?;
         let (request_id, membership_id, amount) =
             (&command.request_id, &command.membership_id, command.amount);
+        let caller = service_named(&headers);
         let change = match body.payee(&command)? {
             Some(payee) => {
                 money
-                    .pay_merchant(request_id, membership_id, amount, &payee)
+                    .pay_merchant(caller, request_id, membership_id, amount, &payee)
                     .await?
             }
             None if body.bank_transfer == Some(true) => {
                 money
-                    .transfer_to_bank_account(request_id, membership_id, amount)
+                    .transfer_to_bank_account(caller, request_id, membership_id, amount)
                     .await?
             }
-            None => money.decrease(request_id, membership_id, amount).await?,
+            None => {
+                money
+                    .decrease(caller, request_id, membership_id, amount)
+                    .await?
+            }
         };
         Ok(ChangeDetail::from(change))
     };
@@ -641,7 +652,12 @@ async fn refund(State(money): Service, uri: Uri, headers: HeaderMap, body: Bytes
         let refunded_request_id = self::request_id(sent.refunded_request_id.read()?)?;
         let ahead_of_bank = sent.ahead_of_bank.read()?.unwrap_or(false);
         let change = money
-            .refund(&request_id, &refunded_request_id, ahead_of_bank)
+            .refund(
+                service_named(&headers),
+                &request_id,
+                &refunded_request_id,
+                ahead_of_bank,
+            )
             .await?;
         Ok(ChangeDetail::from(change))
     };

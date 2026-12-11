@@ -608,6 +608,11 @@ async fn a_refund_an_earlier_version_stored_as_a_refused_increase_is_given_back_
     money.members.invalid(&member);
 
     let refused = money.change(INCREASE, &refund_id, &member, 2000).await;
+    sqlx::query("DELETE FROM ledger_command WHERE business_id = $1")
+        .bind(&refund_id)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
     let (status, refunded) = money.refund(&refund_id, &decrease).await;
     let repeated = money.refund(&refund_id, &decrease).await;
     money.members.recover(&member);

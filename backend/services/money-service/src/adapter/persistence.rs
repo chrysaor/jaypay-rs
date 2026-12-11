@@ -5,7 +5,7 @@ use outlast::outbox::Wake;
 use outlast::saga::Saga;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use sqlx::{FromRow, PgConnection, Postgres, Transaction, migrate::Migrator, types::Json};
+use sqlx::{FromRow, PgConnection, Postgres, Row, Transaction, migrate::Migrator, types::Json};
 use std::{
     collections::HashMap,
     time::{Duration, SystemTime},
@@ -29,6 +29,7 @@ use crate::{
         RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
         WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
+    ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
 
 pub fn migrations() -> Migrator {
@@ -375,6 +376,15 @@ impl Store for PgMoney {
             request_id,
         )
         .await
+    }
+
+    async fn command(
+        &self,
+        scope: Scope,
+        business_id: &str,
+    ) -> Result<Option<Recorded>, StoreFailed> {
+        let mut connection = self.database.acquire().await.map_err(failed)?;
+        Books::command(&mut *connection, scope, business_id).await
     }
 
     async fn wallets(&self, membership_ids: &[String]) -> Result<Vec<Wallet>, StoreFailed> {
@@ -1021,6 +1031,57 @@ impl Books for PgConnection {
             request_id,
         )
         .await
+    }
+
+    async fn command(
+        &mut self,
+        scope: Scope,
+        business_id: &str,
+    ) -> Result<Option<Recorded>, StoreFailed> {
+        let row = sqlx::query(
+            "SELECT fingerprint, fingerprint_version, result FROM ledger_command \
+             WHERE scope = $1 AND business_id = $2",
+        )
+        .bind(scope.name())
+        .bind(business_id)
+        .fetch_optional(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(row.map(|row| Recorded {
+            fingerprint: row.get("fingerprint"),
+            fingerprint_version: row.get("fingerprint_version"),
+            result: row.get("result"),
+        }))
+    }
+
+    async fn record_command(
+        &mut self,
+        command: &Command,
+        result: &str,
+        entry_keys: &[&str],
+    ) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO ledger_command \
+             (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             ON CONFLICT (scope, business_id) DO UPDATE SET result = EXCLUDED.result, result_at = now(), \
+             entry_keys = ledger_command.entry_keys || ARRAY(SELECT key FROM unnest($8::text[]) AS key \
+             WHERE key <> ALL (ledger_command.entry_keys)) \
+             WHERE ledger_command.fingerprint = EXCLUDED.fingerprint \
+             AND ledger_command.fingerprint_version = EXCLUDED.fingerprint_version",
+        )
+        .bind(command.operation().scope().name())
+        .bind(command.business_id())
+        .bind(command.operation().name())
+        .bind(command.caller())
+        .bind(command.fingerprint())
+        .bind(FINGERPRINT_VERSION)
+        .bind(result)
+        .bind(entry_keys)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
     }
 
     async fn settle(

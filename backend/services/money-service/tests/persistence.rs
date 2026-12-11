@@ -81,6 +81,7 @@ async fn an_empty_database_gets_the_tables_the_service_uses_and_none_that_only_j
             "durably_outbox",
             "durably_saga",
             "ledger_adjustment",
+            "ledger_command",
             "ledger_entry",
             "ledger_line",
             "outlast_deadline",
