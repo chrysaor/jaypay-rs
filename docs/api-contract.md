@@ -888,7 +888,7 @@ Response body: `list of object`
 
 ### GET `/memberships/{membershipId}`
 
-`GET /memberships/{membershipId}` returns one member, or answers 404 when the id names no member.
+`GET /memberships/{membershipId}` returns one member, or answers 404 `MEMBERSHIP_NOT_FOUND` when the id names no member.
 
 `GET /memberships/{membershipId}` answers 403 `NOT_YOUR_MEMBERSHIP` when a request of the customer site, which the gateway marks with `X-JayPay-Customer-Site`, names another member in `X-JayPay-Member-Id` or no member. A request without the mark, which is how the other services and the admin console call, is answered as before.
 
@@ -999,7 +999,7 @@ Response body: `object`
 
 ### PUT `/memberships/{membershipId}`
 
-`PUT /memberships/{membershipId}` edits a member. It answers 400 `MEMBERSHIP_ID_REQUIRED`, `NAME_REQUIRED`, `EMAIL_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED`, 400 `MEMBERSHIP_MUST_STAY_VALID` for `valid: false`, 409 `EMAIL_TAKEN` for an email that another account has, and the 503 and 500 answers of the sign-up when Keycloak does not take the change. None of these changes the member, and the same edit sent again settles a 503. Without the member's own mark it answers 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED`, and the member's own request that makes it corporate answers 403 `CORPORATE_BY_STAFF`. `PUT /memberships/merchants` does the same. `valid` must be `true` in the request, but an edit keeps the stored `valid` of the member, answers it and records no change of it, so no edit lifts a member that is not valid.
+`PUT /memberships/{membershipId}` edits the member of the path. It answers 404 `MEMBERSHIP_NOT_FOUND` when the id names no member, before it asks Keycloak anything, and 400 `MEMBERSHIP_ID_MISMATCH` when the body sends a `membershipId` that is not the one of the path. The body may leave `membershipId` out. It answers 400 `NAME_REQUIRED`, `EMAIL_REQUIRED` or `ADDRESS_REQUIRED` when that field is missing or blank, 400 `NAME_TOO_LONG` or `ADDRESS_TOO_LONG` for more than 255 characters, 400 `EMAIL_MALFORMED`, 400 `MEMBERSHIP_MUST_STAY_VALID` for `valid: false`, 409 `EMAIL_TAKEN` for an email that another account has, and the 503 and 500 answers of the sign-up when Keycloak does not take the change. None of these changes the member, and the same edit sent again settles a 503. Without the member's own mark it answers 400 `REVIEW_REASON_REQUIRED` or `REVIEW_REASON_CODE_UNKNOWN` and 403 `STAFF_NOT_NAMED`, and the member's own request that makes it corporate answers 403 `CORPORATE_BY_STAFF`. `PUT /memberships/merchants` does the same for the member that `membershipId` of the body names, and answers 400 `MEMBERSHIP_ID_REQUIRED` when it is missing or no number. `valid` must be `true` in the request, but an edit keeps the stored `valid` of the member, answers it and records no change of it, so no edit lifts a member that is not valid.
 
 Request body: `object`
 
