@@ -60,6 +60,7 @@ flowchart LR
 | 0.17.0 | サービスの読み手が Kafka の consumer group になった | [0114](../../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
 | 0.17.0 | 金融コマンドの識別子と結果を、記録が残っている間保持する | [0118](../../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
 | 0.18.0 | 元帳へ送ったコマンドに指紋が付き、加盟店の残高の行をコードが管理する | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md)、[0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
+| 0.19.0 | 元帳のコードが仕訳を記録する前に検査する | [0138](../../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 
 ## 次のステップ
 

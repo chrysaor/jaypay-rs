@@ -55,7 +55,7 @@ flowchart LR
 [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md)에서 결정했습니다. 원장이 중심입니다. 흐름은 명령의 식별자를 붙여 HTTP로 원장에 요청하고, 원장은 같은 명령에 같은 결과를 답하며, 기록한 것을 사실로 발행해 독립된 독자들이 따라갑니다.
 
 - money-service는 원장 서비스가 되고, 충전 saga는 지갑 서비스로 옮깁니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360)
-- 원장에 쓰는 길은 기록 함수 하나뿐입니다. [#357](https://github.com/chrysaor/jaypay-rs/issues/357)
+- 원장에 쓰는 길은 서비스의 기록 함수 하나뿐이고, 이 함수는 검사를 거친 항목만 받습니다. [#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold가 돈을 확정하거나 풀기 전에 따로 잡아 둡니다. [#358](https://github.com/chrysaor/jaypay-rs/issues/358)
 - 제안 단계이고 결정되지 않은 것: payment-service에서 무엇을 떼어낼지([#483](https://github.com/chrysaor/jaypay-rs/issues/483)), 읽기 서비스 둘을 보고 서비스 하나로 합칠지([#25](https://github.com/chrysaor/jaypay-rs/issues/25)).
 

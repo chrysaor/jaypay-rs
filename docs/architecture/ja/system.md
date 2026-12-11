@@ -55,7 +55,7 @@ flowchart LR
 [0087](../../decisions/0087-money-service-becomes-the-ledger-and-the-journal-is-the-authority.md) で決定しました。元帳が中心です。フローはコマンドの識別子を付けて HTTP で元帳に依頼し、元帳は同じコマンドに同じ結果を答え、記録したものを事実として発行し、独立した読み手がそれを追います。
 
 - money-service は元帳サービスになり、チャージの saga はウォレットサービスへ移します。[#360](https://github.com/chrysaor/jaypay-rs/issues/360)
-- 元帳に書く道は記録関数一つだけです。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
+- 元帳に書く道はサービスの記録関数一つだけで、この関数は検査を通った仕訳だけを受け取ります。[#357](https://github.com/chrysaor/jaypay-rs/issues/357)
 - hold が、お金を確定または解放する前に別に確保します。[#358](https://github.com/chrysaor/jaypay-rs/issues/358)
 - 提案の段階で、決まっていないもの: payment-service から何を切り出すか([#483](https://github.com/chrysaor/jaypay-rs/issues/483))、読み取りサービス二つをレポートサービス一つにまとめるか([#25](https://github.com/chrysaor/jaypay-rs/issues/25))。
 

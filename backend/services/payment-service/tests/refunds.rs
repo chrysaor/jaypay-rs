@@ -920,6 +920,7 @@ async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_fin
     assert_eq!(unpaid[0]["amount"], PRICE - FEE - 1950, "{unpaid}");
     assert_eq!(mismatches(&service).await, json!([]));
     let gauges = payment_service::RefundGauges::new(&jaypay_common::metrics::Metrics::default());
+    service.refund_tries_grow_a_minute_older().await;
     payment_service::sweep_refunds_once(&service.payments, &gauges).await;
 
     let refund_id = answer["refundId"].as_i64().unwrap();
@@ -927,6 +928,28 @@ async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_fin
     assert_eq!(mismatches(&service).await, json!([]));
     service.settle().await;
     assert_eq!(service.status_of(paid.payment_id).await, "SETTLED");
+}
+
+#[tokio::test]
+async fn the_sweep_of_these_tests_takes_a_refund_that_was_tried_after_the_clock_of_the_database() {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service.jaypay.with(|ledger| ledger.refunds_lost = 1);
+    let (_, answer) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    sqlx::query("UPDATE refund SET last_tried_at = now() + interval '2 seconds'")
+        .execute(service.database.pool())
+        .await
+        .unwrap();
+
+    service.sweep_refunds().await;
+
+    let refund_id = answer["refundId"].as_i64().unwrap();
+    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
 }
 
 #[tokio::test]
@@ -1068,7 +1091,7 @@ async fn a_refund_whose_process_dies_at_any_point_is_finished_by_its_repeat_or_t
             fail_parallel::remove(failpoints.clone(), point);
         }
 
-        service.payments.sweep_refunds().await.unwrap();
+        service.sweep_refunds().await;
         let (status, answer) = refund(
             &service,
             By::Key(&paid.credential),
