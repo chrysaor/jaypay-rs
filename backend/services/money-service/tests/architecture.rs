@@ -61,3 +61,42 @@ fn the_reason_of_an_action_of_staff_is_read_by_the_one_reader_of_jaypay_common()
         }
     }
 }
+
+fn sources(folder: &std::path::Path, found: &mut Vec<(String, String)>) {
+    for entry in fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            sources(&path, found);
+        } else if path.extension().is_some_and(|extension| extension == "rs") {
+            let text = fs::read_to_string(&path).unwrap();
+            found.push((path.display().to_string(), text));
+        }
+    }
+}
+
+#[test]
+fn one_file_writes_the_journal_and_no_statement_changes_or_deletes_what_was_posted() {
+    let mut files = Vec::new();
+    sources(
+        std::path::Path::new(&format!("{}/src", env!("CARGO_MANIFEST_DIR"))),
+        &mut files,
+    );
+    assert!(files.len() > 5, "{}", files.len());
+    let mut writers = Vec::new();
+    for (file, text) in &files {
+        let statements = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        for table in ["ledger_entry", "ledger_line"] {
+            for change in ["UPDATE", "DELETE FROM", "TRUNCATE", "TRUNCATE TABLE"] {
+                let statement = format!("{change} {table}");
+                assert!(!statements.contains(&statement), "{file}: {statement}");
+            }
+            if statements.contains(&format!("INSERT INTO {table}")) {
+                writers.push(file.rsplit("/src/").next().unwrap().to_owned());
+            }
+        }
+    }
+    assert_eq!(
+        writers,
+        ["adapter/persistence.rs", "adapter/persistence.rs"]
+    );
+}

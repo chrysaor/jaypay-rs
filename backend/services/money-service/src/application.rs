@@ -723,11 +723,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         let settled = books
             .settle(&pending.request_id, ChangeStatus::of_applied(applied))
             .await?;
-        let entries = if applied {
-            vec![entry.key.as_str()]
-        } else {
-            vec![]
-        };
+        let entries = if applied { vec![entry.key()] } else { vec![] };
         books
             .record_command(command, settled.status.name(), &entries)
             .await?;
@@ -887,7 +883,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .settle_refund(request_id, &refunded.request_id)
             .await?;
         books
-            .record_command(&command, refund.status.name(), &[entry.key.as_str()])
+            .record_command(&command, refund.status.name(), &[entry.key()])
             .await?;
         work.commit().await?;
         Ok(refund)
@@ -932,7 +928,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             asked.amount,
             asked.offset,
         );
-        if let Some(recorded) = books.find_entry(&payout.key).await? {
+        if let Some(recorded) = books.find_entry(payout.key()).await? {
             let otherwise = recorded_otherwise(
                 books
                     .command(command.operation().scope(), command.business_id())
@@ -976,13 +972,13 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Err(PayoutFailed::OffsetOverTheReceivable);
         }
         if !books.record(&payout).await? {
-            match books.find_entry(&payout.key).await? {
+            match books.find_entry(payout.key()).await? {
                 Some(recorded) => self.recorded_payout(recorded == payout)?,
                 None => return Err(PayoutFailed::StoreFailed),
             }
         } else {
             books
-                .record_command(&command, RECORDED, &[payout.key.as_str()])
+                .record_command(&command, RECORDED, &[payout.key()])
                 .await?;
         }
         work.commit().await?;
@@ -1000,7 +996,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         let books = work.books();
         books.find_for_update(&asked.debit_request_id).await?;
         let refund = Entry::refund(asked);
-        if let Some(recorded) = books.find_entry(&refund.key).await? {
+        if let Some(recorded) = books.find_entry(refund.key()).await? {
             let otherwise = recorded_otherwise(
                 books
                     .command(command.operation().scope(), command.business_id())
@@ -1046,7 +1042,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return refused(RefundFailed::NoWalletToReceive);
         }
         let event = WalletEvent::Refunded {
-            request_id: refund.key.clone(),
+            request_id: refund.key().to_owned(),
             refunded_request_id: asked.debit_request_id.clone(),
             amount: asked.amount,
         };
@@ -1055,7 +1051,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         }
         books.note_refund(asked).await?;
         books
-            .record_command(&command, RECORDED, &[refund.key.as_str()])
+            .record_command(&command, RECORDED, &[refund.key()])
             .await?;
         work.commit().await?;
         Ok(())
@@ -1080,7 +1076,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 .record_command(
                     &Command::payout_confirmation(caller, payment_id),
                     CONFIRMED,
-                    &[confirmed.key.as_str()],
+                    &[confirmed.key()],
                 )
                 .await?;
         }
@@ -1126,7 +1122,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 .record_command(
                     &Command::transfer_confirmation(caller, debit_request_id),
                     CONFIRMED,
-                    &[confirmed.key.as_str()],
+                    &[confirmed.key()],
                 )
                 .await?;
         }
@@ -1161,7 +1157,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         let confirmed = payout
             .confirmed_by_the_bank()
             .ok_or(PaidTwiceFailed::PayoutNotConfirmed)?;
-        if books.find_entry(&confirmed.key).await?.is_none() {
+        if books.find_entry(confirmed.key()).await?.is_none() {
             return Err(PaidTwiceFailed::PayoutNotConfirmed);
         }
         if !payout.pays(&paid.merchant_id) {
@@ -1173,11 +1169,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         let again = Entry::paid_twice(&paid.payment_id, &paid.debit_request_id, paid.amount);
         books.record(&again).await?;
         books
-            .record_command(
-                &command,
-                ClaimStatus::Recoverable.name(),
-                &[again.key.as_str()],
-            )
+            .record_command(&command, ClaimStatus::Recoverable.name(), &[again.key()])
             .await?;
         books
             .open_bank_claim(&BankClaim {
@@ -1226,7 +1218,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .record_command(
                 &Command::bank_claim_recovery(Some(&staff_named(&reason.staff)), debit_request_id),
                 ClaimStatus::Recovered.name(),
-                &[recovered.key.as_str()],
+                &[recovered.key()],
             )
             .await?;
         books.recover_bank_claim(debit_request_id).await?;
@@ -1281,7 +1273,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         if let Some(entry) = &entry {
             books.record(entry).await?;
         }
-        let entries: Vec<&str> = entry.iter().map(|entry| entry.key.as_str()).collect();
+        let entries: Vec<&str> = entry.iter().map(|entry| entry.key()).collect();
         books
             .record_command(
                 &Command::bank_claim_answer(caller, debit_request_id, bank_paid),
@@ -1574,7 +1566,7 @@ async fn settle_review<W: Work>(
             let settled = books
                 .settle(&change.request_id, ChangeStatus::Failed)
                 .await?;
-            top_up_recorded(books, &settled, &[released.key.as_str()]).await?;
+            top_up_recorded(books, &settled, &[released.key()]).await?;
         }
         Resolution::Charged => {
             books
@@ -1599,7 +1591,7 @@ async fn settle_review<W: Work>(
             top_up_recorded(
                 books,
                 &settled,
-                &[released.key.as_str(), change.request_id.as_str()],
+                &[released.key(), change.request_id.as_str()],
             )
             .await?;
         }
@@ -1703,7 +1695,7 @@ pub async fn hold_in_suspense<B: Books>(
         let settled = books
             .settle(request_id, ChangeStatus::RollbackUnconfirmed)
             .await?;
-        top_up_recorded(books, &settled, &[held.key.as_str()]).await?;
+        top_up_recorded(books, &settled, &[held.key()]).await?;
     }
     Ok(())
 }
@@ -1719,7 +1711,7 @@ pub async fn hold_refused_charge<B: Books>(
             let held = books
                 .settle(request_id, ChangeStatus::ChargeRefusedButMoved)
                 .await?;
-            top_up_recorded(books, &held, &[entry.key.as_str()]).await?;
+            top_up_recorded(books, &held, &[entry.key()]).await?;
             books
                 .need_review(request_id, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED)
                 .await?;
@@ -1738,7 +1730,7 @@ pub async fn release_from_suspense<B: Books>(
             let released = Entry::recharge_released(request_id, change.amount);
             books.record(&released).await?;
             let settled = books.settle(request_id, ChangeStatus::Failed).await?;
-            top_up_recorded(books, &settled, &[released.key.as_str()]).await?;
+            top_up_recorded(books, &settled, &[released.key()]).await?;
             Ok(true)
         }
         _ => Ok(false),

@@ -1,7 +1,31 @@
 mod support;
 
 use money_service::adapter::persistence::migrations;
+use money_service::application::Books;
+use money_service::domain::{Entry, NotPostable};
 use support::{Money, Postgres};
+
+#[tokio::test]
+async fn an_entry_that_moves_nothing_has_no_lines_and_is_not_recorded() {
+    let money = Money::start().await;
+    let nothing = Entry::bank_to_wallet("nothing", "7", 0);
+    let mut work = money.database.pool().begin().await.unwrap();
+
+    let recorded = Books::record(&mut *work, &nothing).await;
+    work.commit().await.unwrap();
+
+    assert_eq!(nothing.postable(), Err(NotPostable::FewerThanTwoLines));
+    assert!(recorded.is_err());
+    assert_eq!(
+        money
+            .count(
+                "SELECT count(*) FROM ledger_entry WHERE entry_key = $1",
+                "nothing"
+            )
+            .await,
+        0
+    );
+}
 
 #[tokio::test]
 async fn a_member_has_one_wallet_whose_balance_never_goes_below_zero() {

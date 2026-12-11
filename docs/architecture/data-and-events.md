@@ -60,6 +60,7 @@ Current.
 | 0.17.0 | The readers of a service are a Kafka consumer group | [0114](../decisions/0114-the-readers-of-a-service-are-a-kafka-consumer-group-and-the-broker-holds-their-offsets.md) |
 | 0.17.0 | The identity and the result of a financial command are kept as long as the record | [0118](../decisions/0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md) |
 | 0.18.0 | A command to the ledger carries a fingerprint, and the code keeps the balance row of a merchant | [0128](../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
+| 0.19.0 | The code of the ledger checks an entry before it is recorded | [0138](../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 
 ## Next Steps
 

@@ -427,11 +427,55 @@ impl PaymentRefund {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
-    pub key: String,
-    pub lines: Vec<Line>,
+    key: String,
+    lines: Vec<Line>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotPostable {
+    WithoutAKey,
+    FewerThanTwoLines,
+    ALineOfZero,
+    AnAccountThatIsNotOne,
+    NotBalanced,
 }
 
 impl Entry {
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
+    pub fn lines(&self) -> &[Line] {
+        &self.lines
+    }
+
+    pub fn postable(&self) -> Result<(), NotPostable> {
+        if self.key.trim().is_empty() {
+            return Err(NotPostable::WithoutAKey);
+        }
+        if self.lines.len() < 2 {
+            return Err(NotPostable::FewerThanTwoLines);
+        }
+        if self.lines.iter().any(|line| line.amount == 0) {
+            return Err(NotPostable::ALineOfZero);
+        }
+        if self
+            .lines
+            .iter()
+            .any(|line| Account::new(line.account.kind, &line.account.owner).is_none())
+        {
+            return Err(NotPostable::AnAccountThatIsNotOne);
+        }
+        let sum = self
+            .lines
+            .iter()
+            .try_fold(0_i64, |sum, line| sum.checked_add(line.amount));
+        if sum != Some(0) {
+            return Err(NotPostable::NotBalanced);
+        }
+        Ok(())
+    }
+
     pub fn changes_of_the_balance_rows(&self) -> Vec<(Account, i64)> {
         let mut changes: Vec<(Account, i64)> = Vec::new();
         for line in &self.lines {
@@ -453,17 +497,11 @@ impl Entry {
     }
 
     pub fn found(key: &str, lines: Vec<Line>) -> Option<Self> {
-        let balanced = lines
-            .iter()
-            .try_fold(0_i64, |sum, line| sum.checked_add(line.amount))
-            == Some(0);
-        let well_formed = lines.iter().all(|line| {
-            line.amount != 0 && Account::new(line.account.kind, &line.account.owner).is_some()
-        });
-        (!key.trim().is_empty() && lines.len() >= 2 && balanced && well_formed).then(|| Self {
+        let entry = Self {
             key: key.to_owned(),
             lines,
-        })
+        };
+        entry.postable().is_ok().then_some(entry)
     }
 
     fn of(key: &str, lines: impl IntoIterator<Item = Option<Line>>) -> Self {
@@ -2040,6 +2078,65 @@ mod tests {
         assert_eq!(
             Entry::payment("p", "7", 1000, &payee("5", 0)).backs_the_payout("5", 1000, Some(0)),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn an_entry_is_postable_only_with_a_key_two_lines_none_of_zero_real_accounts_and_a_sum_of_zero()
+    {
+        let line = |account: Account, amount: i64| Line { account, amount };
+        let entry = |key: &str, lines: Vec<Line>| Entry {
+            key: key.to_owned(),
+            lines,
+        };
+        let balanced = vec![line(Account::bank(), 500), line(Account::wallet("7"), -500)];
+
+        assert_eq!(entry("k", balanced.clone()).postable(), Ok(()));
+        assert_eq!(
+            entry(" ", balanced).postable(),
+            Err(NotPostable::WithoutAKey)
+        );
+        assert_eq!(
+            Entry::bank_to_wallet("k", "7", 0).postable(),
+            Err(NotPostable::FewerThanTwoLines)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![line(Account::bank(), 0), line(Account::wallet("7"), 0)]
+            )
+            .postable(),
+            Err(NotPostable::ALineOfZero)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::bank(), 500),
+                    line(Account::of(AccountType::Wallet, ""), -500)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::AnAccountThatIsNotOne)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![line(Account::bank(), 500), line(Account::wallet("7"), -499)]
+            )
+            .postable(),
+            Err(NotPostable::NotBalanced)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::bank(), i64::MAX),
+                    line(Account::wallet("7"), i64::MAX)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::NotBalanced)
         );
     }
 

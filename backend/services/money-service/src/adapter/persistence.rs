@@ -1304,11 +1304,19 @@ impl Books for PgConnection {
     }
 
     async fn record(&mut self, entry: &Entry) -> Result<bool, StoreFailed> {
+        if let Err(reason) = entry.postable() {
+            error!(
+                entry = entry.key(),
+                ?reason,
+                "An entry that cannot be posted was not recorded"
+            );
+            return Err(StoreFailed);
+        }
         let claimed = sqlx::query(
             "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
              ON CONFLICT (entry_key) DO NOTHING",
         )
-        .bind(&entry.key)
+        .bind(entry.key())
         .execute(&mut *self)
         .await
         .map_err(failed)?
@@ -1329,11 +1337,11 @@ impl Books for PgConnection {
             .await
             .map_err(failed)?;
         }
-        for line in &entry.lines {
+        for line in entry.lines() {
             sqlx::query(
                 "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) VALUES ($1, $2, $3, $4)",
             )
-            .bind(&entry.key)
+            .bind(entry.key())
             .bind(line.account.kind.name())
             .bind(&line.account.owner)
             .bind(line.amount)
