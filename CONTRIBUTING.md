@@ -82,7 +82,7 @@ Who merges:
 5. `make verify`. It runs every check CI runs and prints `FAILED: <steps>` when something breaks. Its `charts` step renders every workload in `deploy/envs` and fails when `deploy/envs/local` and `infra/docker/compose.yaml` disagree, so a change to a workload's environment or `mem_limit` in one needs the same change in the other.
 6. Open a PR against `develop` with the template filled in and `Closes #<issue>`. Give it the milestone and the labels of its issue, see [Labels of a pull request](#labels-of-a-pull-request).
 7. Merge after CI passes.
-8. Close the issue. `Closes` only fires on `master`, so merging into `develop` leaves it open.
+8. `.github/workflows/closed-issues.yml` closes the issue the PR names with `Closes #<issue>`, `Fixes #<issue>` or `Resolves #<issue>` and says in a comment which PR closed it, because GitHub closes an issue only for a PR into `master`. A PR that is one of several for an issue says `Part of #<issue>`, which closes nothing. Closed means that the code is merged, and the milestone says which release holds it.
 
 ## Schema changes
 

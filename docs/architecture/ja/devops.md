@@ -19,7 +19,7 @@ flowchart LR
 | 段階 | 実行されるもの | 防ぐもの |
 | --- | --- | --- |
 | 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
-| Pull request | `ci.yml` が変わった部分に当たる gate のステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
+| Pull request | `ci.yml` が変わった部分に当たる gate のステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行し、`pull-request-labels.yml` が変わったファイルに応じて `schema`、`contract`、`workload`、`gate` のラベルを付ける。マージされると `closed-issues.yml` がその PR の指す issue を閉じる | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
 | `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
 | `release/**` への push | `release.yml` が smoke 試験、amd64 と arm64 のビルド、gate、スキャンを経て、イメージとチャートを候補として公開 | 検査していないイメージ |
 | タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
