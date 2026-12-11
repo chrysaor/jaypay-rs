@@ -42,6 +42,8 @@
       "feeRevenue": 90,
       "merchantPayables": 0,
       "merchantReceivables": 0,
+      "mismatchedAccountBalanceCount": 0,
+      "mismatchedAccountBalances": [],
       "mismatchedWalletCount": 0,
       "mismatchedWallets": [],
       "paidAheadOfBank": 0,
