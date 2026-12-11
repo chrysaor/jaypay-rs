@@ -635,7 +635,7 @@ mod tests {
     }
 
     #[test]
-    fn names_every_step_and_type_the_way_the_java_enums_do() {
+    fn names_every_step_and_type_as_the_records_write_them() {
         for facts in &STEPS {
             assert_eq!(FlowStep::parse(facts.name), Some(facts.step));
             assert_eq!(facts.step.as_str(), facts.name);
