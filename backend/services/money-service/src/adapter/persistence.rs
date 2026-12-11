@@ -25,9 +25,9 @@ use crate::{
         Account, AccountBalanceMismatch, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf,
         ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
         LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
-        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
-        RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
-        WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
+        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Posting,
+        Reconciliation, RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage,
+        TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -1303,15 +1303,8 @@ impl Books for PgConnection {
         Ok(())
     }
 
-    async fn record(&mut self, entry: &Entry) -> Result<bool, StoreFailed> {
-        if let Err(reason) = entry.postable() {
-            error!(
-                entry = entry.key(),
-                ?reason,
-                "An entry that cannot be posted was not recorded"
-            );
-            return Err(StoreFailed);
-        }
+    async fn record(&mut self, posting: Posting<'_>) -> Result<bool, StoreFailed> {
+        let entry = posting.entry();
         let claimed = sqlx::query(
             "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
              ON CONFLICT (entry_key) DO NOTHING",

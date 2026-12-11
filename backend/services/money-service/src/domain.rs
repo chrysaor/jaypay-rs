@@ -432,10 +432,20 @@ pub struct Entry {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Posting<'a>(&'a Entry);
+
+impl Posting<'_> {
+    pub fn entry(&self) -> &Entry {
+        self.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NotPostable {
     WithoutAKey,
     FewerThanTwoLines,
     ALineOfZero,
+    ALineOutOfRange,
     AnAccountThatIsNotOne,
     NotBalanced,
 }
@@ -449,6 +459,10 @@ impl Entry {
         &self.lines
     }
 
+    pub fn posting(&self) -> Result<Posting<'_>, NotPostable> {
+        self.postable().map(|()| Posting(self))
+    }
+
     pub fn postable(&self) -> Result<(), NotPostable> {
         if self.key.trim().is_empty() {
             return Err(NotPostable::WithoutAKey);
@@ -458,6 +472,9 @@ impl Entry {
         }
         if self.lines.iter().any(|line| line.amount == 0) {
             return Err(NotPostable::ALineOfZero);
+        }
+        if self.lines.iter().any(|line| line.amount == i64::MIN) {
+            return Err(NotPostable::ALineOutOfRange);
         }
         if self
             .lines
@@ -2097,8 +2114,20 @@ mod tests {
             Err(NotPostable::WithoutAKey)
         );
         assert_eq!(
-            Entry::bank_to_wallet("k", "7", 0).postable(),
+            Entry::bank_to_wallet("k", "7", 0).posting(),
             Err(NotPostable::FewerThanTwoLines)
+        );
+        assert_eq!(
+            entry(
+                "k",
+                vec![
+                    line(Account::merchant_payables("5"), i64::MIN),
+                    line(Account::bank(), i64::MAX),
+                    line(Account::bank(), 1)
+                ]
+            )
+            .postable(),
+            Err(NotPostable::ALineOutOfRange)
         );
         assert_eq!(
             entry(

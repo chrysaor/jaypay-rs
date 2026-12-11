@@ -1,16 +1,16 @@
 use std::time::Duration;
 
 use time::{Date, OffsetDateTime};
-use tracing::{info, warn};
+use tracing::{error, info, warn};
 
 use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
     MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotRefundable, PaidTwice,
-    Payee, PaymentRefund, Reason, RechargeFailure, Reconciliation, RefundAsked, RefundMismatch,
-    RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp, Voiding, Wallet,
-    WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
+    Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
+    RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
+    Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
 use crate::ledger::{Command, Recorded, Scope, staff_named};
 
@@ -26,6 +26,17 @@ pub const NOTICE_OF_A_TOP_UP: &str = "wallet-recharged";
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
+
+fn posting(entry: &Entry) -> Result<Posting<'_>, StoreFailed> {
+    entry.posting().map_err(|reason| {
+        error!(
+            entry_key = entry.key(),
+            ?reason,
+            "An entry that cannot be posted was not recorded"
+        );
+        StoreFailed
+    })
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct MembershipNotConfirmed;
@@ -382,7 +393,10 @@ pub trait Books: Send {
         membership_id: &str,
     ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
 
-    fn record(&mut self, entry: &Entry) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+    fn record(
+        &mut self,
+        posting: Posting<'_>,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 
     fn need_review(
         &mut self,
@@ -718,7 +732,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         }
         let applied = valid && books.apply(&pending.membership_id, event).await?;
         if applied {
-            books.record(entry).await?;
+            books.record(posting(entry)?).await?;
         }
         let settled = books
             .settle(&pending.request_id, ChangeStatus::of_applied(applied))
@@ -878,7 +892,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             Some(decrease) => decrease.reversed_as(request_id),
             None => Entry::bank_to_wallet(request_id, &pending.membership_id, pending.amount),
         };
-        books.record(&entry).await?;
+        books.record(posting(&entry)?).await?;
         let refund = books
             .settle_refund(request_id, &refunded.request_id)
             .await?;
@@ -971,7 +985,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             );
             return Err(PayoutFailed::OffsetOverTheReceivable);
         }
-        if !books.record(&payout).await? {
+        if !books.record(posting(&payout)?).await? {
             match books.find_entry(payout.key()).await? {
                 Some(recorded) => self.recorded_payout(recorded == payout)?,
                 None => return Err(PayoutFailed::StoreFailed),
@@ -1046,7 +1060,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             refunded_request_id: asked.debit_request_id.clone(),
             amount: asked.amount,
         };
-        if !books.apply(&asked.payer_id, &event).await? || !books.record(&refund).await? {
+        if !books.apply(&asked.payer_id, &event).await? || !books.record(posting(&refund)?).await? {
             return Err(RefundFailed::StoreFailed);
         }
         books.note_refund(asked).await?;
@@ -1069,7 +1083,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .await?
             .ok_or(PayoutFailed::NotRecorded)?;
         if let Some(confirmed) = payout.confirmed_by_the_bank() {
-            if !books.record(&confirmed).await? {
+            if !books.record(posting(&confirmed)?).await? {
                 self.steps.same_request(Repeatable::PayoutConfirmation);
             }
             books
@@ -1115,7 +1129,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             .await?
             .and_then(|debit| debit.confirmed_by_the_bank())
         {
-            if !books.record(&confirmed).await? {
+            if !books.record(posting(&confirmed)?).await? {
                 self.steps.same_request(Repeatable::TransferConfirmation);
             }
             books
@@ -1167,7 +1181,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             return Err(PaidTwiceFailed::NotTheAmount);
         }
         let again = Entry::paid_twice(&paid.payment_id, &paid.debit_request_id, paid.amount);
-        books.record(&again).await?;
+        books.record(posting(&again)?).await?;
         books
             .record_command(&command, ClaimStatus::Recoverable.name(), &[again.key()])
             .await?;
@@ -1213,7 +1227,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             status => return Err(ClaimFailed::AnsweredOtherwise(status)),
         }
         let recovered = Entry::recovered(debit_request_id, claim.amount);
-        books.record(&recovered).await?;
+        books.record(posting(&recovered)?).await?;
         books
             .record_command(
                 &Command::bank_claim_recovery(Some(&staff_named(&reason.staff)), debit_request_id),
@@ -1271,7 +1285,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             Some(Entry::not_paid_by_the_bank(debit_request_id, claim.amount))
         };
         if let Some(entry) = &entry {
-            books.record(entry).await?;
+            books.record(posting(entry)?).await?;
         }
         let entries: Vec<&str> = entry.iter().map(|entry| entry.key()).collect();
         books
@@ -1560,7 +1574,7 @@ async fn settle_review<W: Work>(
 ) -> Result<(), StoreFailed> {
     let books = work.books();
     let released = Entry::recharge_released(&change.request_id, change.amount);
-    books.record(&released).await?;
+    books.record(posting(&released)?).await?;
     match resolution {
         Resolution::Refunded => {
             let settled = books
@@ -1579,11 +1593,11 @@ async fn settle_review<W: Work>(
                 )
                 .await?;
             books
-                .record(&Entry::bank_to_wallet(
+                .record(posting(&Entry::bank_to_wallet(
                     &change.request_id,
                     &change.membership_id,
                     change.amount,
-                ))
+                ))?)
                 .await?;
             let settled = books
                 .settle(&change.request_id, ChangeStatus::Succeeded)
@@ -1653,11 +1667,11 @@ pub async fn finish_recharging<B: Books>(
                 )
                 .await?;
             books
-                .record(&Entry::bank_to_wallet(
+                .record(posting(&Entry::bank_to_wallet(
                     request_id,
                     &change.membership_id,
                     change.amount,
-                ))
+                ))?)
                 .await?;
             let settled = books.settle(request_id, ChangeStatus::Succeeded).await?;
             top_up_recorded(books, &settled, &[request_id]).await?;
@@ -1691,7 +1705,7 @@ pub async fn hold_in_suspense<B: Books>(
         && change.status == ChangeStatus::Failed
     {
         let held = Entry::recharge_held(request_id, change.amount);
-        books.record(&held).await?;
+        books.record(posting(&held)?).await?;
         let settled = books
             .settle(request_id, ChangeStatus::RollbackUnconfirmed)
             .await?;
@@ -1707,7 +1721,7 @@ pub async fn hold_refused_charge<B: Books>(
     match books.find_for_update(request_id).await? {
         Some(change) if change.status == ChangeStatus::Pending => {
             let entry = Entry::recharge_held(request_id, change.amount);
-            books.record(&entry).await?;
+            books.record(posting(&entry)?).await?;
             let held = books
                 .settle(request_id, ChangeStatus::ChargeRefusedButMoved)
                 .await?;
@@ -1728,7 +1742,7 @@ pub async fn release_from_suspense<B: Books>(
     match books.find_for_update(request_id).await? {
         Some(change) if change.status == ChangeStatus::RollbackUnconfirmed => {
             let released = Entry::recharge_released(request_id, change.amount);
-            books.record(&released).await?;
+            books.record(posting(&released)?).await?;
             let settled = books.settle(request_id, ChangeStatus::Failed).await?;
             top_up_recorded(books, &settled, &[released.key()]).await?;
             Ok(true)

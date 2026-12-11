@@ -82,21 +82,37 @@ fn one_file_writes_the_journal_and_no_statement_changes_or_deletes_what_was_post
         &mut files,
     );
     assert!(files.len() > 5, "{}", files.len());
-    let mut writers = Vec::new();
+    let mut inserts = Vec::new();
     for (file, text) in &files {
-        let statements = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        let statements = text
+            .replace('\\', " ")
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .to_lowercase();
         for table in ["ledger_entry", "ledger_line"] {
-            for change in ["UPDATE", "DELETE FROM", "TRUNCATE", "TRUNCATE TABLE"] {
+            for change in [
+                "update",
+                "update only",
+                "delete from",
+                "delete from only",
+                "truncate",
+                "truncate table",
+                "truncate only",
+            ] {
                 let statement = format!("{change} {table}");
                 assert!(!statements.contains(&statement), "{file}: {statement}");
             }
-            if statements.contains(&format!("INSERT INTO {table}")) {
-                writers.push(file.rsplit("/src/").next().unwrap().to_owned());
-            }
+            let insert = format!("insert into {table}");
+            let file = file.rsplit("/src/").next().unwrap().to_owned();
+            inserts.extend(statements.matches(&insert).map(|_| (file.clone(), table)));
         }
     }
     assert_eq!(
-        writers,
-        ["adapter/persistence.rs", "adapter/persistence.rs"]
+        inserts,
+        [
+            ("adapter/persistence.rs".to_owned(), "ledger_entry"),
+            ("adapter/persistence.rs".to_owned(), "ledger_line")
+        ]
     );
 }

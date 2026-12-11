@@ -26,14 +26,16 @@ The service connects as the role that owns its tables. A role for each service i
 
 Option 3. The owner chose it: the logic of the ledger stays in the code of the service, as in decision 0129, and the roles of the database are the work of #19.
 
-- `Entry` keeps its key and its lines to itself. `Entry::postable` answers why an entry cannot be posted: no key, fewer than two lines, a line of 0, an account that is not one, or lines that do not add up to 0.
-- The function that records an entry checks it first and records nothing when the check fails. The request then ends as a failure of the store, and the reason is logged with the key of the entry.
+- `Entry` keeps its key and its lines to itself. `Entry::postable` answers why an entry cannot be posted: no key, fewer than two lines, a line of 0, a line of the smallest number an amount can hold, an account that is not one, or lines that do not add up to 0.
+- The function that records an entry takes a `Posting`, and only `Entry::posting` makes one, from an entry that is postable. An entry that was not checked does not compile as an argument, whichever store records it.
+- When the check fails nothing is recorded, the request ends as a failure of the store, and the reason is logged with the key of the entry.
 - The lines carry no currency, because the service has one, so the sum is one sum.
 
 ## What we gave up
 
 - The database accepts what the code does not write through that function. A statement run by hand, or code that writes the tables directly, is not checked.
 - A posted entry can be changed or deleted by the role of the service until #19.
+- An entry that is not postable fails its request like a store that is down, and leaves a line of the log and no row. No request reaches it today, because every endpoint refuses an amount of 0. A step of a saga that met it would be tried again without end.
 
 ## When to decide again
 
