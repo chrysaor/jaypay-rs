@@ -187,3 +187,21 @@ jobs:
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key) \(.value.result)"'
           echo "$RESULTS" | jq -e '.changes.result == "success" and all(.[]; .result == "success" or .result == "skipped")' >/dev/null
+
+  notice:
+    needs: [changes, codeql, dependency-review, npm, trivy, gitleaks]
+    if: always() && github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SECURITY_ALERTS_WEBHOOK_URL: ${{ secrets.SECURITY_ALERTS_WEBHOOK_URL }}
+          NEEDS: ${{ toJSON(needs) }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/verify/security_notice.py jobs-failed --workflow Security --run "$RUN"

@@ -5,6 +5,7 @@ import sys
 
 LANGUAGE_OF = (("FRONTEND", "javascript-typescript"), ("BACKEND", "rust"), ("WORKFLOWS", "actions"))
 GATE = "security"
+NOTICE = "notice"
 
 
 def languages(environment):
@@ -36,10 +37,13 @@ def problems(root):
         found.append(f"the job {GATE} does not run always, so a required check waits when a job it needs is skipped")
     needed = re.search(r"^    needs: \[(.*)\]$", gate, re.M)
     needs = {name.strip() for name in needed.group(1).split(",")} if needed else set()
-    for name in sorted(set(found_jobs) - {GATE} - needs):
+    for name in sorted(set(found_jobs) - {GATE, NOTICE} - needs):
         found.append(f"the job {GATE} does not need {name}, so it passes when {name} fails")
+    told = re.search(r"^    needs: \[(.*)\]$", found_jobs.get(NOTICE, ""), re.M)
+    if NOTICE in found_jobs and {name.strip() for name in (told.group(1).split(",") if told else [])} != needs:
+        found.append(f"the job {NOTICE} does not need the jobs that {GATE} needs, so it does not name each job that failed")
     for name, block in sorted(found_jobs.items()):
-        if name != GATE and re.search(r"^    if: always\(\)", block, re.M) is None and "needs.changes.outputs" in block:
+        if name not in (GATE, NOTICE) and re.search(r"^    if: always\(\)", block, re.M) is None and "needs.changes.outputs" in block:
             if not re.search(r"^    needs: (changes|\[.*\bchanges\b.*\])$", block, re.M):
                 found.append(f"the job {name} reads the outputs of changes and does not need it")
     changes = found_jobs.get("changes", "")
