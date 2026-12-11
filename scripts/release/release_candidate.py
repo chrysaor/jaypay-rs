@@ -64,9 +64,46 @@ class Buildx:
         subprocess.run(["docker", "buildx", "imagetools", "create", "--tag", target, source], check=True)
 
 
-def promote(registry, candidate, tag, names, images):
-    digests = {f"{registry}/jaypay-rs-{name}": images.digest(f"{registry}/jaypay-rs-{name}:{candidate}") for name in names}
-    for repository, digest in digests.items():
+class Attestations:
+    PROVENANCE = "https://slsa.dev/provenance/v1"
+    WORKFLOW = ".github/workflows/release.yml"
+
+    def __init__(self, source):
+        self.source = source
+
+    def verify(self, repository, digest):
+        result = subprocess.run(
+            [
+                "gh", "attestation", "verify", f"oci://{repository}@{digest}",
+                "--repo", self.source,
+                "--signer-workflow", f"{self.source}/{self.WORKFLOW}",
+                "--predicate-type", self.PROVENANCE,
+            ],
+            capture_output=True, text=True,
+        )
+        if result.returncode != 0:
+            raise ReleaseError(
+                f"{repository}@{digest} has no provenance from {self.WORKFLOW} of {self.source}: {result.stderr.strip()}"
+            )
+
+
+def digests(registry, tag, names, images):
+    return {name: images.digest(f"{registry}/jaypay-rs-{name}:{tag}") for name in names}
+
+
+def subjects(registry, tag, names, images):
+    return [
+        {"image": name, "name": f"{registry}/jaypay-rs-{name}", "digest": digest}
+        for name, digest in digests(registry, tag, names, images).items()
+    ]
+
+
+def promote(registry, candidate, tag, names, images, provenance):
+    candidates = subjects(registry, candidate, names, images)
+    for subject in candidates:
+        provenance.verify(subject["name"], subject["digest"])
+    for subject in candidates:
+        repository, digest = subject["name"], subject["digest"]
         images.tag(f"{repository}@{digest}", f"{repository}:{tag}")
         published = images.digest(f"{repository}:{tag}")
         if published != digest:
@@ -79,12 +116,15 @@ def main(argv):
         if argv[:1] == ["resolve"] and len(argv) == 3:
             for key, value in resolve(argv[1], argv[2]).items():
                 print(f"{key}={value}")
-        elif argv[:1] == ["promote"] and len(argv) >= 5:
-            promote(argv[1], argv[2], argv[3], argv[4:], Buildx())
+        elif argv[:1] == ["subjects"] and len(argv) >= 4:
+            print(f"subjects={json.dumps(subjects(argv[1], argv[2], argv[3:], Buildx()))}")
+        elif argv[:1] == ["promote"] and len(argv) >= 6:
+            promote(argv[1], argv[3], argv[4], argv[5:], Buildx(), Attestations(argv[2]))
         else:
             print(
                 "usage: release_candidate.py resolve <ref type> <ref name>\n"
-                "       release_candidate.py promote <registry> <candidate tag> <tag> <image>...",
+                "       release_candidate.py subjects <registry> <tag> <image>...\n"
+                "       release_candidate.py promote <registry> <source repository> <candidate tag> <tag> <image>...",
                 file=sys.stderr,
             )
             return 2

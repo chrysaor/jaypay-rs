@@ -133,16 +133,28 @@ class RebuildingRegistry(FakeRegistry):
         self.tags[target] = "sha256:rebuilt"
 
 
+class Provenance:
+    def __init__(self, attested):
+        self.attested = set(attested)
+        self.asked = []
+
+    def verify(self, repository, digest):
+        self.asked.append(f"{repository}@{digest}")
+        if digest not in self.attested:
+            raise release_candidate.ReleaseError(f"{repository}@{digest} has no provenance")
+
+
 class PromoteTest(unittest.TestCase):
     CANDIDATES = {
         "ghcr.io/test/jaypay-rs-money-service:1.2.3-rc.abcdef1": "sha256:money",
         "ghcr.io/test/jaypay-rs-frontend-web:1.2.3-rc.abcdef1": "sha256:web",
     }
 
-    def promote(self, registry):
+    def promote(self, registry, provenance=None):
         with contextlib.redirect_stdout(io.StringIO()):
             release_candidate.promote(
                 "ghcr.io/test", "1.2.3-rc.abcdef1", "v1.2.3", ["money-service", "frontend-web"], registry,
+                provenance or Provenance(self.CANDIDATES.values()),
             )
 
     def test_the_tag_points_at_the_digest_of_the_candidate(self):
@@ -160,6 +172,34 @@ class PromoteTest(unittest.TestCase):
             self.promote(registry)
 
         self.assertEqual(registry.created, [])
+
+    def test_the_provenance_of_every_candidate_is_verified_by_its_digest(self):
+        provenance = Provenance(self.CANDIDATES.values())
+
+        self.promote(FakeRegistry(self.CANDIDATES), provenance)
+
+        self.assertEqual(provenance.asked, [
+            "ghcr.io/test/jaypay-rs-money-service@sha256:money",
+            "ghcr.io/test/jaypay-rs-frontend-web@sha256:web",
+        ])
+
+    def test_a_candidate_without_provenance_fails_before_any_image_gets_the_tag(self):
+        registry = FakeRegistry(self.CANDIDATES)
+
+        with self.assertRaises(release_candidate.ReleaseError):
+            self.promote(registry, Provenance(["sha256:money"]))
+
+        self.assertEqual(registry.created, [])
+
+    def test_the_subjects_of_a_candidate_are_its_images_with_their_digests(self):
+        subjects = release_candidate.subjects(
+            "ghcr.io/test", "1.2.3-rc.abcdef1", ["money-service", "frontend-web"], FakeRegistry(self.CANDIDATES),
+        )
+
+        self.assertEqual(subjects, [
+            {"image": "money-service", "name": "ghcr.io/test/jaypay-rs-money-service", "digest": "sha256:money"},
+            {"image": "frontend-web", "name": "ghcr.io/test/jaypay-rs-frontend-web", "digest": "sha256:web"},
+        ])
 
     def test_a_tag_that_lands_on_another_digest_fails(self):
         with self.assertRaises(release_candidate.ReleaseError):
