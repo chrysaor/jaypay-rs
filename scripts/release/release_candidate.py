@@ -50,15 +50,32 @@ def resolve(ref_type, ref_name):
     return {"version": version, "image-tag": ref_name, "candidate-tag": candidate_tag(version, tested_commit(head))}
 
 
+def platforms_of(ref, manifest):
+    found = {
+        entry["platform"]["architecture"]: entry["digest"]
+        for entry in manifest.get("manifests", [])
+        if entry.get("platform", {}).get("os") == "linux"
+    }
+    if not found:
+        raise ReleaseError(f"{ref} is no list of images for platforms")
+    return found
+
+
 class Buildx:
-    def digest(self, ref):
+    def manifest(self, ref):
         result = subprocess.run(
             ["docker", "buildx", "imagetools", "inspect", "--format", "{{json .Manifest}}", ref],
             capture_output=True, text=True,
         )
         if result.returncode != 0:
             raise ReleaseError(f"cannot read {ref}: {result.stderr.strip()}")
-        return json.loads(result.stdout)["digest"]
+        return json.loads(result.stdout)
+
+    def digest(self, ref):
+        return self.manifest(ref)["digest"]
+
+    def platforms(self, ref):
+        return platforms_of(ref, self.manifest(ref))
 
     def tag(self, source, target):
         subprocess.run(["docker", "buildx", "imagetools", "create", "--tag", target, source], check=True)
@@ -93,17 +110,19 @@ def digests(registry, tag, names, images):
 
 def subjects(registry, tag, names, images):
     return [
-        {"image": name, "name": f"{registry}/jaypay-rs-{name}", "digest": digest}
+        {
+            "image": name, "name": f"{registry}/jaypay-rs-{name}", "digest": digest,
+            "platforms": images.platforms(f"{registry}/jaypay-rs-{name}@{digest}"),
+        }
         for name, digest in digests(registry, tag, names, images).items()
     ]
 
 
 def promote(registry, candidate, tag, names, images, provenance):
-    candidates = subjects(registry, candidate, names, images)
-    for subject in candidates:
-        provenance.verify(subject["name"], subject["digest"])
-    for subject in candidates:
-        repository, digest = subject["name"], subject["digest"]
+    candidates = {f"{registry}/jaypay-rs-{name}": digest for name, digest in digests(registry, candidate, names, images).items()}
+    for repository, digest in candidates.items():
+        provenance.verify(repository, digest)
+    for repository, digest in candidates.items():
         images.tag(f"{repository}@{digest}", f"{repository}:{tag}")
         published = images.digest(f"{repository}:{tag}")
         if published != digest:

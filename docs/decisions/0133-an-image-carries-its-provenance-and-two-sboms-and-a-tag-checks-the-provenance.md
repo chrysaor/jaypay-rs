@@ -38,6 +38,7 @@ For where the provenance is checked:
 
 - Provenance: option 1. The job `provenance` of `release.yml` runs once for each image of a candidate and attests the digest of its image list, the one a chart pins, and stores the attestation at GitHub and in the registry. The repository is public, so this costs nothing and needs no other tool.
 - SBOM: option 3. Trivy, which already scans the images, writes a CycloneDX and an SPDX document for each platform of an image, and each is attested to the digest of that platform.
+- A binary built by `cargo build` names no crate it was made of, so the SBOM of the image of a service listed six packages of Debian and nothing else, read from the image of 0.18.0 on 2026-12-11. The owner chose on that day to build with `cargo auditable build`, which writes the crates into the binary, over an SBOM written from `Cargo.lock`, which lists what the workspace uses and not what one image holds. The image scan reads the same list, so it now finds a vulnerable crate in an image.
 - Check: option 1 first, then option 2. `release_candidate.py promote` asks `gh attestation verify` for the provenance of every candidate, signed by `release.yml` of this repository, before any image gets the tag. The policy controller is an issue of its own and starts with a warning, as the admission policy of decision 0097 did.
 
 This record holds the three decisions of the issue. The provenance and its check at a tag are the first PR, the SBOMs the second, the check in `make deploy-dev` and `make promote-prod` the third.
@@ -50,6 +51,7 @@ This record holds the three decisions of the issue. The provenance and its check
 - Until the cluster checks at admission, a pod started by hand or from an environment repository edited by hand is not checked.
 - The releases up to 0.18.0 have no provenance and get none.
 - Two SBOM formats are two documents for each platform of each image.
+- `cargo-auditable` is one more build tool, installed in the image that builds the services at a version `backend/Dockerfile` names, which Dependabot does not raise. The binary grows by about 3 kB.
 
 ## When to decide again
 
