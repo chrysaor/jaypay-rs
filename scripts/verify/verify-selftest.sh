@@ -180,6 +180,10 @@ dir=$(copy_repo docs-overview-alt)
 perl -pi -e 's/ and Grafana shows all three\.\]/.]/' "$dir/README.md"
 expect docs fail "$dir" "README.md: the text of docs/diagrams/overview.svg differs from its description"
 
+dir=$(copy_repo readme-memory)
+perl -pi -e 's/add up to 7,296 MiB/add up to 7,000 MiB/' "$dir/README.md"
+expect docs fail "$dir" "README.md: says 30 containers and 7,000 MiB, compose.yaml has 30 containers and 7,296 MiB"
+
 dir=$(copy_repo docs-call)
 perl -0pi -e 's/(\n  banking-service:\n    http: \[)/$1money-query-service, /' "$dir/deploy/envs/local/network-policy/calls.yaml"
 expect docs fail "$dir" "money-query-service calls banking-service"
