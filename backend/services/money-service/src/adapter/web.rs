@@ -23,6 +23,7 @@ use jaypay_common::{
     customer::{NotYourMembership, SITE_HEADER, may_act_for},
     error::{Refusal, default_error},
     paging::Page,
+    service_identity::may_call,
     staff::{ReasonSent, SERVICE_NOT_NAMED, StaffReason, reason_of, service_named, staff_reason},
 };
 use serde::{Deserialize, Serialize};
@@ -1106,7 +1107,8 @@ async fn ask_again(
     answered(uri.path(), answer.await)
 }
 
-pub const HOLD_CALLERS: [&str; 1] = ["payment-service"];
+const OPEN_A_HOLD: &str = "POST /ledger/holds";
+const RELEASE_A_HOLD: &str = "POST /ledger/holds/{holdKey}/release";
 
 pub struct Holds {
     pub pool: sqlx::PgPool,
@@ -1146,13 +1148,13 @@ struct HoldSent {
     counter_lines: Sent<Vec<CounterLineSent>>,
 }
 
-fn hold_caller(headers: &HeaderMap) -> Result<&str, Refused> {
+fn hold_caller<'a>(headers: &'a HeaderMap, route: &str) -> Result<&'a str, Refused> {
     let Some(caller) = service_named(headers) else {
         return Err(Refused::Answered(Box::new(
             SERVICE_NOT_NAMED.answer(StatusCode::FORBIDDEN),
         )));
     };
-    if HOLD_CALLERS.contains(&caller) {
+    if may_call(crate::NAME, route, caller) {
         Ok(caller)
     } else {
         Err(Refused::Answered(Box::new(
@@ -1214,7 +1216,7 @@ async fn open_hold(
     body: Bytes,
 ) -> Response {
     let answer = async {
-        let caller = hold_caller(&headers)?;
+        let caller = hold_caller(&headers, OPEN_A_HOLD)?;
         let sent: HoldSent = body::read(&headers, &body)?;
         let hold = new_hold(sent)?.ok_or_else(|| {
             Refused::from(Rejection::new(
@@ -1262,7 +1264,7 @@ async fn release_hold(
     Path(hold_key): Path<String>,
 ) -> Response {
     let answer = async {
-        let caller = hold_caller(&headers)?;
+        let caller = hold_caller(&headers, RELEASE_A_HOLD)?;
         let written = async {
             let mut transaction = holds.pool.begin().await?;
             let released = holds::release(&mut transaction, caller, &hold_key).await?;

@@ -115,7 +115,7 @@ pub fn callers() -> &'static Callers {
     &CALLERS
 }
 
-fn may_call(callee: &str, route: &str, caller: &str) -> bool {
+pub fn may_call(callee: &str, route: &str, caller: &str) -> bool {
     CALLERS
         .get(callee)
         .and_then(|routes| routes.get(route))

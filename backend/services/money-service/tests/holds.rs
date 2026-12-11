@@ -155,6 +155,13 @@ async fn a_repeated_hold_answers_the_first_and_reserves_once_and_its_key_with_an
 
     let (_, first) = held(&money, &body).await;
     let (status, again) = held(&money, &body).await;
+    let mut in_another_order = body.clone();
+    in_another_order["counterLines"]
+        .as_array_mut()
+        .unwrap()
+        .reverse();
+    let (reordered, same) = held(&money, &in_another_order).await;
+    assert_eq!((reordered, &same), (StatusCode::OK, &first));
     let (other, refused) = held(&money, &hold_body(&key, &member, 2999, &merchant)).await;
 
     assert_eq!(status, StatusCode::OK);
@@ -264,7 +271,13 @@ async fn a_hold_that_is_not_well_formed_is_refused() {
     };
     for (what, body) in [
         ("no key", with("holdKey", Value::Null)),
-        ("a key with a space", with("holdKey", json!("a b"))),
+        (
+            "a key with a space",
+            with(
+                "holdKey",
+                json!(format!("{} {}", new_request_id(), new_request_id())),
+            ),
+        ),
         (
             "an account that holds nothing",
             with("accountType", json!("BANK")),
@@ -307,6 +320,33 @@ async fn a_hold_that_is_not_well_formed_is_refused() {
             with(
                 "counterLines",
                 json!([{"accountType": "BANK", "amount": 3000}]),
+            ),
+        ),
+        (
+            "a counter line whose owner is not a number",
+            with(
+                "counterLines",
+                json!([{"accountType": "MERCHANT_PAYABLES", "accountOwner": " 9 ", "amount": 3000}]),
+            ),
+        ),
+        (
+            "a counter line of the fees with an owner",
+            with(
+                "counterLines",
+                json!([
+                    {"accountType": "MERCHANT_PAYABLES", "accountOwner": merchant, "amount": 2970},
+                    {"accountType": "FEE_REVENUE", "accountOwner": merchant, "amount": 30}
+                ]),
+            ),
+        ),
+        (
+            "two counter lines on one account",
+            with(
+                "counterLines",
+                json!([
+                    {"accountType": "MERCHANT_PAYABLES", "accountOwner": merchant, "amount": 1500},
+                    {"accountType": "MERCHANT_PAYABLES", "accountOwner": merchant, "amount": 1500}
+                ]),
             ),
         ),
         (
