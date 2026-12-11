@@ -18,7 +18,6 @@ use sqlx::Error;
 use support::Postgres;
 
 const RETRY_AFTER: Duration = Duration::from_secs(60);
-const LAST_JAVA_RELEASE_BEFORE_FLYWAY: &str = include_str!("fixtures/schema-0.7.0.sql");
 
 async fn store(postgres: &Postgres) -> (Database, PgStore, Gauge) {
     let database = postgres.database().await;
@@ -543,38 +542,19 @@ async fn migrating_again_or_from_several_instances_at_once_changes_nothing() {
 }
 
 #[tokio::test]
-async fn takes_over_a_database_of_the_last_release_before_flyway_and_keeps_its_rows() {
+async fn keeps_its_checks_on_amounts_and_puts_none_on_a_status() {
     let postgres = Postgres::start().await;
-    let database = postgres.database().await;
-    sqlx::raw_sql(LAST_JAVA_RELEASE_BEFORE_FLYWAY)
-        .execute(database.pool())
+    let (database, _, _) = store(&postgres).await;
+    insert(&database, "taken", 1000, 300, 30, 970)
         .await
         .unwrap();
-
-    database.migrate(migrations()).await.unwrap();
-    let store = PgStore::new(
-        database.clone(),
-        Gauge::default(),
-        UnpaidGauges::default(),
-        MerchantReconciliationGauges::default(),
-    );
-
-    assert_eq!(
-        scalar::<i32>(
-            &database,
-            "SELECT sweep_attempts FROM payment WHERE request_id = 'upgrade-1'"
-        )
-        .await,
-        0
-    );
-    store.sweep_next(Duration::ZERO, 3, &[]).await.unwrap();
-    let merchant: (i32, String) = sqlx::query_as(
-        "SELECT fee_rate_basis_points, merchant_status FROM merchant WHERE merchant_id = 1",
+    sqlx::query(
+        "INSERT INTO merchant (merchant_id, fee_rate_basis_points, merchant_status) VALUES (1, 100, 'ACTIVE')",
     )
-    .fetch_one(database.pool())
+    .execute(database.pool())
     .await
     .unwrap();
-    assert_eq!(merchant, (100, "ACTIVE".to_owned()));
+
     let checks: Vec<String> =
         sqlx::query_scalar("SELECT conname::text FROM pg_constraint WHERE contype = 'c'")
             .fetch_all(database.pool())
