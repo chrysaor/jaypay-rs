@@ -21,10 +21,11 @@ copy_repo() {
   mkdir -p "$dest"
   git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
-      [ -e "$root/$path" ] || continue
-      mkdir -p "$dest/$(dirname "$path")"
-      cp -P "$root/$path" "$dest/$path"
-    done
+      [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
+      printf '%s\n' "$path"
+    done |
+    tar -C "$root" -cf - -T - |
+    tar -C "$dest" -xf -
   echo "$dest"
 }
 

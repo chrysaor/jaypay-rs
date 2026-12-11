@@ -27,6 +27,7 @@ Option 2.
 - A case that runs a command of its own, such as a release of the changelog or a migration in a planted repository, runs in every share, because such cases build on the files the one before left.
 - `ci.yml` runs four shares as the jobs `selftest-shares`, and the job `selftest` passes when all of them passed or were skipped. The job `checks` runs the gate steps alone.
 - A pull request whose only change outside `backend/` and `frontend/` is `CHANGELOG.md` starts no self-test.
+- `copy_repo` copies the repository with one `tar` instead of one `cp` for each file. A share copies the repository for the cases it skips too, and on 2026-12-11 that copy took 16 of the 21 minutes of one share on the development machine. With `tar` the same share took 6 minutes.
 - `scripts/verify/ci_workflow.py` fails when the workflow does not run every share from 1 to n.
 
 ## What we gave up
