@@ -38,7 +38,7 @@ Current.
 | The gate catches what it claims to catch | Verified | `make verify-selftest` plants a fault for each check, and CI runs it when a check can change, [0105](../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
 | A release is the candidate that was checked | Implemented | `scripts/release/release_candidate.py` and its tests. The workflow itself runs only on a release branch, so a change of it first runs at the next release |
 | An image names the workflow and the commit that built it | Implemented | An attestation for each image, and the tag refuses a candidate without one, [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). Its first run is the candidate of 0.19.0 |
-| An image carries the list of what is in it | Planned | [#492](https://github.com/chrysaor/jaypay-rs/issues/492) |
+| An image carries the list of what is in it | Implemented | Two lists for each platform, CycloneDX and SPDX, attested to the digest. [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md). The first run is the candidate of 0.19.0 |
 | The cluster refuses an image without a valid attestation | Not Implemented | No issue yet |
 | A deployment is taken back | Implemented | The steps of the [deployment guide](../../deploy/README.md#gitops). No drill is recorded here |
 | A candidate reaches `dev` without a person | Not Implemented | A person runs `make deploy-dev` and opens the pull request |
@@ -69,7 +69,7 @@ Current.
 
 ## Next Steps
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): the two lists of what an image holds, and the check before a deployment.
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): the check of the provenance before a deployment.
 - [#493](https://github.com/chrysaor/jaypay-rs/issues/493): a scan of the gateway of a running stack for each candidate.
 - [#396](https://github.com/chrysaor/jaypay-rs/issues/396): a faster candidate.
 - [#194](https://github.com/chrysaor/jaypay-rs/issues/194) and [#129](https://github.com/chrysaor/jaypay-rs/issues/129): the environment repository.

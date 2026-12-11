@@ -147,6 +147,63 @@ jobs:
           subject-digest: ${{ matrix.digest }}
           push-to-registry: true
 
+  sbom:
+    if: github.ref_type == 'branch'
+    needs: [candidate]
+    strategy:
+      matrix:
+        include: ${{ fromJSON(needs.candidate.outputs.subjects) }}
+    name: sbom (${{ matrix.image }})
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Log in to ghcr.io
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ACTOR: ${{ github.actor }}
+        run: echo "$TOKEN" | docker login ghcr.io --username "$ACTOR" --password-stdin
+      - name: Write the CycloneDX and the SPDX list of each platform
+        env:
+          REPOSITORY: ${{ matrix.name }}
+          IMAGE: ${{ matrix.image }}
+          AMD64: ${{ matrix.platforms.amd64 }}
+          ARM64: ${{ matrix.platforms.arm64 }}
+        run: |
+          make sboms IMAGE="$REPOSITORY@$AMD64" NAME="$IMAGE-amd64"
+          make sboms IMAGE="$REPOSITORY@$ARM64" NAME="$IMAGE-arm64"
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.amd64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-amd64.cyclonedx.json
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.amd64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-amd64.spdx-json.json
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.arm64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-arm64.cyclonedx.json
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-name: ${{ matrix.name }}
+          subject-digest: ${{ matrix.platforms.arm64 }}
+          sbom-path: build/sbom/${{ matrix.image }}-arm64.spdx-json.json
+          push-to-registry: true
+
   release:
     if: github.ref_type == 'tag'
     needs: [version]
