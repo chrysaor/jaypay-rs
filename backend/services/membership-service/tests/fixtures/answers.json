@@ -1,0 +1,1075 @@
+[
+  {
+    "ask": "POST /memberships application/json {\"address\":\"Seoul\",\"corp\":true,\"email\":\"kim@example.com\",\"name\":\"Kim\",\"password\":\"{generated}\"}",
+    "body": {
+      "address": "Seoul",
+      "corp": true,
+      "email": "kim@example.com",
+      "membershipId": "1",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {\"address\":\"Seoul\",\"corp\":false,\"email\":\"lee@example.com\",\"name\":\"Lee_1\",\"password\":\"{generated}\"}",
+    "body": {
+      "address": "Seoul",
+      "corp": false,
+      "email": "lee@example.com",
+      "membershipId": "2",
+      "name": "Lee_1",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {\"address\":\"Busan\",\"corp\":true,\"email\":\"park@example.com\",\"name\":\"Park\",\"password\":\"{generated}\"}",
+    "body": {
+      "address": "Busan",
+      "corp": true,
+      "email": "park@example.com",
+      "membershipId": "3",
+      "name": "Park",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {\"address\":\"Busan\",\"corp\":false,\"email\":\"choi@example.com\",\"name\":\"Choi\",\"password\":\"{generated}\"}",
+    "body": {
+      "address": "Busan",
+      "corp": false,
+      "email": "choi@example.com",
+      "membershipId": "4",
+      "name": "Choi",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/1",
+    "body": {
+      "address": "Seoul",
+      "corp": true,
+      "email": "kim@example.com",
+      "membershipId": "1",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/+1",
+    "body": {
+      "address": "Seoul",
+      "corp": true,
+      "email": "kim@example.com",
+      "membershipId": "1",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/2",
+    "body": {
+      "address": "Seoul",
+      "corp": false,
+      "email": "lee@example.com",
+      "membershipId": "2",
+      "name": "Lee_1",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/3",
+    "body": {
+      "address": "Busan",
+      "corp": true,
+      "email": "park@example.com",
+      "membershipId": "3",
+      "name": "Park",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/4",
+    "body": {
+      "address": "Busan",
+      "corp": false,
+      "email": "choi@example.com",
+      "membershipId": "4",
+      "name": "Choi",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/7",
+    "body": "",
+    "status": 404
+  },
+  {
+    "ask": "GET /memberships/x",
+    "body": "",
+    "status": 404
+  },
+  {
+    "ask": "GET /memberships/1/name",
+    "body": {
+      "corp": true,
+      "membershipId": "1",
+      "name": "Kim"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/4/name",
+    "body": {
+      "corp": false,
+      "membershipId": "4",
+      "name": "Choi"
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/7/name",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id 7."
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /memberships/x/name",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id x."
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /memberships/merchants",
+    "body": [
+      {
+        "corp": true,
+        "membershipId": "1",
+        "name": "Kim"
+      },
+      {
+        "corp": true,
+        "membershipId": "3",
+        "name": "Park"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/address/Seoul",
+    "body": [
+      {
+        "address": "Seoul",
+        "corp": true,
+        "email": "kim@example.com",
+        "membershipId": "1",
+        "name": "Kim",
+        "valid": true
+      },
+      {
+        "address": "Seoul",
+        "corp": false,
+        "email": "lee@example.com",
+        "membershipId": "2",
+        "name": "Lee_1",
+        "valid": true
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/address/Busan",
+    "body": [
+      {
+        "address": "Busan",
+        "corp": true,
+        "email": "park@example.com",
+        "membershipId": "3",
+        "name": "Park",
+        "valid": true
+      },
+      {
+        "address": "Busan",
+        "corp": false,
+        "email": "choi@example.com",
+        "membershipId": "4",
+        "name": "Choi",
+        "valid": true
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/address/Jeju",
+    "body": [],
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships",
+    "body": {
+      "members": [
+        {
+          "corp": false,
+          "membershipId": "4",
+          "name": "Choi",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "3",
+          "name": "Park",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "2",
+          "name": "Lee_1",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "1",
+          "name": "Kim",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 20,
+      "total": 4
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=l&size=1",
+    "body": {
+      "members": [
+        {
+          "corp": false,
+          "membershipId": "2",
+          "name": "Lee_1",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 1,
+      "total": 1
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=_",
+    "body": {
+      "members": [
+        {
+          "corp": false,
+          "membershipId": "2",
+          "name": "Lee_1",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 20,
+      "total": 1
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=%20KIM%20",
+    "body": {
+      "members": [
+        {
+          "corp": true,
+          "membershipId": "1",
+          "name": "Kim",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 20,
+      "total": 1
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=4",
+    "body": {
+      "members": [
+        {
+          "corp": false,
+          "membershipId": "4",
+          "name": "Choi",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 20,
+      "total": 1
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=4&page=1",
+    "body": {
+      "members": [],
+      "page": 1,
+      "size": 20,
+      "total": 1
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=99999999999999999999",
+    "body": {
+      "members": [],
+      "page": 0,
+      "size": 20,
+      "total": 0
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?page=-1&size=0",
+    "body": {
+      "members": [
+        {
+          "corp": false,
+          "membershipId": "4",
+          "name": "Choi",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 1,
+      "total": 4
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?page=&size=1000",
+    "body": {
+      "members": [
+        {
+          "corp": false,
+          "membershipId": "4",
+          "name": "Choi",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "3",
+          "name": "Park",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "2",
+          "name": "Lee_1",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "1",
+          "name": "Kim",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 100,
+      "total": 4
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?page=0x1&size=%201",
+    "body": {
+      "members": [
+        {
+          "corp": true,
+          "membershipId": "3",
+          "name": "Park",
+          "valid": true
+        }
+      ],
+      "page": 1,
+      "size": 1,
+      "total": 4
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?search=a&search=b",
+    "body": {
+      "members": [],
+      "page": 0,
+      "size": 20,
+      "total": 0
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?page=1&page=x",
+    "body": {
+      "members": [],
+      "page": 1,
+      "size": 20,
+      "total": 4
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships?page=one",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "GET /memberships?size=1.5",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "GET /memberships/1/name/x",
+    "body": {
+      "error": "Not Found",
+      "path": "/memberships/1/name/x",
+      "status": 404,
+      "timestamp": "{time}"
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /memberships/",
+    "body": {
+      "error": "Not Found",
+      "path": "/memberships/",
+      "status": 404,
+      "timestamp": "{time}"
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /memberships/1 x-jaypay-customer-site=true x-jaypay-member-id=1",
+    "body": {
+      "address": "Seoul",
+      "corp": true,
+      "email": "kim@example.com",
+      "membershipId": "1",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /memberships/2 x-jaypay-customer-site=true x-jaypay-member-id=1",
+    "body": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "status": 403
+  },
+  {
+    "ask": "GET /memberships x-jaypay-customer-site=true x-jaypay-member-id=1",
+    "body": {
+      "error": "NOT_YOUR_MEMBERSHIP",
+      "message": "You are signed in as another member."
+    },
+    "status": 403
+  },
+  {
+    "ask": "GET /memberships/2/name x-jaypay-customer-site=true x-jaypay-member-id=1",
+    "body": {
+      "corp": false,
+      "membershipId": "2",
+      "name": "Lee_1"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {}",
+    "body": {
+      "error": "NAME_REQUIRED",
+      "message": "Send a name that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {}",
+    "body": {
+      "error": "MEMBERSHIP_ID_REQUIRED",
+      "message": "Send the id of the membership to change."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"membershipId\":\" \",\"name\":\"Kim\"}",
+    "body": {
+      "error": "EMAIL_REQUIRED",
+      "message": "Send an email address that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"membershipId\":\" \",\"name\":\"Kim\"}",
+    "body": {
+      "error": "MEMBERSHIP_ID_REQUIRED",
+      "message": "Send the id of the membership to change."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"membershipId\":\"1\",\"name\":\" \\t\",\"valid\":true}",
+    "body": {
+      "error": "NAME_REQUIRED",
+      "message": "Send a name that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"membershipId\":\"1\",\"name\":\" \\t\",\"valid\":true}",
+    "body": {
+      "error": "NAME_REQUIRED",
+      "message": "Send a name that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"membershipId\":\"1\",\"name\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"valid\":true}",
+    "body": {
+      "error": "NAME_TOO_LONG",
+      "message": "Send a name of at most 255 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"membershipId\":\"1\",\"name\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"valid\":true}",
+    "body": {
+      "error": "NAME_TOO_LONG",
+      "message": "Send a name of at most 255 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"membershipId\":\"1\",\"name\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"valid\":true}",
+    "body": {
+      "error": "NAME_TOO_LONG",
+      "message": "Send a name of at most 255 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"membershipId\":\"1\",\"name\":\"😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀😀\",\"valid\":true}",
+    "body": {
+      "error": "NAME_TOO_LONG",
+      "message": "Send a name of at most 255 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"email\":\"kim@example\",\"membershipId\":\"1\",\"name\":\"Kim\",\"valid\":true}",
+    "body": {
+      "error": "EMAIL_MALFORMED",
+      "message": "Send an email address of the form name@example.com."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"email\":\"kim@example\",\"membershipId\":\"1\",\"name\":\"Kim\",\"valid\":true}",
+    "body": {
+      "error": "EMAIL_MALFORMED",
+      "message": "Send an email address of the form name@example.com."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"email\":\"kim @example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"valid\":true}",
+    "body": {
+      "error": "EMAIL_MALFORMED",
+      "message": "Send an email address of the form name@example.com."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"email\":\"kim @example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"valid\":true}",
+    "body": {
+      "error": "EMAIL_MALFORMED",
+      "message": "Send an email address of the form name@example.com."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"email\":\"kim@exa.mple..com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"valid\":true}",
+    "body": {
+      "error": "EMAIL_MALFORMED",
+      "message": "Send an email address of the form name@example.com."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"email\":\"kim@exa.mple..com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"valid\":true}",
+    "body": {
+      "error": "EMAIL_MALFORMED",
+      "message": "Send an email address of the form name@example.com."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\" \",\"valid\":true}",
+    "body": {
+      "error": "PASSWORD_REQUIRED",
+      "message": "Send a password."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\" \",\"valid\":true}",
+    "body": {
+      "error": "ADDRESS_REQUIRED",
+      "message": "Send an address that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"address\":\" \",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":false}",
+    "body": {
+      "address": " ",
+      "corp": false,
+      "email": "kim@example.com",
+      "membershipId": "5",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"address\":\" \",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":false}",
+    "body": {
+      "error": "MEMBERSHIP_MUST_STAY_VALID",
+      "message": "A membership cannot be made invalid, so nothing changed."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"address\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":true}",
+    "body": {
+      "error": "ADDRESS_TOO_LONG",
+      "message": "Send an address of at most 255 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"address\":\"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":true}",
+    "body": {
+      "error": "ADDRESS_TOO_LONG",
+      "message": "Send an address of at most 255 characters."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"address\":\" \",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":false}",
+    "body": {
+      "error": "ADDRESS_REQUIRED",
+      "message": "Send an address that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"address\":\" \",\"email\":\"kim@example.com\",\"membershipId\":\"1\",\"name\":\"Kim\",\"password\":\"{generated}\",\"valid\":false}",
+    "body": {
+      "error": "ADDRESS_REQUIRED",
+      "message": "Send an address that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json ",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json ",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json not json",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json not json",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json []",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json []",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json \"Kim\"",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json \"Kim\"",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json null",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json null",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":{\"first\":\"Kim\"}}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"name\":{\"first\":\"Kim\"}}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":[\"Kim\"]}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"name\":[\"Kim\"]}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"corp\":\"maybe\"}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"corp\":\"maybe\"}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"corp\":1.5}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"corp\":1.5}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"corp\":[true]}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"corp\":[true]}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"valid\":{}}",
+    "body": {
+      "error": "NAME_REQUIRED",
+      "message": "Send a name that is not blank."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"valid\":{}}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":\"Kim\",}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /memberships/1 x-jaypay-staff=operator-kim application/json {\"name\":\"Kim\",}",
+    "body": {
+      "error": "Bad Request",
+      "path": "/memberships/1",
+      "status": 400,
+      "timestamp": "{time}"
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":\"Kim\",\"email\":\"kim@example.com\",\"password\":\"{generated}\",\"address\":\"Seoul\",\"corp\":true,\"isCorp\":false,\"unknown\":[1]}",
+    "body": {
+      "address": "Seoul",
+      "corp": true,
+      "email": "kim@example.com",
+      "membershipId": "6",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":\"Kim\",\"email\":\"kim@example.com\",\"password\":\"{generated}\",\"address\":\"Seoul\",\"corp\":false,\"valid\":false}",
+    "body": {
+      "address": "Seoul",
+      "corp": false,
+      "email": "kim@example.com",
+      "membershipId": "7",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":\"Kim\",\"email\":\"kim@example.com\",\"password\":\"{generated}\",\"address\":\"Seoul\",\"corp\":null}",
+    "body": {
+      "address": "Seoul",
+      "corp": false,
+      "email": "kim@example.com",
+      "membershipId": "8",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships application/json {\"name\":\"Kim\",\"email\":\"kim@example.com\",\"password\":\"{generated}\",\"address\":\"Seoul\",\"corp\":true}",
+    "body": {
+      "address": "Seoul",
+      "corp": true,
+      "email": "kim@example.com",
+      "membershipId": "9",
+      "name": "Kim",
+      "valid": true
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /memberships text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/memberships",
+      "status": 415,
+      "timestamp": "{time}"
+    },
+    "status": 415
+  },
+  {
+    "ask": "POST /memberships/login application/json {}",
+    "body": {
+      "error": "Method Not Allowed",
+      "path": "/memberships/login",
+      "status": 405,
+      "timestamp": "{time}"
+    },
+    "status": 405
+  },
+  {
+    "ask": "GET /memberships",
+    "body": {
+      "members": [
+        {
+          "corp": true,
+          "membershipId": "9",
+          "name": "Kim",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "8",
+          "name": "Kim",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "7",
+          "name": "Kim",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "6",
+          "name": "Kim",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "5",
+          "name": "Kim",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "4",
+          "name": "Choi",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "3",
+          "name": "Park",
+          "valid": true
+        },
+        {
+          "corp": false,
+          "membershipId": "2",
+          "name": "Lee_1",
+          "valid": true
+        },
+        {
+          "corp": true,
+          "membershipId": "1",
+          "name": "Kim",
+          "valid": true
+        }
+      ],
+      "page": 0,
+      "size": 20,
+      "total": 9
+    },
+    "status": 200
+  }
+]
