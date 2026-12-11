@@ -192,7 +192,7 @@ async fn a_change_is_checked_like_a_sign_up_without_the_password_and_may_not_mak
 }
 
 #[tokio::test]
-async fn a_change_of_a_member_that_is_not_stored_fails_like_the_java_image_after_keycloak() {
+async fn a_change_of_a_member_that_is_not_stored_fails_after_keycloak_until_issue_497() {
     let service = Membership::start().await;
 
     for named in ["404", "x7"] {

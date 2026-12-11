@@ -1,0 +1,458 @@
+[
+  {
+    "ask": "GET /payment/history/9001",
+    "body": [
+      {
+        "approvedAt": "{time}",
+        "fee": 25,
+        "feeRateBasisPoints": 250,
+        "franchiseId": "9003",
+        "paymentId": 2,
+        "paymentStatus": "PAID",
+        "payout": 975,
+        "requestId": "answers-paid",
+        "requestMembershipId": "9001",
+        "requestPrice": 1000,
+        "requestedAt": "{time}"
+      },
+      {
+        "approvedAt": "{time}",
+        "fee": 75,
+        "feeRateBasisPoints": 250,
+        "franchiseId": "9005",
+        "paymentId": 1,
+        "paymentStatus": "SETTLED",
+        "payout": 2925,
+        "requestId": "answers-settled",
+        "requestMembershipId": "9001",
+        "requestPrice": 3000,
+        "requestedAt": "{time}"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /payment/history/9002",
+    "body": [
+      {
+        "approvedAt": null,
+        "fee": 25,
+        "feeRateBasisPoints": 250,
+        "franchiseId": "9003",
+        "paymentId": 3,
+        "paymentStatus": "FAILED",
+        "payout": 975,
+        "requestId": "answers-failed",
+        "requestMembershipId": "9002",
+        "requestPrice": 1000,
+        "requestedAt": "{time}"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /payment/history/12345",
+    "body": [],
+    "status": 200
+  },
+  {
+    "ask": "GET /payment/history/not-a-number",
+    "body": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "GET /payment/normal-status",
+    "body": [
+      {
+        "approvedAt": "{time}",
+        "fee": 25,
+        "feeRateBasisPoints": 250,
+        "franchiseId": "9003",
+        "paymentId": 2,
+        "paymentStatus": "PAID",
+        "payout": 975,
+        "requestId": "answers-paid",
+        "requestMembershipId": "9001",
+        "requestPrice": 1000,
+        "requestedAt": "{time}"
+      }
+    ],
+    "status": 200
+  },
+  {
+    "ask": "GET /merchants/12345",
+    "body": {
+      "error": "MERCHANT_NOT_FOUND",
+      "message": "The merchantId names no merchant."
+    },
+    "status": 404
+  },
+  {
+    "ask": "GET /merchants/not-a-number",
+    "body": {
+      "error": "INVALID_MERCHANT_ID",
+      "message": "Send the merchantId as the member number of a corporate member."
+    },
+    "status": 400
+  },
+  {
+    "ask": "GET /settlement/payout-stop",
+    "body": {
+      "cause": "LEDGER_DOES_NOT_RECONCILE",
+      "liftReason": null,
+      "liftReasonCode": null,
+      "liftReference": null,
+      "liftedAt": null,
+      "liftedBy": null,
+      "merchantId": null,
+      "reason": "the ledger does not reconcile: difference 0, unbalancedEntries 0, mismatchedWalletCount 3",
+      "reasonCode": null,
+      "reference": null,
+      "stopped": true,
+      "stoppedAt": "{time}",
+      "stoppedBy": null
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /merchants/9003",
+    "body": {
+      "feeRateBasisPoints": 250,
+      "merchantId": "9003",
+      "merchantStatus": "ACTIVE",
+      "suspendedAt": null,
+      "suspensionReason": null,
+      "suspensionReasonCode": null
+    },
+    "status": 200
+  },
+  {
+    "ask": "GET /merchants/9004",
+    "body": {
+      "feeRateBasisPoints": 120,
+      "merchantId": "9004",
+      "merchantStatus": "SUSPENDED",
+      "suspendedAt": "{time}",
+      "suspensionReason": "The merchant asked for it",
+      "suspensionReasonCode": "CUSTOMER_REQUEST"
+    },
+    "status": 200
+  },
+  {
+    "ask": "POST /payment/request application/json ",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json null",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json []",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json \"text\"",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":-1000}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a requestPrice that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":0}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a requestPrice that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":10000001}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a requestPrice that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":1.5}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a requestPrice that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":\"ten\"}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":null}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a requestPrice that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":9223372036854775808}",
+    "body": {
+      "error": "INVALID_AMOUNT",
+      "message": "Send a requestPrice that is a whole number from 1 to 10000000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":true}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"refused-1\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":{}}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"has spaces\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":\"rrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrrr\",\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST_ID",
+      "message": "Send a requestId of 1 to 64 letters, digits, '-' or '_'."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request application/json {\"requestId\":[\"r\"],\"requestMembershipId\":\"9001\",\"franchiseId\":\"9003\",\"requestPrice\":1000}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json ",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {}",
+    "body": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"one\"}",
+    "body": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":null}",
+    "body": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"-1\"}",
+    "body": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"9999999999999999999\"}",
+    "body": {
+      "error": "INVALID_PAYMENT_ID",
+      "message": "Send the paymentId as a number."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"999999999\"}",
+    "body": {
+      "error": "PAYMENT_NOT_FOUND",
+      "message": "No payment has this paymentId."
+    },
+    "status": 404
+  },
+  {
+    "ask": "POST /payment/finish-settlement application/json {\"paymentId\":\"3\"}",
+    "body": {
+      "error": "PAYMENT_NOT_PAID",
+      "message": "Only a paid payment can be settled."
+    },
+    "status": 409
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":-1,\"merchantStatus\":\"ACTIVE\"}",
+    "body": {
+      "error": "INVALID_FEE_RATE",
+      "message": "Send a feeRateBasisPoints that is a whole number from 0 to 1000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":10001,\"merchantStatus\":\"ACTIVE\"}",
+    "body": {
+      "error": "INVALID_FEE_RATE",
+      "message": "Send a feeRateBasisPoints that is a whole number from 0 to 1000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":1.5,\"merchantStatus\":\"ACTIVE\"}",
+    "body": {
+      "error": "INVALID_FEE_RATE",
+      "message": "Send a feeRateBasisPoints that is a whole number from 0 to 1000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"merchantStatus\":\"ACTIVE\"}",
+    "body": {
+      "error": "INVALID_FEE_RATE",
+      "message": "Send a feeRateBasisPoints that is a whole number from 0 to 1000."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":250,\"merchantStatus\":\"CLOSED\"}",
+    "body": {
+      "error": "INVALID_MERCHANT_STATUS",
+      "message": "Send a merchantStatus of ACTIVE or SUSPENDED."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":250}",
+    "body": {
+      "error": "INVALID_MERCHANT_STATUS",
+      "message": "Send a merchantStatus of ACTIVE or SUSPENDED."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":\"ten\",\"merchantStatus\":\"ACTIVE\"}",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {\"feeRateBasisPoints\":250,\"merchantStatus\":\"active\"}",
+    "body": {
+      "error": "INVALID_MERCHANT_STATUS",
+      "message": "Send a merchantStatus of ACTIVE or SUSPENDED."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json ",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json {",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "PUT /merchants/9003 application/json []",
+    "body": {
+      "error": "INVALID_REQUEST",
+      "message": "Send a JSON body with the fields this endpoint documents."
+    },
+    "status": 400
+  },
+  {
+    "ask": "POST /payment/request text/plain {}",
+    "body": {
+      "error": "Unsupported Media Type",
+      "path": "/payment/request",
+      "status": 415,
+      "timestamp": "{time}"
+    },
+    "status": 415
+  }
+]
