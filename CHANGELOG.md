@@ -10,6 +10,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 - The documents say what each service does in its own terms and no longer by comparison with the Java version, `docs/java-to-rust.md` is gone, and the size, memory and start of a service as measured at 0.10.0 are in `docs/architecture.md` ([#410](https://github.com/chrysaor/jaypay-rs/issues/410))
 - `docs/system-reference.md` is half its length. The table of the failure paths between services is in `docs/observability.md`, and how a service proves its name is in `SECURITY.md`. The table of the services, which the README holds, the summary of the observability and the measurements of the release 0.10.0 are gone ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 - `docs/limitations.md` no longer lists what stopped being true: that a paid payment cannot be refunded, the tables and the rows of the versions before 0.10.0, and five limits it named twice ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
+- `docs/load.md` keeps the newest measurement of each flow and what is still open. The top-ups of 2026-12-09 and 2026-12-10, which the measurement of 2026-12-11 replaced, are no longer in it ([#524](https://github.com/chrysaor/jaypay-rs/issues/524))
 
 ### Security
 
