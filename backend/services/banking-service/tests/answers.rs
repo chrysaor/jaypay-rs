@@ -13,7 +13,6 @@ const SITE_1: &[(&str, &str)] = &[
     ("x-jaypay-member-id", "1"),
 ];
 const SITE: &[(&str, &str)] = &[("x-jaypay-customer-site", "true")];
-const ANSWERED_WITH_AN_EMPTY_200_UNTIL_ISSUE_498: [usize; 4] = [1, 2, 9, 10];
 const POSTS: [&str; 4] = [
     "/banking/firmbanking/request",
     "/banking/account/register",
@@ -190,10 +189,8 @@ async fn answers_every_read_and_every_refused_request_as_written() {
             asks.push(post(path, body));
         }
     }
-    for (number, body) in registration_bodies().into_iter().enumerate() {
-        if !ANSWERED_WITH_AN_EMPTY_200_UNTIL_ISSUE_498.contains(&number) {
-            asks.push(post("/banking/account/register", body.clone()));
-        }
+    for body in registration_bodies() {
+        asks.push(post("/banking/account/register", body.clone()));
         asks.push(post("/banking/info", body));
     }
     for body in [

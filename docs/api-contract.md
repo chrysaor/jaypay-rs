@@ -218,7 +218,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 
 ### GET `/banking/account/{membershipId}`
 
-`GET /banking/account/{membershipId}` returns the registered account of a member, or 404 when the member has no registered account.
+`GET /banking/account/{membershipId}` returns the registered account of a member, or 404 `BANK_ACCOUNT_NOT_FOUND` when the member has no registered account.
 
 Request body: none
 
@@ -433,7 +433,7 @@ Response body: `object`
 
 ### POST `/banking/account/register`
 
-`POST /banking/account/register` registers a bank account for a member.
+`POST /banking/account/register` registers a bank account for a member. It answers 400 `INVALID_MEMBERSHIP_ID` when `membershipId` is missing or no member number, 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank, and 400 `VALID_REQUIRED` when `valid` is missing, each before it asks about the member. It answers 404 `MEMBERSHIP_NOT_FOUND` for a member that membership-service does not know, 409 `MEMBERSHIP_NOT_VALID` for a member that is not valid, 400 `BANK_ACCOUNT_REFUSED` when the bank does not know the account, and 503 `MEMBERSHIP_NOT_CONFIRMED` when the member could not be checked. None of these registers anything.
 
 Registering an account checks the member, asks the fake bank whether the account exists, and stores the account. The `-eda` variant skips the two checks and stores the account before it answers.
 
@@ -622,7 +622,7 @@ Response body: `object`
 
 ### POST `/banking/info`
 
-`POST /banking/info` asks the fake bank whether an account is valid.
+`POST /banking/info` asks the fake bank whether an account is valid. It answers 400 `INVALID_BANK_ACCOUNT` when the bank name or the account number is missing or blank.
 
 Request body: `object`
 

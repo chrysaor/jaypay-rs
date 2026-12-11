@@ -23,6 +23,9 @@ pub struct MembershipNotConfirmed;
 #[derive(Debug, PartialEq, Eq)]
 pub enum RegisterFailed {
     MembershipNotConfirmed,
+    NoMember,
+    MemberNotValid,
+    AccountRefused,
     StoreFailed,
 }
 
@@ -71,11 +74,18 @@ pub trait Bank: Send + Sync {
     fn cancel(&self, request_id: &str) -> impl Future<Output = Option<BankLookup>> + Send;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Member {
+    Valid,
+    NotValid,
+    NotFound,
+}
+
 pub trait Members: Send + Sync {
-    fn is_valid(
+    fn find(
         &self,
-        membership_id: Option<&str>,
-    ) -> impl Future<Output = Result<bool, MembershipNotConfirmed>> + Send;
+        membership_id: &str,
+    ) -> impl Future<Output = Result<Member, MembershipNotConfirmed>> + Send;
 }
 
 pub trait Accounts: Send + Sync {
@@ -257,22 +267,21 @@ impl<S: Accounts + Transfers, B: Bank, M: Members> BankingService<S, B, M> {
         &self,
         registration: &Registration,
         by: &ChangedBy,
-    ) -> Result<Option<RegisteredBankAccount>, RegisterFailed> {
-        if !self
-            .members
-            .is_valid(registration.membership_id.as_deref())
-            .await?
-        {
-            return Ok(None);
+    ) -> Result<RegisteredBankAccount, RegisterFailed> {
+        let membership_id = registration.membership_id.as_deref().unwrap_or_default();
+        match self.members.find(membership_id).await? {
+            Member::Valid => {}
+            Member::NotValid => return Err(RegisterFailed::MemberNotValid),
+            Member::NotFound => return Err(RegisterFailed::NoMember),
         }
         let account = self.bank.account_info(
             registration.bank_name.clone(),
             registration.bank_account_number.clone(),
         );
         if !account.valid {
-            return Ok(None);
+            return Err(RegisterFailed::AccountRefused);
         }
-        Ok(Some(self.store.add(registration, by).await?))
+        Ok(self.store.add(registration, by).await?)
     }
 
     pub async fn register_unchecked(

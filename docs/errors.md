@@ -26,6 +26,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `APPROVAL_NOT_WAITING` | 409 | every service | This request no longer waits for approval, so nothing changed. Read it again to see how it ended. | Read the record again before another attempt. Nothing changed. |
 | `APPROVAL_OF_OWN_REQUEST` | 403 | every service | Nobody approves or refuses their own request. Ask another staff member, or cancel it. | Do not send it again as the same caller. |
 | `BANK_ACCOUNT_NOT_CONFIRMED` | 503 | remittance-service | The bank account could not be checked, so nothing changed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
+| `BANK_ACCOUNT_NOT_FOUND` | 404 | banking-service | No bank account is registered for the member …. | Check the id. |
+| `BANK_ACCOUNT_REFUSED` | 400 | banking-service | The bank does not know this account, so nothing was registered. | Change the request. The same request gets the same answer. |
 | `BANK_ANSWERED` | 409 | payment-service | The bank answered the inquiry made before the close, so the payout follows the bank and nothing was closed. | Read the record again before another attempt. Nothing changed. |
 | `BANK_ANSWER_UNKNOWN` | 409 | remittance-service | The bank still processes the transfer, or the inquiry did not reach it, so the sender is not refunded. The sweep asks the bank again, and the review list says what it answered. | Read the record again before another attempt. Nothing changed. |
 | `BANK_CLAIM_ANSWERED_OTHERWISE` | 409 | money-service | The claim was already answered as …, so nothing changed. | Read the record again before another attempt. Nothing changed. |
@@ -68,7 +70,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_FEE` | 400 | money-service | Send a fee that is a whole number from 0 to …, or no fee. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE_RATE` | 400 | payment-service | Send a feeRateBasisPoints that is a whole number from 0 to 1000. | Change the request. The same request gets the same answer. |
 | `INVALID_FLOW_TYPE` | 400 | event-flow-service | Ask for one of the flow types [RECHARGE, REMITTANCE, PAYMENT, SETTLEMENT], or for none. | Change the request. The same request gets the same answer. |
-| `INVALID_MEMBERSHIP_ID` | 400 | money-service, payment-service, remittance-service | Send the … as a member number. | Change the request. The same request gets the same answer. |
+| `INVALID_MEMBERSHIP_ID` | 400 | banking-service, money-service, payment-service, remittance-service | Send the … as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_MEMO` | 400 | payment-service | Send a memo of at most 500 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT` | 400 | payment-service | merchantId is the whole member number of a merchant. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT_ID` | 400 | payment-service | Send the merchantId as the member number of a corporate member. | Change the request. The same request gets the same answer. |
@@ -101,7 +103,8 @@ Send a request that moves money again under the same request id. A repeat then m
 | `MEMBERSHIP_ID_REQUIRED` | 400 | membership-service | Send the id of the membership to change. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_MUST_STAY_VALID` | 400 | membership-service | A membership cannot be made invalid, so nothing changed. | Change the request. The same request gets the same answer. |
 | `MEMBERSHIP_NOT_CONFIRMED` | 503 | banking-service, money-service, payment-service, remittance-service | The member could not be checked, so nothing was registered. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
-| `MEMBERSHIP_NOT_FOUND` | 404 | membership-service | No membership has the id …. | Check the id. |
+| `MEMBERSHIP_NOT_FOUND` | 404 | banking-service, membership-service | No membership has the id …. | Check the id. |
+| `MEMBERSHIP_NOT_VALID` | 409 | banking-service | The member is not valid, so nothing was registered. | Read the record again before another attempt. Nothing changed. |
 | `MERCHANT_NOT_FOUND` | 404 | payment-service | The merchantId names no merchant. | Check the id. |
 | `MERCHANT_SUSPENDED` | 400 | payment-service | The merchant is switched off and takes no payments. | Change the request. The same request gets the same answer. |
 | `MESSAGE_BEING_SENT` | 409 | money-service | A sender has this message right now, so it was not cancelled. Send the request again in a minute. | Read the record again before another attempt. Nothing changed. |
@@ -206,6 +209,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `TRANSFER_NOT_CANCELLED` | 503 | payment-service | banking-service could not cancel the transfer of the payout or close it as not paid, so nothing was closed. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `TRANSFER_NOT_CONFIRMED` | 503 | banking-service | The bank did not confirm the transfer. Send the same request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `UNPAID_REASON_UNKNOWN` | 400 | payment-service | Send reason as one of the reasons the list of the unpaid payments answers, or leave it out for every reason. | Change the request. The same request gets the same answer. |
+| `VALID_REQUIRED` | 400 | banking-service | Send valid as true or false. | Change the request. The same request gets the same answer. |
 | `VIEW_NOT_OPEN` | 403 | payment-service | Your settlement role or your groups do not open this view of the settlement site. | Do not send it again as the same caller. |
 | `VIEW_NOT_REGISTERED` | 403 | payment-service | No view of the settlement site holds this route, so nobody may call it. | Do not send it again as the same caller. |
 | `VOID_NOT_CONFIRMED` | 503 | payment-service, remittance-service | money-service did not say what became of the debit, so the payment stays in review. Close it again once money-service answers. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |

@@ -64,4 +64,3 @@ flowchart TB
 - [#344](https://github.com/chrysaor/jaypay-rs/issues/344): 遅いスタック。
 - [#343](https://github.com/chrysaor/jaypay-rs/issues/343): ブラウザーテスト。
 - [#245](https://github.com/chrysaor/jaypay-rs/issues/245): OpenAPI。
-- [#498](https://github.com/chrysaor/jaypay-rs/issues/498): リクエストが誤っているのに 500 や空の本文で答える場合。

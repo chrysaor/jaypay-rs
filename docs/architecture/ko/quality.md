@@ -64,4 +64,3 @@ flowchart TB
 - [#344](https://github.com/chrysaor/jaypay-rs/issues/344): 느린 스택.
 - [#343](https://github.com/chrysaor/jaypay-rs/issues/343): 브라우저 테스트.
 - [#245](https://github.com/chrysaor/jaypay-rs/issues/245): OpenAPI.
-- [#498](https://github.com/chrysaor/jaypay-rs/issues/498): 요청이 잘못됐는데 500이나 빈 본문으로 답하는 경우.

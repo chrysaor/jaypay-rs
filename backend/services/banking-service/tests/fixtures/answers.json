@@ -107,17 +107,26 @@
   },
   {
     "ask": "GET /banking/account/9",
-    "body": "",
+    "body": {
+      "error": "BANK_ACCOUNT_NOT_FOUND",
+      "message": "No bank account is registered for the member 9."
+    },
     "status": 404
   },
   {
     "ask": "GET /banking/account/x",
-    "body": "",
+    "body": {
+      "error": "BANK_ACCOUNT_NOT_FOUND",
+      "message": "No bank account is registered for the member x."
+    },
     "status": 404
   },
   {
     "ask": "GET /banking/account/%20",
-    "body": "",
+    "body": {
+      "error": "BANK_ACCOUNT_NOT_FOUND",
+      "message": "No bank account is registered for the member  ."
+    },
     "status": 404
   },
   {
@@ -700,6 +709,14 @@
     "status": 200
   },
   {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"3\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_NOT_VALID",
+      "message": "The member is not valid, so nothing was registered."
+    },
+    "status": 409
+  },
+  {
     "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"3\",\"valid\":true}",
     "body": {
       "bankAccountNumber": "100-6",
@@ -707,6 +724,14 @@
       "valid": true
     },
     "status": 200
+  },
+  {
+    "ask": "POST /banking/account/register application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"404\",\"valid\":true}",
+    "body": {
+      "error": "MEMBERSHIP_NOT_FOUND",
+      "message": "No membership has the id 404."
+    },
+    "status": 404
   },
   {
     "ask": "POST /banking/info application/json {\"bankAccountNumber\":\"100-6\",\"bankName\":\"KB bank\",\"membershipId\":\"404\",\"valid\":true}",
@@ -775,14 +800,10 @@
   {
     "ask": "POST /banking/account/register application/json {\"membershipId\":\"1\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"isValid\":true}",
     "body": {
-      "aggregateIdentifier": "{aggregateIdentifier}",
-      "bankAccountNumber": "1",
-      "bankName": "KB",
-      "linkedStatusIsValid": false,
-      "membershipId": "1",
-      "registeredBankAccountId": "7"
+      "error": "VALID_REQUIRED",
+      "message": "Send valid as true or false."
     },
-    "status": 200
+    "status": 400
   },
   {
     "ask": "POST /banking/info application/json {\"membershipId\":\"1\",\"bankName\":\"KB\",\"bankAccountNumber\":\"1\",\"isValid\":true}",
@@ -833,6 +854,14 @@
     "status": 400
   },
   {
+    "ask": "POST /banking/account/register application/json {\"bankName\":\"KB\",\"bankAccountNumber\":\"1\"}",
+    "body": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "status": 400
+  },
+  {
     "ask": "POST /banking/info application/json {\"bankName\":\"KB\",\"bankAccountNumber\":\"1\"}",
     "body": {
       "bankAccountNumber": "1",
@@ -842,13 +871,20 @@
     "status": 200
   },
   {
+    "ask": "POST /banking/account/register application/json {}",
+    "body": {
+      "error": "INVALID_MEMBERSHIP_ID",
+      "message": "Send the membershipId as a member number."
+    },
+    "status": 400
+  },
+  {
     "ask": "POST /banking/info application/json {}",
     "body": {
-      "bankAccountNumber": null,
-      "bankName": null,
-      "valid": true
+      "error": "INVALID_BANK_ACCOUNT",
+      "message": "Send the bank name and account number of the checked account."
     },
-    "status": 200
+    "status": 400
   },
   {
     "ask": "POST /banking/account/register x-jaypay-customer-site=true x-jaypay-member-id=1 application/json {\"bankAccountNumber\":\"100-5\",\"bankName\":\"KB bank\",\"membershipId\":\"1\",\"valid\":true}",
@@ -858,7 +894,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "1",
-      "registeredBankAccountId": "8"
+      "registeredBankAccountId": "7"
     },
     "status": 200
   },
@@ -931,7 +967,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "1",
-      "registeredBankAccountId": "8"
+      "registeredBankAccountId": "7"
     },
     "status": 200
   },
@@ -943,7 +979,7 @@
       "bankName": "KB bank",
       "linkedStatusIsValid": true,
       "membershipId": "12",
-      "registeredBankAccountId": "9"
+      "registeredBankAccountId": "8"
     },
     "status": 200
   }

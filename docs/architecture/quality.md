@@ -64,4 +64,3 @@ The [retrospectives](../retrospectives/README.md) name the tests that were added
 - [#344](https://github.com/chrysaor/jaypay-rs/issues/344): the slow stack.
 - [#343](https://github.com/chrysaor/jaypay-rs/issues/343): the browser tests.
 - [#245](https://github.com/chrysaor/jaypay-rs/issues/245): OpenAPI.
-- [#498](https://github.com/chrysaor/jaypay-rs/issues/498): answers of banking-service that are a 500 or empty where the request is wrong.

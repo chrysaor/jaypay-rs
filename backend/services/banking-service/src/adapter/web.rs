@@ -213,7 +213,11 @@ async fn account<B: Bank + 'static>(
     }
     match banking.account_of(&membership_id).await {
         Ok(Some(account)) => Json(AccountResponse::from(&account)).into_response(),
-        Ok(None) => StatusCode::NOT_FOUND.into_response(),
+        Ok(None) => Rejection::new(
+            "BANK_ACCOUNT_NOT_FOUND",
+            format!("No bank account is registered for the member {membership_id}."),
+        )
+        .answer(StatusCode::NOT_FOUND),
         Err(StoreFailed) => store_failed(uri.path()),
     }
 }
@@ -236,7 +240,7 @@ struct RegistrationSent {
 fn registration(
     headers: &HeaderMap,
     body: &[u8],
-) -> Result<(Registration, ReasonSent), BodyRefused> {
+) -> Result<(Registration, Option<bool>, ReasonSent), BodyRefused> {
     let sent: RegistrationSent = body::read(headers, body)?;
     Ok((
         Registration {
@@ -245,8 +249,36 @@ fn registration(
             bank_account_number: sent.bank_account_number,
             valid: sent.valid.unwrap_or(false),
         },
+        sent.valid,
         sent.reason,
     ))
+}
+
+const LONGEST_MEMBER_NUMBER: usize = 18;
+
+fn checked(registration: Registration, valid: Option<bool>) -> Result<Registration, Rejection> {
+    let membership_id = registration
+        .membership_id
+        .filter(|id| {
+            (1..=LONGEST_MEMBER_NUMBER).contains(&id.len())
+                && id.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .ok_or_else(|| {
+            Rejection::new(
+                "INVALID_MEMBERSHIP_ID",
+                "Send the membershipId as a member number.",
+            )
+        })?;
+    let bank_name = present(registration.bank_name, "member's")?;
+    let bank_account_number = present(registration.bank_account_number, "member's")?;
+    let valid =
+        valid.ok_or_else(|| Rejection::new("VALID_REQUIRED", "Send valid as true or false."))?;
+    Ok(Registration {
+        membership_id: Some(membership_id),
+        bank_name: Some(bank_name),
+        bank_account_number: Some(bank_account_number),
+        valid,
+    })
 }
 
 fn changed_by(sent: ReasonSent, headers: &HeaderMap) -> Result<ChangedBy, Box<Response>> {
@@ -370,7 +402,7 @@ async fn register<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, reason) = match registration(&headers, &body) {
+    let (registration, valid, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
@@ -381,9 +413,28 @@ async fn register<B: Bank + 'static>(
         Ok(by) => by,
         Err(refused) => return *refused,
     };
+    let registration = match checked(registration, valid) {
+        Ok(registration) => registration,
+        Err(rejected) => return rejected.answer(StatusCode::BAD_REQUEST),
+    };
+    let member = registration.membership_id.clone().unwrap_or_default();
     match banking.register(&registration, &by).await {
-        Ok(Some(account)) => Json(AccountResponse::from(&account)).into_response(),
-        Ok(None) => StatusCode::OK.into_response(),
+        Ok(account) => Json(AccountResponse::from(&account)).into_response(),
+        Err(RegisterFailed::NoMember) => Rejection::new(
+            "MEMBERSHIP_NOT_FOUND",
+            format!("No membership has the id {member}."),
+        )
+        .answer(StatusCode::NOT_FOUND),
+        Err(RegisterFailed::MemberNotValid) => Rejection::new(
+            "MEMBERSHIP_NOT_VALID",
+            "The member is not valid, so nothing was registered.",
+        )
+        .answer(StatusCode::CONFLICT),
+        Err(RegisterFailed::AccountRefused) => Rejection::new(
+            "BANK_ACCOUNT_REFUSED",
+            "The bank does not know this account, so nothing was registered.",
+        )
+        .answer(StatusCode::BAD_REQUEST),
         Err(RegisterFailed::MembershipNotConfirmed) => Rejection::new(
             "MEMBERSHIP_NOT_CONFIRMED",
             "The member could not be checked, so nothing was registered. Send the same request again.",
@@ -400,7 +451,7 @@ async fn register_unchecked<B: Bank + 'static>(
     body: Bytes,
 ) -> Response {
     let path = uri.path();
-    let (registration, reason) = match registration(&headers, &body) {
+    let (registration, _, reason) = match registration(&headers, &body) {
         Ok(read) => read,
         Err(refused) => return refused.answer(path),
     };
@@ -428,10 +479,15 @@ async fn info<B: Bank + 'static>(
         Ok(sent) => sent,
         Err(refused) => return refused.answer(path),
     };
-    Json(InfoResponse::from(
-        banking.banking_info(bank_name, bank_account_number),
-    ))
-    .into_response()
+    let account = present(bank_name, "checked")
+        .and_then(|name| Ok((name, present(bank_account_number, "checked")?)));
+    match account {
+        Ok((name, number)) => Json(InfoResponse::from(
+            banking.banking_info(Some(name), Some(number)),
+        ))
+        .into_response(),
+        Err(rejected) => rejected.answer(StatusCode::BAD_REQUEST),
+    }
 }
 
 fn invalid_request() -> Response {
