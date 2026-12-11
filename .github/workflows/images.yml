@@ -1,4 +1,4 @@
-name: Third-party images
+name: Images
 
 on:
   schedule:
@@ -26,6 +26,9 @@ jobs:
   scan:
     runs-on: ubuntu-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      issues: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -55,4 +58,40 @@ jobs:
             echo "No image to scan: the pull request adds or changes none." | tee -a "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
-          make scan-third-party-images THIRD_PARTY_IMAGES="$images"
+          make scan-third-party-images THIRD_PARTY_IMAGES="$images" SCAN_RESULT="$RUNNER_TEMP/scan.json"
+
+      - name: Tell the alerts channel and open an issue
+        if: failure() && github.event_name != 'pull_request'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SECURITY_ALERTS_WEBHOOK_URL: ${{ secrets.SECURITY_ALERTS_WEBHOOK_URL }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/verify/security_notice.py scan-failed --what "the third-party images" --result "$RUNNER_TEMP/scan.json" --run "$RUN"
+
+  released:
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      packages: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan the images of the newest release
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ github.token }}
+        run: make scan-release-images SCAN_RESULT="$RUNNER_TEMP/scan.json"
+
+      - name: Tell the alerts channel and open an issue
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SECURITY_ALERTS_WEBHOOK_URL: ${{ secrets.SECURITY_ALERTS_WEBHOOK_URL }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/verify/security_notice.py scan-failed --what "the images of the newest release" --result "$RUNNER_TEMP/scan.json" --run "$RUN"

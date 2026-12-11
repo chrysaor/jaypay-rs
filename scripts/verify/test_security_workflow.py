@@ -71,6 +71,12 @@ class Gate(unittest.TestCase):
         found = problems(WORKFLOW.replace("github.event_name != 'pull_request' || steps", "steps"))
         self.assertEqual(found, ["the output scanned is not true on a push and on the weekly run"])
 
+    def test_the_job_that_tells_the_channel_stands_outside_the_gate_and_needs_what_the_gate_needs(self):
+        notice = "\n  notice:\n    needs: [changes, codeql, gitleaks]\n    if: always() && github.event_name == 'schedule'\n"
+        self.assertEqual(problems(WORKFLOW + notice), [])
+        found = problems(WORKFLOW + notice.replace("[changes, codeql, gitleaks]", "[changes, codeql]"))
+        self.assertEqual(found, ["the job notice does not need the jobs that security needs, so it does not name each job that failed"])
+
     def test_a_workflow_without_the_gate_is_named(self):
         self.assertEqual(problems("jobs:\n  codeql:\n    runs-on: ubuntu-latest\n"), ["security.yml has no job security"])
 

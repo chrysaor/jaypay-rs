@@ -370,6 +370,10 @@ dir=$(copy_repo security-gate)
 python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); open(path, "w").write(text.replace("trivy, gitleaks]", "trivy]"))' "$dir/.github/workflows/security.yml"
 expect actionlint fail "$dir" "the job security does not need gitleaks"
 
+dir=$(copy_repo security-notice)
+python3 -c 'import sys; path = sys.argv[1]; text = open(path).read(); head, tail = text.rsplit("  notice:", 1); open(path, "w").write(head + "  notice:" + tail.replace("trivy, gitleaks]", "trivy]"))' "$dir/.github/workflows/security.yml"
+expect actionlint fail "$dir" "the job notice does not need the jobs that security needs"
+
 dir=$(copy_repo charts-schema)
 perl -pi -e 's/containerPort:/containerPorts:/' "$dir/deploy/charts/service/templates/deployment.yaml"
 expect_later charts fail "$dir" containerPorts

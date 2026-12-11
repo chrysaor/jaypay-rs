@@ -24,6 +24,14 @@ def repository(reference):
     return f"{head}/{last.split(':', 1)[0]}" if head else last.split(":", 1)[0]
 
 
+def exception_image(reference, registry):
+    name = repository(reference)
+    released = f"{registry}/jaypay-rs-"
+    if registry and name.startswith(released):
+        return "jaypay/" + name[len(released):]
+    return name
+
+
 def working_tree_image(service):
     match = OURS.match(service.get("image") or "")
     if match and service.get("build"):
@@ -132,11 +140,11 @@ def overdue(item, today):
     return waited > datetime.timedelta(days=UNFIXED_FOR_AT_MOST[item["severity"]])
 
 
-def evaluate(image, report, exceptions, today):
+def evaluate(image, report, exceptions, today, named=None):
     result = {"image": image, "error": report is None, "blocked": [], "accepted": [], "unfixed": [], "informed": {}, "unused": []}
     if report is None:
         return result
-    own = {(e["id"], e["package"]): e for e in exceptions if e["image"] == repository(image)}
+    own = {(e["id"], e["package"]): e for e in exceptions if e["image"] == (named or repository(image))}
     used = set()
     for item in findings(report):
         if item["severity"] not in BLOCKING:
@@ -162,6 +170,10 @@ def evaluate(image, report, exceptions, today):
 
 def fails(results):
     return any(r["error"] or r["blocked"] or r["unused"] for r in results)
+
+
+def result_records(results):
+    return [{"image": r["image"], "blocked": len(r["blocked"]), "unused": len(r["unused"]), "error": r["error"]} for r in results]
 
 
 def unfixed_note(item):
@@ -206,8 +218,12 @@ def summary_markdown(results):
     return "\n".join(lines) + "\n"
 
 
-def trivy_command(args, image):
+def trivy_command(args, image, environment=None):
     command = ["docker", "run", "--rm", "-v", f"{args.cache}:/root/.cache/trivy"]
+    environment = os.environ if environment is None else environment
+    for name in ("TRIVY_USERNAME", "TRIVY_PASSWORD"):
+        if environment.get(name):
+            command += ["-e", name]
     if args.source == "docker":
         command += ["-v", "/var/run/docker.sock:/var/run/docker.sock"]
     command += [args.trivy, "image", "--format", "json", "--quiet", "--scanners", "vuln", "--image-src", args.source]
@@ -284,8 +300,11 @@ def scan_command(args):
         sys.exit("image-scan: no image to scan")
     results = []
     for image in args.images:
-        results.append(evaluate(image, trivy_report(args, image), exceptions, today()))
+        results.append(evaluate(image, trivy_report(args, image), exceptions, today(), exception_image(image, args.ours)))
         print_result(results[-1])
+    if args.result:
+        with open(args.result, "w", encoding="utf-8") as handle:
+            json.dump(result_records(results), handle)
     summary = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary:
         with open(summary, "a", encoding="utf-8") as handle:
@@ -314,6 +333,8 @@ def main(argv):
     scan.add_argument("--source", choices=("docker", "remote"), required=True)
     scan.add_argument("--exceptions", required=True)
     scan.add_argument("--platform")
+    scan.add_argument("--ours")
+    scan.add_argument("--result")
     scan.add_argument("images", nargs="*")
     check = commands.add_parser("check")
     check.add_argument("exceptions")
