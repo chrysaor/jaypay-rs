@@ -1,0 +1,75 @@
+# DevOps
+
+変更がどう検査され、ビルドされ、リリースされ、デプロイされ、戻されるかを扱います。詳細は [CONTRIBUTING](../../../CONTRIBUTING.md)、[デプロイの案内](../../../deploy/README.md)、[SECURITY](../../../SECURITY.md#automated-checks) の自動検査の節にあります。環境がいま何を動かしているかとデプロイの履歴は、ここではなく非公開の環境リポジトリにあります。
+
+## 現在のアーキテクチャ
+
+```mermaid
+flowchart LR
+  pr[Pull request] -->|gate とセキュリティ検査| develop
+  develop -->|スタック全体の smoke 試験| release[release/X.Y.Z]
+  release -->|一度だけビルド、スキャン、公開| candidate[候補のイメージとチャート]
+  candidate -->|タグ: 同じ digest に新しい名前| version[vX.Y.Z]
+  version -->|環境リポジトリの pull request| argo[Argo CD]
+  argo --> cluster[クラスター]
+```
+
+現在の姿です。
+
+| 段階 | 実行されるもの | 防ぐもの |
+| --- | --- | --- |
+| 開発者のマシン | `make verify`。すべての検査をコマンド一つで | 開発者と CI が別々のものを検査すること |
+| Pull request | `ci.yml` が変わった部分に当たる gate のステップを、`security.yml` がセキュリティの job を検査一つの後ろで実行 | 壊れたコード、脆弱な依存、コミットされた秘密の値 |
+| `develop` への push | `smoke.yml` がすべてのイメージをビルドし、Compose でスタックを起動してシナリオを実行 | 別々には通り、一緒には失敗する組み合わせ |
+| `release/**` への push | `release.yml` が smoke 試験、amd64 と arm64 のビルド、gate、スキャンを経て、イメージとチャートを候補として公開 | 検査していないイメージ |
+| タグ `vX.Y.Z` | 候補の digest にバージョンの名前を付けるだけでビルドしない。候補がなければ失敗 | 検査したものと違うリリース |
+| 毎日 | `images.yml` が外部のイメージと最新リリースのイメージをスキャンし、開いているアラートの要約がチャンネルへ届く | リリース後に公開された脆弱性 |
+
+- **ブランチ**: `master` はリリース済みのコード、`develop` は統合ブランチです。すべての変更は pull request で入り、`master` へのマージとタグは所有者の確認を待ちます。
+- **デプロイ**: Argo CD が環境リポジトリを読んで自動で同期し、消えたものは削除し、ずれたものは戻します。デプロイは環境リポジトリの pull request 一つで、チャートのバージョンと workload ごとの digest を固定します。`make deploy-dev` が候補からその内容を書き、`make promote-prod` は `dev` が動かしているものをコピーします。
+- **リリースを戻す**: その pull request を revert します。スキーマは戻しません。前のリリースが新しいスキーマで動かなければならない理由です。
+- **環境**: `local` は作業フォルダーをそのまま動かす kind クラスターで、`dev` は AWS にあります。`staging` と `prod` には workload がありません。
+
+## 評価
+
+| 能力 | 状態 | 根拠と範囲 |
+| --- | --- | --- |
+| CI と開発者のマシンが同じ gate を実行する | Implemented | `ci.yml` が `make verify` を呼びます |
+| gate が、捕まえると言ったものを実際に捕まえる | Verified | `make verify-selftest` が検査ごとに欠陥を仕込み、検査が変わりうるときに CI がこれを実行します。[0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| リリースは検査を通ったその候補である | Implemented | `scripts/release/release_candidate.py` とそのテスト。workflow 自体はリリースブランチでしか動かないため、直した内容は次のリリースで初めて実行されます |
+| イメージが、自分をビルドした workflow と commit を示す | Implemented | イメージごとに証明が付き、証明のない候補はタグが拒否します。{{D:0133}}。最初の実行は 0.19.0 の候補です |
+| イメージが中身の一覧を持つ | Planned | [#492](https://github.com/chrysaor/jaypay-rs/issues/492) |
+| 有効な証明のないイメージをクラスターが拒否する | Not Implemented | まだ issue がありません |
+| デプロイを戻す | Implemented | [デプロイの案内](../../../deploy/README.md#gitops)の手順。実際に行った記録はここにありません |
+| 候補が人手なしで `dev` に上がる | Not Implemented | 人が `make deploy-dev` を実行し、pull request を開きます |
+| 反映の後でデプロイを確認する | Partial | `make k8s-smoke` があり、人が実行します |
+| 一部のトラフィックへ先に出し、自分で止まる | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
+| 本番と同じ環境で先に試す | Not Implemented | `staging` は空で、`prod` は値だけがありクラスターがありません |
+| 変更がどれだけ頻繁に、どれだけ速く出るかを測る | Not Implemented | まだ issue がありません |
+
+## 目標アーキテクチャ
+
+- 環境リポジトリが Argo CD の設定を持ち、チャートはバージョンで出ます。[#194](https://github.com/chrysaor/jaypay-rs/issues/194)
+- リリース候補を半分の時間で公開します。gate は一度、イメージのビルドも一度。[#396](https://github.com/chrysaor/jaypay-rs/issues/396)
+- AWS の環境は規則に反した pod を拒否します。[#386](https://github.com/chrysaor/jaypay-rs/issues/386)
+- 提案の段階で、決まっていないもの: 候補が `dev` へのデプロイの pull request を自分で開き、反映の後に smoke 試験が走り、環境リポジトリの記録がデプロイごとにリポジトリ別の commit と workload 別の digest を残すこと。
+
+## 変遷
+
+| リリース | 変更 | 記録 |
+| --- | --- | --- |
+| 0.10.0 | Dockerfile 一つがすべてのサービスを distroless 上の静的バイナリとしてビルド | [0002](../../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
+| 0.10.0 | ローカルのクラスターが kind で動く | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
+| 0.14.0 | 環境は local、dev、staging、prod で、候補がチャートをバージョンで公開 | [0043](../../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md)、[0045](../../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
+| 0.15.0 | スタックが外部のイメージをスキャン | [0084](../../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.16.0 | 検査が変わりうるときに CI が selftest を実行し、バックエンドのテストを三つの job に分割 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.19.0 (unreleased) | セキュリティの job が変わった部分に応じて検査一つの後ろで動き、アラートが二つのチャンネルへ届く | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md)、[0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 (unreleased) | 候補のイメージが出所の証明を持ち、タグがこれを確認 | {{D:0133}} |
+
+## 次のステップ
+
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): イメージの中身の一覧二種類と、デプロイ前の確認。
+- [#493](https://github.com/chrysaor/jaypay-rs/issues/493): 候補ごとに、動いているスタックのゲートウェイをスキャン。
+- [#396](https://github.com/chrysaor/jaypay-rs/issues/396): より速い候補。
+- [#194](https://github.com/chrysaor/jaypay-rs/issues/194)、[#129](https://github.com/chrysaor/jaypay-rs/issues/129): 環境リポジトリ。
+- [#32](https://github.com/chrysaor/jaypay-rs/issues/32): 判定を通る rollout。

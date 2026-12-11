@@ -1,0 +1,75 @@
+# DevOps
+
+변경이 어떻게 검사되고, 빌드되고, 릴리스되고, 배포되고, 되돌려지는지를 다룹니다. 세부 내용은 [CONTRIBUTING](../../../CONTRIBUTING.md), [배포 안내](../../../deploy/README.md), [SECURITY](../../../SECURITY.md#automated-checks)의 자동 검사 절에 있습니다. 환경이 지금 무엇을 실행 중인지와 배포 이력은 여기가 아니라 비공개 환경 저장소에 있습니다.
+
+## 현재 구조
+
+```mermaid
+flowchart LR
+  pr[Pull request] -->|gate와 보안 검사| develop
+  develop -->|전체 스택 smoke 시험| release[release/X.Y.Z]
+  release -->|한 번 빌드, 스캔, 게시| candidate[후보 이미지와 차트]
+  candidate -->|태그: 같은 digest에 새 이름| version[vX.Y.Z]
+  version -->|환경 저장소의 pull request| argo[Argo CD]
+  argo --> cluster[클러스터]
+```
+
+현재 모습입니다.
+
+| 단계 | 실행되는 것 | 막는 것 |
+| --- | --- | --- |
+| 개발자 컴퓨터 | `make verify`. 모든 검사를 명령 하나로 | 개발자와 CI가 서로 다른 것을 검사하는 일 |
+| Pull request | `ci.yml`이 바뀐 부분에 해당하는 gate 단계를, `security.yml`이 보안 job들을 검사 하나 뒤에서 실행 | 깨진 코드, 취약한 의존성, 커밋된 비밀 값 |
+| `develop`에 push | `smoke.yml`이 모든 이미지를 빌드하고 Compose로 스택을 띄워 시나리오를 실행 | 따로는 통과하고 함께는 실패하는 조합 |
+| `release/**`에 push | `release.yml`이 smoke 시험, amd64와 arm64 빌드, gate, 스캔을 거쳐 이미지와 차트를 후보로 게시 | 검사하지 않은 이미지 |
+| 태그 `vX.Y.Z` | 후보의 digest에 버전 이름을 붙일 뿐 빌드하지 않음. 후보가 없으면 실패 | 검사한 것과 다른 릴리스 |
+| 매일 | `images.yml`이 외부 이미지와 최신 릴리스 이미지를 스캔하고, 열린 알림의 요약이 채널로 감 | 릴리스 뒤에 공개된 취약점 |
+
+- **브랜치**: `master`는 릴리스된 코드, `develop`은 통합 브랜치입니다. 모든 변경은 pull request로 들어오고, `master` 머지와 태그는 소유자의 확인을 기다립니다.
+- **배포**: Argo CD가 환경 저장소를 읽어 스스로 맞추고, 사라진 것은 지우고, 달라진 것은 되돌립니다. 배포는 환경 저장소의 pull request 하나이고, 차트 버전과 workload마다의 digest를 고정합니다. `make deploy-dev`가 후보에서 그 내용을 써 주고, `make promote-prod`는 `dev`가 실행 중인 것을 복사합니다.
+- **릴리스 되돌리기**: 그 pull request를 revert합니다. 스키마는 되돌리지 않습니다. 이전 릴리스가 새 스키마에서 돌아야 하는 이유입니다.
+- **환경**: `local`은 작업 폴더를 그대로 실행하는 kind 클러스터이고, `dev`는 AWS에 있습니다. `staging`과 `prod`에는 workload가 없습니다.
+
+## 평가
+
+| 능력 | 상태 | 근거와 범위 |
+| --- | --- | --- |
+| CI와 개발자 컴퓨터가 같은 gate를 실행한다 | Implemented | `ci.yml`이 `make verify`를 부릅니다 |
+| gate가 잡는다고 한 것을 실제로 잡는다 | Verified | `make verify-selftest`가 검사마다 결함을 심어 보고, 검사가 바뀔 수 있을 때 CI가 이를 실행합니다. [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 릴리스는 검사를 거친 그 후보다 | Implemented | `scripts/release/release_candidate.py`와 그 테스트. workflow 자체는 릴리스 브랜치에서만 돌아서, 고친 내용은 다음 릴리스 때 처음 실행됩니다 |
+| 이미지가 자신을 빌드한 workflow와 commit을 밝힌다 | Implemented | 이미지마다 증명이 붙고, 증명 없는 후보는 태그가 거절합니다. {{D:0133}}. 첫 실행은 0.19.0의 후보입니다 |
+| 이미지가 안에 든 것의 목록을 갖고 있다 | Planned | [#492](https://github.com/chrysaor/jaypay-rs/issues/492) |
+| 유효한 증명이 없는 이미지를 클러스터가 거절한다 | Not Implemented | 아직 이슈가 없습니다 |
+| 배포를 되돌린다 | Implemented | [배포 안내](../../../deploy/README.md#gitops)의 절차. 실제로 해 본 기록은 여기에 없습니다 |
+| 후보가 사람 없이 `dev`에 올라간다 | Not Implemented | 사람이 `make deploy-dev`를 실행하고 pull request를 엽니다 |
+| 반영 뒤에 배포를 확인한다 | Partial | `make k8s-smoke`가 있고 사람이 실행합니다 |
+| 일부 트래픽에 먼저 내보내고 스스로 멈춘다 | Planned | [#32](https://github.com/chrysaor/jaypay-rs/issues/32) |
+| 운영과 같은 환경에서 먼저 시험한다 | Not Implemented | `staging`은 비어 있고, `prod`는 값만 있고 클러스터가 없습니다 |
+| 변경이 얼마나 자주, 얼마나 빨리 나가는지 잰다 | Not Implemented | 아직 이슈가 없습니다 |
+
+## 목표 구조
+
+- 환경 저장소가 Argo CD 설정을 갖고, 차트는 버전으로 나갑니다. [#194](https://github.com/chrysaor/jaypay-rs/issues/194)
+- 릴리스 후보를 절반의 시간에 게시합니다. gate는 한 번, 이미지 빌드도 한 번. [#396](https://github.com/chrysaor/jaypay-rs/issues/396)
+- AWS의 환경은 규칙을 어긴 pod를 거절합니다. [#386](https://github.com/chrysaor/jaypay-rs/issues/386)
+- 제안 단계이고 결정되지 않은 것: 후보가 `dev` 배포 pull request를 스스로 열고, 반영 뒤에 smoke 시험이 돌고, 환경 저장소의 기록이 배포마다 저장소별 commit과 workload별 digest를 남기는 것.
+
+## 변화 이력
+
+| 릴리스 | 변경 | 기록 |
+| --- | --- | --- |
+| 0.10.0 | Dockerfile 하나가 모든 서비스를 distroless 위의 정적 바이너리로 빌드 | [0002](../../decisions/archive/0001-0050/0002-one-dockerfile-for-every-rust-service.md) |
+| 0.10.0 | 로컬 클러스터가 kind에서 돎 | [0016](../../decisions/archive/0001-0050/0016-the-local-cluster-runs-on-kind.md) |
+| 0.14.0 | 환경은 local, dev, staging, prod이고, 후보가 차트를 버전으로 게시 | [0043](../../decisions/archive/0001-0050/0043-the-environments-are-local-dev-staging-and-prod.md), [0045](../../decisions/archive/0001-0050/0045-a-release-candidate-publishes-its-charts-by-version.md) |
+| 0.15.0 | 스택이 외부 이미지를 스캔 | [0084](../../decisions/0084-the-stacks-scan-the-third-party-images-they-run.md) |
+| 0.16.0 | 검사가 바뀔 수 있을 때 CI가 selftest를 돌리고, 백엔드 테스트를 job 셋으로 나눔 | [0105](../../decisions/0105-ci-runs-the-self-test-when-the-checks-can-change-and-the-backend-tests-in-three-jobs.md) |
+| 0.19.0 (unreleased) | 보안 job이 바뀐 부분에 따라 검사 하나 뒤에서 돌고, 알림이 두 채널로 감 | [0130](../../decisions/0130-the-security-jobs-run-by-what-changed-behind-one-gate.md), [0132](../../decisions/0132-security-notices-go-to-two-channels-and-hold-counts-and-links.md) |
+| 0.19.0 (unreleased) | 후보의 이미지가 출처 증명을 갖고, 태그가 이를 확인 | {{D:0133}} |
+
+## 다음 단계
+
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492): 이미지에 든 것의 목록 두 가지와 배포 전 확인.
+- [#493](https://github.com/chrysaor/jaypay-rs/issues/493): 후보마다 실행 중인 스택의 게이트웨이를 스캔.
+- [#396](https://github.com/chrysaor/jaypay-rs/issues/396): 더 빠른 후보.
+- [#194](https://github.com/chrysaor/jaypay-rs/issues/194), [#129](https://github.com/chrysaor/jaypay-rs/issues/129): 환경 저장소.
+- [#32](https://github.com/chrysaor/jaypay-rs/issues/32): 판정을 거치는 rollout.

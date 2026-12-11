@@ -1,0 +1,70 @@
+# Security
+
+Who may do what, where trust ends and what guards the supply chain. The detail is in [SECURITY](../../SECURITY.md), the Service identity section of the [system reference](../system-reference.md#service-identity), the Network policy and Admission policy sections of the [deployment guide](../../deploy/README.md) and [change records](../change-records.md).
+
+## Current Architecture
+
+```mermaid
+flowchart LR
+  person[Customer, staff, partner] -->|sign-in| keycloak[Keycloak]
+  person -->|token| gateway[Gateway: token, role, group, rate limit]
+  merchant[Server of a merchant] -->|API key| gateway
+  gateway -->|its own service token| service[Service]
+  service -->|service account token| other[Other service]
+  service --> db[(Its own database)]
+  secrets[Secrets Manager or .env] --> service
+```
+
+Current.
+
+- **People**: Keycloak holds the credentials in three realms. The gateway checks the token on every route, the role for the admin console, and the role and group for the settlement site. A service never signs anyone in.
+- **Merchants**: a server of a merchant calls with an API key, and JayPay signs the webhooks it sends.
+- **Services**: on Kubernetes a service proves its name with a token of its service account, and the receiver checks the signature, the audience and whether that caller may call that route. A NetworkPolicy allows the same calls. On Compose a service takes the name a caller declares.
+- **Actions on money by a person**: stored with the person, the reason and the proof, and above an amount they wait for a second person.
+- **Data**: the email of a member is sealed with a key from Vault. A database outside the cluster is reached over TLS with a checked certificate.
+- **Secrets**: from environment variables only, never from git. On AWS, External Secrets Operator fills them from Secrets Manager.
+- **Pods**: a numeric user that is not root, no privilege escalation, an image pinned by digest and a memory limit. The API server checks the three rules and warns.
+- **Supply chain**: CodeQL, Trivy on files and images, gitleaks, dependency review, cargo-deny, the rules for npm packages and zizmor on the workflows. Dependabot waits 5 days for a new release. The released images are scanned again every day.
+
+## Assessment
+
+| Capability | State | Evidence and scope |
+| --- | --- | --- |
+| A service refuses a caller that cannot prove its name | Verified | `make k8s-smoke` on the local cluster sends tokens that must be refused. Compose does not check a proof |
+| The callers the code allows are the callers the network allows | Verified | The `charts` step compares `callers.json` with the NetworkPolicy |
+| The network refuses a call that is not allowed | Partial | The local cluster enforces it. EKS does not, [#202](https://github.com/chrysaor/jaypay-rs/issues/202) |
+| A pod that breaks a rule is refused | Partial | A warning today, [#386](https://github.com/chrysaor/jaypay-rs/issues/386) |
+| A secret does not reach git | Implemented | gitleaks on the commits of every pull request, and names that read like a secret get no literal |
+| A known vulnerability fails a build or a daily scan | Implemented | The checks of [SECURITY](../../SECURITY.md#automated-checks). One finding in the images of others is open, [#479](https://github.com/chrysaor/jaypay-rs/issues/479) |
+| An image names what built it | Implemented | {{D:0133}}. Its first run is the candidate of 0.19.0 |
+| Staff sign in with a second factor | Partial | Offered and not required |
+| The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
+| Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
+| A running stack is scanned from the outside | Planned | [#493](https://github.com/chrysaor/jaypay-rs/issues/493), [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| A transaction that looks wrong is held | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
+| Card data is handled | Not Implemented | No card number enters the system. [#237](https://github.com/chrysaor/jaypay-rs/issues/237) plans a top-up by card as practice of a PCI DSS environment |
+
+## Target Architecture
+
+- The environments on AWS enforce the NetworkPolicy and refuse a pod that breaks a rule, [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386).
+- Each image carries its provenance and two lists of its contents, and a deployment checks them, [#492](https://github.com/chrysaor/jaypay-rs/issues/492).
+- Proposed, not decided: mutual TLS between the services with a service mesh, [#306](https://github.com/chrysaor/jaypay-rs/issues/306), a database role for each service and authentication at Kafka, [#19](https://github.com/chrysaor/jaypay-rs/issues/19), and a card environment under PCI DSS, [#237](https://github.com/chrysaor/jaypay-rs/issues/237).
+
+## Architecture Evolution
+
+| Release | Change | Record |
+| --- | --- | --- |
+| 0.10.0 | membership-service seals emails | [0009](../decisions/archive/0001-0050/0009-membership-service-seals-emails-with-aes-gcm.md) |
+| 0.11.0 | cargo-deny checks the Rust dependencies | [0021](../decisions/archive/0001-0050/0021-cargo-deny-checks-the-rust-dependencies.md) |
+| 0.13.0 | A database outside the cluster is reached over verified TLS, and GitHub Actions applies Terraform with short-lived credentials | [0037](../decisions/archive/0001-0050/0037-a-service-connects-to-a-database-outside-the-cluster-over-verified-tls.md), [0038](../decisions/archive/0001-0050/0038-github-actions-applies-terraform-with-short-lived-credentials-after-an-approval.md) |
+| 0.14.0 | External Secrets Operator fills the Secrets, and who changed a member, a key or an account is recorded | [0040](../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
+| 0.15.0 | A service proves its name with a service account token | [0076](../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
+| 0.15.0 | Actions on money wait for approval by amount, and the API server checks every pod | [0077](../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
+| 0.19.0 (unreleased) | npm runs no install script, and an image carries its provenance | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), {{D:0133}} |
+
+## Next Steps
+
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492) and [#493](https://github.com/chrysaor/jaypay-rs/issues/493): the supply chain and the scan of a running stack.
+- [#202](https://github.com/chrysaor/jaypay-rs/issues/202) and [#386](https://github.com/chrysaor/jaypay-rs/issues/386): the network and the pod rules on AWS.
+- [#479](https://github.com/chrysaor/jaypay-rs/issues/479): the open finding of the daily scan.
+- [#19](https://github.com/chrysaor/jaypay-rs/issues/19) and [#306](https://github.com/chrysaor/jaypay-rs/issues/306): trust between the services.
