@@ -1298,7 +1298,7 @@ Response body: `object`
 
 `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
 
-`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
+`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked` and `ledgerBalance`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
 Request body: none
 
@@ -1322,6 +1322,13 @@ Response body: `object`
 | `feeRevenue` | `int64` |
 | `merchantPayables` | `int64` |
 | `merchantReceivables` | `int64` |
+| `mismatchedAccountBalanceCount` | `int64` |
+| `mismatchedAccountBalances` | `list of object` |
+| `mismatchedAccountBalances[].accountOwner` | `string` |
+| `mismatchedAccountBalances[].accountType` | `string` |
+| `mismatchedAccountBalances[].booked` | `int64` |
+| `mismatchedAccountBalances[].currency` | `string` |
+| `mismatchedAccountBalances[].ledgerBalance` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |

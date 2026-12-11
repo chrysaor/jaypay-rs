@@ -22,10 +22,10 @@ use crate::{
     },
     application::{Books, Store, StoreFailed, Work},
     domain::{
-        Account, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf, ClaimStatus,
-        DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage, LateWork, Line,
-        MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled, MessageNamed,
-        MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
+        Account, AccountBalanceMismatch, AccountType, BankClaim, ChangeStatus, ChangeType, ClaimOf,
+        ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
+        LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
+        MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Reconciliation,
         RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage, TopUp, Wallet,
         WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
     },
@@ -160,6 +160,16 @@ struct TopUpRow {
 struct MismatchRow {
     membership_id: String,
     wallet_balance: i64,
+    ledger_balance: i64,
+    mismatched: i64,
+}
+
+#[derive(FromRow)]
+struct AccountBalanceRow {
+    account_type: String,
+    account_owner: String,
+    currency: String,
+    booked: i64,
     ledger_balance: i64,
     mismatched: i64,
 }
@@ -614,8 +624,49 @@ impl Store for PgMoney {
         .fetch_one(&mut *transaction)
         .await
         .map_err(failed)?;
+        let account_balances = sqlx::query_as::<_, AccountBalanceRow>(
+            "WITH ledger AS ( \
+                 SELECT account_type, account_owner, currency, -sum(amount) AS balance FROM ledger_line \
+                 WHERE account_type = ANY($2) GROUP BY account_type, account_owner, currency \
+             ) \
+             SELECT coalesce(b.account_type, l.account_type) AS account_type, \
+                    coalesce(b.account_owner, l.account_owner) AS account_owner, \
+                    coalesce(b.currency, l.currency) AS currency, \
+                    coalesce(b.booked, 0)::bigint AS booked, \
+                    coalesce(l.balance, 0)::bigint AS ledger_balance, \
+                    count(*) OVER () AS mismatched \
+             FROM account_balance b FULL JOIN ledger l \
+               ON l.account_type = b.account_type AND l.account_owner = b.account_owner \
+              AND l.currency = b.currency \
+             WHERE coalesce(b.booked, 0) <> coalesce(l.balance, 0) \
+             ORDER BY 1, 2, 3 \
+             LIMIT $1",
+        )
+        .bind(mismatches_shown)
+        .bind(
+            AccountType::WITH_A_BALANCE_ROW
+                .iter()
+                .map(|kind| kind.name().to_owned())
+                .collect::<Vec<_>>(),
+        )
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
         let mismatched_wallet_count = mismatches.first().map_or(0, |row| row.mismatched);
+        let mismatched_account_balances = account_balances.first().map_or(0, |row| row.mismatched);
+        let account_balances = account_balances
+            .into_iter()
+            .map(|row| {
+                Ok(AccountBalanceMismatch {
+                    account_type: account_type(&row.account_type)?,
+                    account_owner: row.account_owner,
+                    currency: row.currency,
+                    booked: row.booked,
+                    ledger_balance: row.ledger_balance,
+                })
+            })
+            .collect::<Result<Vec<_>, StoreFailed>>()?;
         Ok(Reconciliation::of(
             &debits,
             &open_items,
@@ -631,7 +682,8 @@ impl Store for PgMoney {
                     ledger_balance: row.ledger_balance,
                 })
                 .collect(),
-        ))
+        )
+        .with_account_balances(mismatched_account_balances, account_balances))
     }
 
     async fn merchant_ledgers(
@@ -1263,6 +1315,19 @@ impl Books for PgConnection {
         .rows_affected();
         if claimed == 0 {
             return Ok(false);
+        }
+        for (account, booked) in entry.changes_of_the_balance_rows() {
+            sqlx::query(
+                "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
+                 ON CONFLICT (account_type, account_owner, currency) DO UPDATE \
+                 SET booked = account_balance.booked + EXCLUDED.booked, changed_at = now()",
+            )
+            .bind(account.kind.name())
+            .bind(&account.owner)
+            .bind(booked)
+            .execute(&mut *self)
+            .await
+            .map_err(failed)?;
         }
         for line in &entry.lines {
             sqlx::query(
