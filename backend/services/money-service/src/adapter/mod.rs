@@ -2,6 +2,7 @@ pub mod approvals;
 pub mod balance_rows;
 pub mod bank_balance;
 pub mod banking;
+pub mod commands;
 pub mod defects;
 pub mod flow;
 pub mod holds;

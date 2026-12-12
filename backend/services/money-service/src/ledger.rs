@@ -52,6 +52,26 @@ pub enum Scope {
 }
 
 impl Scope {
+    pub const ALL: [Self; 13] = [
+        Self::Change,
+        Self::Reversal,
+        Self::Payout,
+        Self::PayoutConfirmation,
+        Self::TransferConfirmation,
+        Self::PaymentRefund,
+        Self::BankClaimAnswer,
+        Self::BankClaimPaidTwice,
+        Self::BankClaimRecovery,
+        Self::Adjustment,
+        Self::DirectTopUpSettlement,
+        Self::Hold,
+        Self::HoldEnd,
+    ];
+
+    pub fn named(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|scope| scope.name() == name)
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Change => "CHANGE",
