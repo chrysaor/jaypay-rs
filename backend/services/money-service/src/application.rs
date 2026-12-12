@@ -76,6 +76,7 @@ pub struct AccountNotConfirmed;
 pub enum ChangeFailed {
     RequestIdReused,
     NotRefundable(NotRefundable),
+    MoneyHeld,
     MembershipNotConfirmed,
     AccountNotConfirmed,
     StoreFailed,
@@ -561,7 +562,7 @@ pub trait Books: Send {
     ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
 }
 
-async fn takes_what_a_hold_set_aside(
+pub async fn takes_what_a_hold_set_aside(
     books: &mut impl Books,
     entry: &Entry,
 ) -> Result<bool, StoreFailed> {
@@ -991,6 +992,14 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             Some(decrease) => decrease.reversed_as(request_id),
             None => Entry::bank_to_wallet(request_id, &pending.membership_id, pending.amount),
         };
+        if takes_what_a_hold_set_aside(books, &entry).await? {
+            info!(
+                request_id,
+                refunded_request_id,
+                "A refund is refused, because it takes what an open hold set aside of what a merchant is owed"
+            );
+            return Err(ChangeFailed::MoneyHeld);
+        }
         books.record(posting(&entry)?).await?;
         let refund = books
             .settle_refund(request_id, &refunded.request_id)

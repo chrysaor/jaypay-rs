@@ -126,6 +126,20 @@ pub fn reason_of(reason: &StaffReason) -> Option<Reason> {
     })
 }
 
+pub async fn takes_held_money(
+    connection: &mut PgConnection,
+    adjustment: &Adjustment,
+) -> Result<bool, sqlx::Error> {
+    let Some(entry) =
+        ledger_lines(&adjustment.lines).and_then(|lines| Entry::adjustment("adjustment:", lines))
+    else {
+        return Ok(false);
+    };
+    crate::application::takes_what_a_hold_set_aside(connection, &entry)
+        .await
+        .map_err(|_| sqlx::Error::Protocol("the balance row of an account was not read".to_owned()))
+}
+
 pub async fn adjust(
     connection: &mut PgConnection,
     adjustment: &Adjustment,
@@ -521,6 +535,9 @@ impl MoneyCarry {
             .fetch_optional(&mut *transaction)
             .await?;
             if earlier.is_none() {
+                if takes_held_money(&mut transaction, &adjustment).await? {
+                    return Ok(false);
+                }
                 adjust(
                     &mut transaction,
                     &adjustment,
@@ -530,10 +547,15 @@ impl MoneyCarry {
                 .await?;
             }
             carried_out_in(&mut transaction, request.id, "ADJUSTED").await?;
-            transaction.commit().await
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(true)
         };
         match written.await {
-            Ok(()) => CarriedOut::Done("ADJUSTED".to_owned()),
+            Ok(true) => CarriedOut::Done("ADJUSTED".to_owned()),
+            Ok(false) => CarriedOut::NotYet(
+                "MERCHANT_MONEY_HELD: the adjustment takes what an open hold set aside of what a merchant is owed"
+                    .to_owned(),
+            ),
             Err(error) => CarriedOut::NotYet(error.to_string()),
         }
     }

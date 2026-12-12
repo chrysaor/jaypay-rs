@@ -47,10 +47,11 @@ pub async fn recount(
     .await?;
     let open_holds: i64 = sqlx::query_scalar(
         "SELECT coalesce(sum(authorized - captured - released), 0)::bigint FROM ledger_hold \
-         WHERE status = 'OPEN' AND account_type = $1 AND account_owner = $2",
+         WHERE status = 'OPEN' AND account_type = $1 AND account_owner = $2 AND $3 = 'KRW'",
     )
     .bind(kind)
     .bind(&account.owner)
+    .bind(currency)
     .fetch_one(&mut *connection)
     .await?;
     if held == in_the_journal && reserved == open_holds {

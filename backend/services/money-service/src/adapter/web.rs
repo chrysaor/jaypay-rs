@@ -263,6 +263,10 @@ impl From<ChangeFailed> for Refused {
                 "REGISTERED_ACCOUNT_NOT_CONFIRMED",
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
+            ChangeFailed::MoneyHeld => Self::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
             ChangeFailed::NotPosted(defect) => Self::Defect(defect),
             ChangeFailed::StoreFailed => Self::Failed,
         }
@@ -1546,12 +1550,26 @@ async fn open_holds(
             .ok_or_else(|| {
                 Refused::from(Rejection::new(
                     "INVALID_OWNER_OF_HOLDS",
-                    "Send accountOwner once, as the number of a member, or not at all.",
+                    "Send accountOwner once, as the number of a member or of a merchant, or not at all.",
+                ))
+            })?;
+        let kind = single(&pairs, "accountType")
+            .ok()
+            .and_then(|kind| match kind {
+                None => Some(None),
+                Some(kind) => AccountType::named(kind)
+                    .filter(|kind| NewHold::HELD.contains(kind))
+                    .map(Some),
+            })
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_OWNER_OF_HOLDS",
+                    "Send accountType once, as WALLET or MERCHANT_PAYABLES, or not at all.",
                 ))
             })?;
         let listed = async {
             let mut connection = staff.money.store().pool().acquire().await?;
-            holds::open_holds(&mut connection, owner).await
+            holds::open_holds(&mut connection, kind, owner).await
         };
         listed.await.map_err(store_failed)
     };
@@ -1652,10 +1670,17 @@ async fn release_hold_by_staff(
             holds::ReleasedByStaff::ReservesLess { reserved, hold } => {
                 Err(Refused::Conflict(Rejection::new(
                     "RESERVED_LESS_THAN_THE_HOLD",
-                    format!(
-                        "The wallet reserves {reserved} and the hold sets aside {}. Count what the wallet reserves again, then release the hold.",
-                        hold.remaining
-                    ),
+                    if hold.account_type == AccountType::Wallet.name() {
+                        format!(
+                            "The wallet reserves {reserved} and the hold sets aside {}. Count what the wallet reserves again, then release the hold.",
+                            hold.remaining
+                        )
+                    } else {
+                        format!(
+                            "The account reserves {reserved} and the hold sets aside {}. Count the balance row of the account again, then release the hold.",
+                            hold.remaining
+                        )
+                    },
                 )))
             }
             holds::ReleasedByStaff::NotFound => Err(hold_not_found()),
@@ -1895,12 +1920,22 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     }
     let written = async {
         let mut transaction = staff.money.store().pool().begin().await?;
+        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
+            return Ok(None);
+        }
         let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
         transaction.commit().await?;
-        Ok::<_, sqlx::Error>(adjusted)
+        Ok::<_, sqlx::Error>(Some(adjusted))
     };
     match written.await {
-        Ok(adjusted) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(Some(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(None) => answered::<()>(
+            uri.path(),
+            Err(Refused::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            ))),
+        ),
         Err(failure) => {
             jaypay_common::database::noted(&failure);
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())

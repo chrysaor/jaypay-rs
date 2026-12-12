@@ -713,6 +713,7 @@ impl Store for PgMoney {
                     count(*) OVER () AS mismatched \
              FROM rows r FULL JOIN held h \
                ON h.account_type = r.account_type AND h.account_owner = r.account_owner \
+              AND r.currency = 'KRW' \
              WHERE coalesce(r.booked, 0) <> coalesce(r.ledger_balance, 0) \
                 OR coalesce(r.reserved, 0) <> coalesce(h.open_holds, 0) \
              ORDER BY 1, 2, 3 \
@@ -1663,7 +1664,7 @@ impl Books for PgConnection {
     async fn held_back(&mut self, account: &Account, amount: i64) -> Result<bool, StoreFailed> {
         let held: Option<bool> = sqlx::query_scalar(
             "SELECT reserved > 0 AND booked - $3 < reserved FROM account_balance \
-             WHERE account_type = $1 AND account_owner = $2 FOR UPDATE",
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
         )
         .bind(account.kind.name())
         .bind(&account.owner)

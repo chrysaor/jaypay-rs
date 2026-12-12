@@ -167,6 +167,22 @@ async fn a_hold_on_what_a_merchant_is_owed_sets_it_aside_and_a_payout_or_a_refun
     let (over, not_enough) = held(&money, &hold_of(&new_request_id(), &paid.merchant, 4701)).await;
     let (whole, payout_refused) = payout(&money, &paid, 9700, 300).await;
     let (all_back, refund_refused) = refund(&money, &paid, 1, 10000, 300).await;
+    let (reversed, reversal_refused) = money.refund(&new_request_id(), &paid.debit).await;
+    let (adjusted, adjustment_refused) = by_staff(
+        &money,
+        "/ledger/adjustments",
+        json!({
+            "lines": [
+                {"accountType": "MERCHANT_PAYABLES", "accountOwner": paid.merchant, "amount": 4701},
+                {"accountType": "ADJUSTMENTS", "accountOwner": "", "amount": -4701},
+            ],
+            "incident": "INC-63",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "A line was written twice",
+            "reference": "ticket 63",
+        }),
+    )
+    .await;
     let (part, refunded) = refund(&money, &paid, 2, 4000, 120).await;
 
     assert_eq!(opened, StatusCode::OK, "{hold}");
@@ -179,6 +195,10 @@ async fn a_hold_on_what_a_merchant_is_owed_sets_it_aside_and_a_payout_or_a_refun
     assert_eq!(payout_refused["error"], "MERCHANT_MONEY_HELD");
     assert_eq!(all_back, StatusCode::CONFLICT, "{refund_refused}");
     assert_eq!(refund_refused["error"], "MERCHANT_MONEY_HELD");
+    assert_eq!(reversed, StatusCode::CONFLICT, "{reversal_refused}");
+    assert_eq!(reversal_refused["error"], "MERCHANT_MONEY_HELD");
+    assert_eq!(adjusted, StatusCode::CONFLICT, "{adjustment_refused}");
+    assert_eq!(adjustment_refused["error"], "MERCHANT_MONEY_HELD");
     assert_eq!(part, StatusCode::OK, "{refunded}");
     assert_eq!(row_of(&money, &paid.merchant).await, (5820, 5000));
     assert_eq!(money.balance_of(&paid.payer).await, 4000);
@@ -234,6 +254,38 @@ async fn a_hold_on_what_a_merchant_is_owed_expires_and_is_released_by_staff_once
         assert_eq!(opened, StatusCode::OK, "{hold}");
     }
     assert_eq!(row_of(&money, &paid.merchant).await, (9700, 6000));
+    let listed = |kind: &'static str| {
+        let (money, merchant) = (&money, paid.merchant.clone());
+        async move {
+            let (status, holds) = money
+                .get(&format!(
+                    "/ledger/open-holds?accountOwner={merchant}&accountType={kind}"
+                ))
+                .await;
+            assert_eq!(status, StatusCode::OK, "{holds}");
+            holds["holds"].as_array().unwrap().len()
+        }
+    };
+    assert_eq!(
+        (listed("MERCHANT_PAYABLES").await, listed("WALLET").await),
+        (2, 0)
+    );
+    let (other, _) = money.get("/ledger/open-holds?accountType=BANK").await;
+    assert_eq!(other, StatusCode::BAD_REQUEST);
+    let (in_dollars, not_different) = by_staff(
+        &money,
+        "/ledger/account-balances/recount",
+        json!({
+            "accountType": "MERCHANT_PAYABLES",
+            "accountOwner": paid.merchant,
+            "currency": "USD",
+            "reasonCode": "SYSTEM_FAULT",
+            "reason": "Another currency",
+        }),
+    )
+    .await;
+    assert_eq!(in_dollars, StatusCode::CONFLICT, "{not_different}");
+    assert_eq!(not_different["error"], "ACCOUNT_BALANCE_NOT_DIFFERENT");
 
     past_its_time(&money, &by_hand).await;
     let (released, hold) = by_staff(

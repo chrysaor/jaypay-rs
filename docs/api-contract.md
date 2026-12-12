@@ -1335,7 +1335,7 @@ Response body: `object`
 
 ### GET `/ledger/open-holds`
 
-`GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first, so the holds past their time that no round expired come first. `holds` carries at most 200, and `more` is true when more are open than it carries. `accountOwner`, sent once as the number of a member, keeps only the holds of that member, and anything else answers 400 `INVALID_OWNER_OF_HOLDS`. Each hold is as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
+`GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first, so the holds past their time that no round expired come first. `holds` carries at most 200, and `more` is true when more are open than it carries. `accountType`, `WALLET` or `MERCHANT_PAYABLES`, keeps the holds on that kind of account, because a member and a merchant can have the same number, and another value answers 400 `INVALID_OWNER_OF_HOLDS`. `accountOwner`, sent once as the number of a member, keeps only the holds of that member, and anything else answers 400 `INVALID_OWNER_OF_HOLDS`. Each hold is as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
 
 Response body: `object`
 
@@ -1536,7 +1536,7 @@ Response body: `list of object`
 
 ### POST `/ledger/adjustments`
 
-`POST /ledger/adjustments` records an adjustment entry of a staff member, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below.
+`POST /ledger/adjustments` records an adjustment entry of a staff member, with `incident`, 2 to 20 `lines` of `accountType`, `accountOwner` and `amount` that add up to 0, and the reason and the reference of the evidence. Its amount is the sum of the debits, and it waits for approval as below. An adjustment that would leave a merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing, and an approved one stays approved and is carried out once the hold ended.
 
 Request body: `object`
 
@@ -2430,7 +2430,7 @@ Response body: `object`
 
 ### POST `/money/refund`
 
-`POST /money/refund` gives a decrease back to its member.
+`POST /money/refund` gives a decrease back to its member. A refund of a payment that would leave the merchant owed less than its open holds set aside answers 409 `MERCHANT_MONEY_HELD` and records nothing.
 
 `POST /money/refund` gives back a decrease that succeeded, whatever the state of the member is now. `refundedRequestId` is the request id of that decrease, and money-service adds its amount to the wallet of its member without asking membership-service, as the increase `1`. A repeated `requestId` answers with the first result. A refund that names no decrease that succeeded, or a decrease that another `requestId` already refunded, answers 409 with `{"error":"NOT_REFUNDABLE"}` and writes nothing. The answer says why in `reason`: `NO_DECREASE` when the id names no decrease, `DECREASE_NOT_APPLIED` when that decrease did not succeed, `ALREADY_REFUNDED` when another request refunded it, with that request id in `refundedBy`, `REFUNDED_IN_PART` when refunds of a payment took a part of it, and `NOT_WAITING_FOR_THE_BANK` when a refund ahead of the bank names a decrease that waits for no bank. The `wallet_change` row of a refund keeps the refunded id in the unique column `refunded_request_id`, so a decrease is refunded once. A refund that 0.4.0 refused as an increase for a member that was not valid, and stored under the same `requestId`, is applied when it comes back as a refund.
 

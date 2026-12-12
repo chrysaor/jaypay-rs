@@ -133,16 +133,19 @@ pub async fn find(connection: &mut PgConnection, key: &str) -> Result<Option<Hol
 
 pub async fn open_holds(
     connection: &mut PgConnection,
+    kind: Option<AccountType>,
     owner: Option<&str>,
 ) -> Result<OpenHolds, sqlx::Error> {
     let rows = sqlx::query(concat!(
         "SELECT ",
         columns!(),
         " FROM ledger_hold WHERE status = 'OPEN' AND ($1::text IS NULL OR account_owner = $1) \
+         AND ($3::text IS NULL OR account_type = $3) \
          ORDER BY expires_at, hold_key LIMIT $2"
     ))
     .bind(owner)
     .bind(MOST_OPEN_HOLDS + 1)
+    .bind(kind.map(AccountType::name))
     .fetch_all(connection)
     .await?;
     Ok(OpenHolds {
@@ -176,7 +179,8 @@ async fn reserve(connection: &mut PgConnection, hold: &NewHold) -> Result<(), No
     if hold.account.kind != AccountType::Wallet {
         let reserved = sqlx::query(
             "UPDATE account_balance SET reserved = reserved + $3, changed_at = now() \
-             WHERE account_type = $1 AND account_owner = $2 AND booked - reserved >= $3",
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' \
+               AND booked - reserved >= $3",
         )
         .bind(hold.account.kind.name())
         .bind(&hold.account.owner)
@@ -272,7 +276,8 @@ async fn free(connection: &mut PgConnection, hold: &Hold, amount: i64) -> Result
     if hold.account_type != AccountType::Wallet.name() {
         let freed = sqlx::query(
             "UPDATE account_balance SET reserved = reserved - $3, changed_at = now() \
-             WHERE account_type = $1 AND account_owner = $2 AND reserved >= $3",
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' \
+               AND reserved >= $3",
         )
         .bind(&hold.account_type)
         .bind(&hold.account_owner)
@@ -450,7 +455,7 @@ pub async fn release_by_staff(
     if open.account_type != AccountType::Wallet.name() {
         let reserved: Option<i64> = sqlx::query_scalar(
             "SELECT reserved FROM account_balance \
-             WHERE account_type = $1 AND account_owner = $2 FOR UPDATE",
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
         )
         .bind(&open.account_type)
         .bind(&open.account_owner)
