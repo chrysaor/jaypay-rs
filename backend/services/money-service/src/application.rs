@@ -183,13 +183,6 @@ impl From<StoreFailed> for PayoutFailed {
     }
 }
 
-#[derive(Debug, PartialEq, Eq)]
-pub enum Recharging {
-    SettledNow(WalletChange),
-    SettledBefore(WalletChange),
-    Unknown,
-}
-
 pub trait Members: Send + Sync {
     fn is_valid(
         &self,
@@ -1703,45 +1696,27 @@ async fn settle_review<W: Work>(
     change: &WalletChange,
     resolution: Resolution,
 ) -> Result<(), Unrecorded> {
-    let books = work.books();
-    let released = Entry::recharge_released(&change.request_id, change.amount);
-    books.record(posting(&released)?).await?;
-    match resolution {
-        Resolution::Refunded => {
-            let settled = books
-                .settle(&change.request_id, ChangeStatus::Failed)
-                .await?;
-            top_up_recorded(books, &settled, &[released.key()]).await?;
-        }
-        Resolution::Charged => {
-            books
-                .apply(
-                    &change.membership_id,
-                    &WalletEvent::ChargedFromBank {
-                        request_id: change.request_id.clone(),
-                        amount: change.amount,
-                    },
-                )
-                .await?;
-            books
-                .record(posting(&Entry::bank_to_wallet(
-                    &change.request_id,
-                    &change.membership_id,
-                    change.amount,
-                ))?)
-                .await?;
-            let settled = books
-                .settle(&change.request_id, ChangeStatus::Succeeded)
-                .await?;
-            top_up_recorded(
-                books,
-                &settled,
-                &[released.key(), change.request_id.as_str()],
-            )
-            .await?;
+    let step = match resolution {
+        Resolution::Refunded => TopUpStep::Release,
+        Resolution::Charged => TopUpStep::Credit,
+    };
+    let command = TopUpCommand::new(
+        step,
+        &change.request_id,
+        &change.membership_id,
+        change.amount,
+    );
+    match carry_top_up(work.books(), &command).await? {
+        TopUpAnswer::Now(_) => Ok(()),
+        other => {
+            error!(
+                request_id = change.request_id,
+                ?other,
+                "A recharge in review was not settled as resolved"
+            );
+            Err(Unrecorded::Store)
         }
     }
-    Ok(())
 }
 
 impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedRequests>
@@ -1778,16 +1753,125 @@ impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedReq
     }
 }
 
-pub async fn finish_recharging<B: Books>(
-    books: &mut B,
-    request_id: &str,
-) -> Result<Recharging, Unrecorded> {
-    match books.find_for_update(request_id).await? {
-        None => Ok(Recharging::Unknown),
-        Some(change) if change.status != ChangeStatus::Pending => {
-            Ok(Recharging::SettledBefore(change))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TopUpStep {
+    Credit,
+    Void,
+    Hold,
+    Release,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TopUpCommand {
+    pub step: TopUpStep,
+    pub request_id: String,
+    pub membership_id: String,
+    pub amount: i64,
+}
+
+impl TopUpCommand {
+    pub fn new(step: TopUpStep, request_id: &str, membership_id: &str, amount: i64) -> Self {
+        Self {
+            step,
+            request_id: request_id.to_owned(),
+            membership_id: membership_id.to_owned(),
+            amount,
         }
-        Some(change) => {
+    }
+
+    fn pending(&self) -> WalletChange {
+        WalletChange::pending(
+            &self.request_id,
+            &self.membership_id,
+            ChangeType::Increase,
+            self.amount,
+        )
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TopUpAnswer {
+    Now(WalletChange),
+    Before(WalletChange),
+    Refused(WalletChange),
+    OtherContent(WalletChange),
+    Unknown,
+}
+
+enum TopUpMove {
+    Credit { from_suspense: bool },
+    Void,
+    Hold(ChangeStatus),
+    Release,
+}
+
+enum TopUpRule {
+    Move(TopUpMove),
+    Before,
+    Refused,
+}
+
+fn top_up_rule(step: TopUpStep, status: ChangeStatus, released_before: bool) -> TopUpRule {
+    use ChangeStatus as S;
+    use TopUpRule::{Before, Move, Refused};
+    use TopUpStep as T;
+    match (step, status) {
+        (T::Credit, S::Pending) => Move(TopUpMove::Credit {
+            from_suspense: false,
+        }),
+        (T::Credit, S::RollbackUnconfirmed | S::ChargeRefusedButMoved) => Move(TopUpMove::Credit {
+            from_suspense: true,
+        }),
+        (T::Credit, S::Succeeded) => Before,
+        (T::Void, S::Pending) => Move(TopUpMove::Void),
+        (T::Void, S::Failed | S::RollbackUnconfirmed) => Before,
+        (T::Hold, S::Pending) => Move(TopUpMove::Hold(S::ChargeRefusedButMoved)),
+        (T::Hold, S::Failed) if !released_before => Move(TopUpMove::Hold(S::RollbackUnconfirmed)),
+        (T::Hold, S::RollbackUnconfirmed | S::ChargeRefusedButMoved) => Before,
+        (T::Release, S::RollbackUnconfirmed | S::ChargeRefusedButMoved) => Move(TopUpMove::Release),
+        (T::Release, S::Failed) if released_before => Before,
+        _ => Refused,
+    }
+}
+
+pub async fn carry_top_up<B: Books>(
+    books: &mut B,
+    command: &TopUpCommand,
+) -> Result<TopUpAnswer, Unrecorded> {
+    let request_id = command.request_id.as_str();
+    let change = match books.find_for_update(request_id).await? {
+        Some(change)
+            if change.change_type != ChangeType::Increase
+                || !change.same_change_as(&command.pending()) =>
+        {
+            return Ok(TopUpAnswer::OtherContent(change));
+        }
+        Some(change) => change,
+        None if command.step == TopUpStep::Release => return Ok(TopUpAnswer::Unknown),
+        None => {
+            books.open_wallet(&command.membership_id).await?;
+            let pending = command.pending();
+            match books.claim(&pending).await? {
+                Some(earlier) => return Ok(TopUpAnswer::OtherContent(earlier)),
+                None => pending,
+            }
+        }
+    };
+    let released = Entry::recharge_released(request_id, change.amount);
+    let released_before =
+        change.status == ChangeStatus::Failed && books.find_entry(released.key()).await?.is_some();
+    let step = match top_up_rule(command.step, change.status, released_before) {
+        TopUpRule::Before => return Ok(TopUpAnswer::Before(change)),
+        TopUpRule::Refused => return Ok(TopUpAnswer::Refused(change)),
+        TopUpRule::Move(step) => step,
+    };
+    let (status, entry_keys) = match step {
+        TopUpMove::Credit { from_suspense } => {
+            let mut entry_keys = Vec::new();
+            if from_suspense {
+                books.record(posting(&released)?).await?;
+                entry_keys.push(released.key().to_owned());
+            }
             books
                 .apply(
                     &change.membership_id,
@@ -1804,89 +1888,46 @@ pub async fn finish_recharging<B: Books>(
                     change.amount,
                 ))?)
                 .await?;
-            let settled = books.settle(request_id, ChangeStatus::Succeeded).await?;
-            top_up_recorded(books, &settled, &[request_id]).await?;
-            Ok(Recharging::SettledNow(settled))
+            entry_keys.push(request_id.to_owned());
+            (ChangeStatus::Succeeded, entry_keys)
         }
-    }
-}
-
-pub async fn fail_recharging<B: Books>(
-    books: &mut B,
-    request_id: &str,
-) -> Result<Recharging, StoreFailed> {
-    match books.find_for_update(request_id).await? {
-        None => Ok(Recharging::Unknown),
-        Some(change) if change.status != ChangeStatus::Pending => {
-            Ok(Recharging::SettledBefore(change))
+        TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
+        TopUpMove::Hold(status) => {
+            let held = Entry::recharge_held(request_id, change.amount);
+            books.record(posting(&held)?).await?;
+            (status, vec![held.key().to_owned()])
         }
-        Some(_) => {
-            let settled = books.settle(request_id, ChangeStatus::Failed).await?;
-            top_up_recorded(books, &settled, &[]).await?;
-            Ok(Recharging::SettledNow(settled))
-        }
-    }
-}
-
-pub async fn hold_in_suspense<B: Books>(books: &mut B, request_id: &str) -> Result<(), Unrecorded> {
-    if let Some(change) = books.find_for_update(request_id).await?
-        && change.status == ChangeStatus::Failed
-    {
-        let held = Entry::recharge_held(request_id, change.amount);
-        books.record(posting(&held)?).await?;
-        let settled = books
-            .settle(request_id, ChangeStatus::RollbackUnconfirmed)
-            .await?;
-        top_up_recorded(books, &settled, &[held.key()]).await?;
-    }
-    Ok(())
-}
-
-pub async fn hold_refused_charge<B: Books>(
-    books: &mut B,
-    request_id: &str,
-) -> Result<Option<WalletChange>, Unrecorded> {
-    match books.find_for_update(request_id).await? {
-        Some(change) if change.status == ChangeStatus::Pending => {
-            let entry = Entry::recharge_held(request_id, change.amount);
-            books.record(posting(&entry)?).await?;
-            let held = books
-                .settle(request_id, ChangeStatus::ChargeRefusedButMoved)
-                .await?;
-            top_up_recorded(books, &held, &[entry.key()]).await?;
-            books
-                .need_review(request_id, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED)
-                .await?;
-            Ok(Some(held))
-        }
-        _ => Ok(None),
-    }
-}
-
-pub async fn release_from_suspense<B: Books>(
-    books: &mut B,
-    request_id: &str,
-) -> Result<bool, Unrecorded> {
-    match books.find_for_update(request_id).await? {
-        Some(change) if change.status == ChangeStatus::RollbackUnconfirmed => {
-            let released = Entry::recharge_released(request_id, change.amount);
+        TopUpMove::Release => {
             books.record(posting(&released)?).await?;
-            let settled = books.settle(request_id, ChangeStatus::Failed).await?;
-            top_up_recorded(books, &settled, &[released.key()]).await?;
-            Ok(true)
+            (ChangeStatus::Failed, vec![released.key().to_owned()])
         }
-        _ => Ok(false),
-    }
+    };
+    let settled = books.settle(request_id, status).await?;
+    let keys: Vec<&str> = entry_keys.iter().map(String::as_str).collect();
+    top_up_recorded(books, &settled, &keys).await?;
+    Ok(TopUpAnswer::Now(settled))
 }
 
 pub async fn need_review<B: Books>(
     books: &mut B,
-    request_id: &str,
+    command: &TopUpCommand,
     attempts: u32,
     error: &str,
-) -> Result<(), Unrecorded> {
-    hold_in_suspense(books, request_id).await?;
-    Ok(books.need_review(request_id, attempts, error).await?)
+) -> Result<TopUpAnswer, Unrecorded> {
+    let held = carry_top_up(
+        books,
+        &TopUpCommand {
+            step: TopUpStep::Hold,
+            ..command.clone()
+        },
+    )
+    .await?;
+    if matches!(held, TopUpAnswer::Now(_) | TopUpAnswer::Before(_)) {
+        books
+            .need_review(&command.request_id, attempts, error)
+            .await?;
+    }
+    Ok(held)
 }
 
 pub const DAYS_COMPARED_AT_ONCE: usize = 31;
