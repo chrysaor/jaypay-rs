@@ -1028,9 +1028,21 @@ async fn a_top_up_that_commits_while_the_reconciliation_is_read_shows_no_differe
         money.service
     )));
     waiting(2).await;
-    money_service::application::finish_recharging(&mut *top_up, &request_id)
-        .await
-        .unwrap();
+    let credited = money_service::application::carry_top_up(
+        &mut *top_up,
+        &money_service::application::TopUpCommand::new(
+            money_service::application::TopUpStep::Credit,
+            &request_id,
+            &member,
+            10000,
+        ),
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        credited,
+        money_service::application::TopUpAnswer::Now(_)
+    ));
     top_up.commit().await.unwrap();
     let during: Value = reading.await.unwrap().unwrap().json().await.unwrap();
 
