@@ -20,8 +20,7 @@ use crate::{
         membership::MembershipService,
     },
     application::{
-        Members, Recharging, Unrecorded, fail_recharging, finish_recharging, hold_in_suspense,
-        hold_refused_charge as hold_refused_charge_in_suspense, need_review, release_from_suspense,
+        Held, Members, TopUpAnswer, TopUpCommand, TopUpStep, Unrecorded, carry_top_up, need_review,
     },
     domain::{RechargeFailure, RefundAsked, RegisteredAccount, WalletChange},
 };
@@ -135,23 +134,23 @@ impl RechargeMessage {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RechargeEffect {
     Fail {
-        recharge_id: String,
+        order: RechargeOrder,
         failure: RechargeFailure,
     },
     Credit {
-        recharge_id: String,
+        order: RechargeOrder,
     },
     HoldInSuspense {
-        recharge_id: String,
+        order: RechargeOrder,
     },
     HoldRefusedCharge {
-        recharge_id: String,
+        order: RechargeOrder,
     },
     ReleaseFromSuspense {
-        recharge_id: String,
+        order: RechargeOrder,
     },
     NeedReview {
-        recharge_id: String,
+        order: RechargeOrder,
         attempts: u32,
         error: RefundAsked,
     },
@@ -222,7 +221,7 @@ impl Recharge {
 
     fn give_up_charging(&self, order: RechargeOrder) -> RechargeStep {
         let failed = RechargeEffect::Fail {
-            recharge_id: order.recharge_id.clone(),
+            order: order.clone(),
             failure: RechargeFailure::DeadlinePassed,
         };
         self.roll_back(order, 0).effect(failed)
@@ -250,7 +249,7 @@ impl Recharge {
 
     fn hold(&self, order: RechargeOrder) -> RechargeStep {
         let held = RechargeEffect::HoldInSuspense {
-            recharge_id: order.recharge_id.clone(),
+            order: order.clone(),
         };
         self.wait_to_ask(order, 0).effect(held)
     }
@@ -262,27 +261,23 @@ impl Recharge {
 }
 
 fn credit(order: RechargeOrder) -> RechargeStep {
-    Step::end(RechargeState::Recharged).effect(RechargeEffect::Credit {
-        recharge_id: order.recharge_id,
-    })
+    Step::end(RechargeState::Recharged).effect(RechargeEffect::Credit { order })
 }
 
 fn hold_refused_charge(order: RechargeOrder) -> RechargeStep {
-    Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::HoldRefusedCharge {
-        recharge_id: order.recharge_id,
-    })
+    Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::HoldRefusedCharge { order })
 }
 
 fn fail(order: &RechargeOrder, failure: RechargeFailure) -> RechargeStep {
     Step::end(RechargeState::Failed).effect(RechargeEffect::Fail {
-        recharge_id: order.recharge_id.clone(),
+        order: order.clone(),
         failure,
     })
 }
 
 fn review(order: &RechargeOrder, attempts: u32, error: RefundAsked) -> RechargeStep {
     Step::end(RechargeState::ReviewNeeded).effect(RechargeEffect::NeedReview {
-        recharge_id: order.recharge_id.clone(),
+        order: order.clone(),
         attempts,
         error,
     })
@@ -359,9 +354,7 @@ impl Saga for Recharge {
                     answer: RefundAnswer::Finished,
                     ..
                 },
-            ) => Step::end(S::RolledBack).effect(RechargeEffect::ReleaseFromSuspense {
-                recharge_id: order.recharge_id,
-            }),
+            ) => Step::end(S::RolledBack).effect(RechargeEffect::ReleaseFromSuspense { order }),
             (
                 S::RollingBack { order, sent },
                 M::RolledBack {
@@ -437,69 +430,117 @@ impl Recharge {
         effect: RechargeEffect,
     ) -> Result<(), Unrecorded> {
         match effect {
-            RechargeEffect::Fail {
-                recharge_id,
-                failure,
-            } => {
-                if let Recharging::SettledNow(change) =
-                    fail_recharging(connection, &recharge_id).await?
-                {
-                    info!(recharge_id, reason = failure.reason(), "A recharge failed");
-                    self.flow.recharge_failed(&change, failure);
+            RechargeEffect::Fail { order, failure } => {
+                let recharge_id = &order.recharge_id;
+                match carry_top_up(connection, &ledger(TopUpStep::Void, &order)).await? {
+                    TopUpAnswer::Now(change) => {
+                        info!(recharge_id, reason = failure.reason(), "A recharge failed");
+                        self.flow.recharge_failed(&change, failure);
+                    }
+                    TopUpAnswer::Before(_) => {}
+                    other => error!(
+                        recharge_id,
+                        ?other,
+                        "The ledger did not void a recharge that failed, so a person has to look at it"
+                    ),
                 }
             }
-            RechargeEffect::Credit { recharge_id } => {
-                match finish_recharging(&mut *connection, &recharge_id).await? {
-                    Recharging::SettledNow(change) => {
+            RechargeEffect::Credit { order } => {
+                let recharge_id = &order.recharge_id;
+                match carry_top_up(connection, &ledger(TopUpStep::Credit, &order)).await? {
+                    TopUpAnswer::Now(change) => {
                         info!(recharge_id, "A recharge credited the wallet");
                         self.flow.wallet_increased(&change);
                     }
                     other => error!(
                         recharge_id,
                         ?other,
-                        "The bank confirmed a recharge that is not pending, so the wallet stays as it is"
+                        "The bank confirmed a recharge that the ledger did not credit, so the wallet stays as it is"
                     ),
                 }
             }
-            RechargeEffect::HoldInSuspense { recharge_id } => {
-                error!(
-                    recharge_id,
-                    "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
-                );
-                hold_in_suspense(connection, &recharge_id).await?;
+            RechargeEffect::HoldInSuspense { order } => {
+                let held = carry_top_up(
+                    connection,
+                    &ledger(TopUpStep::Hold(Held::RefundUnconfirmed), &order),
+                )
+                .await?;
+                if let TopUpAnswer::Now(_) = held {
+                    error!(
+                        recharge_id = order.recharge_id,
+                        "The bank did not confirm the refund of a failed recharge, so its amount is held in suspense and the bank is asked again"
+                    );
+                }
+                not_carried(&order, &held, "hold in suspense");
             }
-            RechargeEffect::HoldRefusedCharge { recharge_id } => {
-                if hold_refused_charge_in_suspense(connection, &recharge_id)
-                    .await?
-                    .is_some()
-                {
+            RechargeEffect::HoldRefusedCharge { order } => {
+                let recharge_id = &order.recharge_id;
+                let held = need_review(
+                    connection,
+                    &ledger(TopUpStep::Hold(Held::RefusedCharge), &order),
+                    0,
+                    crate::domain::CHARGE_REFUSED_BUT_MOVED,
+                )
+                .await?;
+                if let TopUpAnswer::Now(_) = held {
                     error!(
                         recharge_id,
                         "The bank refused the charge of a recharge although the money moved, so its amount is held in suspense and a person has to settle it"
                     );
                 }
+                not_carried(&order, &held, "hold the refused charge");
             }
-            RechargeEffect::ReleaseFromSuspense { recharge_id } => {
-                if release_from_suspense(connection, &recharge_id).await? {
+            RechargeEffect::ReleaseFromSuspense { order } => {
+                let released = carry_top_up(
+                    connection,
+                    &ledger(TopUpStep::Release(Held::RefundUnconfirmed), &order),
+                )
+                .await?;
+                if let TopUpAnswer::Now(_) = released {
                     info!(
-                        recharge_id,
+                        recharge_id = order.recharge_id,
                         "The bank confirmed the refund of a failed recharge late, so its amount left the suspense account"
                     );
                 }
+                not_carried(&order, &released, "release from suspense");
             }
             RechargeEffect::NeedReview {
-                recharge_id,
+                order,
                 attempts,
                 error: asked,
             } => {
-                error!(
-                    recharge_id,
-                    "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
-                );
-                need_review(connection, &recharge_id, attempts, asked.error()).await?;
+                let held = need_review(
+                    connection,
+                    &ledger(TopUpStep::Hold(Held::RefundUnconfirmed), &order),
+                    attempts,
+                    asked.error(),
+                )
+                .await?;
+                if matches!(held, TopUpAnswer::Now(_) | TopUpAnswer::Before(_)) {
+                    error!(
+                        recharge_id = order.recharge_id,
+                        "Nobody knows whether the charge of a failed recharge was refunded, so a person has to settle it"
+                    );
+                }
+                not_carried(&order, &held, "hold for review");
             }
         }
         Ok(())
+    }
+}
+
+fn ledger(step: TopUpStep, order: &RechargeOrder) -> TopUpCommand {
+    TopUpCommand::new(step, &order.recharge_id, &order.member, order.amount)
+}
+
+fn not_carried(order: &RechargeOrder, answer: &TopUpAnswer, step: &str) {
+    if !matches!(answer, TopUpAnswer::Now(_) | TopUpAnswer::Before(_)) {
+        error!(
+            recharge_id = order.recharge_id,
+            step,
+            ?answer,
+            "The ledger did not carry a step of a recharge, so a person has to look at it"
+        );
     }
 }
 
