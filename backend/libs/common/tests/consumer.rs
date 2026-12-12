@@ -509,9 +509,10 @@ async fn a_reader_of_a_topic_that_does_not_exist_counts_nothing() {
 
     let consumer = counted(&broker, &database, &metrics, &Collected::default());
     sleep(Duration::from_secs(15)).await;
-
     assert!(!metrics.encode().contains("kafka_consumer_partitions_read{"));
     consumer.stop();
+
+    assert!(!metrics.encode().contains("kafka_consumer_partitions_read{"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

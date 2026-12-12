@@ -119,7 +119,9 @@ impl Consumer {
         for (_, read) in held(&self.partitions.read).drain() {
             read.abort();
         }
-        self.metrics.partitions_read(self.group, self.topic, 0);
+        if self.partitions.counted.load(Ordering::SeqCst) {
+            self.metrics.partitions_read(self.group, self.topic, 0);
+        }
     }
 }
 
@@ -129,6 +131,7 @@ struct Partitions {
     at: Mutex<HashMap<i32, i64>>,
     ends: Mutex<HashMap<i32, i64>>,
     stopped: AtomicBool,
+    counted: AtomicBool,
 }
 
 fn held<T>(lock: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -276,6 +279,7 @@ impl<H: Handler> Reading<H> {
 
     fn count_partitions_read(&self) {
         let partitions = held(&self.partitions.read).len();
+        self.partitions.counted.store(true, Ordering::SeqCst);
         self.metrics
             .partitions_read(self.group, self.topic, partitions);
     }
@@ -572,7 +576,13 @@ struct Told {
 
 impl Errors {
     fn tell(&mut self, topic: &str, failure: &KafkaError) {
-        let kind = format!("{:?}", failure.rdkafka_error_code());
+        let kind = failure.rdkafka_error_code().map_or_else(
+            || {
+                let named = format!("{failure:?}");
+                named.split('(').next().unwrap_or_default().to_owned()
+            },
+            |code| format!("{code:?}"),
+        );
         if let Some(told) = self.kinds.get_mut(&kind)
             && told.at.elapsed() < ERRORS_TOLD_EVERY
         {
