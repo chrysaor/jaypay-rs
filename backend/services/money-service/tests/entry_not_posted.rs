@@ -23,6 +23,41 @@ async fn noted(money: &Money, part_of_the_key: &str) -> Vec<Noted> {
 }
 
 #[tokio::test]
+async fn a_change_whose_key_another_entry_holds_moves_nothing_and_leaves_a_row() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(1000).await;
+    let top_up = new_request_id();
+    let id = format!("{top_up}-held");
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+        .bind(&id)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ($1, 'BANK', '', 700), ($1, 'RECHARGE_SUSPENSE', $2, -700)",
+    )
+    .bind(&id)
+    .bind(&top_up)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+
+    let (status, answer) = money
+        .post_json("/money/decrease", &change_body(&id, &member, "300"))
+        .await;
+
+    assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    assert_eq!(answer["error"], "ENTRY_NOT_POSTABLE", "{answer}");
+    assert_eq!(money.balance_of(&member).await, 1000);
+    let rows = noted(&money, &id).await;
+    assert_eq!(rows.len(), 1, "{rows:?}");
+    assert_eq!(rows[0].0, id);
+    assert_eq!(rows[0].1, "KEY_OF_ANOTHER_ENTRY");
+    assert_eq!(rows[0].2, "POST /money/decrease");
+}
+
+#[tokio::test]
 async fn a_request_that_meets_an_entry_that_cannot_be_posted_answers_the_defect_and_leaves_a_row() {
     let money = Money::start().await;
     let member = money.member_with_balance(1000).await;

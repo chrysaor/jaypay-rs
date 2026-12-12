@@ -452,6 +452,9 @@ impl Recharge {
                         info!(recharge_id, "A recharge credited the wallet");
                         self.flow.wallet_increased(&change);
                     }
+                    TopUpAnswer::Before(_) => {
+                        info!(recharge_id, "The ledger had credited the recharge before");
+                    }
                     other => error!(
                         recharge_id,
                         ?other,

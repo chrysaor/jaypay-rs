@@ -51,7 +51,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `EMAIL_MALFORMED` | 400 | membership-service | Send an email address of the form name@example.com. | Change the request. The same request gets the same answer. |
 | `EMAIL_REQUIRED` | 400 | membership-service | Send an email address that is not blank. | Change the request. The same request gets the same answer. |
 | `EMAIL_TAKEN` | 409 | membership-service | An account with this email address exists. Sign in with it. | Read the record again before another attempt. Nothing changed. |
-| `ENTRY_NOT_POSTABLE` | 500 | money-service | The entry … cannot be posted: …. Nothing was recorded, and the same request fails the same way. | Do not send it again. It is a defect of the service: report the entry key. |
+| `ENTRY_NOT_POSTABLE` | 500 | money-service | The entry … cannot be posted: …. Nothing was recorded, and the same request fails the same way. | Do not send it again. It is a defect of the service, or with `KEY_OF_ANOTHER_ENTRY` an entry under the same key that another request posted: report the entry key. |
 | `ENTRY_NOT_POSTED_CLOSED` | 409 | money-service | A staff member closed it before. Nothing was changed. | Read the record again before another attempt. Nothing changed. |
 | `ENTRY_NOT_POSTED_NOT_FOUND` | 404 | money-service | No entry that was not posted has that id. | Check the id. |
 | `EVIDENCE_REQUIRED` | 400 | banking-service, money-service | Send in reference where the evidence of this resolution is kept, 1 to 200 characters. | Change the request. The same request gets the same answer. |
