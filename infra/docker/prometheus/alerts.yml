@@ -325,7 +325,7 @@ groups:
       - alert: KafkaGroupReadsNoPartition
         labels:
           severity: critical
-        expr: sum by (namespace, service, group, topic) (jaypay_kafka_consumer_partitions_read) == 0
+        expr: sum by (namespace, service, group, topic) (kafka_consumer_partitions_read{job="jaypay"}) == 0
         for: 10m
         annotations:
           summary: 'No member of the Kafka group {{ $labels.group }} of {{ $labels.service }} reads a partition of {{ $labels.topic }}, so its records wait unread. Restart the service and check the warnings of its Kafka reader'

@@ -922,11 +922,11 @@ tests:
   - name: a Kafka group whose members read no partition raises the alert
     interval: 1m
     input_series:
-      - series: 'jaypay_kafka_consumer_partitions_read{instance="event-flow-service-a:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+      - series: 'kafka_consumer_partitions_read{instance="event-flow-service-a:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
         values: '2x5 0x20'
-      - series: 'jaypay_kafka_consumer_partitions_read{instance="event-flow-service-b:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
+      - series: 'kafka_consumer_partitions_read{instance="event-flow-service-b:9080", job="jaypay", service="event-flow-service", group="event-flow", topic="wallet.events"}'
         values: '1x10 0x15'
-      - series: 'jaypay_kafka_consumer_partitions_read{instance="money-query-service:9080", job="jaypay", service="money-query-service", group="money-query", topic="wallet.events"}'
+      - series: 'kafka_consumer_partitions_read{instance="money-query-service:9080", job="jaypay", service="money-query-service", group="money-query", topic="wallet.events"}'
         values: '3x25'
     alert_rule_test:
       - eval_time: 15m

@@ -4,7 +4,7 @@ use std::{
         Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use opentelemetry::{global, propagation::Extractor};
@@ -37,6 +37,7 @@ pub const MEMBER_MISSED_AFTER_MS: &str = "10000";
 pub const QUEUE_ASKED_EVERY: Duration = Duration::from_secs(1);
 pub const KAFKA_ANSWERS_WITHIN: Duration = Duration::from_secs(10);
 pub const FIRST_RETRY: Duration = Duration::from_millis(500);
+const ERRORS_TOLD_EVERY: Duration = Duration::from_secs(10);
 pub const LAST_RETRY: Duration = Duration::from_secs(30);
 pub const TRIES_BEFORE_PARKING: u32 = 8;
 
@@ -82,6 +83,9 @@ impl Subscription {
 pub struct Consumer {
     reading: AbortHandle,
     partitions: Arc<Partitions>,
+    group: &'static str,
+    topic: &'static str,
+    metrics: Metrics,
 }
 
 impl Consumer {
@@ -92,6 +96,8 @@ impl Consumer {
         handler: H,
     ) -> Self {
         let partitions = Arc::new(Partitions::default());
+        let (group, topic) = (subscription.group, subscription.topic);
+        metrics.partitions_read(group, topic, 0);
         let reading = tokio::spawn(read_the_topic(
             subscription,
             database,
@@ -102,6 +108,9 @@ impl Consumer {
         Self {
             reading: reading.abort_handle(),
             partitions,
+            group,
+            topic,
+            metrics: metrics.clone(),
         }
     }
 
@@ -111,6 +120,7 @@ impl Consumer {
         for (_, read) in held(&self.partitions.read).drain() {
             read.abort();
         }
+        self.metrics.partitions_read(self.group, self.topic, 0);
     }
 }
 
@@ -514,11 +524,12 @@ async fn read_the_topic<H: Handler>(
         warn!(topic, error = %failure, "Could not ask the group for the partitions of a topic");
         sleep(FIRST_RETRY).await;
     }
+    let mut errors = Errors::default();
     loop {
         let outside = match reader.recv().await {
             Ok(record) => (record.partition(), record.offset()),
             Err(failure) => {
-                warn!(topic, error = %failure, "Kafka answered the reader of a topic with an error");
+                errors.tell(topic, &failure);
                 continue;
             }
         };
@@ -541,6 +552,27 @@ async fn read_the_topic<H: Handler>(
             offset,
             "A record came outside the queue of its partition, and the partition is read again from that record"
         );
+    }
+}
+
+#[derive(Default)]
+struct Errors {
+    told: Option<Instant>,
+    untold: u64,
+}
+
+impl Errors {
+    fn tell(&mut self, topic: &str, failure: &KafkaError) {
+        if self
+            .told
+            .is_some_and(|told| told.elapsed() < ERRORS_TOLD_EVERY)
+        {
+            self.untold += 1;
+            return;
+        }
+        warn!(topic, error = %failure, untold = self.untold, "Kafka answered the reader of a topic with an error");
+        self.told = Some(Instant::now());
+        self.untold = 0;
     }
 }
 

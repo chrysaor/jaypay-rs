@@ -469,6 +469,23 @@ async fn counts_the_partitions_each_member_reads_as_the_group_shares_them() {
     })
     .await;
     first.stop();
+    assert!(reads(&first_metrics, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_member_that_got_no_partition_counts_none() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    let metrics = Metrics::default();
+
+    let consumer = counted(&broker, &database, &metrics, &Collected::default());
+    eventually("the member counts no partition", || {
+        metrics.encode().contains(&format!(
+            "kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} 0\n"
+        ))
+    })
+    .await;
+    consumer.stop();
 }
 
 #[tokio::test(flavor = "multi_thread")]

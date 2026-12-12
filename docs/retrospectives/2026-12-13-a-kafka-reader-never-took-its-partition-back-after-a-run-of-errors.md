@@ -12,9 +12,9 @@ On 2026-12-12 the reader of event-flow-service in the local cluster read nothing
 
 ## Fix
 
-- The reader goes on to the next event after an error. rdkafka already waits between its own attempts to connect.
+- The reader goes on to the next event after an error, and logs one warning in 10 seconds with the number of errors since. rdkafka already waits between its own attempts to connect.
 - `reads_again_after_kafka_restarted_and_loaded_the_group_again` stops the Kafka container twice and starts it again, then checks that another group reads the record written after the restarts and that the reader reads it too. With the wait it failed 8 of 8 runs, without it it passed 5 of 5.
-- `kafka_consumer_partitions_read` counts the partitions the group gave an instance, and `KafkaGroupReadsNoPartition` fires when no instance of a service reads a partition of its topic for ten minutes.
+- `kafka_consumer_partitions_read` counts the partitions the group gave an instance, from 0 at the start of the reader, and `KafkaGroupReadsNoPartition` fires when no instance of a service reads a partition of its topic for ten minutes.
 
 ## Why the checks missed it
 
@@ -22,7 +22,7 @@ The tests of the consumer stopped and started readers, and none stopped the brok
 
 ## What changed so it is caught next time
 
-The restart test runs in `make verify` with the other tests of the consumer, and the alert is tested by `promtool` in `alerts.test.yml`. The reader of a partition still waits half a second after an error of its own queue, which holds only the fetch errors of that partition, and no rebalance event.
+The restart test runs in `make verify` with the other tests of the consumer, and the alert is tested by `promtool` in `alerts.test.yml`. A seek that the loop retries while Kafka cannot be reached can still hold it, [#576](https://github.com/chrysaor/jaypay-rs/issues/576). The reader of a partition still waits half a second after an error of its own queue, which holds only the fetch errors of that partition, and no rebalance event.
 
 ## What an operator does with a cluster that ran the code
 
