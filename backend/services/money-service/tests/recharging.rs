@@ -610,8 +610,7 @@ async fn a_top_up_has_one_record_of_its_command_that_follows_its_result_and_name
 }
 
 #[tokio::test]
-async fn a_top_up_whose_id_ends_like_an_entry_of_another_does_not_pass_for_released_and_its_entry_is_not_posted_over_it()
- {
+async fn a_top_up_whose_release_key_another_entry_holds_moves_nothing_into_suspense() {
     let money = Money::start().await;
     let member = new_member();
     let failed = requested(&money, &member, 700).await;
@@ -626,30 +625,22 @@ async fn a_top_up_whose_id_ends_like_an_entry_of_another_does_not_pass_for_relea
     .await;
     carry(&money, TopUpStep::Void, &failed, &member, 700).await;
 
-    let held = carry(&money, HOLD_REFUND_UNCONFIRMED, &failed, &member, 700).await;
     let mut transaction = money.database.pool().begin().await.unwrap();
-    let released = carry_top_up(
+    let held = carry_top_up(
         &mut *transaction,
-        &TopUpCommand::new(RELEASE_REFUND_UNCONFIRMED, &failed, &member, 700),
+        &TopUpCommand::new(HOLD_REFUND_UNCONFIRMED, &failed, &member, 700),
     )
     .await;
     transaction.rollback().await.unwrap();
 
-    assert_eq!(
-        status(&held),
-        ("now", Some(ChangeStatus::RollbackUnconfirmed))
-    );
-    let Err(Unrecorded::NotPosted(defect)) = released else {
-        panic!("{released:?}");
+    let Err(Unrecorded::NotPosted(defect)) = held else {
+        panic!("{held:?}");
     };
     assert_eq!(defect.entry_key, named_like_its_release);
     assert_eq!(defect.reason, NotPostable::KeyOfAnotherEntry);
     assert_eq!(defect.reason.name(), "KEY_OF_ANOTHER_ENTRY");
-    assert_eq!(
-        status_of(&money, &failed).await.as_deref(),
-        Some("ROLLBACK_UNCONFIRMED")
-    );
-    assert_eq!(suspense(&money).await["balance"], 700);
+    assert_eq!(status_of(&money, &failed).await.as_deref(), Some("FAILED"));
+    assert_eq!(suspense(&money).await["balance"], 0);
     assert_eq!(money.balance_of(&member).await, 300);
 }
 

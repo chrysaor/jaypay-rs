@@ -451,14 +451,20 @@ fn answered<T: Serialize>(path: &str, answer: Result<T, Refused>) -> Response {
 }
 
 fn request_id(value: Option<String>) -> Result<String, Rejection> {
-    value
-        .filter(|value| well_formed_request_id(value))
-        .ok_or_else(|| {
-            Rejection::new(
-                "INVALID_REQUEST_ID",
-                "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
-            )
-        })
+    id_that(value, well_formed_request_id)
+}
+
+fn change_id(value: Option<String>) -> Result<String, Rejection> {
+    id_that(value, crate::domain::well_formed_change_id)
+}
+
+fn id_that(value: Option<String>, well_formed: fn(&str) -> bool) -> Result<String, Rejection> {
+    value.filter(|value| well_formed(value)).ok_or_else(|| {
+        Rejection::new(
+            "INVALID_REQUEST_ID",
+            "Send a requestId of 1 to 64 letters, digits, '-' or '_'.",
+        )
+    })
 }
 
 fn member_number(value: Option<String>, field: &str) -> Result<String, Rejection> {
@@ -536,7 +542,7 @@ impl ChangeBody {
 
     fn command(&self) -> Result<ChangeCommand, Rejection> {
         Ok(ChangeCommand {
-            request_id: request_id(self.request_id.clone())?,
+            request_id: change_id(self.request_id.clone())?,
             membership_id: member_number(self.target_membership_id.clone(), "targetMembershipId")?,
             amount: amount(self.amount)?,
         })

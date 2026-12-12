@@ -1942,6 +1942,7 @@ pub async fn carry_top_up<B: Books>(
         TopUpMove::Void => (ChangeStatus::Failed, Vec::new()),
         TopUpMove::Hold(status) => {
             let held = Entry::recharge_held(request_id, change.amount);
+            free_for(books, &released).await?;
             post(books, &held).await?;
             (status, vec![held.key().to_owned()])
         }
@@ -1957,16 +1958,32 @@ pub async fn carry_top_up<B: Books>(
 }
 
 async fn post<B: Books>(books: &mut B, entry: &Entry) -> Result<(), Unrecorded> {
-    if books.record(posting(entry)?).await?
-        || books.find_entry(entry.key()).await?.as_ref() == Some(entry)
-    {
-        Ok(())
-    } else {
-        Err(Unrecorded::NotPosted(NotPosted {
-            entry_key: entry.key().to_owned(),
-            reason: crate::domain::NotPostable::KeyOfAnotherEntry,
-        }))
+    if books.record(posting(entry)?).await? {
+        return Ok(());
     }
+    match books.find_entry(entry.key()).await? {
+        Some(stored) if &stored == entry => Ok(()),
+        stored => Err(held_by_another(entry, stored)),
+    }
+}
+
+async fn free_for<B: Books>(books: &mut B, entry: &Entry) -> Result<(), Unrecorded> {
+    match books.find_entry(entry.key()).await? {
+        Some(stored) if &stored != entry => Err(held_by_another(entry, Some(stored))),
+        _ => Ok(()),
+    }
+}
+
+fn held_by_another(entry: &Entry, stored: Option<Entry>) -> Unrecorded {
+    error!(
+        entry_key = entry.key(),
+        ?stored,
+        "Another entry holds the key of this one, so it was not recorded"
+    );
+    Unrecorded::NotPosted(NotPosted {
+        entry_key: entry.key().to_owned(),
+        reason: crate::domain::NotPostable::KeyOfAnotherEntry,
+    })
 }
 
 pub async fn need_review<B: Books>(

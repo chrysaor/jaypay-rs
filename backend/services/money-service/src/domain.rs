@@ -19,6 +19,15 @@ const PAID_AGAIN_BY: &str = ":again:";
 const RECOVERED_PREFIX: &str = "recovered:";
 const REFUND_PREFIX: &str = "refund:";
 
+const HELD_SUFFIX: &str = "-held";
+const RELEASED_SUFFIX: &str = "-released";
+
+pub fn well_formed_change_id(value: &str) -> bool {
+    well_formed_request_id(value)
+        && !value.ends_with(HELD_SUFFIX)
+        && !value.ends_with(RELEASED_SUFFIX)
+}
+
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
         && value
@@ -687,7 +696,7 @@ impl Entry {
 
     pub fn recharge_held(request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}-held"),
+            &format!("{request_id}{HELD_SUFFIX}"),
             [
                 debit(Account::bank(), amount),
                 credit(Account::recharge_suspense(request_id), amount),
@@ -697,7 +706,7 @@ impl Entry {
 
     pub fn recharge_released(request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}-released"),
+            &format!("{request_id}{RELEASED_SUFFIX}"),
             [
                 debit(Account::recharge_suspense(request_id), amount),
                 credit(Account::bank(), amount),
