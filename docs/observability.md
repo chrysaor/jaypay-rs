@@ -164,6 +164,10 @@ Each label of `jaypay_flow_steps_total` is a fixed string in the code, never an 
 
 The service logs, traces and serves `http_server_requests_seconds` the way money-aggregation-service does, and the pool metrics the way remittance-service does. It serves the consumer metrics below, which the Kafka panels of the dashboard Service overview read.
 
+## Kafka readers
+
+A service that reads a topic with the consumer of `backend/libs/common/src/consumer.rs` serves `kafka_consumer_partitions_read` with the labels `group` and `topic`: the partitions the group gave the instance at its last assignment, an empty one included, and 0 after the reader stopped. A reader whose topic does not exist yet, or whose first join never finished, serves no such series. `KafkaGroupReadsNoPartition` fires when the instances of a service that serve it read no partition of its topic for ten minutes. The reader logs an error the client answers with once in 10 seconds for each kind of error, with the number of the same kind it left untold, and logs what it left untold once the client answered no error for 10 seconds. How the reader shares the partitions and keeps the offsets is in [flow-states.md](flow-states.md).
+
 ## Failure paths between services
 
 Each row is a call that a flow moving money makes to another service, and each column one way the call fails:

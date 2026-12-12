@@ -20,7 +20,7 @@ use rdkafka::{
 };
 use tokio::{
     runtime::Handle,
-    task::{AbortHandle, JoinHandle, spawn_blocking},
+    task::{AbortHandle, JoinHandle, spawn_blocking, yield_now},
     time::{sleep, timeout},
 };
 use tracing::{Instrument, debug, info, info_span, warn};
@@ -97,7 +97,6 @@ impl Consumer {
     ) -> Self {
         let partitions = Arc::new(Partitions::default());
         let (group, topic) = (subscription.group, subscription.topic);
-        metrics.partitions_read(group, topic, 0);
         let reading = tokio::spawn(read_the_topic(
             subscription,
             database,
@@ -222,6 +221,7 @@ impl<H: Handler> ConsumerContext for Reading<H> {
             for partition in self.of_the_topic(given) {
                 self.start_reading(partition);
             }
+            self.count_partitions_read();
         }
     }
 }
@@ -526,10 +526,15 @@ async fn read_the_topic<H: Handler>(
     }
     let mut errors = Errors::default();
     loop {
-        let outside = match reader.recv().await {
-            Ok(record) => (record.partition(), record.offset()),
-            Err(failure) => {
+        let outside = match timeout(ERRORS_TOLD_EVERY, reader.recv()).await {
+            Err(_) => {
+                errors.settled(topic);
+                continue;
+            }
+            Ok(Ok(record)) => (record.partition(), record.offset()),
+            Ok(Err(failure)) => {
                 errors.tell(topic, &failure);
+                yield_now().await;
                 continue;
             }
         };
@@ -557,22 +562,45 @@ async fn read_the_topic<H: Handler>(
 
 #[derive(Default)]
 struct Errors {
-    told: Option<Instant>,
+    kinds: HashMap<String, Told>,
+}
+
+struct Told {
+    at: Instant,
     untold: u64,
 }
 
 impl Errors {
     fn tell(&mut self, topic: &str, failure: &KafkaError) {
-        if self
-            .told
-            .is_some_and(|told| told.elapsed() < ERRORS_TOLD_EVERY)
+        let kind = format!("{:?}", failure.rdkafka_error_code());
+        if let Some(told) = self.kinds.get_mut(&kind)
+            && told.at.elapsed() < ERRORS_TOLD_EVERY
         {
-            self.untold += 1;
+            told.untold += 1;
             return;
         }
-        warn!(topic, error = %failure, untold = self.untold, "Kafka answered the reader of a topic with an error");
-        self.told = Some(Instant::now());
-        self.untold = 0;
+        let untold = self.kinds.get(&kind).map_or(0, |told| told.untold);
+        warn!(topic, error = %failure, untold, "Kafka answered the reader of a topic with an error");
+        self.kinds.insert(
+            kind,
+            Told {
+                at: Instant::now(),
+                untold: 0,
+            },
+        );
+    }
+
+    fn settled(&mut self, topic: &str) {
+        for (kind, told) in self.kinds.drain() {
+            if told.untold > 0 {
+                warn!(
+                    topic,
+                    kind,
+                    untold = told.untold,
+                    "Kafka answered the reader of a topic with more errors of this kind, and has answered none for 10 seconds"
+                );
+            }
+        }
     }
 }
 

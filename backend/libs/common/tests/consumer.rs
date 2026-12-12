@@ -476,15 +476,41 @@ async fn counts_the_partitions_each_member_reads_as_the_group_shares_them() {
 async fn a_member_that_got_no_partition_counts_none() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;
+    create_topic(&broker, TOPIC, 1).await;
+    let first_metrics = Metrics::default();
+    let second_metrics = Metrics::default();
+    let reads = |metrics: &Metrics, partitions: i64| {
+        metrics.encode().contains(&format!(
+            "kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} {partitions}\n"
+        ))
+    };
+
+    let first = counted(&broker, &database, &first_metrics, &Collected::default());
+    eventually("the first member reads the partition", || {
+        reads(&first_metrics, 1)
+    })
+    .await;
+    let second = counted(&broker, &database, &second_metrics, &Collected::default());
+    eventually("the second member counts no partition", || {
+        reads(&second_metrics, 0)
+    })
+    .await;
+    second.stop();
+    first.stop();
+
+    assert!(reads(&first_metrics, 0));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reader_of_a_topic_that_does_not_exist_counts_nothing() {
+    let (_kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
     let metrics = Metrics::default();
 
     let consumer = counted(&broker, &database, &metrics, &Collected::default());
-    eventually("the member counts no partition", || {
-        metrics.encode().contains(&format!(
-            "kafka_consumer_partitions_read{{group=\"{GROUP}\",topic=\"{TOPIC}\"}} 0\n"
-        ))
-    })
-    .await;
+    sleep(Duration::from_secs(15)).await;
+
+    assert!(!metrics.encode().contains("kafka_consumer_partitions_read{"));
     consumer.stop();
 }
 

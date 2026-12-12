@@ -12,9 +12,9 @@ On 2026-12-12 the reader of event-flow-service in the local cluster read nothing
 
 ## Fix
 
-- The reader goes on to the next event after an error, and logs one warning in 10 seconds with the number of errors since. rdkafka already waits between its own attempts to connect.
+- The reader goes on to the next event after an error, and logs one warning in 10 seconds for each kind of error, with the number it left untold. rdkafka already waits between its own attempts to connect.
 - `reads_again_after_kafka_restarted_and_loaded_the_group_again` stops the Kafka container twice and starts it again, then checks that another group reads the record written after the restarts and that the reader reads it too. With the wait it failed 8 of 8 runs, without it it passed 5 of 5.
-- `kafka_consumer_partitions_read` counts the partitions the group gave an instance, from 0 at the start of the reader, and `KafkaGroupReadsNoPartition` fires when no instance of a service reads a partition of its topic for ten minutes.
+- `kafka_consumer_partitions_read` counts the partitions the group gave an instance, an empty assignment included, and `KafkaGroupReadsNoPartition` fires when no instance of a service reads a partition of its topic for ten minutes.
 
 ## Why the checks missed it
 
