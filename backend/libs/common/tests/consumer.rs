@@ -329,6 +329,45 @@ async fn hands_a_record_again_after_its_handler_panicked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn reads_again_after_kafka_restarted_and_loaded_the_group_again() {
+    let (kafka, broker) = kafka().await;
+    let (_postgres, database) = postgres().await;
+    let collected = Collected::default();
+    create_topic(&broker, TOPIC, 1).await;
+    let consumer = start(&broker, &database, &collected);
+    produce(&broker, TOPIC, 0, &["before"]).await;
+    eventually("the consumer read the record before the restart", || {
+        collected.values().len() == 1
+    })
+    .await;
+
+    for down in [2, 12] {
+        kafka.stop_with_timeout(Some(0)).await.unwrap();
+        sleep(Duration::from_secs(down)).await;
+        kafka.start().await.unwrap();
+        sleep(Duration::from_secs(5)).await;
+    }
+    produce(&broker, TOPIC, 0, &["after"]).await;
+    let control = Collected::default();
+    let fresh = Consumer::start(
+        Subscription::new("control-group", TOPIC, &broker),
+        database.clone(),
+        &Metrics::default(),
+        control.clone(),
+    );
+    eventually("another group read the record after the restarts", || {
+        control.values().iter().any(|value| value == "after")
+    })
+    .await;
+    fresh.stop();
+    eventually("the consumer read the record after the restarts", || {
+        collected.values().iter().any(|value| value == "after")
+    })
+    .await;
+    consumer.stop();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn reads_a_topic_that_appears_after_it_started() {
     let (_kafka, broker) = kafka().await;
     let (_postgres, database) = postgres().await;

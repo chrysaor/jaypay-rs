@@ -511,7 +511,6 @@ async fn read_the_topic<H: Handler>(
             Ok(record) => (record.partition(), record.offset()),
             Err(failure) => {
                 warn!(topic, error = %failure, "Kafka answered the reader of a topic with an error");
-                sleep(FIRST_RETRY).await;
                 continue;
             }
         };
