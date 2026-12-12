@@ -19,6 +19,10 @@ const PAID_AGAIN_BY: &str = ":again:";
 const RECOVERED_PREFIX: &str = "recovered:";
 const REFUND_PREFIX: &str = "refund:";
 
+const HELD_SUFFIX: &str = "-held";
+const RELEASED_SUFFIX: &str = "-released";
+const RELEASED_PREFIX: &str = "released:";
+
 pub fn well_formed_request_id(value: &str) -> bool {
     (1..=LONGEST_REQUEST_ID).contains(&value.len())
         && value
@@ -541,6 +545,7 @@ pub enum NotPostable {
     ALineOutOfRange,
     AnAccountThatIsNotOne,
     NotBalanced,
+    KeyOfAnotherEntry,
 }
 
 impl NotPostable {
@@ -552,6 +557,7 @@ impl NotPostable {
             Self::ALineOutOfRange => "A_LINE_OUT_OF_RANGE",
             Self::AnAccountThatIsNotOne => "AN_ACCOUNT_THAT_IS_NOT_ONE",
             Self::NotBalanced => "NOT_BALANCED",
+            Self::KeyOfAnotherEntry => "KEY_OF_ANOTHER_ENTRY",
         }
     }
 }
@@ -567,6 +573,26 @@ pub struct NotPosted {
 impl Entry {
     pub fn key(&self) -> &str {
         &self.key
+    }
+
+    pub fn same_as(&self, other: &Entry) -> bool {
+        self.key == other.key && self.sorted_lines() == other.sorted_lines()
+    }
+
+    fn sorted_lines(&self) -> Vec<(&'static str, &str, i64)> {
+        let mut lines: Vec<_> = self
+            .lines
+            .iter()
+            .map(|line| {
+                (
+                    line.account.kind.name(),
+                    line.account.owner.as_str(),
+                    line.amount,
+                )
+            })
+            .collect();
+        lines.sort_unstable();
+        lines
     }
 
     pub fn lines(&self) -> &[Line] {
@@ -685,7 +711,7 @@ impl Entry {
 
     pub fn recharge_held(request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}-held"),
+            &format!("{request_id}{HELD_SUFFIX}"),
             [
                 debit(Account::bank(), amount),
                 credit(Account::recharge_suspense(request_id), amount),
@@ -694,8 +720,24 @@ impl Entry {
     }
 
     pub fn recharge_released(request_id: &str, amount: i64) -> Self {
+        Self::released_under(
+            &format!("{request_id}{RELEASED_SUFFIX}"),
+            request_id,
+            amount,
+        )
+    }
+
+    pub fn recharge_released_under_the_prefix(request_id: &str, amount: i64) -> Self {
+        Self::released_under(
+            &format!("{RELEASED_PREFIX}{request_id}"),
+            request_id,
+            amount,
+        )
+    }
+
+    fn released_under(key: &str, request_id: &str, amount: i64) -> Self {
         Self::of(
-            &format!("{request_id}-released"),
+            key,
             [
                 debit(Account::recharge_suspense(request_id), amount),
                 credit(Account::bank(), amount),

@@ -1,0 +1,22 @@
+# Entry not posted
+
+money-service did not post an entry of the ledger, so the payment, the top-up or the change it stands for is not in the ledger. `EntryNotPosted` fires while a row of `entry_not_posted` is open. `GET /ledger/entries-not-posted` lists each with the key of the entry, the reason, where it was met and how often.
+
+## A reason other than `KEY_OF_ANOTHER_ENTRY`
+
+The code built an entry that cannot be posted. Find the builder of that entry and fix it, then close the row with a reason once what the entry stood for is settled.
+
+## `KEY_OF_ANOTHER_ENTRY`
+
+The builder is right, and another entry holds its key with other lines. Until [#569](https://github.com/chrysaor/jaypay-rs/issues/569), a balance change whose request id ends like the hold or the release of a top-up, `{requestId}-held` or `{requestId}-released`, can take that key first.
+
+1. Read the lines under the key: `SELECT account_type, account_owner, amount FROM ledger_line WHERE entry_key = $1`.
+2. Find the top-up whose entry it is, the request id before `-held` or `-released`, and its state in `wallet_change`.
+3. Settle that top-up with the bank by hand and keep the reference.
+4. Close the row with the reference.
+
+The recharge saga tries the step again, so a closed row of a top-up opens again with the next attempt and the alert fires again, until #569 gives the top-up keys no request id can take. A request answers 500 `ENTRY_NOT_POSTABLE` once for each attempt and leaves no step behind.
+
+A release of a top-up posted without its hold, which the code before 0.19.0 could do when a change took the key of the hold, leaves the suspense account of the top-up below 0. Nothing corrects the ledger yet, see [#34](https://github.com/chrysaor/jaypay-rs/issues/34). Report it with the key.
+
+To look for top-ups a cluster may have met before 0.19.0: `SELECT request_id FROM wallet_change WHERE request_id LIKE '%-held' OR request_id LIKE '%-released'`, and for each, read the lines under the key as in step 1.

@@ -3,8 +3,10 @@ mod support;
 use std::time::Duration;
 
 use money_service::{
-    application::{Held, TopUpAnswer, TopUpCommand, TopUpStep, carry_top_up, need_review},
-    domain::ChangeStatus,
+    application::{
+        Held, TopUpAnswer, TopUpCommand, TopUpStep, Unrecorded, carry_top_up, need_review,
+    },
+    domain::{ChangeStatus, NotPostable},
 };
 use serde_json::Value;
 use support::{Money, new_member, new_request_id};
@@ -604,5 +606,127 @@ async fn a_top_up_has_one_record_of_its_command_that_follows_its_result_and_name
             "FAILED".to_owned(),
             vec![format!("{held}-held"), format!("{held}-released")]
         )
+    );
+}
+
+#[tokio::test]
+async fn a_top_up_whose_release_key_another_entry_holds_is_not_released_over_it() {
+    let money = Money::start().await;
+    let member = new_member();
+    let failed = requested(&money, &member, 700).await;
+    let named_like_its_release = format!("{failed}-released");
+    carry(
+        &money,
+        TopUpStep::Credit,
+        &named_like_its_release,
+        &member,
+        300,
+    )
+    .await;
+    carry(&money, TopUpStep::Void, &failed, &member, 700).await;
+
+    let held = carry(&money, HOLD_REFUND_UNCONFIRMED, &failed, &member, 700).await;
+    let mut transaction = money.database.pool().begin().await.unwrap();
+    let released = carry_top_up(
+        &mut *transaction,
+        &TopUpCommand::new(RELEASE_REFUND_UNCONFIRMED, &failed, &member, 700),
+    )
+    .await;
+    transaction.rollback().await.unwrap();
+
+    assert_eq!(
+        status(&held),
+        ("now", Some(ChangeStatus::RollbackUnconfirmed))
+    );
+    let Err(Unrecorded::NotPosted(defect)) = released else {
+        panic!("{released:?}");
+    };
+    assert_eq!(defect.entry_key, named_like_its_release);
+    assert_eq!(defect.reason, NotPostable::KeyOfAnotherEntry);
+    assert_eq!(
+        status_of(&money, &failed).await.as_deref(),
+        Some("ROLLBACK_UNCONFIRMED")
+    );
+    assert_eq!(suspense(&money).await["balance"], 700);
+    assert_eq!(money.balance_of(&member).await, 300);
+}
+
+#[tokio::test]
+async fn a_top_up_released_under_the_key_of_the_next_release_counts_as_released() {
+    let money = Money::start().await;
+    let member = new_member();
+    let failed = requested(&money, &member, 700).await;
+    carry(&money, TopUpStep::Void, &failed, &member, 700).await;
+    let key = format!("released:{failed}");
+    sqlx::query("INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now())")
+        .bind(&key)
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO ledger_line (entry_key, account_type, account_owner, amount) \
+         VALUES ($1, 'BANK', '', -700), ($1, 'RECHARGE_SUSPENSE', $2, 700)",
+    )
+    .bind(&key)
+    .bind(&failed)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+
+    let released = carry(&money, RELEASE_REFUND_UNCONFIRMED, &failed, &member, 700).await;
+    let held = carry(&money, HOLD_REFUND_UNCONFIRMED, &failed, &member, 700).await;
+
+    assert_eq!(status(&released), ("before", Some(ChangeStatus::Failed)));
+    assert_eq!(status(&held), ("refused", Some(ChangeStatus::Failed)));
+}
+
+async fn wallets_of(money: &Money, member: &str) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM wallet WHERE membership_id = $1::bigint")
+        .bind(member)
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn only_a_credit_opens_the_wallet_of_a_top_up_the_ledger_never_saw() {
+    let money = Money::start().await;
+    let voided = new_member();
+    let held = new_member();
+    let lost = new_member();
+    let credited = new_member();
+    let claimed = format!("recharge-{}", new_request_id());
+    carry(&money, TopUpStep::Void, &claimed, &voided, 700).await;
+
+    carry(
+        &money,
+        HOLD_REFUSED_CHARGE,
+        &format!("recharge-{}", new_request_id()),
+        &held,
+        700,
+    )
+    .await;
+    let other = carry(&money, TopUpStep::Credit, &claimed, &lost, 700).await;
+    carry(
+        &money,
+        TopUpStep::Credit,
+        &format!("recharge-{}", new_request_id()),
+        &credited,
+        700,
+    )
+    .await;
+
+    assert_eq!(
+        status(&other),
+        ("other content", Some(ChangeStatus::Failed))
+    );
+    assert_eq!(
+        [
+            wallets_of(&money, &voided).await,
+            wallets_of(&money, &held).await,
+            wallets_of(&money, &lost).await,
+            wallets_of(&money, &credited).await,
+        ],
+        [0, 0, 0, 1]
     );
 }

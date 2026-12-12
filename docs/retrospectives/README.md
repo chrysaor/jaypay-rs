@@ -52,3 +52,4 @@ One file for each bug that was worth learning from, in the format of [the Java v
 | 2026-12-12 | [Four more tests relied on the clock of the database moving forward](2026-12-12-four-more-tests-relied-on-the-clock-of-the-database-moving-forward.md) | [#539](https://github.com/chrysaor/jaypay-rs/issues/539) |
 | 2026-12-12 | [The notice tests counted a notice that Kafka took twice](2026-12-12-the-notice-tests-counted-a-notice-that-kafka-took-twice.md) | [#560](https://github.com/chrysaor/jaypay-rs/issues/560) |
 | 2026-12-12 | [An export test failed when the time of an error held 7890](2026-12-12-an-export-test-failed-when-the-time-of-an-error-held-7890.md) | [#563](https://github.com/chrysaor/jaypay-rs/issues/563) |
+| 2026-12-12 | [A top-up could take the entry key of another](2026-12-12-a-top-up-could-take-the-entry-key-of-another.md) | [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
