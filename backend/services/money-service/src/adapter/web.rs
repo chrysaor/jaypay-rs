@@ -1109,6 +1109,7 @@ async fn ask_again(
 
 const OPEN_A_HOLD: &str = "POST /ledger/holds";
 const RELEASE_A_HOLD: &str = "POST /ledger/holds/{holdKey}/release";
+const CAPTURE_A_HOLD: &str = "POST /ledger/holds/{holdKey}/capture";
 
 pub struct Holds {
     pub pool: sqlx::PgPool,
@@ -1117,7 +1118,7 @@ pub struct Holds {
 
 const HOLDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
     error: "HOLDS_NOT_FOR_THIS_SERVICE",
-    message: "Only a service that may hold money opens or releases a hold.",
+    message: "Only a service that may hold money opens, captures or releases a hold.",
 };
 
 #[derive(Deserialize)]
@@ -1283,6 +1284,39 @@ async fn release_hold(
     answered(uri.path(), answer.await)
 }
 
+async fn capture_hold(
+    State(holds): State<Arc<Holds>>,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(hold_key): Path<String>,
+) -> Response {
+    let answer = async {
+        let caller = hold_caller(&headers, CAPTURE_A_HOLD)?;
+        let written = async {
+            let mut transaction = holds.pool.begin().await?;
+            let captured = holds::capture(&mut transaction, caller, &hold_key).await?;
+            transaction.commit().await?;
+            Ok::<_, sqlx::Error>(captured)
+        };
+        match written.await.map_err(store_failed)? {
+            holds::Captured::Captured(hold) => Ok(hold),
+            holds::Captured::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_OPEN",
+                format!("The hold is {} and is not captured.", hold.status),
+            ))),
+            holds::Captured::PastItsTime(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_PAST_ITS_TIME",
+                format!(
+                    "The hold expired at {} and is not captured. Release it and hold the money again.",
+                    hold.expires_at
+                ),
+            ))),
+            holds::Captured::NotFound => Err(hold_not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
 async fn hold(State(holds): State<Arc<Holds>>, uri: Uri, Path(hold_key): Path<String>) -> Response {
     let answer = async {
         let found = async {
@@ -1302,6 +1336,7 @@ pub fn hold_routes(holds: Arc<Holds>) -> Router {
         .route("/ledger/holds", post(open_hold))
         .route("/ledger/holds/{holdKey}", get(hold))
         .route("/ledger/holds/{holdKey}/release", post(release_hold))
+        .route("/ledger/holds/{holdKey}/capture", post(capture_hold))
         .with_state(holds)
 }
 

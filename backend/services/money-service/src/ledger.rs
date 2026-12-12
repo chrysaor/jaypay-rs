@@ -30,6 +30,7 @@ pub enum Operation {
     DirectTopUpSettlement,
     HoldOpen,
     HoldRelease,
+    HoldCapture,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,6 +91,7 @@ impl Operation {
             Self::DirectTopUpSettlement => "DIRECT_TOP_UP_SETTLEMENT",
             Self::HoldOpen => "HOLD_OPEN",
             Self::HoldRelease => "HOLD_RELEASE",
+            Self::HoldCapture => "HOLD_CAPTURE",
         }
     }
 
@@ -112,7 +114,7 @@ impl Operation {
             Self::Adjustment => Scope::Adjustment,
             Self::DirectTopUpSettlement => Scope::DirectTopUpSettlement,
             Self::HoldOpen => Scope::Hold,
-            Self::HoldRelease => Scope::HoldEnd,
+            Self::HoldRelease | Self::HoldCapture => Scope::HoldEnd,
         }
     }
 }
@@ -314,6 +316,10 @@ impl Command {
 
     pub fn hold_release(caller: &str, hold_key: &str) -> Self {
         Self::new(Some(caller), Operation::HoldRelease, hold_key)
+    }
+
+    pub fn hold_capture(caller: &str, hold_key: &str) -> Self {
+        Self::new(Some(caller), Operation::HoldCapture, hold_key)
     }
 
     pub fn caller(&self) -> Option<&str> {
