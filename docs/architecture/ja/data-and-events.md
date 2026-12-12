@@ -19,6 +19,7 @@ flowchart LR
 - **所有**: サービスは自分のデータベースだけを読み書きします。他のサービスは HTTP で尋ねるか、イベントを追います。
 - **元帳**: money-service が複式簿記の仕訳帳を持ち、すべての残高の基準は仕訳帳です。ウォレットは残高が変わった理由ごとにイベントも残します。hold は仕訳なしでウォレットの金額を確保し、引き落としは残高から確保分を引いた額までしか取りません。hold の確定は、hold を終えるトランザクションの中で仕訳を記録します。期限までに誰も終えなかった hold は money-service の定期処理が失効させ、確保した金額を再び使えるように戻します。
 - **変更の識別子**: お金を変えるすべての変更にはリクエスト id があり、この id は行を削除しないテーブルのキーです。そのため、どれだけ後に再送されても何も動きません。元帳へ送ったコマンドは内容の指紋とともに保存され、同じ id に別の内容が来ると拒否します。
+- **元帳の事実**: 記録された仕訳ごとに、その事実 `ledger.entry-posted` を同じトランザクションで outbox に書き、イベントの id を残します。事実は少なくとも一回 `jaypay.ledger.entries` に届きます。コマンドの応答を失った呼び出し側は、コマンドの識別子で元帳に結果を尋ねます。
 - **二つの保証**: 失うとお金が変わるメッセージは、同じトランザクションで書いたテーブルで待ち、少なくとも一回送られます。フローのステップは起きたことを見せるだけなので、Kafka が受け取らなければ捨てます。
 - **読み手**: 読み手は inbox で二つ目の写しを拒否し、読めないレコードはテーブルに退避して先へ進みます。
 - **イベント**: バージョン付きの封筒を一つ使います。スキーマはこのリポジトリのファイルで、レジストリのサーバーはありません。
@@ -62,6 +63,7 @@ flowchart LR
 | 0.18.0 | 元帳へ送ったコマンドに指紋が付き、加盟店の残高の行をコードが管理する | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md)、[0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
 | 0.19.0 | 元帳のコードが仕訳を記録する前に検査する | [0138](../../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 | 0.19.0 | hold がウォレットの金額を確保し、引き落としはそれに触れない | [0140](../../decisions/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../../decisions/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
+| 0.19.0 | 元帳が記録した仕訳ごとに outbox で事実を一つ知らせる | [0143](../../decisions/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
 
 ## 次のステップ
 

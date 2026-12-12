@@ -811,6 +811,42 @@ async fn the_store_reads_no_more_rows_of_a_list_than_an_export_asks_for() {
     }
 }
 
+const LEAKED: [&str; 4] = ["1009001", "manager-kim", "7890", "\u{feff}"];
+
+fn leaked_by_an_error(body: &str, path: &str) -> Vec<String> {
+    let error: Value = serde_json::from_str(body).unwrap_or_else(|_| panic!("{body}"));
+    let fields = error.as_object().unwrap_or_else(|| panic!("{body}"));
+    assert_eq!(
+        fields.keys().map(String::as_str).collect::<BTreeSet<_>>(),
+        BTreeSet::from(["error", "path", "status", "timestamp"]),
+        "{body}"
+    );
+    assert_eq!(error["status"], 500, "{body}");
+    assert_eq!(error["path"], path.split('?').next().unwrap(), "{body}");
+    fields
+        .iter()
+        .filter(|(name, _)| *name != "timestamp")
+        .flat_map(|(_, value)| {
+            let value = value.to_string();
+            LEAKED
+                .iter()
+                .filter(move |leaked| value.contains(*leaked))
+                .map(|leaked| (*leaked).to_owned())
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[test]
+fn a_time_that_holds_the_digits_of_a_value_is_not_a_leak_and_a_value_in_another_field_is() {
+    let path = "/settlement/payouts/export?status=UNCONFIRMED";
+    let at_a_time_with_7890 = r#"{"timestamp":"2026-12-12T08:03:21.178905Z","status":500,"error":"Internal Server Error","path":"/settlement/payouts/export"}"#;
+    let with_a_member = r#"{"timestamp":"2026-12-12T08:03:21.1Z","status":500,"error":"member 1009001","path":"/settlement/payouts/export"}"#;
+
+    assert!(leaked_by_an_error(at_a_time_with_7890, path).is_empty());
+    assert_eq!(leaked_by_an_error(with_a_member, path), ["1009001"]);
+}
+
 #[tokio::test]
 async fn an_export_that_cannot_be_recorded_sends_no_row() {
     let service = Payment::start().await;
@@ -836,14 +872,13 @@ async fn an_export_that_cannot_be_recorded_sends_no_row() {
             listing.export
         );
         assert_eq!(refused.disposition, "", "{}", listing.export);
-        for leaked in ["1009001", "manager-kim", "7890", "\u{feff}"] {
-            assert!(
-                !refused.text.contains(leaked),
-                "{} {}",
-                listing.export,
-                refused.text
-            );
-        }
+        assert_eq!(
+            leaked_by_an_error(&refused.text, listing.export),
+            Vec::<String>::new(),
+            "{} {}",
+            listing.export,
+            refused.text
+        );
     }
 
     execute(

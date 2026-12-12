@@ -827,7 +827,7 @@ async fn a_refund_of_a_decrease_the_ledger_does_not_hold_brings_the_money_from_t
         .await;
     money
         .execute(&format!(
-            "DELETE FROM ledger_line WHERE entry_key = '{decrease}'; DELETE FROM ledger_entry WHERE entry_key = '{decrease}'"
+            "DELETE FROM ledger_line WHERE entry_key = '{decrease}'; DELETE FROM ledger_fact WHERE entry_key = '{decrease}'; DELETE FROM ledger_entry WHERE entry_key = '{decrease}'"
         ))
         .await;
     let before = money.reconciliation().await;

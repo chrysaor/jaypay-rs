@@ -1,3 +1,4 @@
+use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::domain::{ChangeType, NewHold, PaidTwice, Payee, PaymentRefund};
@@ -131,6 +132,7 @@ pub struct Command {
     operation: Operation,
     business_id: String,
     payload: Vec<(&'static str, String)>,
+    checked: Map<String, Value>,
 }
 
 impl Command {
@@ -140,11 +142,19 @@ impl Command {
             operation,
             business_id: business_id.to_owned(),
             payload: Vec::new(),
+            checked: Map::new(),
         }
     }
 
     fn with(mut self, name: &'static str, value: impl ToString) -> Self {
         self.payload.push((name, value.to_string()));
+        self
+    }
+
+    fn checked_against(mut self, name: &str, value: Option<impl Into<Value>>) -> Self {
+        if let Some(value) = value {
+            self.checked.insert(name.to_owned(), value.into());
+        }
         self
     }
 
@@ -228,12 +238,14 @@ impl Command {
         merchant_id: &str,
         amount: i64,
         offset: i64,
+        fee: Option<i64>,
     ) -> Self {
         Self::new(caller, Operation::Payout, payment_id)
             .with("debitRequestId", debit_request_id)
             .with("merchantId", merchant_id)
             .with("amount", amount)
             .with("offset", offset)
+            .checked_against("fee", fee)
     }
 
     pub fn payout_confirmation(caller: Option<&str>, payment_id: &str) -> Self {
@@ -344,6 +356,10 @@ impl Command {
         &self.business_id
     }
 
+    pub fn checked(&self) -> Option<Value> {
+        (!self.checked.is_empty()).then(|| Value::Object(self.checked.clone()))
+    }
+
     pub fn fingerprint(&self) -> String {
         let mut hash = Sha256::new();
         let mut part = |text: &str| {
@@ -417,6 +433,25 @@ mod tests {
         ] {
             assert_ne!(command.fingerprint(), other.fingerprint(), "{other:?}");
         }
+    }
+
+    #[test]
+    fn the_fee_a_payout_is_checked_against_is_kept_apart_from_its_fingerprint() {
+        let first = Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, Some(90));
+        let after_a_refund =
+            Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, Some(60));
+
+        assert_eq!(first.fingerprint(), after_a_refund.fingerprint());
+        assert_eq!(first.checked(), Some(serde_json::json!({"fee": 90})));
+        assert_eq!(
+            after_a_refund.checked(),
+            Some(serde_json::json!({"fee": 60}))
+        );
+        assert_eq!(
+            Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, None).checked(),
+            None
+        );
+        assert_eq!(Command::payout_confirmation(None, "7").checked(), None);
     }
 
     #[test]

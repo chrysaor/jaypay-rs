@@ -7,6 +7,7 @@ use time::{Date, OffsetDateTime};
 
 pub const LONGEST_REQUEST_ID: usize = 64;
 pub const LONGEST_NUMBER: usize = 18;
+pub const CURRENCY: &str = "KRW";
 
 const CREDIT_PREFIX: &str = "remittance-";
 const CREDIT_SUFFIX: &str = "-increase";

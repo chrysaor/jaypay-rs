@@ -335,3 +335,42 @@ async fn an_adjustment_and_the_settlement_of_a_direct_top_up_are_recorded_with_t
         );
     }
 }
+
+async fn checked(money: &Money, scope: &str, business_id: &str) -> Option<Value> {
+    sqlx::query_scalar("SELECT checked FROM ledger_command WHERE scope = $1 AND business_id = $2")
+        .bind(scope)
+        .bind(business_id)
+        .fetch_one(money.database.pool())
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_payout_keeps_the_fee_it_was_checked_with_and_a_repeat_with_another_fee_does_not_change_it()
+ {
+    let money = Money::start().await;
+    let paid = paid(&money).await;
+
+    let (status, first) = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 90)).await;
+    let again = by_a_service(&money, "/ledger/payouts", &payout_of(&paid, 5)).await;
+    let (asked, answer) = money
+        .send(
+            money
+                .client()
+                .get(format!(
+                    "{}/ledger/commands/PAYOUT/{}",
+                    money.service, paid.payment_id
+                ))
+                .header("x-jaypay-service", CALLER),
+        )
+        .await;
+
+    assert_eq!(status, StatusCode::OK, "{first}");
+    assert_eq!(again, (StatusCode::OK, first));
+    assert_eq!(
+        checked(&money, "PAYOUT", &paid.payment_id).await,
+        Some(json!({"fee": 90}))
+    );
+    assert_eq!(asked, StatusCode::OK, "{answer}");
+    assert_eq!(answer["checked"], json!({"fee": 90}), "{answer}");
+}
