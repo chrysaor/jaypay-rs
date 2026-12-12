@@ -17,6 +17,9 @@ LOAD_ARGS ?=
 
 TRIVY_IMAGE := aquasec/trivy:0.76.2@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
 GITLEAKS_IMAGE := ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+ZAP_IMAGE := ghcr.io/zaproxy/zaproxy:2.17.1@sha256:d0fa70b1d435b883ed66ab97f8b50a5406dc75e9fbaeef80a8884293c8f9437c
+ZAP_REPORTS ?= build/zap
+ZAP_SITES ?=
 TRIVY_CACHE_VOLUME := jaypay-trivy-cache
 TRIVY_CACHE := -v $(TRIVY_CACHE_VOLUME):/root/.cache/trivy
 IMAGE_SCAN := python3 scripts/verify/image_scan.py scan --trivy $(TRIVY_IMAGE) --cache $(TRIVY_CACHE_VOLUME) --exceptions image-exceptions.json $(if $(SCAN_RESULT),--result $(SCAN_RESULT))
@@ -24,7 +27,7 @@ FRONTEND_DEPS := frontend/node_modules/.package-lock.json
 GIT_COMMON_DIR :=$(shell git rev-parse --path-format=absolute --git-common-dir)
 
 .DEFAULT_GOAL := help
-.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up seed smoke e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
+.PHONY: help events build test coverage verify verify-selftest images scan scan-images third-party-images scan-third-party-images scan-release-images push push-manifest subjects sboms push-charts promote deploy-dev promote-prod up seed smoke zap e2e down k8s-up k8s-smoke k8s-gitops-check k8s-policy-check k8s-down network-policy dependency-images gateway-config diagrams terraform-docs lock release-branch cluster-up cluster-down traffic load shop-key k8s-admission-check
 
 help:
 	@echo "make build                     compile the backend and build the frontend"
@@ -51,6 +54,7 @@ help:
 	@echo "make seed                      empty the databases of the stack, then fill it with the customers, accounts and transactions of scripts/stack/seed.json"
 	@echo "make shop-key                  give the demo shop of the running stack a new API key, then revoke the key it had"
 	@echo "make smoke                     drive the running stack end to end"
+	@echo "make zap [ZAP_SITES=...]       OWASP ZAP baseline scan of the sites of the running stack, fails on a finding zap-baseline.json does not accept, reports in $(ZAP_REPORTS)"
 	@echo "make traffic [TRAFFIC_ARGS=...] drive every flow at the rates of scripts/stack/traffic.json, then check the money"
 	@echo "make load [LOAD_ARGS=...]      start one flow at a rate that goes up step by step and report what the stack completed"
 	@echo "make e2e                       give the demo shop a key, drive the sites of the running stack in a browser, then delete its accounts"
@@ -204,6 +208,10 @@ shop-key: infra/docker/.env
 
 smoke:
 	scripts/stack/smoke.sh
+
+zap:
+	scripts/verify/pull-image.sh $(ZAP_IMAGE)
+	python3 scripts/stack/zap_baseline.py --zap $(ZAP_IMAGE) --baseline zap-baseline.json --out $(ZAP_REPORTS) $(ZAP_SITES)
 
 traffic:
 	python3 scripts/stack/traffic.py --env-file infra/docker/.env $(TRAFFIC_ARGS)

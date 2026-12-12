@@ -40,7 +40,7 @@ Current.
 | Staff sign in with a second factor | Partial | Offered and not required |
 | The traffic between services is encrypted | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | Each service has its own database role, and Kafka asks who connects | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| A running stack is scanned from the outside | Planned | [#493](https://github.com/chrysaor/jaypay-rs/issues/493), [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| A running stack is scanned from the outside | Partial | The OWASP ZAP baseline scan reads what the six sites answer after the smoke on `develop` and on a release branch, and fails on a finding [SECURITY](../../SECURITY.md#stack-findings) does not accept. It sends no attack, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | A transaction that looks wrong is held | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | Card data is handled | Not Implemented | No card number enters the system. [#237](https://github.com/chrysaor/jaypay-rs/issues/237) plans a top-up by card as practice of a PCI DSS environment |
 
@@ -60,11 +60,11 @@ Current.
 | 0.14.0 | External Secrets Operator fills the Secrets, and who changed a member, a key or an account is recorded | [0040](../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
 | 0.15.0 | A service proves its name with a service account token | [0076](../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | Actions on money wait for approval by amount, and the API server checks every pod | [0077](../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm runs no install script, and an image carries its provenance | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | npm runs no install script, an image carries its provenance, and ZAP scans the sites of a running stack | [0131](../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
 
 ## Next Steps
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492) and [#493](https://github.com/chrysaor/jaypay-rs/issues/493): the supply chain and the scan of a running stack.
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492) and [#30](https://github.com/chrysaor/jaypay-rs/issues/30): the supply chain, and a scan that attacks a running stack.
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202) and [#386](https://github.com/chrysaor/jaypay-rs/issues/386): the network and the pod rules on AWS.
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): the open finding of the daily scan.
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19) and [#306](https://github.com/chrysaor/jaypay-rs/issues/306): trust between the services.
