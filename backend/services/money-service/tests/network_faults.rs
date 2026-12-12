@@ -133,6 +133,7 @@ impl Stack {
             tiers: support::owner_tiers(),
             approval_waits_at_most: support::APPROVAL_WAITS_AT_MOST,
             holds_open: true,
+            top_ups_open: true,
             failpoints: Arc::default(),
         };
         let money = Money::start_wired(postgres, members, settings).await;

@@ -1310,6 +1310,45 @@ impl Books for PgConnection {
         Ok(())
     }
 
+    async fn find(&mut self, request_id: &str) -> Result<Option<WalletChange>, StoreFailed> {
+        change_by_id(
+            self,
+            "SELECT request_id, membership_id, change_type, amount, status FROM wallet_change WHERE request_id = $1",
+            request_id,
+        )
+        .await
+    }
+
+    async fn run_by_the_saga(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
+        sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM outlast_saga WHERE kind = $1 AND id = $2)")
+            .bind(Recharge::KIND)
+            .bind(request_id)
+            .fetch_one(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
+    async fn opened_by(&mut self, request_id: &str) -> Result<Option<String>, StoreFailed> {
+        sqlx::query_scalar("SELECT opened_by FROM ledger_top_up_opened WHERE request_id = $1")
+            .bind(request_id)
+            .fetch_optional(&mut *self)
+            .await
+            .map_err(failed)
+    }
+
+    async fn note_opened(&mut self, request_id: &str, caller: &str) -> Result<(), StoreFailed> {
+        sqlx::query(
+            "INSERT INTO ledger_top_up_opened (request_id, opened_by) VALUES ($1, $2) \
+             ON CONFLICT (request_id) DO NOTHING",
+        )
+        .bind(request_id)
+        .bind(caller)
+        .execute(&mut *self)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
     async fn in_review(&mut self, request_id: &str) -> Result<bool, StoreFailed> {
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM wallet_change WHERE request_id = $1 \

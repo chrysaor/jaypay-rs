@@ -616,6 +616,7 @@ services:
     environment:
       <<: *service-env
       DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+      SERVICE_MONEY_URL: http://money-service:8080
       DATABASE_PASSWORD: ${POSTGRES_PASSWORD:?run scripts/stack/init-env.py}
     depends_on: *database-depends-on
 

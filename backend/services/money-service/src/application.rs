@@ -427,6 +427,27 @@ pub trait Books: Send {
         request_id: &str,
     ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
 
+    fn find(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<WalletChange>, StoreFailed>> + Send;
+
+    fn run_by_the_saga(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<bool, StoreFailed>> + Send;
+
+    fn opened_by(
+        &mut self,
+        request_id: &str,
+    ) -> impl Future<Output = Result<Option<String>, StoreFailed>> + Send;
+
+    fn note_opened(
+        &mut self,
+        request_id: &str,
+        caller: &str,
+    ) -> impl Future<Output = Result<(), StoreFailed>> + Send;
+
     fn command(
         &mut self,
         scope: Scope,
@@ -599,7 +620,9 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         let pending =
             WalletChange::pending(request_id, membership_id, ChangeType::Increase, amount);
         if let Some(stored) = self.store.find_change(request_id).await? {
-            return if stored.same_change_as(&pending) {
+            return if stored.same_change_as(&pending)
+                && !self.opened_by_the_top_up_steps(request_id).await?
+            {
                 self.steps.same_request(Repeatable::Recharge);
                 Ok(stored)
             } else {
@@ -1639,8 +1662,16 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             ),
             _ => false,
         };
+        let opened_by_the_top_up_steps = match &earlier {
+            Some(_) => books.opened_by(&pending.request_id).await?.is_some(),
+            None => false,
+        };
         match &earlier {
-            Some(found) if !found.same_change_as(pending) || recorded_otherwise => {
+            Some(found)
+                if !found.same_change_as(pending)
+                    || recorded_otherwise
+                    || opened_by_the_top_up_steps =>
+            {
                 self.steps.other_content(request);
                 return Err(ChangeFailed::RequestIdReused);
             }
@@ -1777,6 +1808,70 @@ impl Held {
     }
 }
 
+impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
+    MoneyService<S, M, A, F>
+{
+    pub async fn carry_top_up_asked(
+        &self,
+        caller: &str,
+        command: &TopUpCommand,
+    ) -> Result<WalletStep, Unrecorded> {
+        let request_id = command.request_id.as_str();
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        if books.find_for_update(request_id).await?.is_some() {
+            if books.opened_by(request_id).await?.as_deref() != Some(caller) {
+                return Ok(WalletStep::OpenedElsewhere);
+            }
+            if command.step.settles_a_hold() && books.in_review(request_id).await? {
+                return Ok(WalletStep::InReview);
+            }
+        } else if !command.step.may_open_the_top_up() {
+            return Ok(WalletStep::Answered(TopUpAnswer::Unknown));
+        } else if books.claim(&command.pending()).await?.is_none() {
+            books.note_opened(request_id, caller).await?;
+        } else if books.opened_by(request_id).await?.as_deref() != Some(caller) {
+            return Ok(WalletStep::OpenedElsewhere);
+        }
+        let answer = match command.step {
+            TopUpStep::Hold(Held::RefusedCharge) => {
+                need_review(books, command, 0, crate::domain::CHARGE_REFUSED_BUT_MOVED).await?
+            }
+            _ => carry_top_up(books, command).await?,
+        };
+        if books.run_by_the_saga(request_id).await? {
+            return Ok(WalletStep::OpenedElsewhere);
+        }
+        work.commit().await?;
+        Ok(WalletStep::Answered(answer))
+    }
+
+    async fn opened_by_the_top_up_steps(&self, request_id: &str) -> Result<bool, StoreFailed> {
+        let mut work = self.store.begin().await?;
+        Ok(work.books().opened_by(request_id).await?.is_some())
+    }
+
+    pub async fn top_up(
+        &self,
+        caller: &str,
+        request_id: &str,
+    ) -> Result<Option<WalletChange>, StoreFailed> {
+        let mut work = self.store.begin().await?;
+        let books = work.books();
+        if books.opened_by(request_id).await?.as_deref() != Some(caller) {
+            return Ok(None);
+        }
+        books.find(request_id).await
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WalletStep {
+    Answered(TopUpAnswer),
+    OpenedElsewhere,
+    InReview,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TopUpStep {
     Credit,
@@ -1784,6 +1879,19 @@ pub enum TopUpStep {
     Hold(Held),
     CreditHeld(Held),
     Release(Held),
+}
+
+impl TopUpStep {
+    fn may_open_the_top_up(self) -> bool {
+        matches!(
+            self,
+            Self::Credit | Self::Void | Self::Hold(Held::RefusedCharge)
+        )
+    }
+
+    fn settles_a_hold(self) -> bool {
+        matches!(self, Self::CreditHeld(_) | Self::Release(_))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1883,11 +1991,7 @@ pub async fn carry_top_up<B: Books>(
             return Ok(TopUpAnswer::OtherContent(change));
         }
         Some(change) => change,
-        None if !matches!(
-            command.step,
-            TopUpStep::Credit | TopUpStep::Void | TopUpStep::Hold(Held::RefusedCharge)
-        ) =>
-        {
+        None if !command.step.may_open_the_top_up() => {
             return Ok(TopUpAnswer::Unknown);
         }
         None => {
