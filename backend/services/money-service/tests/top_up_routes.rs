@@ -299,41 +299,6 @@ async fn a_refused_charge_held_through_the_route_waits_for_a_person_like_one_the
 }
 
 #[tokio::test]
-async fn a_top_up_for_a_member_who_is_not_valid_opens_no_wallet() {
-    let money = Money::start().await;
-    let (member, request_id) = (new_member(), new_request_id());
-    money.members.invalid(&member);
-
-    let (status, refused) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
-
-    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
-    assert_eq!(refused["error"], "MEMBERSHIP_NOT_VALID");
-    let (status, found) = asked(&money, CALLER, &request_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
-    let wallets: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM wallet WHERE membership_id::text = $1")
-            .bind(&member)
-            .fetch_one(money.database.pool())
-            .await
-            .unwrap();
-    assert_eq!(wallets, 0);
-}
-
-#[tokio::test]
-async fn a_top_up_whose_member_could_not_be_checked_writes_nothing_and_may_be_sent_again() {
-    let money = Money::start().await;
-    let (member, request_id) = (new_member(), new_request_id());
-    money.members.unanswered(&member);
-
-    let (status, refused) = step(&money, &request_id, "credit", &top_up(&member, 3000)).await;
-
-    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "{refused}");
-    assert_eq!(refused["error"], "MEMBERSHIP_NOT_CONFIRMED");
-    let (status, found) = asked(&money, CALLER, &request_id).await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "{found}");
-}
-
-#[tokio::test]
 async fn a_refused_charge_in_review_is_settled_only_by_a_person() {
     let money = Money::start().await;
     let (member, request_id) = (new_member(), new_request_id());
@@ -374,14 +339,71 @@ async fn an_increase_another_flow_recorded_is_not_a_top_up_of_the_routes() {
 }
 
 #[tokio::test]
-async fn a_void_ends_a_top_up_whose_member_is_not_valid_without_asking_for_the_member() {
+async fn money_the_bank_moved_is_recorded_without_asking_for_the_member() {
     let money = Money::start().await;
-    let (member, request_id) = (new_member(), new_request_id());
-    money.members.unanswered(&member);
+    let (member, refused, credited, voided) = (
+        new_member(),
+        new_request_id(),
+        new_request_id(),
+        new_request_id(),
+    );
+    money.members.invalid(&member);
 
-    let (status, voided) = step(&money, &request_id, "void", &top_up(&member, 3000)).await;
+    let (status, hold) = step(
+        &money,
+        &refused,
+        "hold",
+        &held(&member, 3000, "REFUSED_CHARGE"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{hold}");
+    let (status, credit) = step(&money, &credited, "credit", &top_up(&member, 3000)).await;
+    assert_eq!(status, StatusCode::OK, "{credit}");
+    let (status, void) = step(&money, &voided, "void", &top_up(&member, 3000)).await;
+    assert_eq!(status, StatusCode::OK, "{void}");
 
-    assert_eq!(status, StatusCode::OK, "{voided}");
-    assert_eq!(answered(&voided), (Some("FAILED"), Some("NOW")));
     assert_eq!(money.members.asked(&member), 0);
+    assert_eq!(money.balance_of(&member).await, 3000);
+}
+
+#[tokio::test]
+async fn a_step_answered_not_found_leaves_the_request_id_to_any_flow() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let request_id = new_request_id();
+    let (status, release) = step(
+        &money,
+        &request_id,
+        "release",
+        &held(&member, 700, "REFUSED_CHARGE"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{release}");
+    let (status, increased) = money
+        .post_json("/money/increase", &change_body(&request_id, &member, "700"))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{increased}");
+
+    let (status, credited) = step(&money, &request_id, "credit", &top_up(&member, 700)).await;
+
+    assert_eq!(status, StatusCode::CONFLICT, "{credited}");
+    assert_eq!(credited["error"], "TOP_UP_OPENED_ELSEWHERE");
+}
+
+#[tokio::test]
+async fn a_top_up_the_routes_opened_is_not_a_repeat_of_another_flow() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(0).await;
+    let request_id = new_request_id();
+    let (status, credited) = step(&money, &request_id, "credit", &top_up(&member, 700)).await;
+    assert_eq!(status, StatusCode::OK, "{credited}");
+
+    for path in ["/money/increase", "/money/increase-eda"] {
+        let (status, repeated) = money
+            .post_json(path, &change_body(&request_id, &member, "700"))
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{path} {repeated}");
+        assert_eq!(repeated["error"], "REQUEST_ID_REUSED", "{path}");
+    }
+    assert_eq!(money.balance_of(&member).await, 700);
 }

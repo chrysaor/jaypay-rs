@@ -2624,18 +2624,6 @@ async fn carried(
     let command = TopUpCommand::new(step, &request_id, &membership_id, amount);
     let answer = match top_ups.money.carry_top_up_asked(caller, &command).await? {
         WalletStep::Answered(answer) => answer,
-        WalletStep::MemberNotValid => {
-            return Err(Refused::Conflict(Rejection::new(
-                "MEMBERSHIP_NOT_VALID",
-                "The member is not valid, so no top-up was opened and the ledger is unchanged.",
-            )));
-        }
-        WalletStep::MemberNotConfirmed => {
-            return Err(Refused::Unavailable(Rejection::new(
-                "MEMBERSHIP_NOT_CONFIRMED",
-                "The member could not be checked, so nothing changed. Send the same request again.",
-            )));
-        }
         WalletStep::OpenedElsewhere => {
             return Err(Refused::Conflict(Rejection::new(
                 "TOP_UP_OPENED_ELSEWHERE",
