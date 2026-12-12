@@ -1,4 +1,4 @@
-use jaypay_common::instant::text;
+use jaypay_common::{instant::text, staff::StaffReason};
 use serde::Serialize;
 use serde_json::{Value, json};
 use sqlx::{PgConnection, Row, postgres::PgRow};
@@ -8,12 +8,13 @@ use crate::{
     adapter::persistence::take_what_a_hold_reserved,
     application::Books,
     domain::{Account, AccountType, Entry, HoldStatus, Line, NewHold, WalletEvent},
-    ledger::{Command, Operation},
+    ledger::{Command, Operation, staff_named},
 };
 
 pub const RELEASED_BY_THE_CALLER: &str = "RELEASED_BY_THE_CALLER";
 pub const CAPTURED_BY_THE_CALLER: &str = "CAPTURED_BY_THE_CALLER";
 pub const EXPIRED_PAST_ITS_TIME: &str = "EXPIRED_PAST_ITS_TIME";
+pub const RELEASED_BY_STAFF: &str = "RELEASED_BY_STAFF";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -374,6 +375,142 @@ pub async fn expire(
     .await
     .map_err(store)?;
     Ok(hold)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReleasedByStaff {
+    Released(Hold),
+    NotOpen(Hold),
+    NotPastItsTime(Hold),
+    ReservesLess { reserved: i64, hold: Hold },
+    NotFound,
+}
+
+pub async fn release_by_staff(
+    connection: &mut PgConnection,
+    key: &str,
+    by: &StaffReason,
+) -> Result<ReleasedByStaff, sqlx::Error> {
+    let open = match locked(connection, key).await? {
+        None => return Ok(ReleasedByStaff::NotFound),
+        Some(hold) if hold.status != HoldStatus::Open.name() => {
+            return Ok(ReleasedByStaff::NotOpen(hold));
+        }
+        Some(hold) if !hold.past_its_time => return Ok(ReleasedByStaff::NotPastItsTime(hold)),
+        Some(hold) => hold,
+    };
+    if open.account_type == AccountType::Wallet.name()
+        && let Ok(member) = open.account_owner.parse::<i64>()
+    {
+        let reserved: Option<i64> =
+            sqlx::query_scalar("SELECT reserved FROM wallet WHERE membership_id = $1 FOR UPDATE")
+                .bind(member)
+                .fetch_optional(&mut *connection)
+                .await?;
+        if let Some(reserved) = reserved
+            && reserved < open.remaining
+        {
+            return Ok(ReleasedByStaff::ReservesLess {
+                reserved,
+                hold: open,
+            });
+        }
+    }
+    let staff = staff_named(&by.staff);
+    let ended = sqlx::query(concat!(
+        "UPDATE ledger_hold SET status = $2, released = authorized - captured, \
+         ended_at = now(), ended_by = $3, ended_reason = $4, \
+         ended_staff_reason_code = $5, ended_staff_reason = $6, ended_reference = $7 \
+         WHERE hold_key = $1 AND status = 'OPEN' RETURNING ",
+        columns!()
+    ))
+    .bind(key)
+    .bind(HoldStatus::Released.name())
+    .bind(&staff)
+    .bind(RELEASED_BY_STAFF)
+    .bind(by.code)
+    .bind(&by.note)
+    .bind(&by.reference)
+    .fetch_one(&mut *connection)
+    .await?;
+    let hold = hold_of(&ended);
+    free(connection, &hold, hold.released).await?;
+    Books::record_command(
+        &mut *connection,
+        &Command::hold_release(&staff, key),
+        HoldStatus::Released.name(),
+        &[],
+    )
+    .await
+    .map_err(store)?;
+    Ok(ReleasedByStaff::Released(hold))
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReservedRecounted {
+    pub recount_id: i64,
+    pub membership_id: String,
+    pub reserved_before: i64,
+    pub reserved_after: i64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum Recount {
+    Recounted(ReservedRecounted),
+    NotDifferent,
+    NoWallet,
+}
+
+pub async fn recount_reserved(
+    connection: &mut PgConnection,
+    member: i64,
+    by: &StaffReason,
+) -> Result<Recount, sqlx::Error> {
+    let reserved: Option<i64> =
+        sqlx::query_scalar("SELECT reserved FROM wallet WHERE membership_id = $1 FOR UPDATE")
+            .bind(member)
+            .fetch_optional(&mut *connection)
+            .await?;
+    let Some(reserved) = reserved else {
+        return Ok(Recount::NoWallet);
+    };
+    let open: i64 = sqlx::query_scalar(
+        "SELECT coalesce(sum(authorized - captured - released), 0)::bigint FROM ledger_hold \
+         WHERE status = 'OPEN' AND account_type = $1 AND account_owner = $2",
+    )
+    .bind(AccountType::Wallet.name())
+    .bind(member.to_string())
+    .fetch_one(&mut *connection)
+    .await?;
+    if reserved == open {
+        return Ok(Recount::NotDifferent);
+    }
+    sqlx::query("UPDATE wallet SET reserved = $2 WHERE membership_id = $1")
+        .bind(member)
+        .bind(open)
+        .execute(&mut *connection)
+        .await?;
+    let recount_id: i64 = sqlx::query_scalar(
+        "INSERT INTO wallet_reserved_recount \
+         (membership_id, reserved_before, reserved_after, staff, reason_code, reason, reference) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING recount_id",
+    )
+    .bind(member)
+    .bind(reserved)
+    .bind(open)
+    .bind(&by.staff)
+    .bind(by.code)
+    .bind(&by.note)
+    .bind(&by.reference)
+    .fetch_one(&mut *connection)
+    .await?;
+    Ok(Recount::Recounted(ReservedRecounted {
+        recount_id,
+        membership_id: member.to_string(),
+        reserved_before: reserved,
+        reserved_after: open,
+    }))
 }
 
 #[derive(Debug, PartialEq, Eq)]
