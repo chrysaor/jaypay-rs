@@ -33,10 +33,12 @@ CALL_PURPOSES = {
 TOPIC_PURPOSES = {
     "jaypay.flow.events": "one record for each flow step",
     "jaypay.wallet.recharged": "one record for each credited top-up",
+    "jaypay.ledger.entries": "one record for each posted entry",
 }
 PRODUCERS = {
     "FlowEvents::start": "jaypay.flow.events",
     "WalletRecharges": "jaypay.wallet.recharged",
+    "LedgerFacts": "jaypay.ledger.entries",
 }
 CONSUMERS = {
     "consume_steps": "jaypay.flow.events",
@@ -549,15 +551,17 @@ def kafka(m):
         for topic in info[service]["consumes"]:
             topics.setdefault(topic, (set(), set()))[1].add(service)
     problems = [f"scripts/verify/check-docs.py: {t} is a Kafka topic, add its purpose to TOPIC_PURPOSES" for t in sorted(set(topics) - set(TOPIC_PURPOSES))]
-    problems += [f"scripts/verify/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes and reads" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
-    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects one service to read {t}, found {sorted(readers) or 'none'}"
-                 for t, (writers, readers) in sorted(topics.items()) if len(readers) != 1 or not writers]
+    problems += [f"scripts/verify/check-docs.py: TOPIC_PURPOSES lists {t}, which no service writes" for t in sorted(set(TOPIC_PURPOSES) - set(topics))]
+    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects at most one service to read {t}, found {sorted(readers)}"
+                 for t, (writers, readers) in sorted(topics.items()) if len(readers) > 1]
+    problems += [f"scripts/verify/check-docs.py: the Kafka diagram expects a service to write {t}, found none"
+                 for t, (writers, readers) in sorted(topics.items()) if not writers]
     if problems:
         return None, problems
     pitch, box_h, top = 48, 36, 24
     left_x, left_w, topic_x, topic_w, right_x, right_w = 16, 210, 300, 250, 640, 180
     width = right_x + right_w + 16
-    sections = [(t, [s for s in m["services"] if s in topics[t][0]], next(iter(topics[t][1]))) for t in sorted(topics)]
+    sections = [(t, [s for s in m["services"] if s in topics[t][0]], next(iter(topics[t][1]), None)) for t in sorted(topics)]
     rows = sum(len(producers) for _, producers, _ in sections) + len(sections) - 1
     height = top * 2 + pitch * (rows - 1) + box_h
 
@@ -565,7 +569,8 @@ def kafka(m):
         return top + row * pitch + box_h / 2
 
     svg = Svg(width, height, "JayPay Kafka topics", " ".join(
-        f"{', '.join(producers)} {'write' if len(producers) > 1 else 'writes'} {TOPIC_PURPOSES[topic]} to {topic}, which {reader} reads." for topic, producers, reader in sections))
+        f"{', '.join(producers)} {'write' if len(producers) > 1 else 'writes'} {TOPIC_PURPOSES[topic]} to {topic}, "
+        + (f"which {reader} reads." if reader else "which no service reads yet.") for topic, producers, reader in sections))
     bus = (left_x + left_w + topic_x) / 2
     first = 0
     for topic, producers, reader in sections:
@@ -579,8 +584,9 @@ def kafka(m):
             svg.path([(bus, y(first)), (bus, y(last))], "purple")
         svg.arrow([(left_x + left_w, y(middle)), (topic_x, y(middle))], "purple", "purplef")
         svg.box(topic_x, top + middle * pitch, topic_w, box_h, topic, cls="purplebox", rx=18)
-        svg.arrow([(topic_x + topic_w, y(middle)), (right_x, y(middle))], "purple", "purplef")
-        svg.box(right_x, top + middle * pitch, right_w, box_h, reader)
+        if reader:
+            svg.arrow([(topic_x + topic_w, y(middle)), (right_x, y(middle))], "purple", "purplef")
+            svg.box(right_x, top + middle * pitch, right_w, box_h, reader)
         svg.label(topic_x + topic_w / 2, top + middle * pitch - 6, TOPIC_PURPOSES[topic], "purplef", "middle")
         first = last + 2
     return svg, []

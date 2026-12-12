@@ -19,6 +19,7 @@ Current.
 - **Ownership**: a service reads and writes only its own database. Another service asks over HTTP or follows events.
 - **The ledger**: money-service keeps a double-entry journal, and the journal is the authority for every balance. A wallet also records an event for each reason its balance changes. A hold sets an amount of a wallet aside without an entry, a debit takes only the balance less what is held, and the capture of a hold records its entry in the transaction that ends the hold. A hold nobody ended by its time is expired by a round of money-service, which gives the amount back to what is available.
 - **Identity of a change**: every change of money has a request id that is a key of a table whose rows are never deleted, so a repeat at any age moves nothing. A command to the ledger is stored with a fingerprint of its payload, and the same id with another payload is refused.
+- **Facts of the ledger**: each posted entry writes its fact, `ledger.entry-posted`, to the outbox in its own transaction and keeps the id of the event, and the fact reaches `jaypay.ledger.entries` at least once. A caller that lost the answer of a command asks the ledger for its result by its identity.
 - **Two guarantees**: a message whose loss would change money waits in a table written in the same transaction and is sent at least once. A flow step only shows what happened and is dropped when Kafka does not take it.
 - **Readers**: a reader refuses a second copy by its inbox, parks a record it cannot read in a table and goes on.
 - **Events**: one envelope with a version. The schemas are files in this repository, and no registry runs.
@@ -62,6 +63,7 @@ Current.
 | 0.18.0 | A command to the ledger carries a fingerprint, and the code keeps the balance row of a merchant | [0128](../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
 | 0.19.0 | The code of the ledger checks an entry before it is recorded | [0138](../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 | 0.19.0 | A hold sets money of a wallet aside, and a debit leaves it alone | [0140](../decisions/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../decisions/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
+| 0.19.0 | Each posted entry of the ledger is told as one fact through the outbox | [0143](../decisions/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
 
 ## Next Steps
 

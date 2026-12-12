@@ -1411,18 +1411,17 @@ impl Books for PgConnection {
 
     async fn record(&mut self, posting: Posting<'_>) -> Result<bool, StoreFailed> {
         let entry = posting.entry();
-        let claimed = sqlx::query(
+        let Some(posted_at) = sqlx::query_scalar::<_, OffsetDateTime>(
             "INSERT INTO ledger_entry (entry_key, recorded_at) VALUES ($1, now()) \
-             ON CONFLICT (entry_key) DO NOTHING",
+             ON CONFLICT (entry_key) DO NOTHING RETURNING recorded_at",
         )
         .bind(entry.key())
-        .execute(&mut *self)
+        .fetch_optional(&mut *self)
         .await
         .map_err(failed)?
-        .rows_affected();
-        if claimed == 0 {
+        else {
             return Ok(false);
-        }
+        };
         for (account, booked) in entry.changes_of_the_balance_rows() {
             let written = sqlx::query(
                 "INSERT INTO account_balance (account_type, account_owner, booked) VALUES ($1, $2, $3) \
@@ -1463,6 +1462,9 @@ impl Books for PgConnection {
             .await
             .map_err(failed)?;
         }
+        crate::adapter::facts::publish(self, entry, posted_at)
+            .await
+            .map_err(failed)?;
         Ok(true)
     }
 

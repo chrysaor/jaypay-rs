@@ -19,6 +19,7 @@ flowchart LR
 - **소유**: 서비스는 자기 데이터베이스만 읽고 씁니다. 다른 서비스는 HTTP로 묻거나 이벤트를 따라갑니다.
 - **원장**: money-service가 복식부기 분개장을 갖고 있고, 모든 잔액의 기준은 분개장입니다. 지갑은 잔액이 바뀐 이유마다 이벤트도 남깁니다. hold는 분개 없이 지갑의 금액을 따로 잡아 두고, 차감은 잔액에서 잡아 둔 금액을 뺀 만큼만 가져갑니다. hold의 확정은 hold를 끝내는 거래 안에서 분개를 기록합니다. 기한까지 아무도 끝내지 않은 hold는 money-service의 주기 작업이 만료시키고, 잡아 둔 금액을 다시 쓸 수 있게 돌려놓습니다.
 - **변경의 식별자**: 돈을 바꾸는 모든 변경에는 요청 id가 있고, 이 id는 행을 지우지 않는 테이블의 키입니다. 그래서 얼마나 오래 뒤에 다시 와도 아무것도 움직이지 않습니다. 원장에 보낸 명령은 내용의 지문과 함께 저장되고, 같은 id에 다른 내용이 오면 거절합니다.
+- **원장의 사실**: 기록된 분개마다 그 사실 `ledger.entry-posted`를 같은 트랜잭션에서 outbox에 쓰고 이벤트 id를 남기며, 사실은 적어도 한 번 `jaypay.ledger.entries`에 도착합니다. 명령의 답을 잃은 호출자는 명령의 식별자로 원장에 결과를 묻습니다.
 - **두 가지 보장**: 잃으면 돈이 달라지는 메시지는 같은 트랜잭션에서 쓴 테이블에서 기다리다가 적어도 한 번 보내집니다. 흐름 단계는 일어난 일을 보여 줄 뿐이어서 Kafka가 받지 않으면 버립니다.
 - **독자**: 독자는 inbox로 두 번째 사본을 거절하고, 읽을 수 없는 레코드는 테이블에 따로 세워 두고 계속 갑니다.
 - **이벤트**: 버전이 있는 봉투 하나를 씁니다. 스키마는 이 저장소의 파일이고, 레지스트리 서버는 없습니다.
@@ -62,6 +63,7 @@ flowchart LR
 | 0.18.0 | 원장에 보낸 명령에 지문이 붙고, 가맹점의 잔액 행을 코드가 관리함 | [0128](../../decisions/0128-a-command-to-the-ledger-is-recorded-with-a-fingerprint-of-its-payload.md), [0129](../../decisions/0129-the-code-of-the-ledger-keeps-the-balance-row-of-a-merchant-and-no-trigger-does.md) |
 | 0.19.0 | 원장의 코드가 항목을 기록하기 전에 검사함 | [0138](../../decisions/0138-the-code-of-the-ledger-checks-an-entry-before-it-is-recorded-and-no-function-or-trigger-of-the-database-does.md) |
 | 0.19.0 | hold가 지갑의 돈을 따로 잡아 두고, 차감은 그 돈을 건드리지 않음 | [0140](../../decisions/0140-a-hold-sets-money-of-a-wallet-aside-and-names-where-its-capture-goes.md), [0142](../../decisions/0142-a-hold-on-what-a-merchant-is-owed-is-released-or-expires-and-is-never-captured.md) |
+| 0.19.0 | 원장이 기록한 분개마다 outbox로 사실 하나를 알림 | [0143](../../decisions/0143-each-posted-entry-of-the-ledger-is-told-as-one-fact-through-the-outbox.md) |
 
 ## 다음 단계
 
