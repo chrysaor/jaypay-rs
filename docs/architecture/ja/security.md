@@ -40,7 +40,7 @@ flowchart LR
 | スタッフが二つ目の認証手段でログインする | Partial | 提供していますが、強制していません |
 | サービス間のトラフィックを暗号化する | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | サービスごとにデータベースのロールが分かれ、Kafka が接続者を確認する | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| 動いているスタックを外からスキャンする | Planned | [#493](https://github.com/chrysaor/jaypay-rs/issues/493)、[#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| 動いているスタックを外からスキャンする | Partial | OWASP ZAP baseline scan が `develop` と release ブランチの smoke の後に 6 つのサイトの応答を読み、[SECURITY](../../../SECURITY.md#stack-findings) が受け入れていない発見があれば失敗します。攻撃は送りません、[#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | 不審に見える取引を保留する | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | カードのデータを扱う | Not Implemented | カード番号はシステムに入りません。[#237](https://github.com/chrysaor/jaypay-rs/issues/237) が PCI DSS 環境の練習としてカードでのチャージを計画しています |
 
@@ -60,11 +60,11 @@ flowchart LR
 | 0.14.0 | External Secrets Operator が Secret を埋め、会員・キー・口座を誰が変えたかを記録 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md)、[0069](../../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
 | 0.15.0 | サービスが service account のトークンで名前を証明 | [0076](../../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | お金の操作が金額に応じて承認を待ち、API サーバーがすべての pod を確認 | [0077](../../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md)、[0097](../../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm がインストールスクリプトを実行せず、イメージが出所の証明を持つ | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md)、[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | npm がインストールスクリプトを実行せず、イメージが出所の証明を持ち、ZAP が動いているスタックのサイトをスキャン | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md)、[0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md)、[0145](../../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
 
 ## 次のステップ
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492)、[#493](https://github.com/chrysaor/jaypay-rs/issues/493): サプライチェーンと、動いているスタックのスキャン。
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492)、[#30](https://github.com/chrysaor/jaypay-rs/issues/30): サプライチェーンと、動いているスタックを攻撃するスキャン。
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202)、[#386](https://github.com/chrysaor/jaypay-rs/issues/386): AWS のネットワークと pod の規則。
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): 毎日のスキャンの開いている検出。
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19)、[#306](https://github.com/chrysaor/jaypay-rs/issues/306): サービス間の信頼。
