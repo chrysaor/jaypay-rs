@@ -1,6 +1,6 @@
 # Services
 
-This page describes each of the eight services, the three nginx sites in `frontend/apps` and the gateway. Every service runs the Rust image that this repository builds from `backend/services`, as `infra/docker/service-images.yaml` names it. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/local/network-policy/calls.yaml` and the code of the services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/server.rs`. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves no OpenAPI pages.
+This page describes each of the nine services, the three nginx sites in `frontend/apps` and the gateway. Every service runs the Rust image that this repository builds from `backend/services`, as `infra/docker/service-images.yaml` names it. The values in each table come from `infra/docker/compose.yaml`, `deploy/envs/local/network-policy/calls.yaml` and the code of the services. `make verify` compares the host port, the memory limit and the HTTP calls of every table with those files. Every service also listens on the management port 9080 for health, the liveness and readiness probes and the Prometheus metrics, set once in `backend/libs/common/src/server.rs`. No host port publishes it, and in the cluster only Prometheus reaches it. The host port serves no OpenAPI pages.
 
 ## membership-service
 
@@ -198,6 +198,30 @@ The admin console reaches both through `/api/event-flow/` for every staff role.
 - **Guarantees**: a step is stored once per flow, and a flow is deleted 30 days after its newest step.
 - **When something fails**: a record that is not a well formed step, or that PostgreSQL refuses, is parked in `kafka_parked_record` at once, and the reader goes on. A flow orders its steps by their type and not by arrival, so a step that is processed later lands in its place, and until then the flow shows one step less or stays in progress. A flow whose records were lost shows fewer steps or stays in progress. The books of the services, not this copy, say what happened to the money.
 - **Read more**: [Messages](flow-states.md#messages), [observability.md](observability.md#steps-of-the-flows), [limitations.md](limitations.md#event-flow-service).
+
+## wallet-service
+
+The service that will own the top-up saga, its deadlines, its calls to banking-service and membership-service and the reviews of top-ups, once they leave money-service, see decision [0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md). It is a frame for now: it answers no route, and money-service still runs every top-up.
+
+| | |
+| --- | --- |
+| Host port | none |
+| Memory limit | `64m` |
+| Database | PostgreSQL `wallet`, tables `outlast_outbox`, `outlast_inbox`, `outlast_deadline` and `outlast_saga`, as the outlast version that `backend/Cargo.toml` names defines them |
+| Calls | none |
+| Called by | none |
+| Kafka | none |
+| Other stores | none |
+| Configuration | `DATABASE_URL`, `DATABASE_PASSWORD`, `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_RESOURCE_ATTRIBUTES`, `RUST_LOG`. The secret is `DATABASE_PASSWORD`. |
+
+The code is in `backend/services/wallet-service`. The HTTP server, the database pool, the management port, the check of the caller's identity, the metrics and the logs come from `backend/libs/common`.
+
+- **Responsibility**: none yet. It will run top-ups and send their ledger steps to money-service under the identity of each top-up, see [#360](https://github.com/chrysaor/jaypay-rs/issues/360).
+- **Owns**: the tables of the row Database, empty until the saga moves.
+- **Interface**: the management port only.
+- **Guarantees**: none yet.
+- **When something fails**: it reports `DOWN` on `/health/ready` while PostgreSQL does not answer. Nothing else depends on it.
+- **Read more**: [decision 0147](decisions/0147-the-top-up-saga-moves-to-a-new-wallet-service-that-calls-the-ledger-under-the-identity-of-the-top-up.md).
 
 ## frontend-web
 

@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- The stack runs wallet-service, the service that will own the top-up saga once it leaves money-service, with its own database `wallet` and the outlast tables of its saga. It answers no route yet, and money-service still runs every top-up ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
 - Each service with a Kafka reader serves `kafka_consumer_partitions_read`, the partitions its group gave the instance, and the alert `KafkaGroupReadsNoPartition` fires when no instance of a service reads a partition of its topic for ten minutes ([#570](https://github.com/chrysaor/jaypay-rs/issues/570))
 - The ledger keeps the fee a payout was checked against with the record of its command, and `GET /ledger/commands/PAYOUT/{paymentId}` answers it in `checked` ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
 - The ledger tells each entry it posts as the event `ledger.entry-posted` on the topic `jaypay.ledger.entries`, through the outbox and at least once, and keeps the id of each event ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
@@ -20,6 +21,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Changed
 
+- Each service and dependency of the `local`, `dev` and `prod` clusters requests 50m of CPU instead of 100m, as `deploy/README.md` counts them, so the node schedules every pod ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
 - Every step of a top-up moves the ledger through one rule: a credit after a void is refused, a hold, a release or a credit of a hold acts only from the state of the hold it names, and Resolve or Ask again on a recharge the rule refuses answers 409 `NOT_IN_REVIEW`. A balance change, a refund, a top-up or a claim whose ledger key another entry holds moves nothing and answers 500 `ENTRY_NOT_POSTABLE` where its entry was skipped, and is listed by `GET /ledger/entries-not-posted` with the reason `KEY_OF_ANOTHER_ENTRY` ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
 - `make k8s-up` brings up `platform` and `local` only, `dev` and `prod` only with `K8S_ENV_REPO`, and removes `dev` and `prod` from a cluster that still runs them ([#574](https://github.com/chrysaor/jaypay-rs/issues/574))
 - `docs/architecture/` holds eight views of the architecture, system, data and events, DevOps, infrastructure, operations, security, quality and risks, each with the current architecture, an assessment by state with its evidence, the target, the history by release and the next steps, in English, Korean and Japanese. `make verify STEPS=docs` fails when a view, a section or a translation is missing or a translation names other states or links, and the pull request template asks which views a change touches. `docs/architecture.md` is now `docs/system-reference.md` ([#513](https://github.com/chrysaor/jaypay-rs/issues/513))

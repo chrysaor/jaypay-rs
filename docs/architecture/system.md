@@ -19,13 +19,14 @@ flowchart LR
 Current. The generated pictures of every call, topic and store are in the [system reference](../system-reference.md).
 
 - **Entry**: one gateway, Envoy Gateway, serves six sites, each on its own port, and forwards `/api/<service>/...` to the services. It checks the token and the role before it forwards. Keycloak signs customers, staff and partners in.
-- **Services**: eight Rust services, each with its own PostgreSQL database except money-aggregation-service, which stores nothing.
+- **Services**: nine Rust services, each with its own PostgreSQL database except money-aggregation-service, which stores nothing.
 
 | Service | Owns |
 | --- | --- |
 | membership-service | Members and their accounts in Keycloak |
 | banking-service | Registered bank accounts and every transfer to the bank, which is a stand-in |
 | money-service | Wallets, the top-up saga and the double-entry ledger |
+| wallet-service | Nothing yet: a frame with its own database and the outlast tables, which takes over the top-up saga from money-service, [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | Remittances to a member or to a bank account |
 | payment-service | Payments, merchants, refunds, settlement and payouts |
 | money-aggregation-service | The sum of the wallets at one address, computed on request |

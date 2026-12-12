@@ -1,0 +1,9 @@
+env:
+  DATABASE_URL: postgres://jaypay@postgres:5432/wallet
+secretEnv:
+  DATABASE_PASSWORD: POSTGRES_PASSWORD
+resources:
+  requests:
+    memory: 64Mi
+  limits:
+    memory: 64Mi

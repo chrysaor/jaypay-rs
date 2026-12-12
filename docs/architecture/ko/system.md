@@ -19,13 +19,14 @@ flowchart LR
 현재 모습입니다. 모든 호출, 토픽, 저장소를 코드에서 그린 그림은 [시스템 참조 문서](../../system-reference.md)에 있습니다.
 
 - **입구**: 게이트웨이(Envoy Gateway) 하나가 사이트 여섯 개를 각각 다른 포트로 내보내고, `/api/<service>/...`를 서비스로 넘깁니다. 넘기기 전에 토큰과 역할을 확인합니다. 고객, 직원, 파트너의 로그인은 Keycloak이 맡습니다.
-- **서비스**: Rust 서비스 여덟 개. 아무것도 저장하지 않는 money-aggregation-service를 빼면 각자 자기 PostgreSQL 데이터베이스를 씁니다.
+- **서비스**: Rust 서비스 아홉 개. 아무것도 저장하지 않는 money-aggregation-service를 빼면 각자 자기 PostgreSQL 데이터베이스를 씁니다.
 
 | 서비스 | 맡은 것 |
 | --- | --- |
 | membership-service | 회원과 Keycloak의 회원 계정 |
 | banking-service | 등록된 은행 계좌와 은행으로 가는 모든 이체. 은행은 대역입니다 |
 | money-service | 지갑, 충전 saga, 복식부기 원장 |
+| wallet-service | 아직 없음. 자기 데이터베이스와 outlast 테이블만 가진 뼈대이며, money-service에서 충전 saga를 넘겨받습니다. [#360](https://github.com/chrysaor/jaypay-rs/issues/360) |
 | remittance-service | 회원 또는 은행 계좌로 보내는 송금 |
 | payment-service | 결제, 가맹점, 환불, 정산과 지급 |
 | money-aggregation-service | 한 주소에 있는 지갑들의 합. 요청 때 계산합니다 |

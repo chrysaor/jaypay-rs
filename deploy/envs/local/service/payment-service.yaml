@@ -20,7 +20,6 @@ secretEnv:
   SETTLEMENT_READ_MODEL_PASSWORD: SETTLEMENT_READ_MODEL_PASSWORD
 resources:
   requests:
-    cpu: 100m
     memory: 64Mi
   limits:
     memory: 64Mi

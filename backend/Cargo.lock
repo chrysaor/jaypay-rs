@@ -4184,6 +4184,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "wallet-service"
+version = "0.0.0"
+dependencies = [
+ "axum",
+ "jaypay-common",
+ "outlast",
+ "reqwest",
+ "serde_json",
+ "sqlx",
+ "testcontainers",
+ "tokio",
+]
+
+[[package]]
 name = "want"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

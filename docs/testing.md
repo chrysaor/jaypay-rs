@@ -211,3 +211,7 @@ It draws no fee rate of 100 percent, because a payment whose payout is 0 never s
 ## event-flow-service
 
 The tests in `backend/services/event-flow-service/tests` run against PostgreSQL and Kafka in containers started by Testcontainers. `answers.rs` writes three batches of records to three partitions, malformed ones among them, and starts two instances with a database each. The first reads from the start and is stopped and started again between two batches, the second starts after everything is written. It compares 59 reads of the first after the first batch and after all of them with `tests/fixtures/answers.json`, and the answers of the second with those of the first.
+
+## wallet-service
+
+The tests in `backend/services/wallet-service/tests` run against PostgreSQL in a container started by Testcontainers. `frame.rs` checks that the service reports its database on `/health/ready` and stops when PostgreSQL does, that its management port reports the pool and that it answers 404 on any route. It applies the migrations of the outbox, inbox, deadline and saga modules of the outlast version that `backend/Cargo.toml` names to a second database and checks that the migrations of wallet-service create the same columns with their identity, indexes, constraints and triggers, so an upgrade of outlast that changes one of them in these tables fails it until wallet-service adds the migration too. It compares the modules by name, because the build of the whole workspace turns on the other modules of outlast that money-service uses.
