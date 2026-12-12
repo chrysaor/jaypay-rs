@@ -178,7 +178,11 @@ impl Refused {
                         crate::domain::ENTRY_NOT_POSTABLE,
                         format!(
                             "The entry {} cannot be posted: {}. Nothing was recorded, and the same request fails the same way.",
-                            defect.entry_key,
+                            if defect.entry_key.trim().is_empty() {
+                                "without a key"
+                            } else {
+                                defect.entry_key.as_str()
+                            },
                             defect.reason.name()
                         ),
                     )),
@@ -1393,6 +1397,10 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/ledger/open-holds", get(open_holds))
         .route("/ledger/entries-not-posted", get(entries_not_posted))
         .route(
+            "/ledger/entries-not-posted/{defectId}/close",
+            post(close_entry_not_posted),
+        )
+        .route(
             "/ledger/open-holds/{holdKey}/release",
             post(release_hold_by_staff),
         )
@@ -1538,6 +1546,46 @@ async fn entries_not_posted(State(staff): Staff, uri: Uri) -> Response {
         .await
         .map_err(store_failed);
     answered(uri.path(), listed)
+}
+
+async fn close_entry_not_posted(
+    State(staff): Staff,
+    uri: Uri,
+    headers: HeaderMap,
+    Path(defect_id): Path<String>,
+    body: Bytes,
+) -> Response {
+    use crate::adapter::defects::{Closed, close};
+
+    let answer = async {
+        let acting = acting(&headers, &body)?;
+        let not_found = || {
+            Refused::NotFound(Rejection::new(
+                "ENTRY_NOT_POSTED_NOT_FOUND",
+                "No entry that was not posted has that id.",
+            ))
+        };
+        let id = defect_id.parse::<i64>().map_err(|_| not_found())?;
+        let by = staff_reason_of(&acting.reason);
+        match close(staff.money.store().pool(), id, &by)
+            .await
+            .map_err(store_failed)?
+        {
+            Closed::Closed => Ok(EntryNotPostedClosed { defect_id: id }),
+            Closed::ClosedBefore => Err(Refused::Conflict(Rejection::new(
+                "ENTRY_NOT_POSTED_CLOSED",
+                "A staff member closed it before. Nothing was changed.",
+            ))),
+            Closed::NotFound => Err(not_found()),
+        }
+    };
+    answered(uri.path(), answer.await)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct EntryNotPostedClosed {
+    defect_id: i64,
 }
 
 pub async fn note_entries_not_posted(

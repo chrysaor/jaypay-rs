@@ -29,12 +29,16 @@ Option 2.
 - A request answers 500 `ENTRY_NOT_POSTABLE` with the key and the reason. It is a defect of the server, so the status is 500, and the code tells a caller that the same request fails the same way.
 - The table `entry_not_posted` keeps the key of the entry, the reason, where it was met and how often. The row is written after the transaction of the request rolled back, by the layer that answers, so it does not roll back with it.
 - A step of the recharge that meets it writes the same row and fails with the code and the key in its error, which the list of late work shows.
-- `GET /ledger/entries-not-posted` lists the rows, `jaypay_entries_not_posted` counts them and `EntryNotPosted` alerts.
+- An approved resolution of a review that meets it writes the same row and stays approved and not carried out, so it is carried out once the defect is fixed.
+- `GET /ledger/entries-not-posted` lists the open rows, `jaypay_entries_not_posted` counts them and `EntryNotPosted` alerts. A staff member closes a row with a reason, which the row keeps, and the same entry met again starts a new row.
 
 ## What we gave up
 
 - The row is written after the answer was built, in a statement of its own. When that statement fails the line of the log is the only trace of that time, and the next attempt writes the row.
 - A step of the recharge that meets such an entry is still tried again by its message, with the delay of the outbox. Nothing ends the attempts or moves the top-up to a review yet, which [#546](https://github.com/chrysaor/jaypay-rs/issues/546) keeps open.
+- No caller reads the code yet. payment-service, remittance-service and banking-service treat the answer as any other 500 and may send the request again, which [#546](https://github.com/chrysaor/jaypay-rs/issues/546) keeps open.
+- A step of the recharge writes the row on a second connection while it holds its own, so the row waits when the pool is full.
+- An entry without a key has an empty key in its row, so two of them met at the same place share one row.
 - The capture of a hold and the settlement of an approved action build their entries outside that function and still fail as the store does.
 
 ## When to decide again

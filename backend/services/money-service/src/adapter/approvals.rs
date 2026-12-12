@@ -595,8 +595,15 @@ impl MoneyCarry {
         {
             Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
             Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
-            Err(ReviewFailed::NotPosted(_)) => {
-                CarriedOut::Overtaken(crate::domain::ENTRY_NOT_POSTABLE.to_owned())
+            Err(ReviewFailed::NotPosted(defect)) => {
+                crate::adapter::defects::note(&self.pool, &defect, "approval: resolve a review")
+                    .await;
+                CarriedOut::NotYet(format!(
+                    "{}: the entry {} cannot be posted, {}",
+                    crate::domain::ENTRY_NOT_POSTABLE,
+                    defect.entry_key,
+                    defect.reason.name()
+                ))
             }
             Err(ReviewFailed::StoreFailed) => {
                 CarriedOut::NotYet("the store failed to resolve the review".to_owned())

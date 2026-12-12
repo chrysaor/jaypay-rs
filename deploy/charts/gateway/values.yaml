@@ -74,6 +74,7 @@ adminConsole:
     - { role: viewer, service: money, method: GET, path: /ledger/open-items }
     - { role: viewer, service: money, method: GET, path: /ledger/open-holds }
     - { role: viewer, service: money, method: GET, path: /ledger/entries-not-posted }
+    - { role: operator, service: money, method: POST, path: "/ledger/entries-not-posted/[0-9]+/close" }
     - { role: operator, service: money, method: POST, path: "/ledger/open-holds/[^/]+/release" }
     - { role: operator, service: money, method: POST, path: /ledger/wallets/reserved/recount }
     - { role: operator, service: money, method: POST, path: /ledger/account-balances/recount }

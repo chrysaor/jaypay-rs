@@ -2,10 +2,14 @@ mod support;
 
 use money_service::failpoints::entries_holding_are_not_postable;
 use reqwest::StatusCode;
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::{Money, TEST_TIMEOUT, banking::Banking, change_body, new_request_id};
 
 type Noted = (String, String, String, i64);
+type ClosedRow = (i64, Option<String>, Option<String>, Option<String>);
+
+const STEPS_AT_MOST: usize = 50;
+const KIM: &str = "operator-kim";
 
 async fn noted(money: &Money, part_of_the_key: &str) -> Vec<Noted> {
     sqlx::query_as(
@@ -70,6 +74,63 @@ async fn a_request_that_meets_an_entry_that_cannot_be_posted_answers_the_defect_
             .any(|line| line == "jaypay_entries_not_posted 1.0"),
         "{text}"
     );
+
+    let close = format!("/ledger/entries-not-posted/{}/close", listed[0]["defectId"]);
+    let why = json!({"reasonCode": "SYSTEM_FAULT", "reason": "The builder is fixed", "reference": "INC-52"});
+    let (unnamed, _) = closed_by(&money, None, &close, &why).await;
+    let (closed, answer) = closed_by(&money, Some(KIM), &close, &why).await;
+    let (again, refused) = closed_by(&money, Some(KIM), &close, &why).await;
+    let (unknown, _) = closed_by(
+        &money,
+        Some(KIM),
+        "/ledger/entries-not-posted/0/close",
+        &why,
+    )
+    .await;
+    let (met_again, _) = money.post_json("/money/decrease", &body).await;
+
+    assert_eq!(unnamed, StatusCode::FORBIDDEN);
+    assert_eq!(closed, StatusCode::OK, "{answer}");
+    assert_eq!(again, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "ENTRY_NOT_POSTED_CLOSED");
+    assert_eq!(unknown, StatusCode::NOT_FOUND);
+    assert_eq!(met_again, StatusCode::INTERNAL_SERVER_ERROR);
+    let rows: Vec<ClosedRow> = sqlx::query_as(
+        "SELECT times, closed_by, closed_reason_code, closed_reference FROM entry_not_posted \
+         WHERE position($1 in entry_key) > 0 ORDER BY defect_id",
+    )
+    .bind(&id)
+    .fetch_all(money.database.pool())
+    .await
+    .unwrap();
+    assert_eq!(
+        rows,
+        [
+            (
+                2,
+                Some(KIM.to_owned()),
+                Some("SYSTEM_FAULT".to_owned()),
+                Some("INC-52".to_owned())
+            ),
+            (1, None, None, None)
+        ]
+    );
+}
+
+async fn closed_by(
+    money: &Money,
+    staff: Option<&str>,
+    path: &str,
+    body: &Value,
+) -> (StatusCode, Value) {
+    let mut request = money
+        .client()
+        .post(format!("{}{path}", money.service))
+        .header("content-type", "application/json");
+    if let Some(staff) = staff {
+        request = request.header("x-jaypay-staff", staff);
+    }
+    money.send(request.body(body.to_string())).await
 }
 
 #[tokio::test]
@@ -85,12 +146,15 @@ async fn a_step_of_the_recharge_that_meets_such_an_entry_leaves_a_row_and_its_me
         .post_json("/money/increase-eda", &change_body(&id, &member, "700"))
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    loop {
+    let mut settled = false;
+    for _ in 0..STEPS_AT_MOST {
         money.new_steps_are_due().await;
         if let Ok(None) = process.steps.run_once().await {
+            settled = true;
             break;
         }
     }
+    assert!(settled, "the steps of the recharge never came to rest");
 
     assert_eq!(money.balance_of(&member).await, 0);
     let rows = noted(&money, &id).await;
