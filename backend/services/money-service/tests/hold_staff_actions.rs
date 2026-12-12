@@ -55,6 +55,16 @@ fn recount_of(member: &str) -> Value {
     body
 }
 
+async fn past_its_time(money: &Money, key: &str) {
+    sqlx::query(
+        "UPDATE ledger_hold SET expires_at = opened_at - interval '1 day' WHERE hold_key = $1",
+    )
+    .bind(key)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+}
+
 async fn reserved_of(money: &Money, member: &str) -> i64 {
     sqlx::query_scalar("SELECT reserved FROM wallet WHERE membership_id = $1")
         .bind(member.parse::<i64>().unwrap())
@@ -78,6 +88,7 @@ async fn a_staff_member_releases_an_open_hold_once_with_who_and_why() {
     let member = money.member_with_balance(5000).await;
     let key = new_request_id();
     held(&money, &key, &member, 3000).await;
+    past_its_time(&money, &key).await;
     let path = format!("/ledger/open-holds/{key}/release");
 
     let (status, released) = by(&money, Some(KIM), &path, why()).await;
@@ -148,9 +159,36 @@ async fn a_release_by_staff_needs_a_name_a_reason_and_an_open_hold() {
 
     assert_eq!(unnamed, StatusCode::FORBIDDEN);
     assert_eq!(no_reason, StatusCode::BAD_REQUEST, "{refused}");
+    let (no_key, no_hold) = by(&money, Some(KIM), "/ledger/open-holds/a%00b/release", why()).await;
+    let (live, in_time) = by(&money, Some(KIM), &path, why()).await;
+
     assert_eq!(unknown, StatusCode::NOT_FOUND);
     assert_eq!(not_found["error"], "HOLD_NOT_FOUND");
+    assert_eq!(no_key, StatusCode::NOT_FOUND, "{no_hold}");
+    assert_eq!(live, StatusCode::CONFLICT, "{in_time}");
+    assert_eq!(in_time["error"], "HOLD_NOT_PAST_ITS_TIME");
     assert_eq!(reserved_of(&money, &member).await, 3000);
+}
+
+#[tokio::test]
+async fn a_hold_of_a_wallet_that_reserves_less_is_released_after_the_wallet_is_counted_again() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let key = new_request_id();
+    held(&money, &key, &member, 3000).await;
+    past_its_time(&money, &key).await;
+    reserve(&money, &member, 1000).await;
+    let path = format!("/ledger/open-holds/{key}/release");
+
+    let (first, refused) = by(&money, Some(KIM), &path, why()).await;
+    let (recount, _) = by(&money, Some(KIM), RECOUNT, recount_of(&member)).await;
+    let (second, released) = by(&money, Some(KIM), &path, why()).await;
+
+    assert_eq!(first, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["error"], "RESERVED_LESS_THAN_THE_HOLD");
+    assert_eq!(recount, StatusCode::OK);
+    assert_eq!(second, StatusCode::OK, "{released}");
+    assert_eq!(reserved_of(&money, &member).await, 0);
 }
 
 #[tokio::test]
@@ -203,11 +241,19 @@ async fn a_recount_of_what_a_wallet_reserves_needs_a_name_a_reason_and_a_wallet(
     let (unnamed, _) = by(&money, None, RECOUNT, recount_of(&member)).await;
     let (no_reason, _) = by(&money, Some(KIM), RECOUNT, json!({"membershipId": member})).await;
     let (malformed, refused) = by(&money, Some(KIM), RECOUNT, recount_of("x")).await;
+    let (zeros, _) = by(
+        &money,
+        Some(KIM),
+        RECOUNT,
+        recount_of(&format!("0{member}")),
+    )
+    .await;
     let (unknown, not_found) = by(&money, Some(KIM), RECOUNT, recount_of(&new_member())).await;
 
     assert_eq!(unnamed, StatusCode::FORBIDDEN);
     assert_eq!(no_reason, StatusCode::BAD_REQUEST);
     assert_eq!(malformed, StatusCode::BAD_REQUEST);
+    assert_eq!(zeros, StatusCode::BAD_REQUEST);
     assert_eq!(refused["error"], "INVALID_WALLET_TO_RECOUNT");
     assert_eq!(unknown, StatusCode::NOT_FOUND);
     assert_eq!(not_found["error"], "WALLET_NOT_FOUND");

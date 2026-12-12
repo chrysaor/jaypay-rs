@@ -1212,6 +1212,14 @@ fn hold_not_found() -> Refused {
     Refused::NotFound(Rejection::new("HOLD_NOT_FOUND", "No hold has that key."))
 }
 
+fn a_key_a_hold_can_have(key: &str) -> Result<(), Refused> {
+    if crate::domain::well_formed_request_id(key) {
+        Ok(())
+    } else {
+        Err(hold_not_found())
+    }
+}
+
 async fn open_hold(
     State(holds): State<Arc<Holds>>,
     uri: Uri,
@@ -1248,7 +1256,7 @@ async fn open_hold(
             )),
             holds::NotOpened::NoWallet => Refused::NotFound(Rejection::new(
                 "WALLET_NOT_FOUND",
-                "The member of the accountOwner has no wallet.",
+                "That member has no wallet.",
             )),
             holds::NotOpened::NotEnough => Refused::Conflict(Rejection::new(
                 "NOT_ENOUGH_AVAILABLE",
@@ -1268,6 +1276,7 @@ async fn release_hold(
 ) -> Response {
     let answer = async {
         let caller = hold_caller(&headers, RELEASE_A_HOLD)?;
+        a_key_a_hold_can_have(&hold_key)?;
         let written = async {
             let mut transaction = holds.pool.begin().await?;
             let released = holds::release(&mut transaction, caller, &hold_key).await?;
@@ -1294,6 +1303,7 @@ async fn capture_hold(
 ) -> Response {
     let answer = async {
         let caller = hold_caller(&headers, CAPTURE_A_HOLD)?;
+        a_key_a_hold_can_have(&hold_key)?;
         let written = async {
             let mut transaction = holds.pool.begin().await?;
             let captured = holds::capture(&mut transaction, caller, &hold_key).await?;
@@ -1321,6 +1331,7 @@ async fn capture_hold(
 
 async fn hold(State(holds): State<Arc<Holds>>, uri: Uri, Path(hold_key): Path<String>) -> Response {
     let answer = async {
+        a_key_a_hold_can_have(&hold_key)?;
         let found = async {
             let mut connection = holds.pool.acquire().await?;
             holds::find(&mut connection, &hold_key).await
@@ -1500,6 +1511,7 @@ async fn release_hold_by_staff(
     let pool = staff.money.store().pool();
     let answer = async {
         let acting = acting(&headers, &body)?;
+        a_key_a_hold_can_have(&hold_key)?;
         let by = staff_reason_of(&acting.reason);
         let released = async {
             let mut transaction = pool.begin().await?;
@@ -1508,12 +1520,28 @@ async fn release_hold_by_staff(
             Ok::<_, sqlx::Error>(released)
         };
         match released.await.map_err(store_failed)? {
-            holds::Released::Released(hold) => Ok(hold),
-            holds::Released::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
+            holds::ReleasedByStaff::Released(hold) => Ok(hold),
+            holds::ReleasedByStaff::NotOpen(hold) => Err(Refused::Conflict(Rejection::new(
                 "HOLD_NOT_OPEN",
                 format!("The hold is {} and is not released.", hold.status),
             ))),
-            holds::Released::NotFound => Err(hold_not_found()),
+            holds::ReleasedByStaff::NotPastItsTime(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_PAST_ITS_TIME",
+                format!(
+                    "The hold expires at {} and its service can still capture it. It is not released.",
+                    hold.expires_at
+                ),
+            ))),
+            holds::ReleasedByStaff::ReservesLess { reserved, hold } => {
+                Err(Refused::Conflict(Rejection::new(
+                    "RESERVED_LESS_THAN_THE_HOLD",
+                    format!(
+                        "The wallet reserves {reserved} and the hold sets aside {}. Count what the wallet reserves again, then release the hold.",
+                        hold.remaining
+                    ),
+                )))
+            }
+            holds::ReleasedByStaff::NotFound => Err(hold_not_found()),
         }
     };
     answered(uri.path(), answer.await)
@@ -1534,12 +1562,15 @@ async fn recount_reserved(
             .read()
             .ok()
             .flatten()
-            .filter(|member| crate::domain::well_formed_number(member))
+            .filter(|member| {
+                crate::domain::well_formed_number(member)
+                    && !(member.len() > 1 && member.starts_with('0'))
+            })
             .and_then(|member| member.parse::<i64>().ok())
             .ok_or_else(|| {
                 Refused::Rejected(Rejection::new(
                     "INVALID_WALLET_TO_RECOUNT",
-                    "Send the membershipId of the wallet, as a number.",
+                    "Send the membershipId of the wallet, as a string of digits without leading zeros.",
                 ))
             })?;
         let by = staff_reason_of(&acting.reason);
@@ -1557,7 +1588,7 @@ async fn recount_reserved(
             ))),
             holds::Recount::NoWallet => Err(Refused::NotFound(Rejection::new(
                 "WALLET_NOT_FOUND",
-                "No wallet belongs to that member.",
+                "That member has no wallet.",
             ))),
         }
     };

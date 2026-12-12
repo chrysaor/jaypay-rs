@@ -377,17 +377,44 @@ pub async fn expire(
     Ok(hold)
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub enum ReleasedByStaff {
+    Released(Hold),
+    NotOpen(Hold),
+    NotPastItsTime(Hold),
+    ReservesLess { reserved: i64, hold: Hold },
+    NotFound,
+}
+
 pub async fn release_by_staff(
     connection: &mut PgConnection,
     key: &str,
     by: &StaffReason,
-) -> Result<Released, sqlx::Error> {
-    match locked(connection, key).await? {
-        None => return Ok(Released::NotFound),
+) -> Result<ReleasedByStaff, sqlx::Error> {
+    let open = match locked(connection, key).await? {
+        None => return Ok(ReleasedByStaff::NotFound),
         Some(hold) if hold.status != HoldStatus::Open.name() => {
-            return Ok(Released::NotOpen(hold));
+            return Ok(ReleasedByStaff::NotOpen(hold));
         }
-        Some(_) => {}
+        Some(hold) if !hold.past_its_time => return Ok(ReleasedByStaff::NotPastItsTime(hold)),
+        Some(hold) => hold,
+    };
+    if open.account_type == AccountType::Wallet.name()
+        && let Ok(member) = open.account_owner.parse::<i64>()
+    {
+        let reserved: Option<i64> =
+            sqlx::query_scalar("SELECT reserved FROM wallet WHERE membership_id = $1 FOR UPDATE")
+                .bind(member)
+                .fetch_optional(&mut *connection)
+                .await?;
+        if let Some(reserved) = reserved
+            && reserved < open.remaining
+        {
+            return Ok(ReleasedByStaff::ReservesLess {
+                reserved,
+                hold: open,
+            });
+        }
     }
     let staff = staff_named(&by.staff);
     let ended = sqlx::query(concat!(
@@ -416,7 +443,7 @@ pub async fn release_by_staff(
     )
     .await
     .map_err(store)?;
-    Ok(Released::Released(hold))
+    Ok(ReleasedByStaff::Released(hold))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
