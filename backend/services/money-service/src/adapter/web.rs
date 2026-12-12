@@ -1223,7 +1223,7 @@ async fn open_hold(
             Refused::from(Rejection::new(
                 "INVALID_HOLD",
                 format!(
-                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
+                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
                 ),
             ))
         })?;
@@ -1346,6 +1346,7 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/ledger/adjustments", post(adjust))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
+        .route("/ledger/open-holds", get(open_holds))
         .route(
             "/ledger/clearing/direct-top-ups/{requestId}/settle",
             post(settle_direct_top_up),
@@ -1454,6 +1455,30 @@ async fn open_items(
         approvals::open_items(staff.money.store().pool(), account, older_than)
             .await
             .map_err(store_failed)
+    };
+    answered(uri.path(), answer.await)
+}
+
+async fn open_holds(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
+    let answer = async {
+        let owner = single(&pairs, "accountOwner")
+            .ok()
+            .filter(|owner| owner.is_none_or(crate::domain::well_formed_number))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_OWNER_OF_HOLDS",
+                    "Send accountOwner once, as the number of a member, or not at all.",
+                ))
+            })?;
+        let listed = async {
+            let mut connection = staff.money.store().pool().acquire().await?;
+            holds::open_holds(&mut connection, owner).await
+        };
+        listed.await.map_err(store_failed)
     };
     answered(uri.path(), answer.await)
 }
@@ -2291,6 +2316,16 @@ struct ReconciliationDetail {
     bank_claims_difference: i64,
     mismatched_account_balance_count: i64,
     mismatched_account_balances: Vec<AccountBalanceDetail>,
+    mismatched_reserved_count: i64,
+    mismatched_reserved: Vec<ReservedDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReservedDetail {
+    membership_id: String,
+    reserved: i64,
+    open_holds: i64,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -2322,6 +2357,16 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .mismatched_account_balances
                 .into_iter()
                 .map(AccountBalanceDetail::from)
+                .collect(),
+            mismatched_reserved_count: reconciliation.mismatched_reserved_count,
+            mismatched_reserved: reconciliation
+                .mismatched_reserved
+                .into_iter()
+                .map(|wallet| ReservedDetail {
+                    membership_id: wallet.membership_id,
+                    reserved: wallet.reserved,
+                    open_holds: wallet.open_holds,
+                })
                 .collect(),
         }
     }

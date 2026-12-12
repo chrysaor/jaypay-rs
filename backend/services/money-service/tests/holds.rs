@@ -80,6 +80,7 @@ async fn nothing_differs(money: &Money) {
         "unbalancedEntries",
         "mismatchedWalletCount",
         "mismatchedAccountBalanceCount",
+        "mismatchedReservedCount",
     ] {
         assert_eq!(found[count], 0, "{count} of {found}");
     }
@@ -1019,4 +1020,146 @@ async fn a_hold_that_cannot_be_expired_stays_open_is_counted_and_does_not_stop_t
         .parse()
         .unwrap();
     assert!(oldest > 86_400.0, "{oldest}");
+}
+
+#[tokio::test]
+async fn a_wallet_that_reserves_other_than_its_open_holds_is_reported_by_the_reconciliation() {
+    let money = Money::start().await;
+    let (more, less, fine) = (
+        money.member_with_balance(5000).await,
+        money.member_with_balance(5000).await,
+        money.member_with_balance(5000).await,
+    );
+    for member in [&more, &less, &fine] {
+        held(
+            &money,
+            &hold_body(&new_request_id(), member, 3000, &new_member()),
+        )
+        .await;
+    }
+    let ended = new_request_id();
+    held(&money, &hold_body(&ended, &fine, 1000, &new_member())).await;
+    released(&money, &ended).await;
+    let before = money.reconciliation().await;
+    for (member, reserved) in [(&more, 3500), (&less, 0)] {
+        sqlx::query("UPDATE wallet SET reserved = $2 WHERE membership_id = $1")
+            .bind(member.parse::<i64>().unwrap())
+            .bind(reserved)
+            .execute(money.database.pool())
+            .await
+            .unwrap();
+    }
+
+    let found = money.reconciliation().await;
+
+    assert_eq!(before["mismatchedReservedCount"], 0, "{before}");
+    assert_eq!(before["mismatchedReserved"], json!([]));
+    assert_eq!(found["mismatchedReservedCount"], 2, "{found}");
+    let mut expected = vec![
+        json!({"membershipId": more, "reserved": 3500, "openHolds": 3000}),
+        json!({"membershipId": less, "reserved": 0, "openHolds": 3000}),
+    ];
+    expected.sort_by_key(|wallet| wallet["membershipId"].as_str().unwrap().to_owned());
+    assert_eq!(found["mismatchedReserved"], Value::Array(expected));
+    assert_eq!(found["mismatchedWalletCount"], 0);
+    assert_eq!(found["difference"], 0);
+}
+
+#[tokio::test]
+async fn the_open_holds_are_listed_for_staff_with_the_ones_past_their_time_first() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(9000).await;
+    let (open, due, ended) = (new_request_id(), new_request_id(), new_request_id());
+    for key in [&open, &due, &ended] {
+        held(&money, &hold_body(key, &member, 2000, &new_member())).await;
+    }
+    past_its_time(&money, &due).await;
+    released(&money, &ended).await;
+
+    let (status, listed) = money.get("/ledger/open-holds").await;
+
+    assert_eq!(status, StatusCode::OK, "{listed}");
+    assert_eq!(listed["more"], false);
+    let listed: Vec<(&str, bool, i64, &str)> = listed["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hold| {
+            (
+                hold["holdKey"].as_str().unwrap(),
+                hold["pastItsTime"].as_bool().unwrap(),
+                hold["remaining"].as_i64().unwrap(),
+                hold["status"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            (due.as_str(), true, 2000, "OPEN"),
+            (open.as_str(), false, 2000, "OPEN")
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_open_holds_of_one_member_are_listed_and_a_list_that_was_cut_says_so() {
+    let money = Money::start().await;
+    let (member, other) = (
+        money.member_with_balance(9000).await,
+        money.member_with_balance(9000).await,
+    );
+    let own = new_request_id();
+    held(&money, &hold_body(&own, &member, 2000, &new_member())).await;
+    held(
+        &money,
+        &hold_body(&new_request_id(), &other, 2000, &new_member()),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO ledger_hold \
+         (hold_key, account_type, account_owner, authorized, counter_lines, expires_at, opened_by) \
+         SELECT 'filler-' || n, 'WALLET', '999999', 1, '[]'::jsonb, now() + interval '1 day', 'test' \
+         FROM generate_series(1, 201) n",
+    )
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+
+    let (status, of_member) = money
+        .get(&format!("/ledger/open-holds?accountOwner={member}"))
+        .await;
+    let (_, cut) = money.get("/ledger/open-holds?accountOwner=999999").await;
+    let (malformed, refused) = money.get("/ledger/open-holds?accountOwner=x").await;
+
+    assert_eq!(status, StatusCode::OK, "{of_member}");
+    assert_eq!(of_member["more"], false);
+    let keys: Vec<&str> = of_member["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hold| hold["holdKey"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, [own.as_str()]);
+    assert_eq!(cut["holds"].as_array().unwrap().len(), 200);
+    assert_eq!(cut["more"], true);
+    assert_eq!(malformed, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "INVALID_OWNER_OF_HOLDS");
+}
+
+#[tokio::test]
+async fn a_hold_whose_owner_is_not_written_as_the_wallet_stores_it_is_refused() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let written = format!("0{member}");
+
+    let (status, refused) = held(
+        &money,
+        &hold_body(&new_request_id(), &written, 3000, &new_member()),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_HOLD");
+    assert_eq!(reserved_of(&money, &member).await, 0);
 }

@@ -74,6 +74,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
+| money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/reconciliation` |
@@ -1310,6 +1311,34 @@ Response body: `object`
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
+### GET `/ledger/open-holds`
+
+`GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first, so the holds past their time that no round expired come first. `holds` carries at most 200, and `more` is true when more are open than it carries. `accountOwner`, sent once as the number of a member, keeps only the holds of that member, and anything else answers 400 `INVALID_OWNER_OF_HOLDS`. Each hold is as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holds` | list of object | yes |
+| `holds[].holdKey` | string | yes |
+| `holds[].accountType` | string | yes |
+| `holds[].accountOwner` | string | yes |
+| `holds[].currency` | string | yes |
+| `holds[].authorized` | integer | yes |
+| `holds[].captured` | integer | yes |
+| `holds[].released` | integer | yes |
+| `holds[].remaining` | integer | yes |
+| `holds[].status` | OPEN | yes |
+| `holds[].counterLines` | list of object | yes |
+| `holds[].counterLines[].accountType` | string | yes |
+| `holds[].counterLines[].accountOwner` | string | yes |
+| `holds[].counterLines[].amount` | integer | yes |
+| `holds[].expiresAt` | instant | yes |
+| `holds[].openedAt` | instant | yes |
+| `holds[].openedBy` | string | yes |
+| `holds[].pastItsTime` | boolean | yes |
+| `more` | boolean | yes |
+
 ### GET `/ledger/open-items`
 
 `GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
@@ -1329,7 +1358,7 @@ Response body: `list of object`
 
 `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
 
-`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked` and `ledgerBalance`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
+`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedReservedCount` counts the wallets whose `reserved` differs from what their open holds still set aside, and `mismatchedReserved` lists the first 50 by member id with `membershipId`, `reserved` and `openHolds`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked` and `ledgerBalance`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
 Request body: none
 
@@ -1360,6 +1389,11 @@ Response body: `object`
 | `mismatchedAccountBalances[].booked` | `int64` |
 | `mismatchedAccountBalances[].currency` | `string` |
 | `mismatchedAccountBalances[].ledgerBalance` | `int64` |
+| `mismatchedReserved` | `list of object` |
+| `mismatchedReserved[].membershipId` | `string` |
+| `mismatchedReserved[].openHolds` | `int64` |
+| `mismatchedReserved[].reserved` | `int64` |
+| `mismatchedReservedCount` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |
@@ -1667,7 +1701,7 @@ Response body: `object`
 
 ### POST `/ledger/holds`
 
-`POST /ledger/holds` sets an amount of a wallet aside without moving it. The gateway does not route it, and only a service the ledger lets hold money, payment-service, opens one: the service names itself in `X-JayPay-Service`, a request without the header answers 403 `SERVICE_NOT_NAMED` and another service answers 403 `HOLDS_NOT_FOR_THIS_SERVICE`. `accountType` is `WALLET` and `accountOwner` the member number. `counterLines` say where a capture of the hold will credit the amount: each line is on `MERCHANT_PAYABLES`, with the merchant as `accountOwner`, or on `FEE_REVENUE`, has an amount from 1, no two lines name one account, and the lines add up to `amount`. Anything else answers 400 `INVALID_HOLD`. The order of the lines is not part of the content of a hold.
+`POST /ledger/holds` sets an amount of a wallet aside without moving it. The gateway does not route it, and only a service the ledger lets hold money, payment-service, opens one: the service names itself in `X-JayPay-Service`, a request without the header answers 403 `SERVICE_NOT_NAMED` and another service answers 403 `HOLDS_NOT_FOR_THIS_SERVICE`. `accountType` is `WALLET` and `accountOwner` the member number, written without leading zeros. `counterLines` say where a capture of the hold will credit the amount: each line is on `MERCHANT_PAYABLES`, with the merchant as `accountOwner`, or on `FEE_REVENUE`, has an amount from 1, no two lines name one account, and the lines add up to `amount`. Anything else answers 400 `INVALID_HOLD`. The order of the lines is not part of the content of a hold.
 
 The hold raises what the wallet reserves, and every debit of the wallet takes only the balance less what is reserved. No ledger entry is written and the balance does not change. A wallet with less available than the amount answers 409 `NOT_ENOUGH_AVAILABLE`, and a member without a wallet 404 `WALLET_NOT_FOUND`. A repeat with the same `holdKey` and the same content answers the hold as it is now and reserves nothing more, and the same `holdKey` with other content answers 409 `HOLD_KEY_REUSED`. While `LEDGER_HOLDS_OPEN` is not `true` it answers 409 `HOLDS_NOT_OPEN`.
 

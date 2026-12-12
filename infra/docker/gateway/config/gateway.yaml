@@ -1323,6 +1323,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/money/ledger/open-holds
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/money/money/approvals
         - method: GET
           path:

@@ -26,8 +26,9 @@ use crate::{
         ClaimStatus, DeadlineRunAgain, Entry, EventsAndJournal, LateDeadline, LateMessage,
         LateWork, Line, MerchantLedger, MerchantLedgerPage, MerchantLedgers, MessageCancelled,
         MessageNamed, MessageSentAgain, MessageSetAside, OpenItems, PaymentRefund, Posting,
-        Reconciliation, RegisteredAccount, Review, ReviewAction, ReviewState, SetAsideMessage,
-        TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches, WalletMismatch,
+        Reconciliation, RegisteredAccount, ReservedMismatch, Review, ReviewAction, ReviewState,
+        SetAsideMessage, TopUp, Wallet, WalletChange, WalletEvent, WalletEventMismatches,
+        WalletMismatch,
     },
     ledger::{Command, FINGERPRINT_VERSION, Recorded, Scope},
 };
@@ -161,6 +162,14 @@ struct MismatchRow {
     membership_id: String,
     wallet_balance: i64,
     ledger_balance: i64,
+    mismatched: i64,
+}
+
+#[derive(FromRow)]
+struct ReservedRow {
+    membership_id: String,
+    reserved: i64,
+    open_holds: i64,
     mismatched: i64,
 }
 
@@ -700,7 +709,31 @@ impl Store for PgMoney {
         .fetch_all(&mut *transaction)
         .await
         .map_err(failed)?;
+        let reserved = sqlx::query_as::<_, ReservedRow>(
+            "WITH held AS ( \
+                 SELECT account_owner AS membership_id, \
+                        sum(authorized - captured - released) AS open_holds \
+                 FROM ledger_hold WHERE status = 'OPEN' AND account_type = 'WALLET' \
+                 GROUP BY account_owner \
+             ), wallets AS ( \
+                 SELECT membership_id::text AS membership_id, reserved FROM wallet \
+                 WHERE reserved <> 0 \
+             ) \
+             SELECT coalesce(w.membership_id, h.membership_id) AS membership_id, \
+                    coalesce(w.reserved, 0)::bigint AS reserved, \
+                    coalesce(h.open_holds, 0)::bigint AS open_holds, \
+                    count(*) OVER () AS mismatched \
+             FROM wallets w FULL JOIN held h ON h.membership_id = w.membership_id \
+             WHERE coalesce(w.reserved, 0) <> coalesce(h.open_holds, 0) \
+             ORDER BY length(coalesce(w.membership_id, h.membership_id)), 1 \
+             LIMIT $1",
+        )
+        .bind(mismatches_shown)
+        .fetch_all(&mut *transaction)
+        .await
+        .map_err(failed)?;
         transaction.commit().await.map_err(failed)?;
+        let mismatched_reserved = reserved.first().map_or(0, |row| row.mismatched);
         let mismatched_wallet_count = mismatches.first().map_or(0, |row| row.mismatched);
         let mismatched_account_balances = account_balances.first().map_or(0, |row| row.mismatched);
         let account_balances = account_balances
@@ -731,7 +764,18 @@ impl Store for PgMoney {
                 })
                 .collect(),
         )
-        .with_account_balances(mismatched_account_balances, account_balances))
+        .with_account_balances(mismatched_account_balances, account_balances)
+        .with_reserved(
+            mismatched_reserved,
+            reserved
+                .into_iter()
+                .map(|row| ReservedMismatch {
+                    membership_id: row.membership_id,
+                    reserved: row.reserved,
+                    open_holds: row.open_holds,
+                })
+                .collect(),
+        ))
     }
 
     async fn merchant_ledgers(

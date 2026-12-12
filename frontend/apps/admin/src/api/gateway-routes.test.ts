@@ -150,6 +150,7 @@ const labels = ['flowTypeLabel', 'formatGap', 'isApproval', 'stepLabel', 'waitin
 const routesWithoutAScreenYet = [
   'POST /ledger/adjustments',
   'GET /ledger/open-items',
+  'GET /ledger/open-holds',
   'POST /ledger/account-balances/recount',
   'GET /merchants/[0-9]+/payments',
   'GET /merchants/[0-9]+/payments/summary',

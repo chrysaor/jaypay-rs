@@ -432,6 +432,7 @@ impl NewHold {
         (well_formed_request_id(key)
             && Self::HELD.contains(&hold.account.kind)
             && well_formed_number(&hold.account.owner)
+            && !(hold.account.owner.len() > 1 && hold.account.owner.starts_with('0'))
             && amount > 0
             && (1..=LONGEST_HOLD_SECONDS).contains(&expires_in_seconds)
             && each_account_once
@@ -982,6 +983,13 @@ pub struct WalletMismatch {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReservedMismatch {
+    pub membership_id: String,
+    pub reserved: i64,
+    pub open_holds: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AccountBalanceMismatch {
     pub account_type: AccountType,
     pub account_owner: String,
@@ -1025,6 +1033,8 @@ pub struct Reconciliation {
     pub mismatched_wallets: Vec<WalletMismatch>,
     pub mismatched_account_balance_count: i64,
     pub mismatched_account_balances: Vec<AccountBalanceMismatch>,
+    pub mismatched_reserved_count: i64,
+    pub mismatched_reserved: Vec<ReservedMismatch>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1117,7 +1127,16 @@ impl Reconciliation {
             mismatched_wallets,
             mismatched_account_balance_count: 0,
             mismatched_account_balances: Vec::new(),
+            mismatched_reserved_count: 0,
+            mismatched_reserved: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_reserved(mut self, mismatched: i64, shown: Vec<ReservedMismatch>) -> Self {
+        self.mismatched_reserved_count = mismatched;
+        self.mismatched_reserved = shown;
+        self
     }
 
     #[must_use]
