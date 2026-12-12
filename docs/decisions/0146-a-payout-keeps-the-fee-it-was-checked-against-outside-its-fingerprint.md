@@ -23,8 +23,9 @@ payment-service sends a payout to the ledger with the fee it still keeps of the 
 Option 2, recommended in the conversation of 2026-12-12 and approved by the owner. The reasons given: the record of a command says what a payout was checked against, as the record kept for as long as the financial record should; a payout sent again after a refund stays the same command, which option 1 would break, because the old fee would no longer match the debit; and the change stays inside money-service.
 
 - `ledger_command` has a column `checked`, `jsonb`, that holds the values a command was checked against and that are not in its fingerprint. Migration `0035_ledger_command_checked.sql` adds it, nullable.
-- A payout writes `{"fee":<fee>}`, or `{"fee":null}` when it was sent without a fee. The other commands write nothing there.
-- The value of the first record stays. A repeat of the command does not change it.
+- A payout writes `{"fee":<fee>}`. A payout sent without a fee writes nothing, because no fee was compared. The other commands write nothing there.
+- Only the insert of the record writes it, so a repeat of the command does not change it, and a record of an earlier release stays without it.
+- A repeat of a payout with another fee answers as the first did, as before.
 - `GET /ledger/commands/{scope}/{businessId}` answers it as `checked`.
 
 ## What we gave up

@@ -151,8 +151,10 @@ impl Command {
         self
     }
 
-    fn checked_against(mut self, name: &str, value: impl Into<Value>) -> Self {
-        self.checked.insert(name.to_owned(), value.into());
+    fn checked_against(mut self, name: &str, value: Option<impl Into<Value>>) -> Self {
+        if let Some(value) = value {
+            self.checked.insert(name.to_owned(), value.into());
+        }
         self
     }
 
@@ -444,6 +446,10 @@ mod tests {
         assert_eq!(
             after_a_refund.checked(),
             Some(serde_json::json!({"fee": 60}))
+        );
+        assert_eq!(
+            Command::payout(None, "7", "payment-7-decrease", "3", 2910, 0, None).checked(),
+            None
         );
         assert_eq!(Command::payout_confirmation(None, "7").checked(), None);
     }

@@ -336,9 +336,9 @@ async fn an_adjustment_and_the_settlement_of_a_direct_top_up_are_recorded_with_t
     }
 }
 
-async fn checked(money: &Money, operation: &str, business_id: &str) -> Option<Value> {
+async fn checked(money: &Money, scope: &str, business_id: &str) -> Option<Value> {
     sqlx::query_scalar("SELECT checked FROM ledger_command WHERE scope = $1 AND business_id = $2")
-        .bind(operation)
+        .bind(scope)
         .bind(business_id)
         .fetch_one(money.database.pool())
         .await
