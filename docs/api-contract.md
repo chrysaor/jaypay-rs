@@ -1253,7 +1253,7 @@ Response body: `list of object`
 
 ### GET `/ledger/holds/{holdKey}`
 
-`GET /ledger/holds/{holdKey}` answers one hold, and 404 `HOLD_NOT_FOUND` when no hold has that key. The gateway does not route it. `remaining` is `authorized` less `captured` and `released`, and it is what the hold still sets aside. `endedAt`, `endedBy` and `endedReason` are null while the hold is `OPEN`, and `entryKey` names the ledger entry of a hold that is `CAPTURED`. Every 30 seconds each instance of money-service ends the open holds past `expiresAt`: such a hold becomes `EXPIRED` with `released` equal to what remained, `money-service` as `endedBy` and `EXPIRED_PAST_ITS_TIME` as `endedReason`, and what it set aside is available again. A hold that another transaction is ending is left to that transaction, so one hold ends once whichever instance takes it.
+`GET /ledger/holds/{holdKey}` answers one hold, and 404 `HOLD_NOT_FOUND` when no hold has that key. The gateway does not route it. `remaining` is `authorized` less `captured` and `released`, and it is what the hold still sets aside. `endedAt`, `endedBy` and `endedReason` are null while the hold is `OPEN`, and `entryKey` names the ledger entry of a hold that is `CAPTURED`. A round of money-service, see [observability.md](observability.md), ends the open holds past `expiresAt`: such a hold becomes `EXPIRED` with `released` equal to what remained, `money-service` as `endedBy` and `EXPIRED_PAST_ITS_TIME` as `endedReason`, and what it set aside is available again. A hold that another transaction is ending is left to that transaction, so one hold ends once whichever instance takes it.
 
 Response body: `object`
 
@@ -1712,7 +1712,7 @@ Response body: `object`
 
 ### POST `/ledger/holds/{holdKey}/capture`
 
-`POST /ledger/holds/{holdKey}/capture` moves what an open hold set aside to the accounts its counter lines name. It takes no body, and the same services call it as open a hold. In one transaction the hold becomes `CAPTURED` with `captured` equal to what remained, the wallet loses the amount from its balance and from what it reserves and records `wallet-hold-captured`, and the ledger records one entry under `hold:` and the hold key, which the answer names as `entryKey`. A repeat answers the captured hold and moves nothing. A hold that ended in another way answers 409 `HOLD_NOT_OPEN`, a hold past `expiresAt` answers 409 `HOLD_PAST_ITS_TIME` and stays open until it is released or the round of every 30 seconds expires it, and an unknown key answers 404 `HOLD_NOT_FOUND`. It answers while `LEDGER_HOLDS_OPEN` is not `true`.
+`POST /ledger/holds/{holdKey}/capture` moves what an open hold set aside to the accounts its counter lines name. It takes no body, and the same services call it as open a hold. In one transaction the hold becomes `CAPTURED` with `captured` equal to what remained, the wallet loses the amount from its balance and from what it reserves and records `wallet-hold-captured`, and the ledger records one entry under `hold:` and the hold key, which the answer names as `entryKey`. A repeat answers the captured hold and moves nothing. A hold that ended in another way answers 409 `HOLD_NOT_OPEN`, a hold past `expiresAt` answers 409 `HOLD_PAST_ITS_TIME` and stays open until it is released or expires, and an unknown key answers 404 `HOLD_NOT_FOUND`. It answers while `LEDGER_HOLDS_OPEN` is not `true`.
 
 Response body: `object`
 

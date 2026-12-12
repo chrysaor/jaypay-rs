@@ -421,17 +421,41 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
     }
 }
 
-pub async fn expire_holds_past_their_time(pool: &PgPool) -> Result<u64, sqlx::Error> {
-    let mut expired = 0;
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HoldsExpired {
+    pub expired: u64,
+    pub not_expired: u64,
+}
+
+pub async fn expire_holds_past_their_time(pool: &PgPool) -> Result<HoldsExpired, sqlx::Error> {
+    let mut round = HoldsExpired::default();
+    let mut after = None;
     loop {
         let mut transaction = pool.begin().await?;
-        let Some(hold) = adapter::holds::expire_one_past_its_time(&mut transaction, NAME).await?
+        let Some(due) =
+            adapter::holds::next_past_its_time(&mut transaction, after.as_ref()).await?
         else {
-            return Ok(expired);
+            return Ok(round);
         };
-        transaction.commit().await?;
-        tracing::info!(hold_key = %hold.hold_key, "Expired a hold past its time");
-        expired += 1;
+        let ended = match adapter::holds::expire(&mut transaction, NAME, &due.hold_key).await {
+            Ok(_) => transaction.commit().await,
+            Err(error) => Err(error),
+        };
+        match ended {
+            Ok(()) => {
+                tracing::info!(hold_key = %due.hold_key, "Expired a hold past its time");
+                round.expired += 1;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    hold_key = %due.hold_key,
+                    %error,
+                    "Could not expire a hold past its time, which stays open"
+                );
+                round.not_expired += 1;
+            }
+        }
+        after = Some(due);
     }
 }
 

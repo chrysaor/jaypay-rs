@@ -219,6 +219,12 @@ groups:
         expr: max by (namespace, service) (jaypay_deadline_oldest_overdue_seconds) > 300
         annotations:
           summary: A deadline of {{ $labels.service }} was first due {{ $value | humanizeDuration }} ago and has not completed, because no worker ran it or it keeps failing
+      - alert: HoldNotExpired
+        labels:
+          severity: warning
+        expr: max by (namespace, service) (jaypay_hold_oldest_past_its_time_seconds) > 300
+        annotations:
+          summary: A hold of {{ $labels.service }} passed its time {{ $value | humanizeDuration }} ago and is still open, so its money stays reserved
       - alert: DeadlineFailed
         labels:
           severity: warning

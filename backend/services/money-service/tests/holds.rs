@@ -797,9 +797,11 @@ async fn past_its_time(money: &Money, key: &str) {
 }
 
 async fn expired(money: &Money) -> u64 {
-    money_service::expire_holds_past_their_time(money.database.pool())
+    let round = money_service::expire_holds_past_their_time(money.database.pool())
         .await
-        .unwrap()
+        .unwrap();
+    assert_eq!(round.not_expired, 0);
+    round.expired
 }
 
 #[tokio::test]
@@ -912,7 +914,9 @@ async fn expiries_captures_and_releases_of_the_same_holds_at_the_same_time_end_e
     let answers = all_at_once(requests).await;
     let mut by_workers = 0;
     for worker in workers {
-        by_workers += worker.await.unwrap().unwrap();
+        let round = worker.await.unwrap().unwrap();
+        assert_eq!(round.not_expired, 0);
+        by_workers += round.expired;
     }
     by_workers += expired(&money).await;
 
@@ -954,4 +958,65 @@ async fn expiries_captures_and_releases_of_the_same_holds_at_the_same_time_end_e
     assert_eq!(money.balance_of(&member).await, 40_000);
     assert_eq!(reserved_of(&money, &member).await, 0);
     nothing_differs(&money).await;
+}
+
+#[tokio::test]
+async fn a_hold_that_cannot_be_expired_stays_open_is_counted_and_does_not_stop_the_holds_after_it()
+{
+    let money = Money::start().await;
+    let (stuck_member, member) = (
+        money.member_with_balance(5000).await,
+        money.member_with_balance(5000).await,
+    );
+    let (stuck, due) = (new_request_id(), new_request_id());
+    held(
+        &money,
+        &hold_body(&stuck, &stuck_member, 3000, &new_member()),
+    )
+    .await;
+    held(&money, &hold_body(&due, &member, 2000, &new_member())).await;
+    sqlx::query(
+        "UPDATE ledger_hold SET expires_at = opened_at - interval '2 days' WHERE hold_key = $1",
+    )
+    .bind(&stuck)
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+    past_its_time(&money, &due).await;
+    sqlx::query("UPDATE wallet SET reserved = 0 WHERE membership_id = $1")
+        .bind(stuck_member.parse::<i64>().unwrap())
+        .execute(money.database.pool())
+        .await
+        .unwrap();
+    let metrics = jaypay_common::metrics::Metrics::default();
+    let gauges = money_service::adapter::metrics::GaveUpGauges::new(&metrics);
+
+    let first = money_service::expire_holds_past_their_time(money.database.pool())
+        .await
+        .unwrap();
+    let again = money_service::expire_holds_past_their_time(money.database.pool())
+        .await
+        .unwrap();
+    gauges.read(money.database.pool()).await.unwrap();
+
+    assert_eq!((first.expired, first.not_expired), (1, 1));
+    assert_eq!((again.expired, again.not_expired), (0, 1));
+    let (_, hold) = money.get(&format!("/ledger/holds/{stuck}")).await;
+    assert_eq!(hold["status"], "OPEN", "{hold}");
+    let (_, hold) = money.get(&format!("/ledger/holds/{due}")).await;
+    assert_eq!(hold["status"], "EXPIRED", "{hold}");
+    assert_eq!(reserved_of(&money, &member).await, 0);
+    let text = metrics.encode();
+    assert!(
+        text.lines()
+            .any(|line| line == "jaypay_holds_past_their_time 1.0"),
+        "{text}"
+    );
+    let oldest: f64 = text
+        .lines()
+        .find_map(|line| line.strip_prefix("jaypay_hold_oldest_past_its_time_seconds "))
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(oldest > 86_400.0, "{oldest}");
 }

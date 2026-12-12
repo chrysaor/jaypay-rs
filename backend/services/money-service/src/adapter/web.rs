@@ -1307,7 +1307,7 @@ async fn capture_hold(
             holds::Captured::PastItsTime(hold) => Err(Refused::Conflict(Rejection::new(
                 "HOLD_PAST_ITS_TIME",
                 format!(
-                    "The hold expired at {} and is not captured. Release it and hold the money again.",
+                    "The hold expired at {} and is not captured. Hold the money again.",
                     hold.expires_at
                 ),
             ))),
