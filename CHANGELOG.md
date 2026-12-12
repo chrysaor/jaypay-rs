@@ -6,6 +6,7 @@ What each release adds and changes, newest first. Every PR into `develop` that c
 
 ### Added
 
+- The stack runs wallet-service, the service that will own the top-up saga once it leaves money-service, with its own database `wallet` and the outlast tables of its saga. It answers no route yet, and money-service still runs every top-up ([#360](https://github.com/chrysaor/jaypay-rs/issues/360))
 - The ledger keeps the fee a payout was checked against with the record of its command, and `GET /ledger/commands/PAYOUT/{paymentId}` answers it in `checked` ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
 - The ledger tells each entry it posts as the event `ledger.entry-posted` on the topic `jaypay.ledger.entries`, through the outbox and at least once, and keeps the id of each event ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))
 - A service that lost the answer of a command to the ledger asks `GET /ledger/commands/{scope}/{businessId}` for the result of its own command, and sends the command again when the ledger has no record of it ([#359](https://github.com/chrysaor/jaypay-rs/issues/359))

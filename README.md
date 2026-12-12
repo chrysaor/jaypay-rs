@@ -46,7 +46,7 @@ You need Docker and Python 3.
 | 16 GiB of memory | The stack, and the local cluster of `make k8s-up` or the backend tests, which start PostgreSQL and Kafka in containers |
 | 6 CPUs, 22 GiB of memory and 100 GiB of disk | What JayPay is developed on, colima on Apple Silicon |
 
-The 30 containers of the stack have memory limits that add up to 7,296 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
+The 31 containers of the stack have memory limits that add up to 7,360 MiB, which `make verify STEPS=docs` counts again from `infra/docker/compose.yaml`. The first two rows are that sum with room for Docker and a build, and neither was measured on a machine of that size.
 
 Run these from the repository root:
 
@@ -104,6 +104,7 @@ The browser calls only its own site, and each site is a port of the gateway. The
 | [money-aggregation-service](docs/services.md#money-aggregation-service) | Sums the wallet balances of one address | none |
 | [money-query-service](docs/services.md#money-query-service) | Read model of top-ups per address | none |
 | [event-flow-service](docs/services.md#event-flow-service) | Collects the steps of each money flow for the admin console | none |
+| [wallet-service](docs/services.md#wallet-service) | Will own the top-up saga once it leaves money-service, a frame for now | none |
 | [traffic-generator](docs/services.md#traffic-generator) | Keeps a few members topping up, sending and paying, so a quiet stack has data | none |
 | [frontend-web](docs/services.md#frontend-web) | Customer site | none |
 | [frontend-admin](docs/services.md#frontend-admin) | Admin console | none |

@@ -29,3 +29,6 @@ services:
   traffic-generator:
     image: jaypay/traffic-generator
     pull_policy: never
+  wallet-service:
+    image: jaypay/wallet-service
+    pull_policy: never

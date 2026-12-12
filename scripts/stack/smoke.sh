@@ -24,7 +24,7 @@ stack=${SMOKE_STACK:-compose}
 service_name=${SMOKE_SERVICE_NAME:-smoke}
 services=(
   membership-service banking-service money-service remittance-service payment-service
-  money-aggregation-service money-query-service event-flow-service
+  money-aggregation-service money-query-service event-flow-service wallet-service
 )
 read -r -a service_urls <<<"${SMOKE_SERVICE_URLS:-$(printf 'http://%s:8080 ' "${services[@]}")}"
 

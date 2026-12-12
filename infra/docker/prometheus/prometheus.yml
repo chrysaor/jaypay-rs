@@ -24,6 +24,7 @@ scrape_configs:
           - money-aggregation-service:9080
           - money-query-service:9080
           - event-flow-service:9080
+          - wallet-service:9080
     relabel_configs:
       - source_labels: [__address__]
         regex: "([^.:]+)[.:].*"
