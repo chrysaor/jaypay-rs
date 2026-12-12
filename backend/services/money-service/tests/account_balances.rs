@@ -111,8 +111,8 @@ async fn a_line_the_release_before_wrote_is_reported_as_a_row_that_differs_from_
 
     let reconciliation = money.reconciliation().await;
     let mut expected = vec![
-        json!({"accountType": "MERCHANT_PAYABLES", "accountOwner": merchant, "currency": "KRW", "booked": 2910, "ledgerBalance": 3410}),
-        json!({"accountType": "MERCHANT_PAYABLES", "accountOwner": unknown, "currency": "KRW", "booked": 0, "ledgerBalance": 700}),
+        json!({"accountType": "MERCHANT_PAYABLES", "accountOwner": merchant, "currency": "KRW", "booked": 2910, "ledgerBalance": 3410, "reserved": 0, "openHolds": 0}),
+        json!({"accountType": "MERCHANT_PAYABLES", "accountOwner": unknown, "currency": "KRW", "booked": 0, "ledgerBalance": 700, "reserved": 0, "openHolds": 0}),
     ];
     expected.sort_by_key(|account| account["accountOwner"].as_str().unwrap().to_owned());
     assert_eq!(reconciliation["mismatchedAccountBalanceCount"], 2);

@@ -133,16 +133,19 @@ pub async fn find(connection: &mut PgConnection, key: &str) -> Result<Option<Hol
 
 pub async fn open_holds(
     connection: &mut PgConnection,
+    kind: Option<AccountType>,
     owner: Option<&str>,
 ) -> Result<OpenHolds, sqlx::Error> {
     let rows = sqlx::query(concat!(
         "SELECT ",
         columns!(),
         " FROM ledger_hold WHERE status = 'OPEN' AND ($1::text IS NULL OR account_owner = $1) \
+         AND ($3::text IS NULL OR account_type = $3) \
          ORDER BY expires_at, hold_key LIMIT $2"
     ))
     .bind(owner)
     .bind(MOST_OPEN_HOLDS + 1)
+    .bind(kind.map(AccountType::name))
     .fetch_all(connection)
     .await?;
     Ok(OpenHolds {
@@ -173,6 +176,24 @@ async fn locked(connection: &mut PgConnection, key: &str) -> Result<Option<Hold>
 }
 
 async fn reserve(connection: &mut PgConnection, hold: &NewHold) -> Result<(), NotOpened> {
+    if hold.account.kind != AccountType::Wallet {
+        let reserved = sqlx::query(
+            "UPDATE account_balance SET reserved = reserved + $3, changed_at = now() \
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' \
+               AND booked - reserved >= $3",
+        )
+        .bind(hold.account.kind.name())
+        .bind(&hold.account.owner)
+        .bind(hold.amount)
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
+        return if reserved == 1 {
+            Ok(())
+        } else {
+            Err(NotOpened::NotEnough)
+        };
+    }
     let member: i64 =
         hold.account.owner.parse().map_err(|_| {
             sqlx::Error::Protocol("the owner of a wallet is not a number".to_owned())
@@ -253,9 +274,24 @@ pub async fn open(
 
 async fn free(connection: &mut PgConnection, hold: &Hold, amount: i64) -> Result<(), sqlx::Error> {
     if hold.account_type != AccountType::Wallet.name() {
-        return Err(sqlx::Error::Protocol(
-            "a hold on an account that holds nothing".to_owned(),
-        ));
+        let freed = sqlx::query(
+            "UPDATE account_balance SET reserved = reserved - $3, changed_at = now() \
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' \
+               AND reserved >= $3",
+        )
+        .bind(&hold.account_type)
+        .bind(&hold.account_owner)
+        .bind(amount)
+        .execute(&mut *connection)
+        .await?
+        .rows_affected();
+        return if freed == 1 {
+            Ok(())
+        } else {
+            Err(sqlx::Error::Protocol(
+                "an account reserves less than its hold frees".to_owned(),
+            ))
+        };
     }
     let member: i64 = hold
         .account_owner
@@ -416,6 +452,23 @@ pub async fn release_by_staff(
             });
         }
     }
+    if open.account_type != AccountType::Wallet.name() {
+        let reserved: Option<i64> = sqlx::query_scalar(
+            "SELECT reserved FROM account_balance \
+             WHERE account_type = $1 AND account_owner = $2 AND currency = 'KRW' FOR UPDATE",
+        )
+        .bind(&open.account_type)
+        .bind(&open.account_owner)
+        .fetch_optional(&mut *connection)
+        .await?;
+        let reserved = reserved.unwrap_or(0);
+        if reserved < open.remaining {
+            return Ok(ReleasedByStaff::ReservesLess {
+                reserved,
+                hold: open,
+            });
+        }
+    }
     let staff = staff_named(&by.staff);
     let ended = sqlx::query(concat!(
         "UPDATE ledger_hold SET status = $2, released = authorized - captured, \
@@ -518,6 +571,7 @@ pub enum Captured {
     Captured(Hold),
     NotOpen(Hold),
     PastItsTime(Hold),
+    NotCapturable(Hold),
     NotFound,
 }
 
@@ -554,6 +608,13 @@ pub async fn capture(
         }
         Some(hold) if hold.status != HoldStatus::Open.name() => {
             return Ok(Captured::NotOpen(hold));
+        }
+        Some(hold)
+            if !NewHold::CAPTURED
+                .iter()
+                .any(|kind| kind.name() == hold.account_type) =>
+        {
+            return Ok(Captured::NotCapturable(hold));
         }
         Some(hold) if hold.past_its_time => return Ok(Captured::PastItsTime(hold)),
         Some(_) => {}
