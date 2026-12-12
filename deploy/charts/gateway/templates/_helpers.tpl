@@ -19,6 +19,16 @@ app.kubernetes.io/part-of: jaypay
         value: no-referrer
       - name: X-Content-Type-Options
         value: nosniff
+      - name: Permissions-Policy
+        value: "camera=(), geolocation=(), microphone=(), payment=(), usb=()"
+      - name: Cross-Origin-Opener-Policy
+        value: same-origin
+      - name: Cross-Origin-Embedder-Policy
+        value: require-corp
+      - name: Cross-Origin-Resource-Policy
+        value: same-origin
+    remove:
+      - Server
 {{- end }}
 
 {{- define "gateway.staffRoutes" -}}

@@ -14,6 +14,7 @@ Report vulnerabilities privately through GitHub's "Report a vulnerability" butto
 | gitleaks secret scan | `security.yml` | PR (PR commits only), push to a long-lived branch (pushed commits only), weekly (full history) |
 | Trivy image scan of every image this repository builds, `make scan-images`, which fails as [Image findings](#image-findings) says. | `release.yml` | Push to `release/**`, push of a `v*` tag |
 | Trivy image scan of every image that Compose and the charts run and this repository does not build, `make scan-third-party-images`, which fails as [Image findings](#image-findings) says. A pull request scans only the images it adds or changes. | `images.yml` | Daily, by hand, and a PR that changes `compose.yaml`, a Dockerfile under `infra/docker`, `deploy/`, `image-exceptions.json` or the scan |
+| OWASP ZAP baseline scan of the six sites of the running stack after `make smoke`, `make zap`, which fails as [Stack findings](#stack-findings) says. The reports are the artifact `zap-reports` of the run. | `smoke.yml`, which `release.yml` calls | Push to `develop` and to `release/**` |
 | Trivy image scan of the images of the newest release, read from the registry by the newest tag `v*`, `make scan-release-images`, with the same rules and the exceptions of the image as it is built. A vulnerability that is published after a release is found here. | `images.yml` | Daily and by hand |
 | The digest of the open alerts of code scanning and Dependabot, `scripts/verify/security_notice.py`, see [Notices](#notices) | `security-digest.yml` | Daily and by hand |
 | Dependabot version updates (cargo, npm, github-actions, docker, docker-compose, terraform) | `dependabot.yml` | Weekly, grouped, PRs into `develop`. A version update waits until the release is 5 days old, a security update does not wait |
@@ -86,6 +87,20 @@ The cluster does not check it yet. See decision [0133](docs/decisions/0133-an-im
 - The `scripts` step of `make verify` checks the file: every field, a link to an issue, a severity, a date within its limit, no finding twice.
 
 Fix a finding by moving to an image that has the fix, the next release of the upstream image or, for an image of ours, a base image or a package update in its Dockerfile. Write an exception only when no such image exists, and say in its reason why the finding stays.
+
+## Stack findings
+
+`make zap` runs the baseline scan of OWASP ZAP, `ZAP_IMAGE` of the `Makefile` pinned by digest, on each site of `zap-baseline.json`: the six ports of the gateway, 8090, 8091, 8094, 8097, 8098 and 8099. ZAP spiders each site for a minute and reads what it answers, its headers, cookies and pages, and sends no attack. `scripts/stack/zap_baseline.py` reads the JSON report of each site and decides.
+
+- A finding of any risk, Informational included, fails the scan, unless `zap-baseline.json` accepts its rule for that site.
+- An accepted rule names the ZAP rule number, its name, the highest risk it accepts, the sites and the reason. A finding of the same rule at a higher risk fails, and so does the rule on a site the entry does not name.
+- An accepted rule that the scan of a site no longer reports is printed as a warning, so the entry is narrowed or removed.
+- ZAP that stops with an error or writes no report fails the scan.
+- The unit tests of `scripts/stack` check the file: every field, a known risk, the sites of the file, a reason, no rule twice.
+
+`build/zap` holds the HTML, JSON and Markdown report of each site and `summary.md`, and the workflow adds the summary to the run. Fix a finding in the gateway, whose route of each site sets the headers of [deploy/README.md](deploy/README.md), or in the site. Accept it only when the finding names no weakness of JayPay, and say in its reason what the scan matched. Decision [0145](docs/decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md).
+
+The scan reads only what a spider finds without running scripts and without signing in, so the screens behind a sign-in and the API routes are not in it. An active scan and a penetration test are [#30](https://github.com/chrysaor/jaypay-rs/issues/30).
 
 ## Admin console access
 
@@ -164,5 +179,7 @@ docker run --rm -v "$PWD:/repo" ghcr.io/gitleaks/gitleaks:v8.30.1 git /repo --re
 ```
 
 The gitleaks command scans full history, like the weekly run. Add `--log-opts=origin/develop..HEAD` to scan only your branch, like a PR run.
+
+`make up smoke zap` starts the stack and runs the ZAP baseline scan as `smoke.yml` does, and `make zap ZAP_SITES="web admin"` scans only the sites named.
 
 `make images scan-images` builds every image of this repository and runs the same image scan as `release.yml`. `make scan-release-images` scans the images of the newest release from the registry. `make scan-third-party-images` scans the third-party images as `images.yml` does on its schedule, and `make scan-third-party-images THIRD_PARTY_IMAGES="<image> ..."` only the images named.

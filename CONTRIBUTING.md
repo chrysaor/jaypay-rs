@@ -22,6 +22,7 @@ Every command runs from the repository root. Run `make` to list all of them.
 | `make verify` | Runs the gate that CI runs: `changelog migrations docs english env scripts terraform actionlint charts dependencies npm frontend backend`. `make verify STEPS="docs backend"` runs only the named steps |
 | `make verify-selftest` | Plants errors and proves that the gate fails on each of them |
 | `make e2e` | Gives the demo shop an API key, then drives the sites of the running stack in a browser, with a payment on the shop |
+| `make zap` | Runs the OWASP ZAP baseline scan on the six sites of the running stack and fails on a finding that `zap-baseline.json` does not accept, see [SECURITY.md](SECURITY.md#stack-findings) |
 | `make coverage` | Prints the line coverage of the frontend tests |
 | `make scan`, `make scan-images`, `make scan-third-party-images` | Runs the Trivy and gitleaks scans, the Trivy image scan of the images this repository builds, or of the third-party images the stacks run, see [SECURITY.md](SECURITY.md#image-findings) |
 | `make lock` | Refreshes `backend/Cargo.lock` and `frontend/package-lock.json` after a version change |
@@ -181,7 +182,7 @@ make down
 
 You need Docker and Python 3. Building and testing the backend needs rustup, which installs the toolchain that `backend/rust-toolchain.toml` pins. Node 24 or newer is needed only to build and test the frontend outside Docker. The admin console asks for a staff account. The first `make up` creates an admin, an operator and a viewer in the Keycloak realm `staff` from `STAFF_<ROLE>_USERNAME` and `STAFF_<ROLE>_PASSWORD` in `infra/docker/.env`. The customer site asks for a customer account. Sign in with an address that `make seed` prints and `SEED_CUSTOMER_PASSWORD` from `infra/docker/.env`, or sign up. [infra/docker/README.md](infra/docker/README.md) lists every other address, every key of that file, what the seed holds and what the smoke test checks step by step.
 
-The first `make up` writes `infra/docker/.env` with random secrets. `make smoke` drives the running stack end to end, and `make e2e` drives the three sites of the running stack in a browser and deletes the accounts it signed up from the Keycloak realms `customer` and `partner` when it ends. CI runs the same targets in `smoke.yml` on every push to `develop` and in `release.yml` on every push to a release branch, but not on pull requests, and uploads the service logs with the values of `.env` redacted when the smoke fails.
+The first `make up` writes `infra/docker/.env` with random secrets. `make smoke` drives the running stack end to end, and `make e2e` drives the three sites of the running stack in a browser and deletes the accounts it signed up from the Keycloak realms `customer` and `partner` when it ends. CI runs the same targets in `smoke.yml` on every push to `develop` and in `release.yml` on every push to a release branch, but not on pull requests, and uploads the service logs with the values of `.env` redacted when the smoke fails. After `make smoke` they run `make zap` and upload its reports as `zap-reports`.
 
 `make scan` runs the Trivy filesystem scan and the gitleaks history scan from `SECURITY.md`.
 

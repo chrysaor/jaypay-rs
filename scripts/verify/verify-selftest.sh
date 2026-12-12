@@ -19,7 +19,7 @@ export INSTALL_CACHE=$root/build/install
 copy_repo() {
   local dest="$work/$1"
   mkdir -p "$dest"
-  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
+  git -C "$root" ls-files -co --exclude-standard -- scripts README.md CHANGELOG.md CONTRIBUTING.md SECURITY.md image-exceptions.json zap-baseline.json docs backend deploy infra/terraform infra/docker frontend/Dockerfile frontend/site.conf.template frontend/apps frontend/package.json frontend/package-lock.json frontend/.npmrc frontend/npm-packages.json .github |
     while IFS= read -r path; do
       [ -e "$root/$path" ] || [ -L "$root/$path" ] || continue
       printf '%s\n' "$path"
@@ -377,6 +377,10 @@ expect scripts fail "$dir" test_planted
 dir=$(copy_repo scripts-image-exception)
 perl -pi -e 's/"expires": "\d{4}-/"expires": "2099-/' "$dir/image-exceptions.json"
 expect scripts fail "$dir" "lasts at most 90 days"
+
+dir=$(copy_repo scripts-zap-baseline)
+perl -pi -e 's/"reason": "The match[^"]*"/"reason": "planted"/' "$dir/zap-baseline.json"
+expect scripts fail "$dir" "accepted rule 10027: the reason says why the finding stays"
 
 dir=$(copy_repo terraform)
 printf 'locals {\n  misaligned   = 1\n}\n' >>"$dir/infra/terraform/examples/environment/main.tf"

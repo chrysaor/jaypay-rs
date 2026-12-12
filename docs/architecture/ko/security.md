@@ -40,7 +40,7 @@ flowchart LR
 | 직원이 두 번째 인증 수단으로 로그인한다 | Partial | 제공하지만 강제하지 않습니다 |
 | 서비스 사이의 트래픽을 암호화한다 | Planned | [#306](https://github.com/chrysaor/jaypay-rs/issues/306) |
 | 서비스마다 데이터베이스 역할이 따로 있고, Kafka가 접속자를 확인한다 | Planned | [#19](https://github.com/chrysaor/jaypay-rs/issues/19) |
-| 실행 중인 스택을 바깥에서 스캔한다 | Planned | [#493](https://github.com/chrysaor/jaypay-rs/issues/493), [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
+| 실행 중인 스택을 바깥에서 스캔한다 | Partial | OWASP ZAP baseline scan이 `develop`과 release 브랜치의 smoke 뒤에 여섯 사이트의 응답을 읽고, [SECURITY](../../../SECURITY.md#stack-findings)가 받아들이지 않은 발견이 있으면 실패합니다. 공격은 보내지 않습니다, [#30](https://github.com/chrysaor/jaypay-rs/issues/30) |
 | 이상해 보이는 거래를 보류한다 | Planned | [#241](https://github.com/chrysaor/jaypay-rs/issues/241) |
 | 카드 데이터를 다룬다 | Not Implemented | 카드 번호는 시스템에 들어오지 않습니다. [#237](https://github.com/chrysaor/jaypay-rs/issues/237)이 PCI DSS 환경 연습으로 카드 충전을 계획하고 있습니다 |
 
@@ -60,11 +60,11 @@ flowchart LR
 | 0.14.0 | External Secrets Operator가 Secret을 채우고, 회원·키·계좌를 누가 바꿨는지 기록 | [0040](../../decisions/archive/0001-0050/0040-external-secrets-operator-fills-the-secrets-of-a-cluster-on-aws-from-secrets-manager.md), [0069](../../decisions/0069-who-changed-a-member-an-api-key-or-a-bank-account-is-recorded.md) |
 | 0.15.0 | 서비스가 service account 토큰으로 이름을 증명 | [0076](../../decisions/0076-a-service-proves-its-name-with-a-kubernetes-service-account-token.md) |
 | 0.15.0 | 돈 관련 조치가 금액에 따라 승인을 기다리고, API 서버가 모든 pod를 확인 | [0077](../../decisions/0077-actions-on-money-without-the-bank-wait-for-approval-by-amount.md), [0097](../../decisions/0097-the-api-server-checks-every-pod-of-an-environment-against-three-rules.md) |
-| 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가짐 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md) |
+| 0.19.0 (unreleased) | npm이 설치 스크립트를 실행하지 않고, 이미지가 출처 증명을 가지며, ZAP이 실행 중인 스택의 사이트를 스캔 | [0131](../../decisions/0131-npm-runs-no-install-script-and-waits-for-a-new-release.md), [0133](../../decisions/0133-an-image-carries-its-provenance-and-two-sboms-and-a-tag-checks-the-provenance.md), [0145](../../decisions/0145-the-zap-baseline-scan-fails-on-every-finding-it-does-not-accept-with-a-reason.md) |
 
 ## 다음 단계
 
-- [#492](https://github.com/chrysaor/jaypay-rs/issues/492), [#493](https://github.com/chrysaor/jaypay-rs/issues/493): 공급망과 실행 중인 스택의 스캔.
+- [#492](https://github.com/chrysaor/jaypay-rs/issues/492), [#30](https://github.com/chrysaor/jaypay-rs/issues/30): 공급망과, 실행 중인 스택을 공격하는 스캔.
 - [#202](https://github.com/chrysaor/jaypay-rs/issues/202), [#386](https://github.com/chrysaor/jaypay-rs/issues/386): AWS의 네트워크와 pod 규칙.
 - [#479](https://github.com/chrysaor/jaypay-rs/issues/479): 매일 스캔의 열린 발견.
 - [#19](https://github.com/chrysaor/jaypay-rs/issues/19), [#306](https://github.com/chrysaor/jaypay-rs/issues/306): 서비스 사이의 신뢰.
