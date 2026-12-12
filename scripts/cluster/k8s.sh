@@ -13,7 +13,9 @@ revision=$(setting revision)
 repo_path=$(setting repoURL)
 repo_path=${repo_path#file://}
 rendered=build/charts/local
-app_envs=(local dev prod)
+repository_only_envs=(dev prod)
+app_envs=(local)
+[ -z "${K8S_ENV_REPO:-}" ] || app_envs+=("${repository_only_envs[@]}")
 envs=(platform "${app_envs[@]}")
 env_setting() { sed -n "s/^$2: *//p" "deploy/envs/$1/gitops.yaml"; }
 env_namespace() { env_setting "$1" namespace; }
@@ -268,6 +270,7 @@ up() {
   load_images
   wait_for_argocd
   log "Argo CD ready after $((SECONDS - started))s"
+  remove_repository_only_envs
   wait_for_envoy_gateway
   log "Envoy Gateway ready after $((SECONDS - started))s"
   for env in "${envs[@]}"; do
@@ -291,6 +294,19 @@ up() {
   log "$(cat "$state/last") after $((SECONDS - started))s, the local mirror at ${published:0:12}"
   report_restarts
   log "KUBECONFIG=$KUBECONFIG kubectl --namespace $namespace get pods"
+}
+
+remove_repository_only_envs() {
+  local env namespace
+  for env in "${repository_only_envs[@]}"; do
+    [[ " ${app_envs[*]} " == *" $env "* ]] && continue
+    namespace=$(env_namespace "$env")
+    cluster get namespace "$namespace" >/dev/null 2>&1 || continue
+    log "removing $env, which the local cluster runs only with K8S_ENV_REPO"
+    cluster --namespace argocd delete applicationset "$env" --ignore-not-found >/dev/null
+    cluster --namespace argocd delete appproject "$env" --ignore-not-found >/dev/null
+    cluster delete namespace "$namespace" --wait=false >/dev/null
+  done
 }
 
 policies_accepted() {
