@@ -125,6 +125,17 @@ impl TryFrom<ChangeRow> for WalletChange {
 }
 
 #[derive(FromRow)]
+struct LateOutboxRow {
+    message_id: Uuid,
+    key: String,
+    kind: String,
+    payload: Value,
+    attempts: i32,
+    last_error: Option<String>,
+    waited: f64,
+}
+
+#[derive(FromRow)]
 struct LineRow {
     account_type: String,
     account_owner: String,
@@ -519,20 +530,19 @@ impl Store for PgMoney {
         let deadlines = outlast::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages: Vec<(Uuid, String, String, Value, i32, Option<String>, f64)> =
-            sqlx::query_as(
-                "SELECT message_id, key, kind, payload, attempts, last_error, \
-                    extract(epoch FROM now() - published_at)::float8 \
+        let messages: Vec<LateOutboxRow> = sqlx::query_as(
+            "SELECT message_id, key, kind, payload, attempts, last_error, \
+                    extract(epoch FROM now() - published_at)::float8 AS waited \
              FROM outlast_outbox \
              WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2 \
              ORDER BY published_at, id LIMIT $3",
-            )
-            .bind(longer_than.as_secs_f64())
-            .bind(ENTRY_POSTED_KIND)
-            .bind(i64::from(shown))
-            .fetch_all(pool)
-            .await
-            .map_err(failed)?;
+        )
+        .bind(longer_than.as_secs_f64())
+        .bind(ENTRY_POSTED_KIND)
+        .bind(i64::from(shown))
+        .fetch_all(pool)
+        .await
+        .map_err(failed)?;
         let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
             "SELECT message_id, request_id, membership_id, attempts, last_error, \
                     extract(epoch FROM now() - set_aside_at)::float8 \
@@ -571,22 +581,20 @@ impl Store for PgMoney {
                 .collect(),
             messages: messages
                 .into_iter()
-                .map(
-                    |(id, key, kind, payload, attempts, last_error, waited)| LateMessage {
-                        message_id: id.to_string(),
-                        request_id: if kind == WALLET_RECHARGED {
-                            serde_json::from_value::<WalletRecharged>(payload)
-                                .ok()
-                                .map(|recharged| recharged.recharging_request_id)
-                        } else {
-                            Some(key)
-                        },
-                        kind,
-                        attempts: attempts.unsigned_abs(),
-                        last_error,
-                        waited: Duration::from_secs_f64(waited.max(0.0)),
+                .map(|row| LateMessage {
+                    message_id: row.message_id.to_string(),
+                    request_id: if row.kind == WALLET_RECHARGED {
+                        serde_json::from_value::<WalletRecharged>(row.payload)
+                            .ok()
+                            .map(|recharged| recharged.recharging_request_id)
+                    } else {
+                        Some(row.key)
                     },
-                )
+                    kind: row.kind,
+                    attempts: row.attempts.unsigned_abs(),
+                    last_error: row.last_error,
+                    waited: Duration::from_secs_f64(row.waited.max(0.0)),
+                })
                 .collect(),
         })
     }
