@@ -725,7 +725,7 @@ impl Store for PgMoney {
                     count(*) OVER () AS mismatched \
              FROM wallets w FULL JOIN held h ON h.membership_id = w.membership_id \
              WHERE coalesce(w.reserved, 0) <> coalesce(h.open_holds, 0) \
-             ORDER BY 1 \
+             ORDER BY length(coalesce(w.membership_id, h.membership_id)), 1 \
              LIMIT $1",
         )
         .bind(mismatches_shown)

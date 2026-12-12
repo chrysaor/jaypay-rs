@@ -76,7 +76,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_FEE` | 400 | money-service | Send a fee that is a whole number from 0 to …, or no fee. | Change the request. The same request gets the same answer. |
 | `INVALID_FEE_RATE` | 400 | payment-service | Send a feeRateBasisPoints that is a whole number from 0 to 1000. | Change the request. The same request gets the same answer. |
 | `INVALID_FLOW_TYPE` | 400 | event-flow-service | Ask for one of the flow types [RECHARGE, REMITTANCE, PAYMENT, SETTLEMENT], or for none. | Change the request. The same request gets the same answer. |
-| `INVALID_HOLD` | 400 | money-service | Send a holdKey of 1 to … letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, an amount from 1 to …, expiresInSeconds from 1 to …, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. | Change the request. The same request gets the same answer. |
+| `INVALID_HOLD` | 400 | money-service | Send a holdKey of 1 to … letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, without leading zeros, an amount from 1 to …, expiresInSeconds from 1 to …, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. | Change the request. The same request gets the same answer. |
 | `INVALID_MEMBERSHIP_ID` | 400 | banking-service, money-service, payment-service, remittance-service | Send the … as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_MEMO` | 400 | payment-service | Send a memo of at most 500 characters. | Change the request. The same request gets the same answer. |
 | `INVALID_MERCHANT` | 400 | payment-service | merchantId is the whole member number of a merchant. | Change the request. The same request gets the same answer. |
@@ -86,6 +86,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `INVALID_ORDER` | 400 | shop-server | An order holds products of the shop, each once, in a quantity from 1 to 20. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_ID` | 400 | payment-service | Send an orderId of 1 to 64 letters, digits, '-' or '_'. | Change the request. The same request gets the same answer. |
 | `INVALID_ORDER_NAME` | 400 | payment-service | Send an orderName of 1 to 100 characters. | Change the request. The same request gets the same answer. |
+| `INVALID_OWNER_OF_HOLDS` | 400 | money-service | Send accountOwner once, as the number of a member, or not at all. | Change the request. The same request gets the same answer. |
 | `INVALID_PAGE` | 400 | every service, money-service, payment-service | Send size as a whole number from 1 to 200 and before as the nextBefore of the page before. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYER` | 400 | payment-service | Send the membershipId as a member number. | Change the request. The same request gets the same answer. |
 | `INVALID_PAYMENT_ID` | 400 | money-service, payment-service | Send the paymentId as a payment number. | Change the request. The same request gets the same answer. |

@@ -1223,7 +1223,7 @@ async fn open_hold(
             Refused::from(Rejection::new(
                 "INVALID_HOLD",
                 format!(
-                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
+                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
                 ),
             ))
         })?;
@@ -1459,12 +1459,28 @@ async fn open_items(
     answered(uri.path(), answer.await)
 }
 
-async fn open_holds(State(staff): Staff, uri: Uri) -> Response {
+async fn open_holds(
+    State(staff): Staff,
+    uri: Uri,
+    Query(pairs): Query<Vec<(String, String)>>,
+) -> Response {
     let answer = async {
-        let mut connection = staff.money.store().pool().acquire().await?;
-        holds::open_holds(&mut connection).await
+        let owner = single(&pairs, "accountOwner")
+            .ok()
+            .filter(|owner| owner.is_none_or(crate::domain::well_formed_number))
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_OWNER_OF_HOLDS",
+                    "Send accountOwner once, as the number of a member, or not at all.",
+                ))
+            })?;
+        let listed = async {
+            let mut connection = staff.money.store().pool().acquire().await?;
+            holds::open_holds(&mut connection, owner).await
+        };
+        listed.await.map_err(store_failed)
     };
-    answered(uri.path(), answer.await.map_err(store_failed))
+    answered(uri.path(), answer.await)
 }
 
 async fn open_direct_top_ups(

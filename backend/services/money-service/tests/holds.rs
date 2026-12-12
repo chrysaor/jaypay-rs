@@ -1079,7 +1079,8 @@ async fn the_open_holds_are_listed_for_staff_with_the_ones_past_their_time_first
     let (status, listed) = money.get("/ledger/open-holds").await;
 
     assert_eq!(status, StatusCode::OK, "{listed}");
-    let listed: Vec<(&str, bool, i64, &str)> = listed
+    assert_eq!(listed["more"], false);
+    let listed: Vec<(&str, bool, i64, &str)> = listed["holds"]
         .as_array()
         .unwrap()
         .iter()
@@ -1099,4 +1100,66 @@ async fn the_open_holds_are_listed_for_staff_with_the_ones_past_their_time_first
             (open.as_str(), false, 2000, "OPEN")
         ]
     );
+}
+
+#[tokio::test]
+async fn the_open_holds_of_one_member_are_listed_and_a_list_that_was_cut_says_so() {
+    let money = Money::start().await;
+    let (member, other) = (
+        money.member_with_balance(9000).await,
+        money.member_with_balance(9000).await,
+    );
+    let own = new_request_id();
+    held(&money, &hold_body(&own, &member, 2000, &new_member())).await;
+    held(
+        &money,
+        &hold_body(&new_request_id(), &other, 2000, &new_member()),
+    )
+    .await;
+    sqlx::query(
+        "INSERT INTO ledger_hold \
+         (hold_key, account_type, account_owner, authorized, counter_lines, expires_at, opened_by) \
+         SELECT 'filler-' || n, 'WALLET', '999999', 1, '[]'::jsonb, now() + interval '1 day', 'test' \
+         FROM generate_series(1, 201) n",
+    )
+    .execute(money.database.pool())
+    .await
+    .unwrap();
+
+    let (status, of_member) = money
+        .get(&format!("/ledger/open-holds?accountOwner={member}"))
+        .await;
+    let (_, cut) = money.get("/ledger/open-holds?accountOwner=999999").await;
+    let (malformed, refused) = money.get("/ledger/open-holds?accountOwner=x").await;
+
+    assert_eq!(status, StatusCode::OK, "{of_member}");
+    assert_eq!(of_member["more"], false);
+    let keys: Vec<&str> = of_member["holds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|hold| hold["holdKey"].as_str().unwrap())
+        .collect();
+    assert_eq!(keys, [own.as_str()]);
+    assert_eq!(cut["holds"].as_array().unwrap().len(), 200);
+    assert_eq!(cut["more"], true);
+    assert_eq!(malformed, StatusCode::BAD_REQUEST);
+    assert_eq!(refused["error"], "INVALID_OWNER_OF_HOLDS");
+}
+
+#[tokio::test]
+async fn a_hold_whose_owner_is_not_written_as_the_wallet_stores_it_is_refused() {
+    let money = Money::start().await;
+    let member = money.member_with_balance(5000).await;
+    let written = format!("0{member}");
+
+    let (status, refused) = held(
+        &money,
+        &hold_body(&new_request_id(), &written, 3000, &new_member()),
+    )
+    .await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+    assert_eq!(refused["error"], "INVALID_HOLD");
+    assert_eq!(reserved_of(&money, &member).await, 0);
 }

@@ -432,6 +432,7 @@ impl NewHold {
         (well_formed_request_id(key)
             && Self::HELD.contains(&hold.account.kind)
             && well_formed_number(&hold.account.owner)
+            && !(hold.account.owner.len() > 1 && hold.account.owner.starts_with('0'))
             && amount > 0
             && (1..=LONGEST_HOLD_SECONDS).contains(&expires_in_seconds)
             && each_account_once

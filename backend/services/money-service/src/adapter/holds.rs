@@ -47,6 +47,13 @@ pub struct OpenHold {
     pub past_its_time: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenHolds {
+    pub holds: Vec<OpenHold>,
+    pub more: bool,
+}
+
 pub const MOST_OPEN_HOLDS: i64 = 200;
 
 #[derive(Debug)]
@@ -123,23 +130,32 @@ pub async fn find(connection: &mut PgConnection, key: &str) -> Result<Option<Hol
     .map(hold_of))
 }
 
-pub async fn open_holds(connection: &mut PgConnection) -> Result<Vec<OpenHold>, sqlx::Error> {
+pub async fn open_holds(
+    connection: &mut PgConnection,
+    owner: Option<&str>,
+) -> Result<OpenHolds, sqlx::Error> {
     let rows = sqlx::query(concat!(
         "SELECT ",
         columns!(),
-        " FROM ledger_hold WHERE status = 'OPEN' ORDER BY expires_at, hold_key LIMIT $1"
+        " FROM ledger_hold WHERE status = 'OPEN' AND ($1::text IS NULL OR account_owner = $1) \
+         ORDER BY expires_at, hold_key LIMIT $2"
     ))
-    .bind(MOST_OPEN_HOLDS)
+    .bind(owner)
+    .bind(MOST_OPEN_HOLDS + 1)
     .fetch_all(connection)
     .await?;
-    Ok(rows
-        .iter()
-        .map(hold_of)
-        .map(|hold| OpenHold {
-            past_its_time: hold.past_its_time,
-            hold,
-        })
-        .collect())
+    Ok(OpenHolds {
+        more: rows.len() as i64 > MOST_OPEN_HOLDS,
+        holds: rows
+            .iter()
+            .take(MOST_OPEN_HOLDS as usize)
+            .map(hold_of)
+            .map(|hold| OpenHold {
+                past_its_time: hold.past_its_time,
+                hold,
+            })
+            .collect(),
+    })
 }
 
 async fn locked(connection: &mut PgConnection, key: &str) -> Result<Option<Hold>, sqlx::Error> {

@@ -1313,30 +1313,31 @@ Response body: `object`
 
 ### GET `/ledger/open-holds`
 
-`GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first and at most 200, so the holds past their time that no round expired come first. Each is the hold as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
+`GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first, so the holds past their time that no round expired come first. `holds` carries at most 200, and `more` is true when more are open than it carries. `accountOwner`, sent once as the number of a member, keeps only the holds of that member, and anything else answers 400 `INVALID_OWNER_OF_HOLDS`. Each hold is as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
 
-Response body: `list of object`
+Response body: `object`
 
 | Field | Type | Required |
 | --- | --- | --- |
-| `holdKey` | string | yes |
-| `accountType` | string | yes |
-| `accountOwner` | string | yes |
-| `currency` | string | yes |
-| `authorized` | integer | yes |
-| `captured` | integer | yes |
-| `released` | integer | yes |
-| `remaining` | integer | yes |
-| `status` | one of OPEN, CAPTURED, RELEASED, EXPIRED | yes |
-| `counterLines` | list of object | yes |
-| `expiresAt` | string | yes |
-| `openedAt` | string | yes |
-| `openedBy` | string | yes |
-| `endedAt` | string | no |
-| `endedBy` | string | no |
-| `endedReason` | string | no |
-| `entryKey` | string | no |
-| `pastItsTime` | boolean | yes |
+| `holds` | list of object | yes |
+| `holds[].holdKey` | string | yes |
+| `holds[].accountType` | string | yes |
+| `holds[].accountOwner` | string | yes |
+| `holds[].currency` | string | yes |
+| `holds[].authorized` | integer | yes |
+| `holds[].captured` | integer | yes |
+| `holds[].released` | integer | yes |
+| `holds[].remaining` | integer | yes |
+| `holds[].status` | OPEN | yes |
+| `holds[].counterLines` | list of object | yes |
+| `holds[].counterLines[].accountType` | string | yes |
+| `holds[].counterLines[].accountOwner` | string | yes |
+| `holds[].counterLines[].amount` | integer | yes |
+| `holds[].expiresAt` | instant | yes |
+| `holds[].openedAt` | instant | yes |
+| `holds[].openedBy` | string | yes |
+| `holds[].pastItsTime` | boolean | yes |
+| `more` | boolean | yes |
 
 ### GET `/ledger/open-items`
 
@@ -1700,7 +1701,7 @@ Response body: `object`
 
 ### POST `/ledger/holds`
 
-`POST /ledger/holds` sets an amount of a wallet aside without moving it. The gateway does not route it, and only a service the ledger lets hold money, payment-service, opens one: the service names itself in `X-JayPay-Service`, a request without the header answers 403 `SERVICE_NOT_NAMED` and another service answers 403 `HOLDS_NOT_FOR_THIS_SERVICE`. `accountType` is `WALLET` and `accountOwner` the member number. `counterLines` say where a capture of the hold will credit the amount: each line is on `MERCHANT_PAYABLES`, with the merchant as `accountOwner`, or on `FEE_REVENUE`, has an amount from 1, no two lines name one account, and the lines add up to `amount`. Anything else answers 400 `INVALID_HOLD`. The order of the lines is not part of the content of a hold.
+`POST /ledger/holds` sets an amount of a wallet aside without moving it. The gateway does not route it, and only a service the ledger lets hold money, payment-service, opens one: the service names itself in `X-JayPay-Service`, a request without the header answers 403 `SERVICE_NOT_NAMED` and another service answers 403 `HOLDS_NOT_FOR_THIS_SERVICE`. `accountType` is `WALLET` and `accountOwner` the member number, written without leading zeros. `counterLines` say where a capture of the hold will credit the amount: each line is on `MERCHANT_PAYABLES`, with the merchant as `accountOwner`, or on `FEE_REVENUE`, has an amount from 1, no two lines name one account, and the lines add up to `amount`. Anything else answers 400 `INVALID_HOLD`. The order of the lines is not part of the content of a hold.
 
 The hold raises what the wallet reserves, and every debit of the wallet takes only the balance less what is reserved. No ledger entry is written and the balance does not change. A wallet with less available than the amount answers 409 `NOT_ENOUGH_AVAILABLE`, and a member without a wallet 404 `WALLET_NOT_FOUND`. A repeat with the same `holdKey` and the same content answers the hold as it is now and reserves nothing more, and the same `holdKey` with other content answers 409 `HOLD_KEY_REUSED`. While `LEDGER_HOLDS_OPEN` is not `true` it answers 409 `HOLDS_NOT_OPEN`.
 
