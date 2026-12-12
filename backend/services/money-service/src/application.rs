@@ -7,8 +7,8 @@ use crate::domain::{
     BalanceComparison, BalanceDifference, BalanceDifferenceAction, BalanceDifferenceChange,
     BankClaim, BankDay, BankSide, ChangeStatus, ChangeType, ClaimOf, ClaimStatus, ComparedDay,
     DeadlineRunAgain, DebitMismatch, Entry, LateWork, MerchantLedgerPage, MerchantLedgers,
-    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotRefundable, PaidTwice,
-    Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
+    MessageCancelled, MessageNamed, MessageSentAgain, MessageSetAside, NotPosted, NotRefundable,
+    PaidTwice, Payee, PaymentRefund, Posting, Reason, RechargeFailure, Reconciliation, RefundAsked,
     RefundMismatch, RegisteredAccount, Resolution, Review, ReviewAction, ReviewActionKind, TopUp,
     Voiding, Wallet, WalletChange, WalletEvent, WalletEventMismatches, debit_of_the_remittance,
 };
@@ -27,14 +27,42 @@ pub const NOTICE_OF_A_TOP_UP: &str = "wallet-recharged";
 #[derive(Debug, PartialEq, Eq)]
 pub struct StoreFailed;
 
-fn posting(entry: &Entry) -> Result<Posting<'_>, StoreFailed> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unrecorded {
+    Store,
+    NotPosted(NotPosted),
+}
+
+impl From<StoreFailed> for Unrecorded {
+    fn from(_: StoreFailed) -> Self {
+        Self::Store
+    }
+}
+
+impl From<NotPosted> for Unrecorded {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
+    }
+}
+
+fn posting(entry: &Entry) -> Result<Posting<'_>, NotPosted> {
+    #[cfg(feature = "failpoints")]
+    if crate::failpoints::not_postable(entry.key()) {
+        return Err(NotPosted {
+            entry_key: entry.key().to_owned(),
+            reason: crate::domain::NotPostable::NotBalanced,
+        });
+    }
     entry.posting().map_err(|reason| {
         error!(
             entry_key = entry.key(),
             ?reason,
             "An entry that cannot be posted was not recorded"
         );
-        StoreFailed
+        NotPosted {
+            entry_key: entry.key().to_owned(),
+            reason,
+        }
     })
 }
 
@@ -51,6 +79,13 @@ pub enum ChangeFailed {
     MembershipNotConfirmed,
     AccountNotConfirmed,
     StoreFailed,
+    NotPosted(NotPosted),
+}
+
+impl From<NotPosted> for ChangeFailed {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
+    }
 }
 
 impl From<StoreFailed> for ChangeFailed {
@@ -90,6 +125,7 @@ pub enum PayoutFailed {
     OffsetOverTheReceivable,
     NotRecorded,
     StoreFailed,
+    NotPosted(NotPosted),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -111,6 +147,13 @@ pub enum RefundFailed {
     NoWalletToReceive,
     MembershipNotConfirmed,
     StoreFailed,
+    NotPosted(NotPosted),
+}
+
+impl From<NotPosted> for RefundFailed {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
+    }
 }
 
 impl From<StoreFailed> for RefundFailed {
@@ -122,6 +165,12 @@ impl From<StoreFailed> for RefundFailed {
 impl From<MembershipNotConfirmed> for RefundFailed {
     fn from(_: MembershipNotConfirmed) -> Self {
         Self::MembershipNotConfirmed
+    }
+}
+
+impl From<NotPosted> for PayoutFailed {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
     }
 }
 
@@ -156,31 +205,46 @@ pub trait Refunds: Send + Sync {
     fn ask_refund(&self, request_id: &str) -> impl Future<Output = RefundAsked> + Send;
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ReviewFailed {
     NotInReview,
     StoreFailed,
+    NotPosted(NotPosted),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ClaimFailed {
     NotFound,
     AnsweredOtherwise(ClaimStatus),
     StoreFailed,
+    NotPosted(NotPosted),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PaidTwiceFailed {
     PayoutNotConfirmed,
     NotTheAmount,
     NotTheMerchant,
     RecordedOtherwise,
     StoreFailed,
+    NotPosted(NotPosted),
+}
+
+impl From<NotPosted> for PaidTwiceFailed {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
+    }
 }
 
 impl From<StoreFailed> for PaidTwiceFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
+    }
+}
+
+impl From<NotPosted> for ClaimFailed {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
     }
 }
 
@@ -190,13 +254,28 @@ impl From<StoreFailed> for ClaimFailed {
     }
 }
 
+impl From<NotPosted> for ReviewFailed {
+    fn from(defect: NotPosted) -> Self {
+        Self::NotPosted(defect)
+    }
+}
+
+impl From<Unrecorded> for ReviewFailed {
+    fn from(unrecorded: Unrecorded) -> Self {
+        match unrecorded {
+            Unrecorded::Store => Self::StoreFailed,
+            Unrecorded::NotPosted(defect) => Self::NotPosted(defect),
+        }
+    }
+}
+
 impl From<StoreFailed> for ReviewFailed {
     fn from(_: StoreFailed) -> Self {
         Self::StoreFailed
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LateWorkFailed {
     DeadlineNotFailed,
     DeadlineNamesNoTopUp,
@@ -1102,7 +1181,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
         &self,
         caller: Option<&str>,
         debit_request_id: &str,
-    ) -> Result<(), StoreFailed> {
+    ) -> Result<(), Unrecorded> {
         let mut work = self.store.begin().await?;
         let books = work.books();
         if books
@@ -1121,7 +1200,8 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                     );
                     Ok(())
                 }
-                Err(ClaimFailed::StoreFailed) => Err(StoreFailed),
+                Err(ClaimFailed::StoreFailed) => Err(Unrecorded::Store),
+                Err(ClaimFailed::NotPosted(defect)) => Err(Unrecorded::NotPosted(defect)),
             };
         }
         if let Some(confirmed) = books
@@ -1140,7 +1220,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
                 )
                 .await?;
         }
-        work.commit().await
+        Ok(work.commit().await?)
     }
 
     pub async fn claim_payout_paid_twice(
@@ -1571,7 +1651,7 @@ async fn settle_review<W: Work>(
     work: &mut W,
     change: &WalletChange,
     resolution: Resolution,
-) -> Result<(), StoreFailed> {
+) -> Result<(), Unrecorded> {
     let books = work.books();
     let released = Entry::recharge_released(&change.request_id, change.amount);
     books.record(posting(&released)?).await?;
@@ -1650,7 +1730,7 @@ impl<S: Store, M: Members, A: Accounts + Refunds, F: RechargeSteps + RepeatedReq
 pub async fn finish_recharging<B: Books>(
     books: &mut B,
     request_id: &str,
-) -> Result<Recharging, StoreFailed> {
+) -> Result<Recharging, Unrecorded> {
     match books.find_for_update(request_id).await? {
         None => Ok(Recharging::Unknown),
         Some(change) if change.status != ChangeStatus::Pending => {
@@ -1697,10 +1777,7 @@ pub async fn fail_recharging<B: Books>(
     }
 }
 
-pub async fn hold_in_suspense<B: Books>(
-    books: &mut B,
-    request_id: &str,
-) -> Result<(), StoreFailed> {
+pub async fn hold_in_suspense<B: Books>(books: &mut B, request_id: &str) -> Result<(), Unrecorded> {
     if let Some(change) = books.find_for_update(request_id).await?
         && change.status == ChangeStatus::Failed
     {
@@ -1717,7 +1794,7 @@ pub async fn hold_in_suspense<B: Books>(
 pub async fn hold_refused_charge<B: Books>(
     books: &mut B,
     request_id: &str,
-) -> Result<Option<WalletChange>, StoreFailed> {
+) -> Result<Option<WalletChange>, Unrecorded> {
     match books.find_for_update(request_id).await? {
         Some(change) if change.status == ChangeStatus::Pending => {
             let entry = Entry::recharge_held(request_id, change.amount);
@@ -1738,7 +1815,7 @@ pub async fn hold_refused_charge<B: Books>(
 pub async fn release_from_suspense<B: Books>(
     books: &mut B,
     request_id: &str,
-) -> Result<bool, StoreFailed> {
+) -> Result<bool, Unrecorded> {
     match books.find_for_update(request_id).await? {
         Some(change) if change.status == ChangeStatus::RollbackUnconfirmed => {
             let released = Entry::recharge_released(request_id, change.amount);
@@ -1756,9 +1833,9 @@ pub async fn need_review<B: Books>(
     request_id: &str,
     attempts: u32,
     error: &str,
-) -> Result<(), StoreFailed> {
+) -> Result<(), Unrecorded> {
     hold_in_suspense(books, request_id).await?;
-    books.need_review(request_id, attempts, error).await
+    Ok(books.need_review(request_id, attempts, error).await?)
 }
 
 pub const DAYS_COMPARED_AT_ONCE: usize = 31;

@@ -595,6 +595,9 @@ impl MoneyCarry {
         {
             Ok(()) => CarriedOut::Done(resolution.name().to_owned()),
             Err(ReviewFailed::NotInReview) => CarriedOut::Overtaken("NOT_IN_REVIEW".to_owned()),
+            Err(ReviewFailed::NotPosted(_)) => {
+                CarriedOut::Overtaken(crate::domain::ENTRY_NOT_POSTABLE.to_owned())
+            }
             Err(ReviewFailed::StoreFailed) => {
                 CarriedOut::NotYet("the store failed to resolve the review".to_owned())
             }

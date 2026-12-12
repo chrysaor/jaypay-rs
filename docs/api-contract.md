@@ -73,6 +73,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/bank-balance/differences` |
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
+| money-service | GET | `/ledger/entries-not-posted` |
 | money-service | GET | `/ledger/merchants` |
 | money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/open-items` |
@@ -1312,6 +1313,23 @@ Response body: `object`
 | `merchants[].receivable` | `int64` |
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
+
+### GET `/ledger/entries-not-posted`
+
+`GET /ledger/entries-not-posted` lists for staff the entries the code built that could not be posted, the one met last first. Each is a defect of the service: its request answered 500 `ENTRY_NOT_POSTABLE`, or its step of the recharge failed with that code in its error, and nothing was recorded. `reason` is one of `WITHOUT_A_KEY`, `FEWER_THAN_TWO_LINES`, `A_LINE_OF_ZERO`, `A_LINE_OUT_OF_RANGE`, `AN_ACCOUNT_THAT_IS_NOT_ONE` and `NOT_BALANCED`. `metAt` is the method and the path of the request, or `recharge saga:` and the effect of the step. `times` counts how often the same entry was met at the same place. `entries` carries at most 200, and `more` is true when there are more.
+
+Response body: `object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `entries` | list of object | yes |
+| `entries[].entryKey` | string | yes |
+| `entries[].reason` | string | yes |
+| `entries[].metAt` | string | yes |
+| `entries[].times` | integer | yes |
+| `entries[].firstAt` | instant | yes |
+| `entries[].lastAt` | instant | yes |
+| `more` | boolean | yes |
 
 ### GET `/ledger/open-holds`
 

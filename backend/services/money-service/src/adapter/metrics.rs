@@ -191,6 +191,7 @@ struct GaveUp {
     deadlines: Overdue,
     holds_past_their_time: i64,
     oldest_hold_past_its_time: f64,
+    entries_not_posted: i64,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -248,7 +249,11 @@ impl GaveUpGauges {
         )
         .fetch_one(pool)
         .await?;
+        let entries_not_posted = sqlx::query_scalar("SELECT count(*) FROM entry_not_posted")
+            .fetch_one(pool)
+            .await?;
         let found = GaveUp {
+            entries_not_posted,
             holds_past_their_time,
             oldest_hold_past_its_time,
             rollbacks_unconfirmed,
@@ -350,6 +355,12 @@ impl Collector for GaveUpGauges {
             "jaypay_hold_oldest_past_its_time_seconds",
             "Time since the oldest open hold passed its time, 0 when no open hold is past its time",
             found.oldest_hold_past_its_time,
+        )?;
+        gauge(
+            &mut encoder,
+            "jaypay_entries_not_posted",
+            "Entries the code built that cannot be posted, each a defect of the service that a person has to read",
+            found.entries_not_posted as f64,
         )
     }
 }

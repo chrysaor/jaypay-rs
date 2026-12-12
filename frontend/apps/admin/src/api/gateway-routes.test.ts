@@ -151,6 +151,7 @@ const routesWithoutAScreenYet = [
   'POST /ledger/adjustments',
   'GET /ledger/open-items',
   'GET /ledger/open-holds',
+  'GET /ledger/entries-not-posted',
   'POST /ledger/open-holds/[^/]+/release',
   'POST /ledger/wallets/reserved/recount',
   'POST /ledger/account-balances/recount',

@@ -233,6 +233,12 @@ groups:
         expr: max by (namespace, service) (jaypay_hold_oldest_past_its_time_seconds) > 300
         annotations:
           summary: A hold of {{ $labels.service }} passed its time {{ $value | humanizeDuration }} ago and is still open, so its money stays reserved
+      - alert: EntryNotPosted
+        labels:
+          severity: critical
+        expr: max by (namespace, service) (jaypay_entries_not_posted) > 0
+        annotations:
+          summary: '{{ $value }} entries of {{ $labels.service }} could not be posted because the code built them wrongly, and what they stand for is not in the ledger'
       - alert: DeadlineFailed
         labels:
           severity: warning

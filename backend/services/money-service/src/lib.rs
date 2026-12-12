@@ -30,6 +30,23 @@ pub mod failpoints {
     pub const MONEY_AFTER_COMMIT: &str = "money-after-commit";
     pub const APPROVAL_BEFORE_CARRY_OUT: &str = "approval-before-carry-out";
 
+    static NOT_POSTABLE: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
+    pub fn entries_holding_are_not_postable(part_of_the_key: &str) {
+        NOT_POSTABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(part_of_the_key.to_owned());
+    }
+
+    pub fn not_postable(entry_key: &str) -> bool {
+        NOT_POSTABLE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|part| entry_key.contains(part.as_str()))
+    }
+
     pub const OF_A_RECHARGE_STEP: &[&str] = &[
         RECHARGE_BEFORE_CALL,
         RECHARGE_AFTER_CALL,
@@ -239,7 +256,11 @@ pub fn money(
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let flow = Flow::new(flow);
     Ok(MoneyService::new(
-        PgMoney::new(database, recharge(settings, flow.clone()), steps),
+        PgMoney::new(
+            database.clone(),
+            recharge(settings, flow.clone(), database.pool().clone()),
+            steps,
+        ),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
         flow,
@@ -279,7 +300,7 @@ pub fn recharge_steps(
     let client = HttpClient::new(NAME, metrics, settings.request_timeout)?;
     let calls = Calls::new(
         pool.clone(),
-        recharge(settings, Flow::new(flow)),
+        recharge(settings, Flow::new(flow), pool.clone()),
         MembershipService::new(client.clone(), settings.membership.clone()),
         BankingService::new(client, settings.banking.clone()),
     );
@@ -289,8 +310,8 @@ pub fn recharge_steps(
     Ok(steps)
 }
 
-fn recharge(settings: &Settings, flow: Flow) -> Recharge {
-    let recharge = Recharge::new(settings.recharge, flow);
+fn recharge(settings: &Settings, flow: Flow, defects: PgPool) -> Recharge {
+    let recharge = Recharge::new(settings.recharge, flow, defects);
     #[cfg(feature = "failpoints")]
     let recharge = recharge.with_failpoints(settings.failpoints.clone());
     recharge
@@ -302,8 +323,8 @@ pub fn recharge_deadlines(
     flow: FlowEvents,
 ) -> DeadlineWorker<Timeouts<Recharge>> {
     DeadlineWorker::new(
-        pool,
-        Timeouts::new(recharge(settings, Flow::new(flow))),
+        pool.clone(),
+        Timeouts::new(recharge(settings, Flow::new(flow), pool)),
         WorkerConfig {
             max_attempts: settings.deadline_attempts,
             backoff: Backoff {
@@ -358,6 +379,7 @@ pub fn router(
     settings: &Settings,
 ) -> Router {
     let alone = PgAloneBook::new(money.store().pool().clone());
+    let defects = money.store().pool().clone();
     let tiers = settings.tiers;
     web::routes(money.clone())
         .merge(web::hold_routes(Arc::new(web::Holds {
@@ -374,6 +396,10 @@ pub fn router(
             tiers,
             alone,
         })))
+        .layer(axum::middleware::from_fn_with_state(
+            defects,
+            web::note_entries_not_posted,
+        ))
 }
 
 pub fn approvals(

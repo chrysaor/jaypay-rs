@@ -1335,6 +1335,10 @@ spec:
         - method: GET
           path:
             type: RegularExpression
+            value: /api/money/ledger/entries-not-posted
+        - method: GET
+          path:
+            type: RegularExpression
             value: /api/money/money/approvals
         - method: GET
           path:
