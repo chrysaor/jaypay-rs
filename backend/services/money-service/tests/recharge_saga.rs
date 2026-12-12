@@ -888,6 +888,14 @@ async fn a_rollback_whose_refund_the_bank_refuses_leaves_the_recharge_rollback_u
     let before = metrics.encode();
     gauges.read(stack.money.database.pool()).await.unwrap();
     let text = metrics.encode();
+    assert_eq!(
+        rows(
+            &stack,
+            "SELECT count(*) FROM outlast_outbox WHERE kind <> 'ledger-entry-posted'"
+        )
+        .await,
+        0
+    );
     assert!(
         !before.contains("jaypay_recharge_rollbacks_unconfirmed"),
         "{before}"
@@ -895,8 +903,6 @@ async fn a_rollback_whose_refund_the_bank_refuses_leaves_the_recharge_rollback_u
     for series in [
         "jaypay_recharge_rollbacks_unconfirmed 1.0",
         "jaypay_recharges_needing_review 1.0",
-        "jaypay_outbox_messages 0.0",
-        "jaypay_outbox_oldest_message_age_seconds 0.0",
         "jaypay_deadlines_failed 0.0",
         "jaypay_deadline_oldest_overdue_seconds 0.0",
     ] {
