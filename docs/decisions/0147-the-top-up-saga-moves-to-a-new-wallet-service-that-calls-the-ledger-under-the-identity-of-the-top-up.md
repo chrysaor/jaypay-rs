@@ -1,4 +1,4 @@
-# 0147. The top-up saga moves to a new wallet-service that calls three ledger commands under one identity
+# 0147. The top-up saga moves to a new wallet-service that calls the ledger under the identity of the top-up
 
 ## Release
 
@@ -17,7 +17,7 @@ A report of 2026-12-12 compared the options against the code and against what Ai
 ## Options
 
 - Where the flow lives: a new `wallet-service` with its own database; inside remittance-service; a module of money-service called over HTTP.
-- What the ledger offers: the existing credit command; three commands for a top-up under one identity; a state machine of the top-up in the ledger.
+- What the ledger offers: the existing credit command; commands for a top-up under one identity; a state machine of the top-up in the ledger.
 - How the flow learns the result: the answer and the inquiry; the answer, the inquiry and the fact through an inbox.
 - How the flows in flight change owner: all moved in a maintenance window; drained by the old workers only; new top-ups to the new service at once, the old ones drained, and the few left after the drain moved.
 - When money-service is renamed ledger-service: first; as the last separate step; never.
@@ -25,7 +25,7 @@ A report of 2026-12-12 compared the options against the code and against what Ai
 ## Decision
 
 - A new `wallet-service` owns the top-up saga, its deadlines, its messages, its calls to banking-service and membership-service, the reviews, the late work and the notice `jaypay.wallet.recharged`. Its database is a new database on the same PostgreSQL instance or Aurora cluster.
-- The ledger offers three commands under the identity of the top-up: hold the money the bank sent in `RECHARGE_SUSPENSE`, credit it from there to the wallet, and release it from there for a refund. The first of credit and release to commit is the result, and the later one answers it. The ledger never calls the bank.
+- The ledger offers four commands under the identity of the top-up. Credit puts the money the bank sent in the wallet. Void ends a top-up that moved nothing, as the saga does today before it gives up the charge, so that a late credit is refused. Hold keeps money the bank moved that is not credited in `RECHARGE_SUSPENSE`, and release takes it out from there for a refund. Of credit and void the first to commit is the result and the later one answers it; hold may follow a void, because the money moved, and a held top-up is credited or released. The ledger never calls the bank. The report named three commands; the code showed that the saga records a top-up that moved nothing before it gives up, so void is the fourth.
 - The saga takes the answer, the inquiry by the identity and the fact of the entry from an inbox of `jaypay.ledger.entries` to the same transition. It is the first consumer of the facts, and [#453](https://github.com/chrysaor/jaypay-rs/issues/453) checks it.
 - At the handover, new top-ups go to wallet-service at once, money-service finishes the top-ups it started, and the ones left after the drain, such as those in review, are moved under their ids with their attempts. The balances, the journal and the open items are compared before, after and every hour in between.
 - The routes callers use stay and the gateway sends them to wallet-service. Old top-ups are copied once so that the list of top-ups answers from one place. The ledger keeps every result under its request id, decision [0118](0118-the-identity-and-the-result-of-a-financial-command-are-kept-as-long-as-the-financial-record.md).
