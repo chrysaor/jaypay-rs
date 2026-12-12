@@ -1250,8 +1250,8 @@ impl Books for PgConnection {
     ) -> Result<(), StoreFailed> {
         sqlx::query(
             "INSERT INTO ledger_command \
-             (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7, $8) \
+             (scope, business_id, operation, caller, fingerprint, fingerprint_version, result, entry_keys, checked) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
              ON CONFLICT (scope, business_id) DO UPDATE SET result = EXCLUDED.result, result_at = now(), \
              entry_keys = ledger_command.entry_keys || ARRAY(SELECT key FROM unnest($8::text[]) AS key \
              WHERE key <> ALL (ledger_command.entry_keys)) \
@@ -1266,6 +1266,7 @@ impl Books for PgConnection {
         .bind(FINGERPRINT_VERSION)
         .bind(result)
         .bind(entry_keys)
+        .bind(command.checked().map(Json))
         .execute(&mut *self)
         .await
         .map_err(failed)?;

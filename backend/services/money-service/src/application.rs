@@ -1040,6 +1040,7 @@ impl<S: Store, M: Members, A: Accounts, F: RechargeSteps + RepeatedRequests>
             &asked.merchant_id,
             asked.amount,
             asked.offset,
+            asked.fee,
         );
         let mut work = self.store.begin().await?;
         let books = work.books();

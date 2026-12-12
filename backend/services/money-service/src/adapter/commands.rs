@@ -1,5 +1,6 @@
 use jaypay_common::instant::text;
 use serde::Serialize;
+use serde_json::Value;
 use sqlx::{PgPool, Row};
 use time::OffsetDateTime;
 
@@ -31,6 +32,7 @@ pub struct CommandRecord {
     pub caller: Option<String>,
     pub result: String,
     pub entry_keys: Vec<String>,
+    pub checked: Option<Value>,
     pub recorded_at: String,
     pub result_at: String,
 }
@@ -50,7 +52,7 @@ pub async fn of(
     business_id: &str,
 ) -> Result<CommandAnswer, sqlx::Error> {
     let record = sqlx::query(
-        "SELECT operation, caller, result, entry_keys, recorded_at, result_at \
+        "SELECT operation, caller, result, entry_keys, checked, recorded_at, result_at \
          FROM ledger_command WHERE scope = $1 AND business_id = $2",
     )
     .bind(scope.name())
@@ -62,6 +64,7 @@ pub async fn of(
         caller: row.get("caller"),
         result: row.get("result"),
         entry_keys: row.get("entry_keys"),
+        checked: row.get("checked"),
         recorded_at: text(row.get::<OffsetDateTime, _>("recorded_at")),
         result_at: text(row.get::<OffsetDateTime, _>("result_at")),
     });
