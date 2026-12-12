@@ -264,6 +264,10 @@ impl From<ChangeFailed> for Refused {
                 "REGISTERED_ACCOUNT_NOT_CONFIRMED",
                 "The registered bank account could not be checked, so nothing changed. Send the same request again.",
             )),
+            ChangeFailed::MoneyHeld => Self::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
             ChangeFailed::NotPosted(defect) => Self::Defect(defect),
             ChangeFailed::StoreFailed => Self::Failed,
         }
@@ -371,6 +375,10 @@ impl From<PayoutFailed> for Refused {
                 "OFFSET_OVER_THE_RECEIVABLE",
                 "The merchant owes less than the offset, so the payout was not recorded.",
             )),
+            PayoutFailed::MoneyHeld => Self::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The payout takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            )),
             PayoutFailed::NotRecorded => Self::Conflict(Rejection::new(
                 "PAYOUT_NOT_RECORDED",
                 "The payout of this paymentId was not recorded, so nothing was confirmed. Record it first.",
@@ -392,6 +400,10 @@ impl From<RefundFailed> for Refused {
             RefundFailed::PayoutRecorded => conflict(
                 "PAYOUT_RECORDED",
                 "The payout of this payment is recorded, so the refund was not recorded.",
+            ),
+            RefundFailed::MoneyHeld => conflict(
+                MERCHANT_MONEY_HELD,
+                "The refund takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
             ),
             RefundFailed::RefundedWhole => conflict(
                 "PAYMENT_REFUNDED_OTHERWISE",
@@ -1256,6 +1268,8 @@ fn a_key_a_hold_can_have(key: &str) -> Result<(), Refused> {
     }
 }
 
+const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
+
 async fn open_hold(
     State(holds): State<Arc<Holds>>,
     uri: Uri,
@@ -1269,7 +1283,7 @@ async fn open_hold(
             Refused::from(Rejection::new(
                 "INVALID_HOLD",
                 format!(
-                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount."
+                    "Send a holdKey of 1 to 64 letters, digits, '-' or '_', the accountType WALLET with the member number or MERCHANT_PAYABLES with the merchant number as accountOwner, without leading zeros, an amount from 1 to {AMOUNT_MAX}, expiresInSeconds from 1 to {LONGEST_HOLD_SECONDS}, and for a WALLET counterLines on MERCHANT_PAYABLES or FEE_REVENUE, each with an amount from 1, that add up to the amount. A hold on MERCHANT_PAYABLES has no counterLines."
                 ),
             ))
         })?;
@@ -1296,7 +1310,7 @@ async fn open_hold(
             )),
             holds::NotOpened::NotEnough => Refused::Conflict(Rejection::new(
                 "NOT_ENOUGH_AVAILABLE",
-                "The wallet has less available than the amount: its balance less what its open holds set aside.",
+                "The account has less available than the amount: its balance less what its open holds set aside.",
             )),
             holds::NotOpened::Store(failed) => store_failed(failed),
         })
@@ -1357,6 +1371,13 @@ async fn capture_hold(
                 format!(
                     "The hold expired at {} and is not captured. Hold the money again.",
                     hold.expires_at
+                ),
+            ))),
+            holds::Captured::NotCapturable(hold) => Err(Refused::Conflict(Rejection::new(
+                "HOLD_NOT_CAPTURABLE",
+                format!(
+                    "A hold on {} is released or expires and is not captured.",
+                    hold.account_type
                 ),
             ))),
             holds::Captured::NotFound => Err(hold_not_found()),
@@ -1530,12 +1551,26 @@ async fn open_holds(
             .ok_or_else(|| {
                 Refused::from(Rejection::new(
                     "INVALID_OWNER_OF_HOLDS",
-                    "Send accountOwner once, as the number of a member, or not at all.",
+                    "Send accountOwner once, as the number of a member or of a merchant, or not at all.",
+                ))
+            })?;
+        let kind = single(&pairs, "accountType")
+            .ok()
+            .and_then(|kind| match kind {
+                None => Some(None),
+                Some(kind) => AccountType::named(kind)
+                    .filter(|kind| NewHold::HELD.contains(kind))
+                    .map(Some),
+            })
+            .ok_or_else(|| {
+                Refused::from(Rejection::new(
+                    "INVALID_OWNER_OF_HOLDS",
+                    "Send accountType once, as WALLET or MERCHANT_PAYABLES, or not at all.",
                 ))
             })?;
         let listed = async {
             let mut connection = staff.money.store().pool().acquire().await?;
-            holds::open_holds(&mut connection, owner).await
+            holds::open_holds(&mut connection, kind, owner).await
         };
         listed.await.map_err(store_failed)
     };
@@ -1636,10 +1671,17 @@ async fn release_hold_by_staff(
             holds::ReleasedByStaff::ReservesLess { reserved, hold } => {
                 Err(Refused::Conflict(Rejection::new(
                     "RESERVED_LESS_THAN_THE_HOLD",
-                    format!(
-                        "The wallet reserves {reserved} and the hold sets aside {}. Count what the wallet reserves again, then release the hold.",
-                        hold.remaining
-                    ),
+                    if hold.account_type == AccountType::Wallet.name() {
+                        format!(
+                            "The wallet reserves {reserved} and the hold sets aside {}. Count what the wallet reserves again, then release the hold.",
+                            hold.remaining
+                        )
+                    } else {
+                        format!(
+                            "The account reserves {reserved} and the hold sets aside {}. Count the balance row of the account again, then release the hold.",
+                            hold.remaining
+                        )
+                    },
                 )))
             }
             holds::ReleasedByStaff::NotFound => Err(hold_not_found()),
@@ -1751,7 +1793,7 @@ async fn recount_balance_row(
         written.await.map_err(store_failed)?.ok_or_else(|| {
             Refused::Conflict(Rejection::new(
                 "ACCOUNT_BALANCE_NOT_DIFFERENT",
-                "The balance row of that account is equal to the sum of its lines. Nothing was changed.",
+                "The balance row of that account is equal to the sum of its lines, and it reserves what its open holds set aside. Nothing was changed.",
             ))
         })
     };
@@ -1879,12 +1921,22 @@ async fn adjust(State(staff): Staff, uri: Uri, headers: HeaderMap, body: Bytes) 
     }
     let written = async {
         let mut transaction = staff.money.store().pool().begin().await?;
+        if approvals::takes_held_money(&mut transaction, &adjustment).await? {
+            return Ok(None);
+        }
         let adjusted = approvals::adjust(&mut transaction, &adjustment, &by, None).await?;
         transaction.commit().await?;
-        Ok::<_, sqlx::Error>(adjusted)
+        Ok::<_, sqlx::Error>(Some(adjusted))
     };
     match written.await {
-        Ok(adjusted) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(Some(adjusted)) => (StatusCode::CREATED, Json(adjusted)).into_response(),
+        Ok(None) => answered::<()>(
+            uri.path(),
+            Err(Refused::Conflict(Rejection::new(
+                MERCHANT_MONEY_HELD,
+                "The adjustment takes what an open hold set aside of what the merchant is owed, so it was not recorded.",
+            ))),
+        ),
         Err(failure) => {
             jaypay_common::database::noted(&failure);
             default_error(StatusCode::INTERNAL_SERVER_ERROR, uri.path())
@@ -2478,6 +2530,8 @@ struct AccountBalanceDetail {
     currency: String,
     booked: i64,
     ledger_balance: i64,
+    reserved: i64,
+    open_holds: i64,
 }
 
 impl From<AccountBalanceMismatch> for AccountBalanceDetail {
@@ -2488,6 +2542,8 @@ impl From<AccountBalanceMismatch> for AccountBalanceDetail {
             currency: mismatch.currency,
             booked: mismatch.booked,
             ledger_balance: mismatch.ledger_balance,
+            reserved: mismatch.reserved,
+            open_holds: mismatch.open_holds,
         }
     }
 }

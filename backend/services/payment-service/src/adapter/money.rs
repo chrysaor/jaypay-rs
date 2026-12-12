@@ -136,6 +136,7 @@ impl PayoutAnswer {
 }
 
 const NO_WALLET_TO_RECEIVE: &str = "NO_WALLET_TO_RECEIVE";
+const MERCHANT_MONEY_HELD: &str = "MERCHANT_MONEY_HELD";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -245,10 +246,12 @@ impl MoneyService {
             status = status.as_u16(),
             "money-service did not record the payout of a payment in the ledger"
         );
+        let error = answer.and_then(|answer| answer.error);
+        if status == StatusCode::CONFLICT && error.as_deref() == Some(MERCHANT_MONEY_HELD) {
+            return LedgerAnswer::NotAnswered;
+        }
         if matches!(status, StatusCode::BAD_REQUEST | StatusCode::CONFLICT) {
-            return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(
-                answer.and_then(|answer| answer.error).as_deref(),
-            ));
+            return LedgerAnswer::Refused(SettlementHold::of_the_ledger_refusal(error.as_deref()));
         }
         LedgerAnswer::NotAnswered
     }
@@ -411,6 +414,9 @@ impl Wallet for MoneyService {
         match status {
             StatusCode::CONFLICT if error.as_deref() == Some(NO_WALLET_TO_RECEIVE) => {
                 RefundLedgerAnswer::NoWalletToReceive
+            }
+            StatusCode::CONFLICT if error.as_deref() == Some(MERCHANT_MONEY_HELD) => {
+                RefundLedgerAnswer::NotAnswered
             }
             StatusCode::BAD_REQUEST | StatusCode::CONFLICT => {
                 RefundLedgerAnswer::Refused(RefundRefusal::of_the_ledger(error.as_deref()))

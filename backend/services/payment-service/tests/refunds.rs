@@ -900,6 +900,35 @@ async fn one_refund_sent_many_times_at_once_is_taken_once() {
 }
 
 #[tokio::test]
+async fn a_refund_the_ledger_refuses_for_held_money_is_not_refused_for_good_and_the_sweep_finishes_it()
+ {
+    let service = Payment::start().await;
+    let paid = paid(&service).await;
+    service
+        .jaypay
+        .with(|ledger| ledger.refund_refusing_with = Some("MERCHANT_MONEY_HELD".to_owned()));
+
+    let (status, answer) = refunded(
+        &paid,
+        &service,
+        json!({"amount": 2000, "reason": "DUPLICATE"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{answer}");
+    assert_eq!(answer["refundStatus"], "REQUESTED");
+    service
+        .jaypay
+        .with(|ledger| ledger.refund_refusing_with = None);
+    let gauges = payment_service::RefundGauges::new(&jaypay_common::metrics::Metrics::default());
+    service.refund_tries_grow_a_minute_older().await;
+    payment_service::sweep_refunds_once(&service.payments, &gauges).await;
+
+    let refund_id = answer["refundId"].as_i64().unwrap();
+    assert_eq!(status_of_refund(&service, refund_id).await, "SUCCEEDED");
+    assert_eq!(mismatches(&service).await, json!([]));
+}
+
+#[tokio::test]
 async fn a_refund_the_ledger_did_not_answer_holds_the_payout_until_the_sweep_finishes_it() {
     let service = Payment::start().await;
     let paid = paid(&service).await;
