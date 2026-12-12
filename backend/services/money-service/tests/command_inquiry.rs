@@ -99,6 +99,22 @@ async fn a_command_is_asked_only_by_a_named_service_that_may_and_by_an_identity_
     assert_eq!(remittance, StatusCode::OK);
 }
 
+#[tokio::test]
+async fn a_service_is_refused_the_result_of_a_command_another_caller_sent() {
+    let money = Money::start().await;
+    let payer = money.member_with_balance(5000).await;
+    let id = new_request_id();
+    assert_eq!(paid(&money, &id, &payer).await, Some(StatusCode::OK));
+    let path = format!("/ledger/commands/CHANGE/{id}");
+
+    let (other, refused) = asked(&money, Some("remittance-service"), &path).await;
+    let (own, _) = asked(&money, Some(CALLER), &path).await;
+
+    assert_eq!(other, StatusCode::FORBIDDEN, "{refused}");
+    assert_eq!(refused["error"], "COMMAND_OF_ANOTHER_CALLER");
+    assert_eq!(own, StatusCode::OK);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_caller_that_lost_the_answer_after_the_commit_asks_by_the_identity_and_gets_the_posted_result()
  {

@@ -2800,6 +2800,11 @@ const COMMANDS_NOT_FOR_THIS_SERVICE: Refusal = Refusal {
     message: "Only a service that sends commands to the ledger asks for their results.",
 };
 
+const COMMAND_OF_ANOTHER_CALLER: Refusal = Refusal {
+    error: "COMMAND_OF_ANOTHER_CALLER",
+    message: "Another caller sent this command. A service asks only for the results of its own commands.",
+};
+
 async fn command_of(
     State(money): Service,
     uri: Uri,
@@ -2834,9 +2839,15 @@ async fn command_of(
                     ),
                 ))
             })?;
-        commands::of(money.store().pool(), scope, &business_id)
+        let answer = commands::of(money.store().pool(), scope, &business_id)
             .await
-            .map_err(store_failed)
+            .map_err(store_failed)?;
+        if answer.sent_by_another(caller) {
+            return Err(Refused::Answered(Box::new(
+                COMMAND_OF_ANOTHER_CALLER.answer(StatusCode::FORBIDDEN),
+            )));
+        }
+        Ok(answer)
     };
     answered(uri.path(), answer.await)
 }

@@ -35,6 +35,15 @@ pub struct CommandRecord {
     pub result_at: String,
 }
 
+impl CommandAnswer {
+    pub fn sent_by_another(&self, asking: &str) -> bool {
+        self.record
+            .as_ref()
+            .and_then(|record| record.caller.as_deref())
+            .is_some_and(|caller| caller != asking)
+    }
+}
+
 pub async fn of(
     pool: &PgPool,
     scope: Scope,

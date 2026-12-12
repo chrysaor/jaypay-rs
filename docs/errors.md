@@ -38,6 +38,7 @@ Send a request that moves money again under the same request id. A repeat then m
 | `CHECKOUT_NOT_OPENED` | 502 | shop-server | JayPay did not open a checkout for the order. Nothing was ordered, try again. | Send the request again. |
 | `CLEARING_ITEM_NOT_OPEN` | 409 | money-service | No direct top-up with that request id is open in the clearing account. It was settled, or it never was a direct top-up. | Read the record again before another attempt. Nothing changed. |
 | `COMMANDS_NOT_FOR_THIS_SERVICE` | 403 | money-service | Only a service that sends commands to the ledger asks for their results. | Do not send it again as the same caller. |
+| `COMMAND_OF_ANOTHER_CALLER` | 403 | money-service | Another caller sent this command. A service asks only for the results of its own commands. | Do not send it again as the same caller. |
 | `COPY_NOT_READY` | 503 | payment-service | ClickHouse has not copied a table of this report from PostgreSQL yet. The state of the copies says why. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
 | `CORPORATE_BY_STAFF` | 403 | membership-service | Sign up without the corporate flag. The staff makes a member corporate. | Do not send it again as the same caller. |
 | `DATABASE_BUSY` | 503 | every service | Every database connection of the service was in use. Send the request again. | Send the same request again, after the seconds of `Retry-After` when the answer has the header. |
