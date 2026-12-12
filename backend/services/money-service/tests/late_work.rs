@@ -12,7 +12,6 @@ use support::{
 };
 
 const STAFF: &str = "operator-kim";
-const LEDGER_FACT: &str = money_service::adapter::facts::ENTRY_POSTED_KIND;
 const REASON: &str = "The cause is gone";
 
 #[derive(Debug, PartialEq, Eq, sqlx::FromRow)]
@@ -97,7 +96,7 @@ impl Stack {
     }
 
     async fn waiting_message(&self) -> String {
-        let messages = notices(self.late_work().await.1);
+        let (_, messages) = self.late_work().await;
         assert_eq!(messages.len(), 1, "{messages:?}");
         messages[0]["messageId"].as_str().unwrap().to_owned()
     }
@@ -199,13 +198,6 @@ impl Stack {
         let gauges = GaveUpGauges::new(&metrics);
         (metrics, gauges)
     }
-}
-
-fn notices(messages: Vec<Value>) -> Vec<Value> {
-    messages
-        .into_iter()
-        .filter(|message| message["kind"] != LEDGER_FACT)
-        .collect()
 }
 
 fn value(text: &str, series: &str) -> f64 {
@@ -571,7 +563,6 @@ async fn a_credited_top_up_that_kafka_did_not_take_is_listed_by_its_request_id()
 
     stack.two_minutes_pass().await;
     let (deadlines, messages) = stack.late_work().await;
-    let messages = notices(messages);
 
     assert_eq!(deadlines, Vec::<Value>::new());
     assert_eq!(messages.len(), 1, "{messages:?}");
@@ -599,7 +590,6 @@ async fn setting_a_notice_aside_is_recorded_with_who_asked_and_counted_until_it_
     gauges.read(stack.money.database.pool()).await.unwrap();
     let aside = value(&metrics.encode(), "jaypay_wallet_recharged_set_aside ");
     let (deadlines, messages) = stack.late_work().await;
-    let messages = notices(messages);
     let (again, answer) = stack
         .act(
             &format!("/money/late-work/set-aside/{message}/send-again"),

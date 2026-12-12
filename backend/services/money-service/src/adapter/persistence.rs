@@ -15,6 +15,7 @@ use tracing::error;
 use uuid::Uuid;
 
 use crate::{
+    adapter::facts::ENTRY_POSTED_KIND,
     adapter::notices::{THE_EVENTS, TOLD_FROM},
     adapter::recharge::{
         CHARGE, CHECK_ACCOUNT, CHECK_MEMBERSHIP, ROLL_BACK, Recharge, RechargeOrder,
@@ -518,7 +519,18 @@ impl Store for PgMoney {
         let deadlines = outlast::deadline::late(pool, longer_than, shown)
             .await
             .map_err(failed)?;
-        let messages = outlast::outbox::late(pool, longer_than, shown)
+        let messages: Vec<(Uuid, String, String, Value, i32, Option<String>, f64)> =
+            sqlx::query_as(
+                "SELECT message_id, key, kind, payload, attempts, last_error, \
+                    extract(epoch FROM now() - published_at)::float8 \
+             FROM outlast_outbox \
+             WHERE published_at <= now() - make_interval(secs => $1) AND kind <> $2 \
+             ORDER BY published_at, id LIMIT $3",
+            )
+            .bind(longer_than.as_secs_f64())
+            .bind(ENTRY_POSTED_KIND)
+            .bind(i64::from(shown))
+            .fetch_all(pool)
             .await
             .map_err(failed)?;
         let set_aside: Vec<(Uuid, String, String, i32, Option<String>, f64)> = sqlx::query_as(
@@ -559,20 +571,22 @@ impl Store for PgMoney {
                 .collect(),
             messages: messages
                 .into_iter()
-                .map(|message| LateMessage {
-                    message_id: message.id.to_string(),
-                    request_id: if message.kind == WALLET_RECHARGED {
-                        serde_json::from_value::<WalletRecharged>(message.payload)
-                            .ok()
-                            .map(|recharged| recharged.recharging_request_id)
-                    } else {
-                        Some(message.key)
+                .map(
+                    |(id, key, kind, payload, attempts, last_error, waited)| LateMessage {
+                        message_id: id.to_string(),
+                        request_id: if kind == WALLET_RECHARGED {
+                            serde_json::from_value::<WalletRecharged>(payload)
+                                .ok()
+                                .map(|recharged| recharged.recharging_request_id)
+                        } else {
+                            Some(key)
+                        },
+                        kind,
+                        attempts: attempts.unsigned_abs(),
+                        last_error,
+                        waited: Duration::from_secs_f64(waited.max(0.0)),
                     },
-                    kind: message.kind,
-                    attempts: message.attempts,
-                    last_error: message.last_error,
-                    waited: message.waited,
-                })
+                )
                 .collect(),
         })
     }

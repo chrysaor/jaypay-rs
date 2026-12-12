@@ -31,7 +31,7 @@ The services then call each other over HTTP. Each row is a caller, each column t
 
 Kafka carries a record for each step of a saga top-up, a remittance, a payment and its settlement, which the admin console shows as the event flow, a record for each credited top-up, which money-query-service adds to the total of its address, and a record for each entry the ledger posted, which no service reads yet.
 
-![money-service, payment-service and remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
+![money-service, payment-service, remittance-service write one record for each flow step to jaypay.flow.events, which event-flow-service reads. money-service writes one record for each posted entry to jaypay.ledger.entries, which no service reads yet. money-service writes one record for each credited top-up to jaypay.wallet.recharged, which money-query-service reads.](diagrams/kafka.svg)
 
 money-service runs the top-up saga on the crate outlast in its own database and calls membership-service and banking-service over HTTP for its steps.
 

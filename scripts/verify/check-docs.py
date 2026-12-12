@@ -51,6 +51,7 @@ GATEWAY_VALUES = os.path.join("deploy", "charts", "gateway", "values.yaml")
 GATEWAY_SITES = {"web": "customerSite", "admin": "adminConsole", "partner": "partnerSite", "settlement": "settlementSite"}
 SITES_WITHOUT_SIGN_IN = {"shop": "shopSite", "developers": "developersSite"}
 REQUEST_PATH = "request-path.svg"
+KAFKA = "kafka.svg"
 OVERVIEW = "overview.svg"
 ARCHITECTURE_DOC = os.path.join("docs", "system-reference.md")
 COMPONENTS = ["keycloak", "postgres", "kafka", "vault", "otel-collector", "clickhouse", "prometheus", "alertmanager", "grafana"]
@@ -629,7 +630,7 @@ def diagrams(m):
     kafka_svg, problems = kafka(m)
     result = {OVERVIEW: overview(m), REQUEST_PATH: request_path(m), "service-calls.svg": service_calls(m)}
     if kafka_svg:
-        result["kafka.svg"] = kafka_svg
+        result[KAFKA] = kafka_svg
     result["storage.svg"] = storage(m)
     rendered = {name: svg.render() for name, svg in result.items()}
     for svg in result.values():
@@ -695,6 +696,9 @@ def check_readme(root, m, descriptions):
     alt_problems = picture_problems(text, "README.md", f"{DIAGRAM_DIR}/{OVERVIEW}", descriptions[OVERVIEW])
     alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
                                      f"{os.path.basename(DIAGRAM_DIR)}/{REQUEST_PATH}", descriptions[REQUEST_PATH])
+    if KAFKA in descriptions:
+        alt_problems += picture_problems(read(os.path.join(root, ARCHITECTURE_DOC)), ARCHITECTURE_DOC,
+                                         f"{os.path.basename(DIAGRAM_DIR)}/{KAFKA}", descriptions[KAFKA])
     header = re.search(r"^\| Service \| (.*)\|$", text, re.MULTILINE)
     if not header:
         return alt_problems + ["README.md: no table that starts with | Service |"]

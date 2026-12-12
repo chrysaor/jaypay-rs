@@ -36,10 +36,11 @@ The PR gives the reasons: an entry is what the ledger posted and what decision 0
 
 ## What we gave up
 
-- The facts of one account have no order between them in Kafka. A reader that needs one orders by `postedAt` or reads the ledger.
+- The facts of one account have no order between them in Kafka, and `postedAt` gives none either: it is when the transaction began, and a transaction that began later can take the balance row first and commit first. A reader that needs the order or a balance reads the ledger.
 - No service reads the topic yet. [#453](https://github.com/chrysaor/jaypay-rs/issues/453) builds the check of the delivery.
 - Each entry adds a row to the outbox and a row to `ledger_fact` in its transaction.
-- An entry posted before this release has no fact.
+- An entry posted before this release has no fact, and neither has one that an instance still on the previous release posts during the rollout, because only the new store writes facts. Such an entry is found as a row of `ledger_entry` without a row of `ledger_fact`, and the check of #453 has to start after the rollout or name these entries.
+- `GET /money/late-work` does not list a fact that waits, because no person cancels one. The alert `OutboxMessageWaits` and the outbox gauges show it.
 
 ## When to decide again
 
