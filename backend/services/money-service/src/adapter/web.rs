@@ -1346,6 +1346,7 @@ pub fn staff_routes(staff: Arc<StaffActions>) -> Router {
         .route("/ledger/adjustments", post(adjust))
         .route("/ledger/clearing/direct-top-ups", get(open_direct_top_ups))
         .route("/ledger/open-items", get(open_items))
+        .route("/ledger/open-holds", get(open_holds))
         .route(
             "/ledger/clearing/direct-top-ups/{requestId}/settle",
             post(settle_direct_top_up),
@@ -1456,6 +1457,14 @@ async fn open_items(
             .map_err(store_failed)
     };
     answered(uri.path(), answer.await)
+}
+
+async fn open_holds(State(staff): Staff, uri: Uri) -> Response {
+    let answer = async {
+        let mut connection = staff.money.store().pool().acquire().await?;
+        holds::open_holds(&mut connection).await
+    };
+    answered(uri.path(), answer.await.map_err(store_failed))
 }
 
 async fn open_direct_top_ups(
@@ -2291,6 +2300,16 @@ struct ReconciliationDetail {
     bank_claims_difference: i64,
     mismatched_account_balance_count: i64,
     mismatched_account_balances: Vec<AccountBalanceDetail>,
+    mismatched_reserved_count: i64,
+    mismatched_reserved: Vec<ReservedDetail>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReservedDetail {
+    membership_id: String,
+    reserved: i64,
+    open_holds: i64,
 }
 
 impl From<Reconciliation> for ReconciliationDetail {
@@ -2322,6 +2341,16 @@ impl From<Reconciliation> for ReconciliationDetail {
                 .mismatched_account_balances
                 .into_iter()
                 .map(AccountBalanceDetail::from)
+                .collect(),
+            mismatched_reserved_count: reconciliation.mismatched_reserved_count,
+            mismatched_reserved: reconciliation
+                .mismatched_reserved
+                .into_iter()
+                .map(|wallet| ReservedDetail {
+                    membership_id: wallet.membership_id,
+                    reserved: wallet.reserved,
+                    open_holds: wallet.open_holds,
+                })
                 .collect(),
         }
     }

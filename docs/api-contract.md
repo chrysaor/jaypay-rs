@@ -74,6 +74,7 @@ The two endpoints under `/banking/firmbanking/recharge` are the charge and the r
 | money-service | GET | `/ledger/bank-balance/differences/{differenceId}/changes` |
 | money-service | GET | `/ledger/clearing/direct-top-ups` |
 | money-service | GET | `/ledger/merchants` |
+| money-service | GET | `/ledger/open-holds` |
 | money-service | GET | `/ledger/open-items` |
 | money-service | GET | `/ledger/holds/{holdKey}` |
 | money-service | GET | `/ledger/reconciliation` |
@@ -1310,6 +1311,33 @@ Response body: `object`
 | `merchants[].refunds` | `int64` |
 | `nextAfter` | `string` |
 
+### GET `/ledger/open-holds`
+
+`GET /ledger/open-holds` lists the holds that are `OPEN` for staff, the one whose `expiresAt` is earliest first and at most 200, so the holds past their time that no round expired come first. Each is the hold as `GET /ledger/holds/{holdKey}` answers it, with `pastItsTime`, which is true once `expiresAt` has passed.
+
+Response body: `list of object`
+
+| Field | Type | Required |
+| --- | --- | --- |
+| `holdKey` | string | yes |
+| `accountType` | string | yes |
+| `accountOwner` | string | yes |
+| `currency` | string | yes |
+| `authorized` | integer | yes |
+| `captured` | integer | yes |
+| `released` | integer | yes |
+| `remaining` | integer | yes |
+| `status` | one of OPEN, CAPTURED, RELEASED, EXPIRED | yes |
+| `counterLines` | list of object | yes |
+| `expiresAt` | string | yes |
+| `openedAt` | string | yes |
+| `openedBy` | string | yes |
+| `endedAt` | string | no |
+| `endedBy` | string | no |
+| `endedReason` | string | no |
+| `entryKey` | string | no |
+| `pastItsTime` | boolean | yes |
+
 ### GET `/ledger/open-items`
 
 `GET /ledger/open-items` lists the open items of one clearing or suspense account, oldest first and at most 200. `account` is `BANK_TRANSFER_CLEARING`, `DIRECT_TOP_UP_CLEARING` or `RECHARGE_SUSPENSE`, sent once, and anything else answers 400 `INVALID_ACCOUNT_OF_OPEN_ITEMS`. An open item is an owner of that account whose lines do not add up to 0, with `accountType`, `accountOwner`, `currency`, `amount`, where a debit is positive, `openedAt`, the time of its first entry, and `ageSeconds`. Two items in opposite directions cancel in the balance that `GET /ledger/reconciliation` answers for the account, and both are listed here. `olderThanSeconds` keeps only the items open for at least that long, and 0, the default, keeps every item, and anything but one whole number from 0 answers 400 `INVALID_AGE`.
@@ -1329,7 +1357,7 @@ Response body: `list of object`
 
 `GET /ledger/reconciliation` compares the accounts of the ledger with the wallets.
 
-`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked` and `ledgerBalance`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
+`GET /ledger/reconciliation` answers `bank`, `wallets`, `merchantPayables`, `merchantReceivables` and `feeRevenue`, the balance of each kind of account in its own sign, `walletBalances`, the sum of the `wallet` table, `directTopUpClearing` and `bankTransferClearing`, and `difference`, which is `bank + directTopUpClearing.balance - bankTransferClearing.balance - walletBalances - merchantPayables + merchantReceivables - feeRevenue` and 0 when every wallet change went through the ledger. A clearing account answers `balance` in its own sign, debit for the direct top-ups and credit for the bank transfers, `items`, the count of its open items, and `oldestItemAgeSeconds`, the age of the oldest open item, or null when none is open. A balance in a clearing account is no difference, so it does not stop the payouts. `unbalancedEntries` counts the entries whose lines do not add up to 0, `mismatchedWalletCount` counts the wallets whose balance differs from their account in the ledger, and `mismatchedWallets` lists the first 50 by member id with `membershipId`, `walletBalance` and `ledgerBalance`. `mismatchedReservedCount` counts the wallets whose `reserved` differs from what their open holds still set aside, and `mismatchedReserved` lists the first 50 by member id with `membershipId`, `reserved` and `openHolds`. `mismatchedAccountBalanceCount` counts the accounts with a row in `account_balance`, the payables of a merchant, whose `booked` differs from the sum of their lines, and `mismatchedAccountBalances` lists the first 50 by owner with `accountType`, `accountOwner`, `currency`, `booked` and `ledgerBalance`. A row differs after a rollout from a release that does not write it, 0.17.0 and earlier. It reads every number in one read-only `REPEATABLE READ` transaction, so a wallet change that commits while it is read shows in all of them or in none. `make smoke` checks that the bank and the clearing accounts hold the wallets, the payables and the fee revenue, that its direct top-up waits in the direct top-up clearing, and that no wallet differs.
 
 Request body: none
 
@@ -1360,6 +1388,11 @@ Response body: `object`
 | `mismatchedAccountBalances[].booked` | `int64` |
 | `mismatchedAccountBalances[].currency` | `string` |
 | `mismatchedAccountBalances[].ledgerBalance` | `int64` |
+| `mismatchedReserved` | `list of object` |
+| `mismatchedReserved[].membershipId` | `string` |
+| `mismatchedReserved[].openHolds` | `int64` |
+| `mismatchedReserved[].reserved` | `int64` |
+| `mismatchedReservedCount` | `int64` |
 | `mismatchedWalletCount` | `int64` |
 | `mismatchedWallets` | `list of object` |
 | `mismatchedWallets[].ledgerBalance` | `int64` |

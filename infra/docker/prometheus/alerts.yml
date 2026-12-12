@@ -149,6 +149,14 @@ groups:
         for: 10m
         annotations:
           summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} accounts whose balance row differs from the sum of their lines, so a row was changed past the journal or the release before wrote lines
+      - alert: WalletReservesOtherThanItsHolds
+        labels:
+          severity: warning
+          service: money-service
+        expr: jaypay_ledger_mismatched_reserved != 0
+        for: 10m
+        annotations:
+          summary: The ledger that {{ $labels.instance }} reconciled holds {{ $value }} wallets that reserve another amount than their open holds set aside, so money is held without a hold or a hold holds nothing
       - alert: LedgerNotReconciled
         labels:
           severity: critical

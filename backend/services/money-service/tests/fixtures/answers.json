@@ -44,6 +44,8 @@
       "merchantReceivables": 0,
       "mismatchedAccountBalanceCount": 0,
       "mismatchedAccountBalances": [],
+      "mismatchedReserved": [],
+      "mismatchedReservedCount": 0,
       "mismatchedWalletCount": 0,
       "mismatchedWallets": [],
       "paidAheadOfBank": 0,

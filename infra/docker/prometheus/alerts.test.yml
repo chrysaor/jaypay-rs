@@ -186,6 +186,29 @@ tests:
         alertname: AccountBalanceRowDiffersFromItsLines
         exp_alerts: []
 
+  - name: a wallet that reserves other than its open holds for ten minutes raises the alert
+    interval: 1m
+    input_series:
+      - series: 'jaypay_ledger_mismatched_reserved{instance="money-service:9080", job="jaypay", service="money-service"}'
+        values: '0x5 2x40 0x10'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: WalletReservesOtherThanItsHolds
+        exp_alerts: []
+      - eval_time: 30m
+        alertname: WalletReservesOtherThanItsHolds
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              instance: money-service:9080
+              job: jaypay
+              service: money-service
+            exp_annotations:
+              summary: The ledger that money-service:9080 reconciled holds 2 wallets that reserve another amount than their open holds set aside, so money is held without a hold or a hold holds nothing
+      - eval_time: 50m
+        alertname: WalletReservesOtherThanItsHolds
+        exp_alerts: []
+
   - name: a ledger that reconciles every minute raises no alert
     interval: 1m
     input_series:
