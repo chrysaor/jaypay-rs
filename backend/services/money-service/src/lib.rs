@@ -90,6 +90,7 @@ pub const STEPS_AT_ONCE: usize = 16;
 pub const BALANCE_READS_THE_LEDGER_FOR_AT_MOST: Duration = Duration::from_secs(30);
 pub const APPROVAL_WAITS_AT_MOST_SECONDS: u32 = 7 * 24 * 60 * 60;
 pub const APPROVALS_EVERY: Duration = Duration::from_secs(30);
+pub const EXPIRE_HOLDS_EVERY: Duration = Duration::from_secs(30);
 
 pub type Money = web::Money;
 pub type Balances = web::Balances;
@@ -208,6 +209,10 @@ pub async fn app(metrics: Metrics) -> Result<App, Box<dyn Error>> {
     let watched = pool.clone();
     workers.start("watch-what-gave-up", RESTART_AFTER, move || {
         watch_what_gave_up_every(watched.clone(), gave_up.clone(), WATCH_EVERY)
+    });
+    let holding = pool.clone();
+    workers.start("expire-holds", RESTART_AFTER, move || {
+        expire_holds_every(holding.clone(), EXPIRE_HOLDS_EVERY)
     });
     workers.start("forget-ended-recharges", RESTART_AFTER, move || {
         forget_ended_recharges_every(pool.clone(), KEEP_ENDED_RECHARGES, FORGET_EVERY)
@@ -411,6 +416,53 @@ pub async fn reconcile_every(money: Arc<Money>, gauges: LedgerGauges, every: Dur
     loop {
         if let Ok(reconciliation) = money.reconcile().await {
             gauges.reconciled(reconciliation);
+        }
+        sleep(every).await;
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HoldsExpired {
+    pub expired: u64,
+    pub not_expired: u64,
+}
+
+pub async fn expire_holds_past_their_time(pool: &PgPool) -> Result<HoldsExpired, sqlx::Error> {
+    let mut round = HoldsExpired::default();
+    let mut after = None;
+    loop {
+        let mut transaction = pool.begin().await?;
+        let Some(due) =
+            adapter::holds::next_past_its_time(&mut transaction, after.as_ref()).await?
+        else {
+            return Ok(round);
+        };
+        let ended = match adapter::holds::expire(&mut transaction, NAME, &due.hold_key).await {
+            Ok(_) => transaction.commit().await,
+            Err(error) => Err(error),
+        };
+        match ended {
+            Ok(()) => {
+                tracing::info!(hold_key = %due.hold_key, "Expired a hold past its time");
+                round.expired += 1;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    hold_key = %due.hold_key,
+                    %error,
+                    "Could not expire a hold past its time, which stays open"
+                );
+                round.not_expired += 1;
+            }
+        }
+        after = Some(due);
+    }
+}
+
+pub async fn expire_holds_every(pool: PgPool, every: Duration) {
+    loop {
+        if let Err(error) = expire_holds_past_their_time(&pool).await {
+            tracing::warn!(%error, "Could not expire the holds past their time");
         }
         sleep(every).await;
     }

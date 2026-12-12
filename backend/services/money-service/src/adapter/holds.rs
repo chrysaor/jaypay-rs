@@ -13,6 +13,7 @@ use crate::{
 
 pub const RELEASED_BY_THE_CALLER: &str = "RELEASED_BY_THE_CALLER";
 pub const CAPTURED_BY_THE_CALLER: &str = "CAPTURED_BY_THE_CALLER";
+pub const EXPIRED_PAST_ITS_TIME: &str = "EXPIRED_PAST_ITS_TIME";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -269,6 +270,65 @@ pub async fn release(
     .await
     .map_err(store)?;
     Ok(Released::Released(hold))
+}
+
+#[derive(Clone, Debug)]
+pub struct PastItsTime {
+    pub hold_key: String,
+    expires_at: OffsetDateTime,
+}
+
+pub async fn next_past_its_time(
+    connection: &mut PgConnection,
+    after: Option<&PastItsTime>,
+) -> Result<Option<PastItsTime>, sqlx::Error> {
+    let next = sqlx::query(
+        "SELECT hold_key, expires_at FROM ledger_hold \
+         WHERE status = 'OPEN' AND expires_at <= now() \
+         AND ($1::timestamptz IS NULL OR (expires_at, hold_key) > ($1, $2)) \
+         ORDER BY expires_at, hold_key LIMIT 1 FOR UPDATE SKIP LOCKED",
+    )
+    .bind(after.map(|hold| hold.expires_at))
+    .bind(after.map(|hold| hold.hold_key.as_str()))
+    .fetch_optional(&mut *connection)
+    .await?;
+    next.map(|row| {
+        Ok(PastItsTime {
+            hold_key: row.try_get("hold_key")?,
+            expires_at: row.try_get("expires_at")?,
+        })
+    })
+    .transpose()
+}
+
+pub async fn expire(
+    connection: &mut PgConnection,
+    by: &str,
+    key: &str,
+) -> Result<Hold, sqlx::Error> {
+    let ended = sqlx::query(concat!(
+        "UPDATE ledger_hold SET status = $2, released = authorized - captured, \
+         ended_at = now(), ended_by = $3, ended_reason = $4 \
+         WHERE hold_key = $1 AND status = 'OPEN' RETURNING ",
+        columns!()
+    ))
+    .bind(key)
+    .bind(HoldStatus::Expired.name())
+    .bind(by)
+    .bind(EXPIRED_PAST_ITS_TIME)
+    .fetch_one(&mut *connection)
+    .await?;
+    let hold = hold_of(&ended);
+    free(connection, &hold, hold.released).await?;
+    Books::record_command(
+        &mut *connection,
+        &Command::hold_expire(by, key),
+        HoldStatus::Expired.name(),
+        &[],
+    )
+    .await
+    .map_err(store)?;
+    Ok(hold)
 }
 
 #[derive(Debug, PartialEq, Eq)]
